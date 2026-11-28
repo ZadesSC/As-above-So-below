@@ -264,54 +264,6 @@ namespace AsAboveSoBelow
 
         private static readonly HashSet<int> legacyLogged = new HashSet<int>();
 
-        /// <summary>The bands this link should reach and may (orbit rule), with the same
-        /// messages as before.</summary>
-        private List<int> ReachableBands(Map map, ABBandMap bands)
-        {
-            int num = bands.BandOf(Position);
-            List<int> list = new List<int>();
-            if (LinksAllLevels)
-            {
-                for (int i = 0; i < bands.bandCount; i++)
-                {
-                    if (i != num)
-                    {
-                        list.Add(i);
-                    }
-                }
-            }
-            else
-            {
-                list.Add(num + LevelDelta);
-            }
-
-            List<int> ok = new List<int>();
-            for (int j = 0; j < list.Count; j++)
-            {
-                int num2 = list[j];
-                if (!bands.BandExists(num2))
-                {
-                    if (!LinksAllLevels)
-                    {
-                        Messages.Message("AB_StairsNoLevel".Translate(), MessageTypeDefOf.RejectInput, historical: false);
-                    }
-
-                    continue;
-                }
-
-                if (num2 > num && !ABOrbitRules.LinkMayRise(map, this.OccupiedRect()))
-                {
-                    Messages.Message("AB_OrbitLinkNeedsPlatform".Translate(), MessageTypeDefOf.RejectInput, historical: false);
-                    lastBlock = "AB_OrbitLinkNeedsPlatform".Translate();
-                    // A shaft is all or nothing: without platform it reaches no level, not just the
-                    // lower ones (a partial shaft would also hide Retry behind its live members).
-                    return new List<int>();
-                }
-                ok.Add(num2);
-            }
-            return ok;
-        }
-
         /// <summary>
         /// Connects this link. Issue #28: every landing is validated (fog included) BEFORE
         /// anything is carved or spawned. If any landing is blocked - only reachable through dev
@@ -329,22 +281,20 @@ namespace AsAboveSoBelow
                 return false;
             }
 
-            List<int> targets = ReachableBands(map, aBBandMap);
-            if (targets.Count == 0)
-            {
-                return false;
-            }
-
-            LandingReport report = ABLinkLanding.Check(map, def, Position, Rotation, seeThroughFog: true, this, targets,
-                includeNear: true);
+            // The shared preflight, through fog (ABLinkLanding.Check): the same rules placement, the
+            // construction gate and frame completion enforce, for every destination, before any endpoint
+            // is created. A refusal connects nothing - never part of a shaft.
+            LandingReport report = ABLinkLanding.Check(map, def, Position, Rotation, seeThroughFog: true, this);
             if (!report.Ok)
             {
                 lastBlock = report.Message(map);
                 ABLog.Dev("V2: " + def.defName + " at " + Position + " not connected: " + lastBlock);
                 Messages.Message("AB_LinkNotConnected".Translate(LabelCap, lastBlock),
-                    new LookTargets(new TargetInfo[] { this, report.Blocker }), MessageTypeDefOf.RejectInput, historical: false);
+                    new LookTargets(new TargetInfo[] { this, report.Blocker ?? (Thing)this }),
+                    MessageTypeDefOf.RejectInput, historical: false);
                 return false;
             }
+            List<int> targets = report.Bands;
             lastBlock = null;
 
             List<Building_ABStairs2> list2 = new List<Building_ABStairs2>();

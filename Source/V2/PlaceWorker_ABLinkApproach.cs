@@ -64,20 +64,17 @@ namespace AsAboveSoBelow
                 return new AcceptanceReport("AB_NotBandedHere".Translate());
             }
 
-            ABBandStairsExt modExtension = def.GetModExtension<ABBandStairsExt>();
-            if (modExtension != null && !modExtension.linksAllLevels)
-            {
-                int band = aBBandMap.BandOf(center) + modExtension.levelDelta;
-                if (!aBBandMap.BandExists(band))
-                {
-                    return new AcceptanceReport(((modExtension.levelDelta > 0) ? "AB_NoLevelAbove" : "AB_NoLevelBelow").Translate());
-                }
-            }
-
             CellRect footprint = GenAdj.OccupiedRect(center, rot, def.Size);
-            if ((modExtension == null || modExtension.linksAllLevels || modExtension.levelDelta > 0) && !ABOrbitRules.LinkMayRise(map, footprint, visibleOnly: true))
+            LandingReport landing = def is ThingDef linkDef && ABLinkLanding.IsLinkDef(linkDef)
+                ? ABLinkLanding.CheckForUI(map, linkDef, center, rot, thingToIgnore)
+                : null;
+            // The shared preflight (ABLinkLanding.Check), explored cells only - the same rules the
+            // construction gate, frame completion and the far-end spawn enforce. Refusals about the link
+            // itself (no level, platform, the landing leaving its level) come before the approach check,
+            // refusals about what stands on a landing after it, as before.
+            if (landing != null && landing.AboutTheLink)
             {
-                return new AcceptanceReport("AB_OrbitLinkNeedsPlatform".Translate());
+                return new AcceptanceReport(landing.Message(map));
             }
 
             if (!AnyApproach(footprint, map, thingToIgnore))
@@ -85,13 +82,9 @@ namespace AsAboveSoBelow
                 return new AcceptanceReport("AB_LinkNeedsApproach".Translate());
             }
 
-            if (def is ThingDef linkDef && modExtension != null)
+            if (landing != null && !landing.Ok)
             {
-                LandingReport landing = ABLinkLanding.CheckForUI(map, linkDef, center, rot, thingToIgnore);
-                if (!landing.Ok)
-                {
-                    return new AcceptanceReport(landing.Message(map));
-                }
+                return new AcceptanceReport(landing.Message(map));
             }
 
             return true;

@@ -26,26 +26,13 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            if (Rises(built) && !ABOrbitRules.LinkMayRise(t.Map, t.OccupiedRect(), visibleOnly: true))
-            {
-                __result = false;
-                JobFailReason.Is("AB_OrbitLinkNeedsPlatform".Translate());
-                return;
-            }
-            LandingReport landing = ABLinkLanding.Check(t.Map, built, t.Position, t.Rotation, seeThroughFog: false, t,
-                includeNear: true);
+            // The shared preflight, explored cells only (the same rules and fog rule as placement).
+            LandingReport landing = ABLinkLanding.Check(t.Map, built, t.Position, t.Rotation, seeThroughFog: false, t);
             if (!landing.Ok)
             {
                 __result = false;
                 JobFailReason.Is(landing.Message(t.Map));
             }
-        }
-
-        /// <summary>Links that reach upward, which in vacuum must stand on platform.</summary>
-        internal static bool Rises(ThingDef built)
-        {
-            ABBandStairsExt ext = built.GetModExtension<ABBandStairsExt>();
-            return ext != null && (ext.linksAllLevels || ext.levelDelta > 0);
         }
     }
 
@@ -67,25 +54,33 @@ namespace AsAboveSoBelow
             {
                 return true;
             }
-            // In vacuum, a rising link needs platform under every footprint cell. Placement could only check
-            // the explored ones, so the hidden ones are checked here: refuse, keep the frame, reveal.
-            CellRect own = __instance.OccupiedRect();
-            if (Patch_GenConstruct_ABLinkLandingGate.Rises(built) && !ABOrbitRules.LinkMayRise(map, own))
-            {
-                foreach (IntVec3 c in own.ClipInsideMap(map))
-                {
-                    map.fogGrid.Unfog(c);
-                }
-                ABLinkLanding.RefusedCompletions++;
-                Messages.Message("AB_OrbitLinkNeedsPlatform".Translate(), new LookTargets(__instance),
-                    MessageTypeDefOf.RejectInput, historical: false);
-                return false;
-            }
+            // The shared preflight, through fog: everything placement and the gate could not see is
+            // checked here, before the player's materials turn into a link.
             LandingReport landing = ABLinkLanding.Check(map, built, __instance.Position, __instance.Rotation,
-                seeThroughFog: true, __instance, includeNear: true);
+                seeThroughFog: true, __instance);
             if (landing.Ok)
             {
                 return true;
+            }
+
+            if (landing.AboutTheLink || landing.Reason == LandingBlock.NearGeyser)
+            {
+                // About the link's own spot: reveal its footprint (a hidden non-platform cell, a geyser).
+                foreach (IntVec3 c in __instance.OccupiedRect().ClipInsideMap(map))
+                {
+                    map.fogGrid.Unfog(c);
+                }
+                if (landing.Blocker != null && landing.Blocker.Spawned)
+                {
+                    foreach (IntVec3 c in landing.Blocker.OccupiedRect().ClipInsideMap(map))
+                    {
+                        map.fogGrid.Unfog(c);
+                    }
+                }
+                ABLinkLanding.RefusedCompletions++;
+                Messages.Message(landing.Message(map), new LookTargets(landing.Blocker ?? __instance),
+                    MessageTypeDefOf.RejectInput, historical: false);
+                return false;
             }
 
             ABBandMap bands = ABBands.CompOf(map);
@@ -112,9 +107,7 @@ namespace AsAboveSoBelow
             }
             ABLinkLanding.RefusedCompletions++;
             int level = landing.BlockedCell.IsValid ? ABBands.LevelOf(map, landing.BlockedCell) : 0;
-            string text = landing.Reason == LandingBlock.NearGeyser
-                ? landing.Message(map)
-                : (string)"AB_LandingRevealed".Translate(built.label, level, landing.Blocker?.LabelShort ?? "?");
+            string text = "AB_LandingRevealed".Translate(built.label, level, landing.Blocker?.LabelShort ?? "?");
             Messages.Message(text,
                 new LookTargets(landing.Blocker), MessageTypeDefOf.RejectInput, historical: false);
             return false;

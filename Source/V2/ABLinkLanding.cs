@@ -21,6 +21,14 @@ namespace AsAboveSoBelow
         Geyser,
         /// <summary>A steam geyser under the link's own footprint, on its own floor.</summary>
         NearGeyser,
+        /// <summary>The map has no levels.</summary>
+        NotBanded,
+        /// <summary>There is no level in the link's direction (or, for a shaft, no other level).</summary>
+        NoLevel,
+        /// <summary>In vacuum, a link that reaches upward must stand on platform.</summary>
+        NeedsPlatform,
+        /// <summary>A far footprint would leave its level (into a gutter or off the map).</summary>
+        OutOfBand,
     }
 
     /// <summary>The result of <see cref="ABLinkLanding.Check"/>.</summary>
@@ -43,6 +51,9 @@ namespace AsAboveSoBelow
         /// <summary>True when part of a landing (footprint or apron) is still unexplored.</summary>
         public bool AnyFogged;
 
+        /// <summary>For <see cref="LandingBlock.NoLevel"/>: the missing level is above.</summary>
+        public bool NoLevelAbove;
+
         public bool Ok => Reason == LandingBlock.None;
 
         internal void Clear()
@@ -55,7 +66,13 @@ namespace AsAboveSoBelow
             Adopt.Clear();
             Bands.Clear();
             AnyFogged = false;
+            NoLevelAbove = false;
         }
+
+        /// <summary>A refusal that is about the link itself or the shape of the map, not about
+        /// something standing on a landing.</summary>
+        public bool AboutTheLink => Reason == LandingBlock.NotBanded || Reason == LandingBlock.NoLevel
+            || Reason == LandingBlock.NeedsPlatform || Reason == LandingBlock.OutOfBand;
 
         /// <summary>The player-facing sentence for the first blocker.</summary>
         public string Message(Map map)
@@ -74,6 +91,14 @@ namespace AsAboveSoBelow
                     return "AB_LandingGeyser".Translate(level, label);
                 case LandingBlock.NearGeyser:
                     return "AB_LinkOverGeyser".Translate();
+                case LandingBlock.NotBanded:
+                    return "AB_NotBandedHere".Translate();
+                case LandingBlock.NoLevel:
+                    return (NoLevelAbove ? "AB_NoLevelAbove" : "AB_NoLevelBelow").Translate();
+                case LandingBlock.NeedsPlatform:
+                    return "AB_OrbitLinkNeedsPlatform".Translate();
+                case LandingBlock.OutOfBand:
+                    return "AB_LandingOutOfBand".Translate(level);
                 default:
                     return "AB_LandingBlocked".Translate(level, label);
             }
@@ -163,47 +188,86 @@ namespace AsAboveSoBelow
         internal static LandingReport CheckForUI(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, Thing ignore)
         {
             uiScratch.Clear();
-            Check(map, linkDef, origin, rot, seeThroughFog: false, ignore, uiScratch, null, collectAll: true,
-                includeNear: true);
+            Check(map, linkDef, origin, rot, seeThroughFog: false, ignore, uiScratch, collectAll: true);
             return uiScratch;
         }
 
         public static LandingReport Check(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, bool seeThroughFog,
-            Thing ignore, List<int> onlyBands = null, bool includeNear = false)
+            Thing ignore)
         {
             LandingReport report = new LandingReport();
-            Check(map, linkDef, origin, rot, seeThroughFog, ignore, report, onlyBands, collectAll: false, includeNear);
+            Check(map, linkDef, origin, rot, seeThroughFog, ignore, report, collectAll: false);
             return report;
         }
 
+        /// <summary>Links that reach upward, which in vacuum must stand on platform: a ladder or stairs up, and
+        /// every elevator wherever it stands (its shaft reaches up from every member but the top one, and a shaft
+        /// is one structure).</summary>
+        public static bool Rises(ThingDef linkDef)
+        {
+            ABBandStairsExt ext = linkDef?.GetModExtension<ABBandStairsExt>();
+            return ext != null && (ext.linksAllLevels || ext.levelDelta > 0);
+        }
+
         /// <summary>
-        /// Classifies every landing of a link at <paramref name="origin"/>. With
-        /// <paramref name="seeThroughFog"/> false, fogged cells are skipped: the player cannot see
-        /// them and is never refused for them. <paramref name="collectAll"/> keeps going after the
-        /// first blocker so the overlay can mark every blocked cell. <paramref name="includeNear"/> also
-        /// checks the link's own footprint for a steam geyser (vanilla lets an edifice cover one), with
-        /// the same fog rule: placement and the construction gate see only explored cells, frame
-        /// completion sees through fog.
+        /// THE ONE PREFLIGHT for a link at <paramref name="origin"/>. Placement, the construction gate,
+        /// frame completion and the far-end spawn (including Retry) all call this and enforce exactly
+        /// what it returns; the only difference between them is the fog rule. With
+        /// <paramref name="seeThroughFog"/> false (placement, gate) unexplored cells are skipped: the
+        /// player is never refused, and never accepted, on what fog hides. With it true (frame
+        /// completion, spawn) every cell counts. In order:
+        ///   1. the map has levels; 2. a level exists in the link's direction (a shaft needs any other
+        ///   level); 3. in vacuum, a rising link stands on platform (<see cref="Rises"/>); 4. every far
+        ///   footprint lies wholly inside its level and the map; 5. no steam geyser under the link's own
+        ///   footprint; 6. every far footprint is classified (<see cref="Classify"/>).
+        /// All destinations are checked before the caller creates any endpoint, so a refusal never leaves
+        /// a partial connection. <paramref name="collectAll"/> keeps going after the first landing
+        /// blocker so the overlay can mark every blocked cell.
         /// </summary>
         public static void Check(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, bool seeThroughFog, Thing ignore,
-            LandingReport report, List<int> onlyBands, bool collectAll, bool includeNear = false)
+            LandingReport report, bool collectAll)
         {
             ABBandMap bands = ABBands.CompOf(map);
             ThingDef cpDef = CounterpartDefFor(linkDef);
-            if (bands == null || !bands.Banded || cpDef == null)
+            if (bands == null || !bands.Banded || cpDef == null || linkDef == null)
             {
+                report.Reason = LandingBlock.NotBanded;
                 return;
             }
-            if (onlyBands != null)
+            ABBandStairsExt ext = linkDef.GetModExtension<ABBandStairsExt>();
+            int from = bands.BandOf(origin);
+            TargetBands(bands, linkDef, origin, report.Bands);
+            if (report.Bands.Count == 0)
             {
-                report.Bands.AddRange(onlyBands);
-            }
-            else
-            {
-                TargetBands(bands, linkDef, origin, report.Bands);
+                report.Reason = LandingBlock.NoLevel;
+                report.NoLevelAbove = ext != null && !ext.linksAllLevels && ext.levelDelta > 0;
+                return;
             }
 
-            if (includeNear && linkDef != null)
+            CellRect own = GenAdj.OccupiedRect(origin, rot, linkDef.Size);
+            if (Rises(linkDef) && !ABOrbitRules.LinkMayRise(map, own, visibleOnly: !seeThroughFog))
+            {
+                report.Reason = LandingBlock.NeedsPlatform;
+                report.BlockedBand = from;
+                report.BlockedCell = origin;
+                return;
+            }
+
+            for (int b = 0; b < report.Bands.Count; b++)
+            {
+                int band = report.Bands[b];
+                CellRect far = FarRect(bands, cpDef, origin, rot, band);
+                CellRect level = bands.RectOfBand(band);
+                if (!far.InBounds(map) || !level.Contains(new IntVec3(far.minX, 0, far.minZ))
+                    || !level.Contains(new IntVec3(far.maxX, 0, far.maxZ)))
+                {
+                    report.Reason = LandingBlock.OutOfBand;
+                    report.BlockedBand = band;
+                    report.BlockedCell = bands.Translate(origin, band);
+                    return;
+                }
+            }
+
             {
                 foreach (IntVec3 c in GenAdj.OccupiedRect(origin, rot, linkDef.Size))
                 {
@@ -242,10 +306,6 @@ namespace AsAboveSoBelow
                 int band = report.Bands[b];
                 IntVec3 farPos = bands.Translate(origin, band);
                 CellRect far = FarRect(bands, cpDef, origin, rot, band);
-                if (!far.InBounds(map))
-                {
-                    continue;
-                }
                 if (!report.AnyFogged)
                 {
                     foreach (IntVec3 c in Building_ABStairs2.LandingApron(map, far, cpDef))

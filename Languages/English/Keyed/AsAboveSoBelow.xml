@@ -31,6 +31,7 @@
   <AB_LandingBlocked>The landing on level {0} is blocked by {1}.</AB_LandingBlocked>
   <AB_LandingPairedLink>A link already lands here on level {0}. Place it one cell over.</AB_LandingPairedLink>
   <AB_LandingGeyser>The landing on level {0} would cover a {1}.</AB_LandingGeyser>
+  <AB_LandingOutOfBand>The landing on level {0} would not fit on that level. Move it away from the level's edge.</AB_LandingOutOfBand>
   <AB_LinkOverGeyser>Can't build a link over a steam geyser.</AB_LinkOverGeyser>
   <AB_LandingUnexplored>Leads into unexplored ground. Rock and ruins there will be cleared.</AB_LandingUnexplored>
   <AB_LandingRevealed>The {0} reached level {1}, but {2} is in the way. Construction is paused; the materials stay in the frame.</AB_LandingRevealed>
