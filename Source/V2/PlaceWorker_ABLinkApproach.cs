@@ -38,9 +38,14 @@ namespace AsAboveSoBelow
     /// PlaceWorker_Cooler: sealing a stairwell in with planned walls is precisely the
     /// mistake that produced the bug, and it should be caught while it is still a plan.
     ///
-    /// The FAR side is deliberately not validated. The counterpart lands in a band that is
-    /// usually still solid rock - opening it is the entire point of building the link - so
-    /// requiring clear approaches over there would reject the normal case.
+    /// THE FAR LANDING IS VALIDATED FOR BLOCKERS, NOT FOR APPROACHES (issues #28, #31). The
+    /// far footprint must not hold a player building or frame, a protected structure, another
+    /// paired link or a steam geyser (see <see cref="ABLinkLanding"/>); those cells are tinted
+    /// red on the ghost. Only cells the player can see are checked: an unexplored landing is
+    /// never refused, only hinted, and rock and ruins there are cleared when it is built.
+    /// Approaches on the far side stay unvalidated on purpose: the counterpart lands in a band
+    /// that is usually still solid rock - opening it is the entire point of building the link -
+    /// so requiring clear approaches over there would reject the normal case.
     /// </summary>
     public class PlaceWorker_ABLinkApproach : PlaceWorker
     {
@@ -73,12 +78,78 @@ namespace AsAboveSoBelow
                 return new AcceptanceReport("AB_OrbitLinkNeedsPlatform".Translate());
             }
 
-            if (AnyApproach(footprint, map, thingToIgnore))
+            if (!AnyApproach(footprint, map, thingToIgnore))
             {
-                return true;
+                return new AcceptanceReport("AB_LinkNeedsApproach".Translate());
             }
 
-            return new AcceptanceReport("AB_LinkNeedsApproach".Translate());
+            // Vanilla lets an edifice sit over a steam geyser; a link would waste it.
+            foreach (IntVec3 c in footprint)
+            {
+                if (c.InBounds(map) && FirstGeyser(c, map) != null)
+                {
+                    return new AcceptanceReport("AB_LinkOverGeyser".Translate());
+                }
+            }
+
+            if (def is ThingDef linkDef && modExtension != null)
+            {
+                LandingReport landing = ABLinkLanding.CheckForUI(map, linkDef, center, rot, thingToIgnore);
+                if (!landing.Ok)
+                {
+                    return new AcceptanceReport(landing.Message(map));
+                }
+            }
+
+            return true;
+        }
+
+        private static Thing FirstGeyser(IntVec3 c, Map map)
+        {
+            List<Thing> things = c.GetThingList(map);
+            for (int i = 0; i < things.Count; i++)
+            {
+                if (ABLinkLanding.IsGeyserLike(things[i].def))
+                {
+                    return things[i];
+                }
+            }
+            return null;
+        }
+
+        /// <summary>Next to the cursor: why the landing is blocked (red), or that it leads into
+        /// unexplored ground.</summary>
+        public override void DrawPlaceMouseAttachments(float curX, ref float curY, BuildableDef def, IntVec3 center,
+            Rot4 rot)
+        {
+            Map map = Find.CurrentMap;
+            if (map == null || !(def is ThingDef linkDef) || !ABLinkLanding.IsLinkDef(def) || !center.InBounds(map))
+            {
+                return;
+            }
+            LandingReport landing = ABLinkLanding.CheckForUI(map, linkDef, center, rot, null);
+            string text;
+            Color colour;
+            if (!landing.Ok)
+            {
+                text = landing.Message(map);
+                colour = ColorLibrary.RedReadable;
+            }
+            else if (landing.AnyFogged)
+            {
+                text = "AB_LandingUnexplored".Translate();
+                colour = Color.white;
+            }
+            else
+            {
+                return;
+            }
+            Text.Font = GameFont.Small;
+            Rect rect = new Rect(curX, curY, 400f, Text.CalcHeight(text, 400f));
+            GUI.color = colour;
+            Widgets.Label(rect, text);
+            GUI.color = Color.white;
+            curY += rect.height;
         }
 
         /// <summary>Outlines the cells a pawn will be able to walk in from, so a bad spot is
@@ -108,7 +179,42 @@ namespace AsAboveSoBelow
             {
                 GenDraw.DrawFieldEdges(ghostOpen, Color.white);
             }
+
+            // Red where the far landing is blocked. The landing has the same x/z as the ghost,
+            // so the red cells are exactly the ones to move off; no view of the other floor needed.
+            ABBandMap bands = ABBands.CompOf(map);
+            if (bands == null || !bands.Banded || !ABLinkLanding.IsLinkDef(def) || !center.InBounds(map))
+            {
+                return;
+            }
+            LandingReport landing = ABLinkLanding.CheckForUI(map, def, center, rot, thing);
+            ghostBlocked.Clear();
+            int here = bands.BandOf(center);
+            for (int i = 0; i < landing.BlockedCells.Count; i++)
+            {
+                ghostBlocked.Add(bands.Translate(landing.BlockedCells[i], here));
+            }
+            foreach (IntVec3 c in footprint)
+            {
+                if (c.InBounds(map) && FirstGeyser(c, map) != null && !ghostBlocked.Contains(c))
+                {
+                    ghostBlocked.Add(c);
+                }
+            }
+            if (ghostBlocked.Count == 0)
+            {
+                return;
+            }
+            Material fill = SolidColorMaterials.SimpleSolidColorMaterial(new Color(1f, 0.1f, 0.1f, 0.45f));
+            for (int i = 0; i < ghostBlocked.Count; i++)
+            {
+                Vector3 pos = ghostBlocked[i].ToVector3ShiftedWithAltitude(AltitudeLayer.MetaOverlays);
+                Graphics.DrawMesh(MeshPool.plane10, pos, Quaternion.identity, fill, 0);
+            }
+            GenDraw.DrawFieldEdges(ghostBlocked, Color.red);
         }
+
+        private static readonly List<IntVec3> ghostBlocked = new List<IntVec3>();
 
         /// <summary>Scratch for <see cref="DrawGhost"/>. Main thread only - PlaceWorkers are
         /// drawn from the UI pass and never off it.</summary>

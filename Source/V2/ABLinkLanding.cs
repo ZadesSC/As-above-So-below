@@ -1,0 +1,530 @@
+using System.Collections.Generic;
+using RimWorld;
+using UnityEngine;
+using Verse;
+
+namespace AsAboveSoBelow
+{
+    /// <summary>Why a link's far landing cannot be used.</summary>
+    public enum LandingBlock
+    {
+        None,
+        /// <summary>A player building or frame. The player can move it or move the link.</summary>
+        PlayerBuilding,
+        /// <summary>Something the link must not destroy and the player may not be able to
+        /// remove: another faction's building, anything not deconstructible, a container holding
+        /// a pawn, a quest thing.</summary>
+        Protected,
+        /// <summary>Another link already lands on this spot (issues #31).</summary>
+        PairedLink,
+        /// <summary>A steam geyser, which a geothermal generator would need.</summary>
+        Geyser,
+    }
+
+    /// <summary>The result of <see cref="ABLinkLanding.Check"/>.</summary>
+    public sealed class LandingReport
+    {
+        public LandingBlock Reason;
+        public Thing Blocker;
+        public int BlockedBand = -1;
+        public IntVec3 BlockedCell = IntVec3.Invalid;
+
+        /// <summary>Every far-side cell that holds a blocker (for the placement overlay).</summary>
+        public readonly List<IntVec3> BlockedCells = new List<IntVec3>();
+
+        /// <summary>Per target band, the unpaired matching end to adopt instead of spawning.</summary>
+        public readonly Dictionary<int, Building_ABStairs2> Adopt = new Dictionary<int, Building_ABStairs2>();
+
+        /// <summary>The target bands that were checked, in order.</summary>
+        public readonly List<int> Bands = new List<int>();
+
+        /// <summary>True when part of a landing (footprint or apron) is still unexplored.</summary>
+        public bool AnyFogged;
+
+        public bool Ok => Reason == LandingBlock.None;
+
+        internal void Clear()
+        {
+            Reason = LandingBlock.None;
+            Blocker = null;
+            BlockedBand = -1;
+            BlockedCell = IntVec3.Invalid;
+            BlockedCells.Clear();
+            Adopt.Clear();
+            Bands.Clear();
+            AnyFogged = false;
+        }
+
+        /// <summary>The player-facing sentence for the first blocker.</summary>
+        public string Message(Map map)
+        {
+            if (Ok)
+            {
+                return null;
+            }
+            int level = BlockedCell.IsValid ? ABBands.LevelOf(map, BlockedCell) : 0;
+            string label = Blocker?.LabelShort ?? "?";
+            switch (Reason)
+            {
+                case LandingBlock.PairedLink:
+                    return "AB_LandingPairedLink".Translate(level);
+                case LandingBlock.Geyser:
+                    return "AB_LandingGeyser".Translate(level, label);
+                default:
+                    return "AB_LandingBlocked".Translate(level, label);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Issues #28 and #31: decides what a vertical link may do to the landing on the far floor.
+    ///
+    /// The far end used to be spawned with <c>WipeMode.Vanish</c> (the default of
+    /// <c>GenSpawn.Spawn</c>), which deleted every edifice in the far footprint without a refund,
+    /// and any link already standing there was adopted however it was paired. This classifier is
+    /// the one place that sorts each thing on a landing into: dig it out (natural rock, ore), clear
+    /// it with its yield (unowned ruins and debris), cancel it (a player blueprint), adopt it (an
+    /// unpaired end of exactly the right link), leave it (items, pawns, plants, filth, conduits)
+    /// or BLOCK.
+    ///
+    /// Candidates for blocking are exactly the things vanilla's own spawn would wipe
+    /// (<see cref="GenSpawn.SpawningWipes"/>), so modded edifices are covered with no list. Steam
+    /// geysers are not edifices and are never wiped, but a link over one wastes it, so they block
+    /// too (maintainer decision on #28).
+    ///
+    /// It is used at placement (visible cells only), by the construction gate (visible cells
+    /// only), when a frame finishes (fog included) and when the far end is actually spawned (fog
+    /// included). The cost is at most one footprint (25 cells for a vehicle ramp) per target band,
+    /// and only for link defs.
+    /// </summary>
+    public static class ABLinkLanding
+    {
+        /// <summary>Refused frame completions since load. Read by the scenario tests to prove
+        /// pawns do not loop on a refused frame.</summary>
+        public static int RefusedCompletions;
+
+        private static readonly LandingReport uiScratch = new LandingReport();
+
+        private static readonly Dictionary<ThingDef, bool> geyserLike = new Dictionary<ThingDef, bool>();
+
+        public static bool IsLinkDef(BuildableDef def) =>
+            def is ThingDef td && td.GetModExtension<ABBandStairsExt>() != null;
+
+        /// <summary>The building spawned at the far end of <paramref name="linkDef"/>.</summary>
+        public static ThingDef CounterpartDefFor(ThingDef linkDef)
+        {
+            ABBandStairsExt ext = linkDef?.GetModExtension<ABBandStairsExt>();
+            string name = ext?.counterpartDef;
+            if (string.IsNullOrEmpty(name))
+            {
+                // The far end travels the opposite way.
+                name = (ext?.levelDelta ?? -1) < 0 ? "AB2_StairsUp" : "AB2_StairsDown";
+            }
+            return DefDatabase<ThingDef>.GetNamedSilentFail(name);
+        }
+
+        /// <summary>The bands a link at <paramref name="origin"/> would land on, ignoring the
+        /// orbit rule (callers check that separately and say so).</summary>
+        public static void TargetBands(ABBandMap bands, ThingDef linkDef, IntVec3 origin, List<int> into)
+        {
+            into.Clear();
+            ABBandStairsExt ext = linkDef?.GetModExtension<ABBandStairsExt>();
+            if (bands == null || !bands.Banded || ext == null)
+            {
+                return;
+            }
+            int from = bands.BandOf(origin);
+            if (ext.linksAllLevels)
+            {
+                for (int i = 0; i < bands.bandCount; i++)
+                {
+                    if (i != from)
+                    {
+                        into.Add(i);
+                    }
+                }
+            }
+            else if (bands.BandExists(from + ext.levelDelta))
+            {
+                into.Add(from + ext.levelDelta);
+            }
+        }
+
+        /// <summary>The far footprint of a link at <paramref name="origin"/> on band
+        /// <paramref name="band"/>: the same in-band x/z and the origin's rotation.</summary>
+        public static CellRect FarRect(ABBandMap bands, ThingDef counterpartDef, IntVec3 origin, Rot4 rot, int band) =>
+            GenAdj.OccupiedRect(bands.Translate(origin, band), rot, counterpartDef.Size);
+
+        /// <summary>Placement-time check, reusing one report (main thread only).</summary>
+        internal static LandingReport CheckForUI(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, Thing ignore)
+        {
+            uiScratch.Clear();
+            Check(map, linkDef, origin, rot, seeThroughFog: false, ignore, uiScratch, null, collectAll: true);
+            return uiScratch;
+        }
+
+        public static LandingReport Check(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, bool seeThroughFog,
+            Thing ignore, List<int> onlyBands = null)
+        {
+            LandingReport report = new LandingReport();
+            Check(map, linkDef, origin, rot, seeThroughFog, ignore, report, onlyBands, collectAll: false);
+            return report;
+        }
+
+        /// <summary>
+        /// Classifies every landing of a link at <paramref name="origin"/>. With
+        /// <paramref name="seeThroughFog"/> false, fogged cells are skipped: the player cannot see
+        /// them and is never refused for them. <paramref name="collectAll"/> keeps going after the
+        /// first blocker so the overlay can mark every blocked cell.
+        /// </summary>
+        public static void Check(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, bool seeThroughFog, Thing ignore,
+            LandingReport report, List<int> onlyBands, bool collectAll)
+        {
+            ABBandMap bands = ABBands.CompOf(map);
+            ThingDef cpDef = CounterpartDefFor(linkDef);
+            if (bands == null || !bands.Banded || cpDef == null)
+            {
+                return;
+            }
+            if (onlyBands != null)
+            {
+                report.Bands.AddRange(onlyBands);
+            }
+            else
+            {
+                TargetBands(bands, linkDef, origin, report.Bands);
+            }
+
+            for (int b = 0; b < report.Bands.Count; b++)
+            {
+                int band = report.Bands[b];
+                IntVec3 farPos = bands.Translate(origin, band);
+                CellRect far = FarRect(bands, cpDef, origin, rot, band);
+                if (!far.InBounds(map))
+                {
+                    continue;
+                }
+                if (!report.AnyFogged)
+                {
+                    foreach (IntVec3 c in Building_ABStairs2.LandingApron(map, far, cpDef))
+                    {
+                        if (c.Fogged(map))
+                        {
+                            report.AnyFogged = true;
+                            break;
+                        }
+                    }
+                }
+                foreach (IntVec3 c in far)
+                {
+                    if (!seeThroughFog && c.Fogged(map))
+                    {
+                        continue;
+                    }
+                    List<Thing> things = c.GetThingList(map);
+                    for (int i = 0; i < things.Count; i++)
+                    {
+                        Thing t = things[i];
+                        if (t == ignore)
+                        {
+                            continue;
+                        }
+                        LandingBlock why = Classify(t, cpDef, farPos, rot, ignore, out Building_ABStairs2 adopt);
+                        if (adopt != null)
+                        {
+                            report.Adopt[band] = adopt;
+                            continue;
+                        }
+                        if (why == LandingBlock.None)
+                        {
+                            continue;
+                        }
+                        if (report.Reason == LandingBlock.None)
+                        {
+                            report.Reason = why;
+                            report.Blocker = t;
+                            report.BlockedBand = band;
+                            report.BlockedCell = c;
+                        }
+                        if (!report.BlockedCells.Contains(c))
+                        {
+                            report.BlockedCells.Add(c);
+                        }
+                        if (!collectAll)
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>One thing on a far footprint. Returns None for anything the link may dig out,
+        /// clear, cancel or leave; sets <paramref name="adopt"/> for a matching unpaired end.</summary>
+        public static LandingBlock Classify(Thing t, ThingDef cpDef, IntVec3 farPos, Rot4 rot, Thing self,
+            out Building_ABStairs2 adopt)
+        {
+            adopt = null;
+            if (t is Building_ABStairs2 link)
+            {
+                // Adopt only exactly the end this link would have spawned, and only if nothing else
+                // owns it. An elevator's shaft members are shared by design.
+                bool shaft = link.LinksAllLevels;
+                if (link.def == cpDef && link.Position == farPos && link.Rotation == rot
+                    && (shaft || !HasLiveCounterpart(link, self)))
+                {
+                    adopt = link;
+                    return LandingBlock.None;
+                }
+                return LandingBlock.PairedLink;
+            }
+            ThingDef def = t.def;
+            if (IsGeyserLike(def))
+            {
+                return LandingBlock.Geyser;
+            }
+            if (IsDiggable(t))
+            {
+                return LandingBlock.None; // dug out with its mining yield
+            }
+            if (t is Blueprint)
+            {
+                return LandingBlock.None; // cancelled, as vanilla does when placing over a plan
+            }
+            if (t is Frame)
+            {
+                // A frame of something the link can stand over (a conduit, a floor) is left alone.
+                if (!GenSpawn.SpawningWipes(cpDef, def))
+                {
+                    return LandingBlock.None;
+                }
+                return t.Faction == Faction.OfPlayer ? LandingBlock.PlayerBuilding : LandingBlock.Protected;
+            }
+            if (def.category != ThingCategory.Building)
+            {
+                return LandingBlock.None; // items, pawns, plants, filth
+            }
+            bool wiped = GenSpawn.SpawningWipes(cpDef, def);
+            if (!wiped && !(def.IsEdifice() && !def.destroyable))
+            {
+                return LandingBlock.None; // conduits and other things the link can stand over
+            }
+            if (t.Faction == Faction.OfPlayer)
+            {
+                return LandingBlock.PlayerBuilding;
+            }
+            return IsClearableRuin(t) ? LandingBlock.None : LandingBlock.Protected;
+        }
+
+        /// <summary>An unowned building the player could deconstruct themselves and which holds
+        /// nothing dangerous: ruin walls, ancient debris, empty caskets. Deliberately not
+        /// <c>Building.DeconstructibleBy</c>, which says yes to everything in god mode.</summary>
+        public static bool IsClearableRuin(Thing t)
+        {
+            if (t.Faction != null || !t.def.destroyable || t.def.building == null)
+            {
+                return false;
+            }
+            if (!t.questTags.NullOrEmpty())
+            {
+                return false;
+            }
+            if (HoldsPawn(t))
+            {
+                return false;
+            }
+            if (t is ThingWithComps twc)
+            {
+                List<ThingComp> comps = twc.AllComps;
+                for (int i = 0; i < comps.Count; i++)
+                {
+                    if (comps[i].CompForceDeconstructable())
+                    {
+                        return true;
+                    }
+                }
+            }
+            if (!t.def.building.IsDeconstructible)
+            {
+                return false;
+            }
+            if (t.def.building.alwaysDeconstructible)
+            {
+                return true;
+            }
+            return t is Building b && b.ClaimableBy(Faction.OfPlayer).Accepted;
+        }
+
+        /// <summary>Rock a pawn could mine: natural rock and ore, and unowned mineables such as the
+        /// collapsed rocks a cave-in leaves. Dug out with their mining yield.</summary>
+        public static bool IsDiggable(Thing t)
+        {
+            if (t?.def.building == null)
+            {
+                return false;
+            }
+            return t.def.building.isNaturalRock || (t is Mineable && t.Faction == null);
+        }
+
+        public static bool HoldsPawn(Thing t)
+        {
+            if (!(t is IThingHolder holder))
+            {
+                return false;
+            }
+            ThingOwner held = holder.GetDirectlyHeldThings();
+            if (held == null)
+            {
+                return false;
+            }
+            for (int i = 0; i < held.Count; i++)
+            {
+                if (held[i] is Pawn)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>A steam geyser, or anything a geothermal-style building (a def with
+        /// <see cref="PlaceWorker_OnSteamGeyser"/>) lists as its related build.</summary>
+        public static bool IsGeyserLike(ThingDef def)
+        {
+            if (def == null || def.category != ThingCategory.Building)
+            {
+                return false;
+            }
+            if (geyserLike.TryGetValue(def, out bool known))
+            {
+                return known;
+            }
+            bool result = def == ThingDefOf.SteamGeyser || typeof(Building_SteamGeyser).IsAssignableFrom(def.thingClass);
+            List<ThingDef> related = def.building?.relatedBuildCommands;
+            if (!result && related != null)
+            {
+                for (int i = 0; i < related.Count && !result; i++)
+                {
+                    List<System.Type> workers = related[i]?.placeWorkers;
+                    if (workers == null)
+                    {
+                        continue;
+                    }
+                    for (int j = 0; j < workers.Count; j++)
+                    {
+                        if (workers[j] != null && typeof(PlaceWorker_OnSteamGeyser).IsAssignableFrom(workers[j]))
+                        {
+                            result = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            geyserLike[def] = result;
+            return result;
+        }
+
+        /// <summary>Any live counterpart other than <paramref name="except"/>.</summary>
+        public static bool HasLiveCounterpart(Building_ABStairs2 link, Thing except)
+        {
+            IReadOnlyList<Building_ABStairs2> cps = link.Counterparts;
+            for (int i = 0; i < cps.Count; i++)
+            {
+                if (cps[i] != null && cps[i] != except && cps[i].Spawned)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Prepares a validated far footprint for spawning: cancels blueprints of edifices (a
+        /// wall planned there would otherwise be built over the link later and wipe it) and clears
+        /// unowned ruins with their deconstruct yield. Yield and contents are placed on the same
+        /// band, off the footprint.
+        /// </summary>
+        internal static void ClearFootprint(Map map, ABBandMap bands, CellRect far, int band, ThingDef cpDef)
+        {
+            CellRect bandRect = bands.RectOfBand(band);
+            System.Predicate<IntVec3> onBand = c => bandRect.Contains(c) && !bands.InGutter(c) && !far.Contains(c);
+            List<Thing> doomed = new List<Thing>();
+            foreach (IntVec3 c in far)
+            {
+                List<Thing> things = c.GetThingList(map);
+                for (int i = 0; i < things.Count; i++)
+                {
+                    Thing t = things[i];
+                    if (t is Blueprint bp)
+                    {
+                        if (bp.def.entityDefToBuild is ThingDef built && built.IsEdifice() && !doomed.Contains(t))
+                        {
+                            doomed.Add(t);
+                        }
+                        continue;
+                    }
+                    if (t is Building_ABStairs2 || t is Frame || t.def.category != ThingCategory.Building
+                        || IsDiggable(t) || IsGeyserLike(t.def))
+                    {
+                        continue;
+                    }
+                    if (GenSpawn.SpawningWipes(cpDef, t.def) && IsClearableRuin(t) && !doomed.Contains(t))
+                    {
+                        doomed.Add(t);
+                    }
+                }
+            }
+            for (int i = 0; i < doomed.Count; i++)
+            {
+                Thing t = doomed[i];
+                if (t.Destroyed)
+                {
+                    continue;
+                }
+                if (t is Blueprint)
+                {
+                    t.Destroy(DestroyMode.Cancel);
+                    continue;
+                }
+                IntVec3 at = t.Position;
+                CellRect rect = t.OccupiedRect();
+                if (t is IThingHolder holder)
+                {
+                    holder.GetDirectlyHeldThings()?.TryDropAll(at, map, ThingPlaceMode.Near, null, onBand);
+                }
+                GenLeaving.DoLeavingsFor(t, map, DestroyMode.Deconstruct, rect, onBand);
+                t.Destroy(DestroyMode.Vanish);
+                ABLog.Dev("V2: link landing cleared " + t.def.defName + " at " + at + " with its deconstruct yield.");
+            }
+        }
+
+        /// <summary>
+        /// Digs out one natural rock with the yield vanilla mining gives: its
+        /// <c>mineableThing</c> (ore, or a rock chunk), rolled against <c>mineableDropChance</c>,
+        /// with <c>EffectiveMineableYield</c> as a full-yield miner would get it. Vanilla's own path
+        /// (<c>Mineable.Destroy(KillFinalize)</c>) needs a pawn's accumulated mining damage, gives a
+        /// single unit without one, and can drop it on another band, so this mirrors it instead.
+        /// </summary>
+        internal static void Excavate(Building rock, Map map, ABBandMap bands, CellRect bandRect, CellRect footprint)
+        {
+            ThingDef def = rock.def;
+            IntVec3 at = rock.Position;
+            rock.Destroy(DestroyMode.Vanish);
+            BuildingProperties b = def.building;
+            if (b?.mineableThing == null || Rand.Value > b.mineableDropChance)
+            {
+                return;
+            }
+            Thing yield = ThingMaker.MakeThing(b.mineableThing);
+            yield.stackCount = Mathf.Max(1, b.EffectiveMineableYield);
+            // Off the link's own footprint when there is room, so the landing stays clear; chunks are
+            // passable items, so one beside the link never blocks its approach.
+            if (!GenPlace.TryPlaceThing(yield, at, map, ThingPlaceMode.Near, null,
+                    c => bandRect.Contains(c) && !bands.InGutter(c) && !footprint.Contains(c)))
+            {
+                GenPlace.TryPlaceThing(yield, at, map, ThingPlaceMode.Near, null,
+                    c => bandRect.Contains(c) && !bands.InGutter(c));
+            }
+        }
+    }
+}
