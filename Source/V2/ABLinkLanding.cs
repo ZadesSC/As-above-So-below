@@ -393,6 +393,13 @@ namespace AsAboveSoBelow
                 if (link.def == cpDef && link.Position == farPos && link.Rotation == rot
                     && (shaft || !HasLiveCounterpart(link, self)))
                 {
+                    // Only an end with the same owner (a player ladder's broken end, or two factionless ends)
+                    // is adopted: an adopted end is destroyed with its partner, so taking anyone else's -
+                    // including a factionless one from map generation - would let removing ours delete theirs.
+                    if (link.Faction != owner)
+                    {
+                        return LandingBlock.Protected;
+                    }
                     adopt = link;
                     return LandingBlock.None;
                 }
