@@ -169,8 +169,6 @@ public abstract class LandingCase : Rwtf.Scenario
         // cursor text beside the faked cursor instead, through the same PlaceWorker method.
         _harmony.Patch(AccessTools.Method(typeof(DesignatorManager), nameof(DesignatorManager.DesignationManagerOnGUI)),
             postfix: new HarmonyMethod(typeof(LandingCase), nameof(AttachmentsPostfix)));
-        _harmony.Patch(AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABOrbitRules"), "InVacuum"),
-            prefix: new HarmonyMethod(typeof(LandingCase), nameof(VacuumPrefix)));
         // Keep the case's own camera for the runner's capture after reload (it otherwise jumps to the map centre).
         _harmony.Patch(AccessTools.Method(typeof(CameraDriver), nameof(CameraDriver.JumpToCurrentMapLoc),
             new[] { typeof(IntVec3) }), prefix: new HarmonyMethod(typeof(LandingCase), nameof(JumpPrefix)));
@@ -194,19 +192,41 @@ public abstract class LandingCase : Rwtf.Scenario
 
     protected static bool KeepCamera;
 
-    /// <summary>Test seam: while set, AASB's InVacuum answers true (this fixture is not a space map).</summary>
-    protected static bool Vacuum;
-
-    private static bool VacuumPrefix(ref bool __result)
+    /// <summary>Test seam: while set, AASB's InVacuum answers true (this fixture is not a space map). It sets
+    /// the two inputs InVacuum reads - ModsConfig's Odyssey flag and the map biome's inVacuum - because a patch on
+    /// InVacuum itself does not take: the 1.7 runtime inlines it. Only ever held across synchronous checks.</summary>
+    protected bool Vacuum
     {
-        if (!Vacuum)
+        get => _vacuum;
+        set
         {
-            return true;
-        }
+            if (value == _vacuum)
+            {
+                return;
+            }
 
-        __result = true;
-        return false;
+            var odyssey = AccessTools.Field(typeof(ModsConfig), "odysseyActive");
+            var biome = Map.Biome;
+            if (value)
+            {
+                _priorOdyssey = (bool)odyssey.GetValue(null);
+                _priorBiomeVacuum = biome.inVacuum;
+                odyssey.SetValue(null, true);
+                biome.inVacuum = true;
+            }
+            else
+            {
+                odyssey.SetValue(null, _priorOdyssey);
+                biome.inVacuum = _priorBiomeVacuum;
+            }
+
+            _vacuum = value;
+        }
     }
+
+    private bool _vacuum;
+    private bool _priorOdyssey;
+    private bool _priorBiomeVacuum;
 
     private static bool JumpPrefix() => !KeepCamera;
 
@@ -769,8 +789,9 @@ public sealed class LandingMatrix : LandingCase
         var isPlatform = AccessTools.Method(orbit, "IsPlatformDef");
         var platform = DefDatabase<TerrainDef>.AllDefs.FirstOrDefault(t => (bool)isPlatform.Invoke(null, new object[] { t })
             && t.affordances != null && t.affordances.Contains(TerrainAffordanceDefOf.Heavy));
-        var bare = c.Def<TerrainDef>("Concrete");
-        c.Check("vacuum: a platform terrain exists and concrete is not one", platform != null
+        // Sand replaces the ground (it is not a floor laid over it), and is not platform.
+        var bare = c.Def<TerrainDef>("Sand");
+        c.Check("vacuum: a platform terrain exists and sand is not one", platform != null && !bare.layerable
             && !(bool)isPlatform.Invoke(null, new object[] { bare }), new { platform = platform?.defName });
         var riseAnchor = At(170, Surface, Z + 3);
         var riseHidden = At(171, Surface, Z + 3);
@@ -798,8 +819,9 @@ public sealed class LandingMatrix : LandingCase
             Rot4.North).Accepted);
         c.Check("blueprint: placing over a planned wall is allowed", CanPlace("AB2_LadderDown", At(102, Surface),
             Rot4.North).Accepted);
-        c.Check("rock: placing into unexplored rock is allowed",
-            CanPlace("AB2_LadderDown", At(33, Surface, Z + 5), Rot4.North).Accepted);
+        var unexplored = CanPlace("AB2_LadderDown", At(31, Surface, Z + 4), Rot4.North);
+        c.Check("rock: placing into unexplored rock is allowed", unexplored.Accepted
+            && At(31, Basement, Z + 4).Fogged(map), new { reason = unexplored.Reason });
         var landing = ABLinkLanding.Check(map, c.Def<ThingDef>("AB2_StairsDown"), At(60, Surface), Rot4.South, false,
             null);
         c.Check("edge: the classifier marks exactly the wall cell", landing.BlockedCells.Count == 1
@@ -817,8 +839,8 @@ public sealed class LandingMatrix : LandingCase
         Do(() => Shot("04-placement-geyser-below"));
         Do(() => Ghost("AB2_LadderDown", At(119, Surface), Rot4.North));
         Do(() => Shot("05-placement-geyser-here"));
-        Do(() => { EndGhost(); View(At(35, Surface, Z + 3), 7f); });
-        Do(() => Ghost("AB2_LadderDown", At(33, Surface, Z + 5), Rot4.North));
+        Do(() => { EndGhost(); View(At(31, Surface, Z + 3), 7f); });
+        Do(() => Ghost("AB2_LadderDown", At(31, Surface, Z + 4), Rot4.North));
         Do(() => Shot("06-placement-unexplored-hint"));
         Do(EndGhost);
 
@@ -913,6 +935,13 @@ public sealed class LandingMatrix : LandingCase
                 riseHidden.Fogged(map) && !riseAnchor.Fogged(map) && overPlatform.Accepted == overVacuum.Accepted
                 && overPlatform.Reason == overVacuum.Reason && overPlatform.Accepted,
                 new { platform = overPlatform.Reason, bare = overVacuum.Reason });
+            var platformGround = AccessTools.Method(orbit, "PlatformGround");
+            c.Event("vacuum-ground", new
+            {
+                top = map.terrainGrid.TerrainAt(riseHidden)?.defName,
+                under = map.terrainGrid.UnderTerrainAt(riseHidden)?.defName,
+                platform = platformGround.Invoke(null, new object[] { map, riseHidden }),
+            });
             map.fogGrid.Unfog(riseHidden);
             Vacuum = true;
             var seenVacuum = worker.AllowsPlacing(stairsUp, riseAnchor, Rot4.East, map);
@@ -1048,10 +1077,13 @@ public sealed class LandingMatrix : LandingCase
                 c.Check("vacuum: finishing stairs up over hidden bare ground is refused, frame kept, cell revealed",
                     ABLinkLanding.RefusedCompletions == beforeRise + 1 && riseFrame.Spawned && !riseHidden.Fogged(map)
                     && LinkAt(riseAnchor) == null, new { refused = ABLinkLanding.RefusedCompletions - beforeRise });
+                // The mod's gate is called directly: vanilla's own reach check in CanConstruct runs vacuum pathing
+                // code that needs Odyssey actually loaded, which this seam only pretends.
                 JobFailReason.Clear();
+                var gate = true;
+                Patch_GenConstruct_ABLinkLandingGate.Postfix(riseFrame, ref gate);
                 c.Check("vacuum: the construction gate then pauses it with the reason",
-                    !GenConstruct.CanConstruct(riseFrame, builder, false, true)
-                    && JobFailReason.Reason == "AB_OrbitLinkNeedsPlatform".Translate(), new { reason = JobFailReason.Reason });
+                    !gate && JobFailReason.Reason == "AB_OrbitLinkNeedsPlatform".Translate(), new { reason = JobFailReason.Reason });
             }
             finally
             {
