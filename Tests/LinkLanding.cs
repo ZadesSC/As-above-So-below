@@ -782,6 +782,10 @@ public sealed class LandingMatrix : LandingCase
         var plainApron = Build("Granite", At(131, Basement, Z + 3));
         c.Check("owned rock: the fixture's rocks are owned as intended", ownedFoot.Faction == Faction.OfPlayer
             && ownedApron.Faction == other && plainApron.Faction == null);
+        // Y (seventh review of #34): another faction's lone ladder-up end, exactly where a player ladder down at
+        // x 154 would land (same def, position and rotation).
+        var foreignOrphan = LoneEnd("AB2_LadderUp", At(154, Basement));
+        foreignOrphan.SetFaction(other);
         var hiddenNeighbour = At(116, Surface, Z + 2);
         map.fogGrid.Refog(CellRect.SingleCell(hiddenNeighbour));
         // V (third review of #34): a quest-tagged lone ladder end that would otherwise be adopted (x 156), and a
@@ -831,7 +835,7 @@ public sealed class LandingMatrix : LandingCase
         c.Check("rock: placing into unexplored rock is allowed", unexplored.Accepted
             && At(31, Basement, Z + 4).Fogged(map), new { reason = unexplored.Reason });
         var landing = ABLinkLanding.Check(map, c.Def<ThingDef>("AB2_StairsDown"), At(60, Surface), Rot4.South, false,
-            null);
+            null, Faction.OfPlayer);
         c.Check("edge: the classifier marks exactly the wall cell", landing.BlockedCells.Count == 1
             && landing.BlockedCells[0] == edgeCell, new { cells = landing.BlockedCells.Select(x => x.ToString()) });
 
@@ -868,14 +872,14 @@ public sealed class LandingMatrix : LandingCase
                 new { reason = foreignReport.Reason });
             var fogged = CanPlace("AB2_StairsDown", At(110, Surface, Z - 4), Rot4.East);
             var ui = ABLinkLanding.Check(map, c.Def<ThingDef>("AB2_StairsDown"), At(110, Surface, Z - 4), Rot4.East,
-                false, null);
+                false, null, Faction.OfPlayer);
             c.Check("fogged near geyser: placement is allowed and no cell is marked",
                 fogged.Accepted && ui.BlockedCells.Count == 0,
                 new { reason = fogged.Reason, cells = ui.BlockedCells.Select(x => x.ToString()) });
             map.fogGrid.Unfog(At(111, Surface, Z - 4));
             var seen = CanPlace("AB2_StairsDown", At(110, Surface, Z - 4), Rot4.East);
             var uiSeen = ABLinkLanding.Check(map, c.Def<ThingDef>("AB2_StairsDown"), At(110, Surface, Z - 4), Rot4.East,
-                false, null);
+                false, null, Faction.OfPlayer);
             c.Check("explored near geyser: placement is refused and exactly that cell is marked", !seen.Accepted
                 && seen.Reason.Contains("geyser") && uiSeen.BlockedCells.Count == 1
                 && uiSeen.BlockedCells[0] == At(111, Surface, Z - 4),
@@ -1265,6 +1269,22 @@ public sealed class LandingMatrix : LandingCase
             c.Check("owned rock: with owned rock only in the apron the ladder links, the owned rock stands and the "
                 + "ordinary boulder beside it is dug out", Linked(apronOwnedLadder) && ownedApron.Spawned
                 && plainApron.Destroyed);
+
+            // Seventh review: a foreign orphan is not adopted, so removing the player ladder cannot take it along.
+            var foreignOrphanReport = CanPlace("AB2_LadderDown", At(154, Surface), Rot4.North);
+            c.Check("foreign orphan: placement over another faction's matching lone end is refused",
+                !foreignOrphanReport.Accepted && foreignOrphanReport.Reason.Contains(foreignOrphan.LabelShort),
+                new { reason = foreignOrphanReport.Reason });
+            var overForeign = Link("AB2_LadderDown", At(154, Surface));
+            var foreignRetry = overForeign.GetGizmos().OfType<Command_Action>()
+                .FirstOrDefault(g => g.defaultLabel == "AB_RetryConnection".Translate());
+            foreignRetry?.action();
+            c.Check("foreign orphan: a spawned player ladder and Retry stay unconnected; the foreign end is not adopted",
+                !Linked(overForeign) && foreignRetry != null && foreignOrphan.Counterparts.Count == 0
+                && foreignOrphan.Faction == other);
+            overForeign.Destroy(DestroyMode.Deconstruct);
+            c.Check("foreign orphan: removing the player ladder leaves the foreign end standing",
+                foreignOrphan.Spawned && !foreignOrphan.Destroyed);
 
             var foreignLadder = Link("AB2_LadderDown", At(105, Surface));
             c.Check("foreign plan: a spawned ladder stays unconnected and the other faction's plan stands",
