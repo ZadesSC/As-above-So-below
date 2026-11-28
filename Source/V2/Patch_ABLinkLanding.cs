@@ -26,7 +26,8 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            LandingReport landing = ABLinkLanding.Check(t.Map, built, t.Position, t.Rotation, seeThroughFog: false, t);
+            LandingReport landing = ABLinkLanding.Check(t.Map, built, t.Position, t.Rotation, seeThroughFog: false, t,
+                includeNear: true);
             if (!landing.Ok)
             {
                 __result = false;
@@ -54,7 +55,7 @@ namespace AsAboveSoBelow
                 return true;
             }
             LandingReport landing = ABLinkLanding.Check(map, built, __instance.Position, __instance.Rotation,
-                seeThroughFog: true, __instance);
+                seeThroughFog: true, __instance, includeNear: true);
             if (landing.Ok)
             {
                 return true;
@@ -84,7 +85,10 @@ namespace AsAboveSoBelow
             }
             ABLinkLanding.RefusedCompletions++;
             int level = landing.BlockedCell.IsValid ? ABBands.LevelOf(map, landing.BlockedCell) : 0;
-            Messages.Message("AB_LandingRevealed".Translate(built.label, level, landing.Blocker?.LabelShort ?? "?"),
+            string text = landing.Reason == LandingBlock.NearGeyser
+                ? landing.Message(map)
+                : (string)"AB_LandingRevealed".Translate(built.label, level, landing.Blocker?.LabelShort ?? "?");
+            Messages.Message(text,
                 new LookTargets(landing.Blocker), MessageTypeDefOf.RejectInput, historical: false);
             return false;
         }

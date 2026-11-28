@@ -83,15 +83,6 @@ namespace AsAboveSoBelow
                 return new AcceptanceReport("AB_LinkNeedsApproach".Translate());
             }
 
-            // Vanilla lets an edifice sit over a steam geyser; a link would waste it.
-            foreach (IntVec3 c in footprint)
-            {
-                if (c.InBounds(map) && FirstGeyser(c, map) != null)
-                {
-                    return new AcceptanceReport("AB_LinkOverGeyser".Translate());
-                }
-            }
-
             if (def is ThingDef linkDef && modExtension != null)
             {
                 LandingReport landing = ABLinkLanding.CheckForUI(map, linkDef, center, rot, thingToIgnore);
@@ -102,19 +93,6 @@ namespace AsAboveSoBelow
             }
 
             return true;
-        }
-
-        private static Thing FirstGeyser(IntVec3 c, Map map)
-        {
-            List<Thing> things = c.GetThingList(map);
-            for (int i = 0; i < things.Count; i++)
-            {
-                if (ABLinkLanding.IsGeyserLike(things[i].def))
-                {
-                    return things[i];
-                }
-            }
-            return null;
         }
 
         /// <summary>Next to the cursor: why the landing is blocked (red), or that it leads into
@@ -193,13 +171,6 @@ namespace AsAboveSoBelow
             for (int i = 0; i < landing.BlockedCells.Count; i++)
             {
                 ghostBlocked.Add(bands.Translate(landing.BlockedCells[i], here));
-            }
-            foreach (IntVec3 c in footprint)
-            {
-                if (c.InBounds(map) && FirstGeyser(c, map) != null && !ghostBlocked.Contains(c))
-                {
-                    ghostBlocked.Add(c);
-                }
             }
             if (ghostBlocked.Count == 0)
             {

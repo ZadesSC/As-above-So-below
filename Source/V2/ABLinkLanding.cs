@@ -19,6 +19,8 @@ namespace AsAboveSoBelow
         PairedLink,
         /// <summary>A steam geyser, which a geothermal generator would need.</summary>
         Geyser,
+        /// <summary>A steam geyser under the link's own footprint, on its own floor.</summary>
+        NearGeyser,
     }
 
     /// <summary>The result of <see cref="ABLinkLanding.Check"/>.</summary>
@@ -70,6 +72,8 @@ namespace AsAboveSoBelow
                     return "AB_LandingPairedLink".Translate(level);
                 case LandingBlock.Geyser:
                     return "AB_LandingGeyser".Translate(level, label);
+                case LandingBlock.NearGeyser:
+                    return "AB_LinkOverGeyser".Translate();
                 default:
                     return "AB_LandingBlocked".Translate(level, label);
             }
@@ -159,15 +163,16 @@ namespace AsAboveSoBelow
         internal static LandingReport CheckForUI(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, Thing ignore)
         {
             uiScratch.Clear();
-            Check(map, linkDef, origin, rot, seeThroughFog: false, ignore, uiScratch, null, collectAll: true);
+            Check(map, linkDef, origin, rot, seeThroughFog: false, ignore, uiScratch, null, collectAll: true,
+                includeNear: true);
             return uiScratch;
         }
 
         public static LandingReport Check(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, bool seeThroughFog,
-            Thing ignore, List<int> onlyBands = null)
+            Thing ignore, List<int> onlyBands = null, bool includeNear = false)
         {
             LandingReport report = new LandingReport();
-            Check(map, linkDef, origin, rot, seeThroughFog, ignore, report, onlyBands, collectAll: false);
+            Check(map, linkDef, origin, rot, seeThroughFog, ignore, report, onlyBands, collectAll: false, includeNear);
             return report;
         }
 
@@ -175,10 +180,13 @@ namespace AsAboveSoBelow
         /// Classifies every landing of a link at <paramref name="origin"/>. With
         /// <paramref name="seeThroughFog"/> false, fogged cells are skipped: the player cannot see
         /// them and is never refused for them. <paramref name="collectAll"/> keeps going after the
-        /// first blocker so the overlay can mark every blocked cell.
+        /// first blocker so the overlay can mark every blocked cell. <paramref name="includeNear"/> also
+        /// checks the link's own footprint for a steam geyser (vanilla lets an edifice cover one), with
+        /// the same fog rule: placement and the construction gate see only explored cells, frame
+        /// completion sees through fog.
         /// </summary>
         public static void Check(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, bool seeThroughFog, Thing ignore,
-            LandingReport report, List<int> onlyBands, bool collectAll)
+            LandingReport report, List<int> onlyBands, bool collectAll, bool includeNear = false)
         {
             ABBandMap bands = ABBands.CompOf(map);
             ThingDef cpDef = CounterpartDefFor(linkDef);
@@ -193,6 +201,40 @@ namespace AsAboveSoBelow
             else
             {
                 TargetBands(bands, linkDef, origin, report.Bands);
+            }
+
+            if (includeNear && linkDef != null)
+            {
+                foreach (IntVec3 c in GenAdj.OccupiedRect(origin, rot, linkDef.Size))
+                {
+                    if (!c.InBounds(map) || (!seeThroughFog && c.Fogged(map)))
+                    {
+                        continue;
+                    }
+                    List<Thing> here = c.GetThingList(map);
+                    for (int i = 0; i < here.Count; i++)
+                    {
+                        if (here[i] == ignore || !IsGeyserLike(here[i].def))
+                        {
+                            continue;
+                        }
+                        if (report.Reason == LandingBlock.None)
+                        {
+                            report.Reason = LandingBlock.NearGeyser;
+                            report.Blocker = here[i];
+                            report.BlockedBand = bands.BandOf(origin);
+                            report.BlockedCell = c;
+                        }
+                        if (!report.BlockedCells.Contains(c))
+                        {
+                            report.BlockedCells.Add(c);
+                        }
+                        if (!collectAll)
+                        {
+                            return;
+                        }
+                    }
+                }
             }
 
             for (int b = 0; b < report.Bands.Count; b++)
@@ -289,7 +331,13 @@ namespace AsAboveSoBelow
             }
             if (t is Blueprint)
             {
-                return LandingBlock.None; // cancelled, as vanilla does when placing over a plan
+                // The player's own plan is cancelled, as vanilla does when placing over a plan. Another
+                // faction's plan of an edifice is theirs, not ours to cancel.
+                if (t.Faction == Faction.OfPlayer || !(def.entityDefToBuild is ThingDef plannedDef) || !plannedDef.IsEdifice())
+                {
+                    return LandingBlock.None;
+                }
+                return LandingBlock.Protected;
             }
             if (t is Frame)
             {
@@ -356,10 +404,12 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>Rock a pawn could mine: natural rock and ore, and unowned mineables such as the
-        /// collapsed rocks a cave-in leaves. Dug out with their mining yield.</summary>
+        /// collapsed rocks a cave-in leaves. Dug out with their mining yield. Anything with quest tags is
+        /// protected instead: on a footprint it blocks like any protected thing, in an apron it is left
+        /// standing.</summary>
         public static bool IsDiggable(Thing t)
         {
-            if (t?.def.building == null)
+            if (t?.def.building == null || !t.questTags.NullOrEmpty())
             {
                 return false;
             }
@@ -457,7 +507,8 @@ namespace AsAboveSoBelow
                     Thing t = things[i];
                     if (t is Blueprint bp)
                     {
-                        if (bp.def.entityDefToBuild is ThingDef built && built.IsEdifice() && !doomed.Contains(t))
+                        if (bp.Faction == Faction.OfPlayer && bp.def.entityDefToBuild is ThingDef built
+                            && built.IsEdifice() && !doomed.Contains(t))
                         {
                             doomed.Add(t);
                         }
