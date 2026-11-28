@@ -331,13 +331,14 @@ namespace AsAboveSoBelow
             }
             if (t is Blueprint)
             {
-                // The player's own plan is cancelled, as vanilla does when placing over a plan. Another
-                // faction's plan of an edifice is theirs, not ours to cancel.
-                if (t.Faction == Faction.OfPlayer || !(def.entityDefToBuild is ThingDef plannedDef) || !plannedDef.IsEdifice())
+                // A plan of something the link can stand over is left alone. The player's own plan of an
+                // edifice is cancelled, as vanilla does when placing over a plan - unless a quest tags it.
+                // Another faction's plan is theirs, not ours to cancel.
+                if (!(def.entityDefToBuild is ThingDef plannedDef) || !plannedDef.IsEdifice())
                 {
                     return LandingBlock.None;
                 }
-                return LandingBlock.Protected;
+                return IsCancellablePlan(t) ? LandingBlock.None : LandingBlock.Protected;
             }
             if (t is Frame)
             {
@@ -415,6 +416,10 @@ namespace AsAboveSoBelow
             }
             return t.def.building.isNaturalRock || (t is Mineable && t.Faction == null);
         }
+
+        /// <summary>A blueprint the link may cancel: the player's own, with no quest tags.</summary>
+        public static bool IsCancellablePlan(Thing t) =>
+            t is Blueprint && t.Faction == Faction.OfPlayer && t.questTags.NullOrEmpty();
 
         public static bool HoldsPawn(Thing t)
         {
@@ -507,7 +512,7 @@ namespace AsAboveSoBelow
                     Thing t = things[i];
                     if (t is Blueprint bp)
                     {
-                        if (bp.Faction == Faction.OfPlayer && bp.def.entityDefToBuild is ThingDef built
+                        if (IsCancellablePlan(bp) && bp.def.entityDefToBuild is ThingDef built
                             && built.IsEdifice() && !doomed.Contains(t))
                         {
                             doomed.Add(t);

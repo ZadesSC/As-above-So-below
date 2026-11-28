@@ -30,6 +30,8 @@ namespace AsAboveSoBelow
     /// could stand in. Deliberately generous in two directions:
     ///  - Cells under a MINE designation count. Placing a ladder inside a mountain you are
     ///    about to hollow out is normal play, and rejecting it would be infuriating.
+    ///  - Unexplored cells count. Fog hides what is there, so the refusal must not depend on it;
+    ///    they are also left out of the white outline for the same reason.
     ///  - Only ONE approach is required. Two is better and the footprints are sized for it
     ///    (1x1 = 4, 2x2 = 8, 3x3 = 12 cardinal approaches), but demanding more would reject
     ///    legitimate corridor and doorway placements.
@@ -145,14 +147,7 @@ namespace AsAboveSoBelow
             // cursor is up, and DrawFieldEdges only reads the list. One allocation per frame
             // of an at-most-perimeter-sized list is small but it is pure garbage, and this
             // is the one draw path in the mod that a player holds open for minutes.
-            ghostOpen.Clear();
-            foreach (IntVec3 c in ApproachCells(footprint))
-            {
-                if (IsUsableApproach(c, map, thing))
-                {
-                    ghostOpen.Add(c);
-                }
-            }
+            OutlineCells(footprint, map, thing, ghostOpen);
             if (ghostOpen.Count > 0)
             {
                 GenDraw.DrawFieldEdges(ghostOpen, Color.white);
@@ -221,11 +216,31 @@ namespace AsAboveSoBelow
             }
         }
 
+        /// <summary>The approach cells the ghost outlines in white: explored ones a pawn could step in
+        /// from. Fogged cells are never outlined, so the overlay says nothing about what fog hides.</summary>
+        public static void OutlineCells(CellRect footprint, Map map, Thing thingToIgnore, List<IntVec3> into)
+        {
+            into.Clear();
+            foreach (IntVec3 c in ApproachCells(footprint))
+            {
+                if (c.InBounds(map) && !c.Fogged(map) && IsUsableApproach(c, map, thingToIgnore))
+                {
+                    into.Add(c);
+                }
+            }
+        }
+
         private static bool IsUsableApproach(IntVec3 c, Map map, Thing thingToIgnore)
         {
             if (!c.InBounds(map))
             {
                 return false;
+            }
+            // An unexplored neighbour might be open: give the benefit of the doubt rather than
+            // refuse (or accept) on what the player cannot see. Vanilla's Impassable ignores fog.
+            if (c.Fogged(map))
+            {
+                return true;
             }
             // Rock the player has already marked for mining is about to become floor.
             if (map.designationManager.DesignationAt(c, DesignationDefOf.Mine) != null)
