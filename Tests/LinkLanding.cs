@@ -860,14 +860,14 @@ public sealed class LandingMatrix : LandingCase
                 new { reason = foreignReport.Reason });
             var fogged = CanPlace("AB2_StairsDown", At(110, Surface, Z - 4), Rot4.East);
             var ui = ABLinkLanding.Check(map, c.Def<ThingDef>("AB2_StairsDown"), At(110, Surface, Z - 4), Rot4.East,
-                false, null, null, true);
+                false, null);
             c.Check("fogged near geyser: placement is allowed and no cell is marked",
                 fogged.Accepted && ui.BlockedCells.Count == 0,
                 new { reason = fogged.Reason, cells = ui.BlockedCells.Select(x => x.ToString()) });
             map.fogGrid.Unfog(At(111, Surface, Z - 4));
             var seen = CanPlace("AB2_StairsDown", At(110, Surface, Z - 4), Rot4.East);
             var uiSeen = ABLinkLanding.Check(map, c.Def<ThingDef>("AB2_StairsDown"), At(110, Surface, Z - 4), Rot4.East,
-                false, null, null, true);
+                false, null);
             c.Check("explored near geyser: placement is refused and exactly that cell is marked", !seen.Accepted
                 && seen.Reason.Contains("geyser") && uiSeen.BlockedCells.Count == 1
                 && uiSeen.BlockedCells[0] == At(111, Surface, Z - 4),
@@ -1166,6 +1166,85 @@ public sealed class LandingMatrix : LandingCase
                 members.Count == 3 && members.All(m => m.Counterparts.Count(cp => cp != null && cp.Spawned) == 2)
                 && members.Select(m => ABBands.BandOf(map, m.Position)).Distinct().Count() == 3,
                 new { members = members.Select(m => m.Position.ToString()) });
+
+            // Fifth review: footprints that cross a level's edge. South-facing 1x2 stairs down and a south-facing
+            // elevator anchored on the surface's first row (z 64): their own footprint dips into the gutter (z 63),
+            // so the stairs' landing would start at z -1, off the map, and the elevator's landings would be off the
+            // map below and in a gutter above. Nothing may connect, nothing may be cleared or carved.
+            var edgeStairs = Link("AB2_StairsDown", new IntVec3(130, 0, 64), Rot4.South);
+            c.Check("band edge: stairs whose landing would leave the map stay unconnected and say why",
+                !Linked(edgeStairs) && edgeStairs.Counterparts.Count == 0
+                && edgeStairs.GetInspectString().Contains("would not fit"), new { inspect = edgeStairs.GetInspectString() });
+            var edgeRetry = edgeStairs.GetGizmos().OfType<Command_Action>()
+                .FirstOrDefault(g => g.defaultLabel == "AB_RetryConnection".Translate());
+            edgeRetry?.action();
+            c.Check("band edge: Retry does not connect them either", edgeRetry != null && edgeStairs.Counterparts.Count == 0);
+            var elevatorCount = map.listerThings.ThingsOfDef(elevatorDef).Count;
+            var edgeElevator = Link("AB2_Elevator", new IntVec3(136, 0, 64), Rot4.South);
+            c.Check("band edge: an elevator crossing the edge creates no shaft member", edgeElevator.Counterparts.Count == 0
+                && map.listerThings.ThingsOfDef(elevatorDef).Count == elevatorCount + 1,
+                new { rect = edgeElevator.OccupiedRect().ToString(), inspect = edgeElevator.GetInspectString() });
+            var edgePlace = new PlaceWorker_ABLinkApproach().AllowsPlacing(c.Def<ThingDef>("AB2_StairsDown"),
+                new IntVec3(130, 0, 64), Rot4.South, map);
+            c.Check("band edge: placement gives the same refusal (the shared preflight)", !edgePlace.Accepted
+                && edgePlace.Reason.Contains("would not fit"), new { reason = edgePlace.Reason });
+            edgeStairs.Destroy();
+            edgeElevator.Destroy();
+
+            // Fifth review: an elevator on the TOP level (the sky) on bare ground in vacuum. Every destination is
+            // below it, but a shaft is one structure and placement refuses it, so the spawn must too.
+            var topAt = At(168, Sky, Z - 3);
+            var topRect = GenAdj.OccupiedRect(topAt, Rot4.North, elevatorDef.Size);
+            foreach (var cell in topRect)
+            {
+                ClearCell(cell);
+                map.terrainGrid.SetTerrain(cell, bare);
+                map.fogGrid.Unfog(cell);
+            }
+
+            Building_ABStairs2 topElevator;
+            Command_Action topRetry;
+            var countBefore = map.listerThings.ThingsOfDef(elevatorDef).Count;
+            Vacuum = true;
+            try
+            {
+                topElevator = Link("AB2_Elevator", topAt);
+                topRetry = topElevator.GetGizmos().OfType<Command_Action>()
+                    .FirstOrDefault(g => g.defaultLabel == "AB_RetryConnection".Translate());
+                topRetry?.action();
+            }
+            finally
+            {
+                Vacuum = false;
+            }
+
+            c.Check("top-level elevator: on bare ground in vacuum, neither the spawn nor Retry creates a shaft member",
+                topElevator.Counterparts.Count == 0 && topRetry != null
+                && map.listerThings.ThingsOfDef(elevatorDef).Count == countBefore + 1
+                && topElevator.GetInspectString().Contains("AB_OrbitLinkNeedsPlatform".Translate()),
+                new { inspect = topElevator.GetInspectString() });
+            foreach (var cell in topRect)
+            {
+                map.terrainGrid.SetTerrain(cell, platform);
+            }
+
+            bool topRiseOk;
+            Vacuum = true;
+            try
+            {
+                topRiseOk = (bool)mayRise.Invoke(null, new object[] { map, topElevator.OccupiedRect() });
+            }
+            finally
+            {
+                Vacuum = false;
+            }
+
+            topRetry?.action();
+            var topMembers = map.listerThings.ThingsOfDef(elevatorDef).OfType<Building_ABStairs2>()
+                .Where(m => m.Position.x == topAt.x && m.Position.z % 64 == topAt.z % 64).ToList();
+            c.Check("top-level elevator: with platform laid, Retry builds the whole shaft", topRiseOk
+                && topMembers.Count == 3 && topMembers.All(m => m.Counterparts.Count(cp => cp != null && cp.Spawned) == 2),
+                new { members = topMembers.Select(m => m.Position.ToString()) });
 
             var foreignLadder = Link("AB2_LadderDown", At(105, Surface));
             c.Check("foreign plan: a spawned ladder stays unconnected and the other faction's plan stands",
