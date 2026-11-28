@@ -242,6 +242,8 @@ public abstract class LandingCase : Rwtf.Scenario
             Messages.Clear();
         }
 
+        Find.Selector.ClearSelection();
+
         ABBandView.SetBand(Map, ABBands.BandOf(Map, at), false);
         Find.CameraDriver.SetRootPosAndSize(new Vector3(at.x + .5f, 0f, at.z + .5f), size);
         _wait = 20;
