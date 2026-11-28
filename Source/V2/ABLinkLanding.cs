@@ -307,6 +307,13 @@ namespace AsAboveSoBelow
             out Building_ABStairs2 adopt)
         {
             adopt = null;
+            // A quest's thing is never adopted, cancelled, cleared, dug out or wiped. Pawns and items are
+            // exempt because the link never touches them (they stay where they are), so a quest pawn or
+            // reward standing on the landing does not block it.
+            if (!t.questTags.NullOrEmpty() && t.def.category != ThingCategory.Pawn && t.def.category != ThingCategory.Item)
+            {
+                return LandingBlock.Protected;
+            }
             if (t is Building_ABStairs2 link)
             {
                 // Adopt only exactly the end this link would have spawned, and only if nothing else

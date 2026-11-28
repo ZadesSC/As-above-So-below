@@ -75,7 +75,7 @@ namespace AsAboveSoBelow
             }
 
             CellRect footprint = GenAdj.OccupiedRect(center, rot, def.Size);
-            if ((modExtension == null || modExtension.linksAllLevels || modExtension.levelDelta > 0) && !ABOrbitRules.LinkMayRise(map, footprint))
+            if ((modExtension == null || modExtension.linksAllLevels || modExtension.levelDelta > 0) && !ABOrbitRules.LinkMayRise(map, footprint, visibleOnly: true))
             {
                 return new AcceptanceReport("AB_OrbitLinkNeedsPlatform".Translate());
             }

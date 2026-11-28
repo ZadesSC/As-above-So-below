@@ -45,7 +45,12 @@ internal static class ABOrbitRules
         return !InVacuum(map) || PlatformGround(map, below);
     }
 
-    internal static bool LinkMayRise(Map map, CellRect footprint)
+    internal static bool LinkMayRise(Map map, CellRect footprint) => LinkMayRise(map, footprint, visibleOnly: false);
+
+    /// <summary>With <paramref name="visibleOnly"/>, unexplored cells are skipped: placement and the
+    /// construction gate must not read what the fog hides. Frame completion and the spawn check every cell.
+    /// </summary>
+    internal static bool LinkMayRise(Map map, CellRect footprint, bool visibleOnly)
     {
         if (!InVacuum(map))
         {
@@ -54,6 +59,11 @@ internal static class ABOrbitRules
 
         foreach (IntVec3 item in footprint)
         {
+            if (visibleOnly && item.InBounds(map) && item.Fogged(map))
+            {
+                continue;
+            }
+
             if (!item.InBounds(map) || !PlatformGround(map, item))
             {
                 return false;
