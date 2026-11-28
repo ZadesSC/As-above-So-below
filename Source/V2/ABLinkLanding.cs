@@ -481,7 +481,8 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            return t.def.building.isNaturalRock || (t is Mineable && t.Faction == null);
+            // Owned rock (any faction) is someone's building: it goes through the ownership rules instead.
+            return t.Faction == null && (t.def.building.isNaturalRock || t is Mineable);
         }
 
         /// <summary>A blueprint the link may cancel: the player's own, with no quest tags.</summary>
