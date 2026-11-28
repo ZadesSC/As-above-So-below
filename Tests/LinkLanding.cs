@@ -511,6 +511,14 @@ public abstract class LandingCase : Rwtf.Scenario
         return GenSpawn.Spawn(thing, at, Map, rot ?? Rot4.North);
     }
 
+    /// <summary>A steel vein tagged as a quest target.</summary>
+    protected Thing QuestVein(IntVec3 at)
+    {
+        var vein = GenSpawn.Spawn(Ctx.Def<ThingDef>("MineableSteel"), at, Map);
+        vein.questTags = new List<string> { "aasb.test.quest" };
+        return vein;
+    }
+
     protected Thing PlayerWall(IntVec3 at) => Build("Wall", at, "BlocksGranite", Faction.OfPlayer);
 
     protected AcceptanceReport CanPlace(string defName, IntVec3 at, Rot4 rot)
@@ -565,6 +573,26 @@ public abstract class LandingCase : Rwtf.Scenario
     }
 
     protected void Speed(TimeSpeed speed) => Find.TickManager.CurTimeSpeed = speed;
+
+    /// <summary>A player frame of <paramref name="defName"/> with every material delivered and most of its work
+    /// done, as a colonist would leave it just before finishing.</summary>
+    protected Frame SuppliedFrame(IntVec3 at, string defName = "AB2_LadderDown", Rot4? rot = null)
+    {
+        var def = Ctx.Def<ThingDef>(defName);
+        var frame = (Frame)ThingMaker.MakeThing(def.frameDef, GenStuff.DefaultStuffFor(def));
+        frame.SetFactionDirect(Faction.OfPlayer);
+        GenSpawn.Spawn(frame, at, Map, rot ?? Rot4.North);
+        foreach (var cost in frame.TotalMaterialCost())
+        {
+            var t = ThingMaker.MakeThing(cost.thingDef);
+            t.stackCount = cost.count;
+            frame.resourceContainer.TryAdd(t);
+        }
+
+        frame.workDone = frame.WorkToBuild * 0.8f;
+        return frame;
+    }
+
 }
 
 public sealed class LandingMatrix : LandingCase
@@ -676,6 +704,27 @@ public sealed class LandingMatrix : LandingCase
         SkyPlot(138, 150);
         SurfacePlot(154, 162);
         BasementRoom(154, 162);
+
+        // Q x 166..184 (review of #34): a quest-tagged steel vein on a ladder's footprint (x 168), one in another
+        // ladder's apron (x 173, beside an ordinary granite boulder at x 171 that is dug out), and one hidden in fog
+        // under a supplied frame (x 180).
+        SurfacePlot(166, 184);
+        BasementRoom(166, 176);
+        BasementRock(178, 184);
+        var questFoot = QuestVein(At(168, Basement));
+        var questApron = QuestVein(At(173, Basement));
+        var apronBoulder = Build("Granite", At(171, Basement));
+        ClearCell(At(180, Basement));
+        var questFogged = QuestVein(At(180, Basement));
+        map.fogGrid.Refog(CellRect.SingleCell(At(180, Basement)));
+        // R (review of #34): another faction's wall blueprint where a ladder at x 105 lands, beside plot H.
+        var other = Find.FactionManager.AllFactionsListForReading.First(f => !f.IsPlayer && f.def.humanlikeFaction);
+        var foreignPlan = GenConstruct.PlaceBlueprintForBuild(ThingDefOf.Wall, At(105, Basement), map, Rot4.North,
+            other, c.Def<ThingDef>("BlocksGranite"));
+        // S (review of #34): 1x2 stairs facing east at (110, Z-4) on the surface; a steam geyser under its EAST cell
+        // (111, Z-4), with only that footprint cell fogged.
+        var nearGeyser = Build("SteamGeyser", At(111, Surface, Z - 4));
+        map.fogGrid.Refog(CellRect.SingleCell(At(111, Surface, Z - 4)));
         map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
 
         // ---- placement: refusals and ghosts ----
@@ -721,6 +770,41 @@ public sealed class LandingMatrix : LandingCase
         Do(() => { EndGhost(); View(At(35, Surface, Z + 3), 7f); });
         Do(() => Ghost("AB2_LadderDown", At(33, Surface, Z + 5), Rot4.North));
         Do(() => Shot("06-placement-unexplored-hint"));
+        Do(EndGhost);
+
+        // ---- review of #34: quest things, other factions' plans, fog on the near footprint ----
+        Do(() =>
+        {
+            var questReport = CanPlace("AB2_LadderDown", At(168, Surface), Rot4.North);
+            c.Check("quest: a visible quest-tagged vein on the landing refuses placement", !questReport.Accepted
+                && questReport.Reason.Contains(questFoot.LabelShort), new { reason = questReport.Reason });
+            c.Check("quest: a quest-tagged vein only in the apron does not",
+                CanPlace("AB2_LadderDown", At(172, Surface), Rot4.North).Accepted);
+            c.Check("quest: a quest-tagged vein hidden in fog does not (nothing visible)",
+                CanPlace("AB2_LadderDown", At(180, Surface), Rot4.North).Accepted);
+            var foreignReport = CanPlace("AB2_LadderDown", At(105, Surface), Rot4.North);
+            c.Check("foreign plan: another faction's wall blueprint on the landing refuses placement",
+                !foreignReport.Accepted && foreignReport.Reason.Contains(foreignPlan.LabelShort),
+                new { reason = foreignReport.Reason });
+            var fogged = CanPlace("AB2_StairsDown", At(110, Surface, Z - 4), Rot4.East);
+            var ui = ABLinkLanding.Check(map, c.Def<ThingDef>("AB2_StairsDown"), At(110, Surface, Z - 4), Rot4.East,
+                false, null, null, true);
+            c.Check("fogged near geyser: placement is allowed and no cell is marked",
+                fogged.Accepted && ui.BlockedCells.Count == 0,
+                new { reason = fogged.Reason, cells = ui.BlockedCells.Select(x => x.ToString()) });
+            map.fogGrid.Unfog(At(111, Surface, Z - 4));
+            var seen = CanPlace("AB2_StairsDown", At(110, Surface, Z - 4), Rot4.East);
+            var uiSeen = ABLinkLanding.Check(map, c.Def<ThingDef>("AB2_StairsDown"), At(110, Surface, Z - 4), Rot4.East,
+                false, null, null, true);
+            c.Check("explored near geyser: placement is refused and exactly that cell is marked", !seen.Accepted
+                && seen.Reason.Contains("geyser") && uiSeen.BlockedCells.Count == 1
+                && uiSeen.BlockedCells[0] == At(111, Surface, Z - 4),
+                new { reason = seen.Reason, cells = uiSeen.BlockedCells.Select(x => x.ToString()) });
+            map.fogGrid.Refog(CellRect.SingleCell(At(111, Surface, Z - 4)));
+        });
+        Do(() => View(At(111, Surface, Z - 3), 6f));
+        Do(() => Ghost("AB2_StairsDown", At(110, Surface, Z - 4), Rot4.East));
+        Do(() => Shot("15-placement-fogged-geyser-edge-not-marked"));
         Do(EndGhost);
 
         // ---- the far end spawned directly (dev spawn, generation, other mods) ----
@@ -800,6 +884,39 @@ public sealed class LandingMatrix : LandingCase
             c.Check("gate: work resumes once the wall is gone", GenConstruct.CanConstruct(plan, builder, false, true));
             plan.Destroy(DestroyMode.Cancel);
             builder.drafter.Drafted = true;
+        });
+
+        Do(() =>
+        {
+            var steel = ThingDefOf.Steel;
+            var footLadder = Link("AB2_LadderDown", At(168, Surface));
+            c.Check("quest: a spawned ladder over a quest vein stays unconnected and the vein stands",
+                !Linked(footLadder) && questFoot.Spawned && !questFoot.questTags.NullOrEmpty()
+                && CountOf("Steel", CellRect.CenteredOn(At(168, Basement), 2).Cells) == 0);
+            var apronLadder = Link("AB2_LadderDown", At(172, Surface));
+            c.Check("quest: with the vein only in the apron, the ladder links and the vein is left standing",
+                Linked(apronLadder) && questApron.Spawned && At(173, Basement).GetEdifice(map) == questApron);
+            c.Check("quest: the ordinary boulder in the same apron is still dug out", apronBoulder.Destroyed);
+
+            var before = ABLinkLanding.RefusedCompletions;
+            var questFrame = SuppliedFrame(At(180, Surface));
+            questFrame.CompleteConstruction(builder);
+            c.Check("quest: a frame over a quest vein hidden in fog is refused and kept, the vein revealed",
+                ABLinkLanding.RefusedCompletions == before + 1 && questFrame.Spawned && questFogged.Spawned
+                && !At(180, Basement).Fogged(map) && LinkAt(At(180, Surface)) == null);
+            questFrame.Destroy(DestroyMode.Cancel);
+
+            var foreignLadder = Link("AB2_LadderDown", At(105, Surface));
+            c.Check("foreign plan: a spawned ladder stays unconnected and the other faction's plan stands",
+                !Linked(foreignLadder) && foreignPlan.Spawned);
+
+            var stairsFrame = SuppliedFrame(At(110, Surface, Z - 4), "AB2_StairsDown", Rot4.East);
+            var beforeGeyser = ABLinkLanding.RefusedCompletions;
+            stairsFrame.CompleteConstruction(builder);
+            c.Check("fogged near geyser: finishing the frame is refused and the geyser revealed",
+                ABLinkLanding.RefusedCompletions == beforeGeyser + 1 && stairsFrame.Spawned && nearGeyser.Spawned
+                && !At(111, Surface, Z - 4).Fogged(map));
+            stairsFrame.Destroy(DestroyMode.Cancel);
         });
 
         // ---- teardown (ordinary pairs, unchanged) ----
@@ -894,7 +1011,7 @@ public sealed class LandingMatrix : LandingCase
     protected override void Verify(Context c)
     {
         c.Check("clear: a colonist crossed down and back", _crossedDown && _walker.Position == At(12, Surface, Z + 3));
-        c.Check("screenshots taken", Shots.Count == 14, new { shots = Shots });
+        c.Check("screenshots taken", Shots.Count == 15, new { shots = Shots });
     }
 }
 
@@ -1033,23 +1150,6 @@ public sealed class LandingConstruction : LandingCase
         _builder.jobs.StopAll();
         _builder.Position = cell;
         _builder.Notify_Teleported();
-    }
-
-    private Frame SuppliedFrame(IntVec3 at)
-    {
-        var def = Ctx.Def<ThingDef>("AB2_LadderDown");
-        var frame = (Frame)ThingMaker.MakeThing(def.frameDef, GenStuff.DefaultStuffFor(def));
-        frame.SetFactionDirect(Faction.OfPlayer);
-        GenSpawn.Spawn(frame, at, Map, Rot4.North);
-        foreach (var cost in frame.TotalMaterialCost())
-        {
-            var t = ThingMaker.MakeThing(cost.thingDef);
-            t.stackCount = cost.count;
-            frame.resourceContainer.TryAdd(t);
-        }
-
-        frame.workDone = frame.WorkToBuild * 0.8f;
-        return frame;
     }
 
     private static Pawn SpawnBuilder(Context c, IntVec3 at)
