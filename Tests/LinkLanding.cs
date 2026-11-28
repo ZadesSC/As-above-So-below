@@ -725,6 +725,20 @@ public sealed class LandingMatrix : LandingCase
         // (111, Z-4), with only that footprint cell fogged.
         var nearGeyser = Build("SteamGeyser", At(111, Surface, Z - 4));
         map.fogGrid.Refog(CellRect.SingleCell(At(111, Surface, Z - 4)));
+        // T (re-review of #34): a quest-tagged PLAYER wall plan where a ladder at x 99 lands, beside plot H's
+        // ordinary plan at x 102 (which must still be cancelled).
+        var questPlan = GenConstruct.PlaceBlueprintForBuild(ThingDefOf.Wall, At(99, Basement), map, Rot4.North,
+            Faction.OfPlayer, c.Def<ThingDef>("BlocksGranite"));
+        questPlan.questTags = new List<string> { "aasb.test.quest" };
+        // U (re-review of #34): a ladder spot at (116, Z+3) on the surface with three visibly blocked cardinal
+        // neighbours (granite) and the fourth, (116, Z+2), unexplored.
+        foreach (var rock in new[] { At(115, Surface, Z + 3), At(117, Surface, Z + 3), At(116, Surface, Z + 4) })
+        {
+            Build("Granite", rock);
+        }
+
+        var hiddenNeighbour = At(116, Surface, Z + 2);
+        map.fogGrid.Refog(CellRect.SingleCell(hiddenNeighbour));
         map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
 
         // ---- placement: refusals and ghosts ----
@@ -801,6 +815,35 @@ public sealed class LandingMatrix : LandingCase
                 && uiSeen.BlockedCells[0] == At(111, Surface, Z - 4),
                 new { reason = seen.Reason, cells = uiSeen.BlockedCells.Select(x => x.ToString()) });
             map.fogGrid.Refog(CellRect.SingleCell(At(111, Surface, Z - 4)));
+
+            var tagged = CanPlace("AB2_LadderDown", At(99, Surface), Rot4.North);
+            c.Check("quest plan: a quest-tagged player wall plan on the landing refuses placement", !tagged.Accepted
+                && tagged.Reason.Contains(questPlan.LabelShort), new { reason = tagged.Reason });
+
+            var spot = At(116, Surface, Z + 3);
+            var outline = new List<IntVec3>();
+            PlaceWorker_ABLinkApproach.OutlineCells(CellRect.SingleCell(spot), map, null, outline);
+            var emptyOutline = outline.Select(x => x.ToString()).ToList();
+            var emptyReport = CanPlace("AB2_LadderDown", spot, Rot4.North);
+            var hiddenRock = Build("Granite", hiddenNeighbour);
+            map.fogGrid.Refog(CellRect.SingleCell(hiddenNeighbour));
+            PlaceWorker_ABLinkApproach.OutlineCells(CellRect.SingleCell(spot), map, null, outline);
+            var solidOutline = outline.Select(x => x.ToString()).ToList();
+            var solidReport = CanPlace("AB2_LadderDown", spot, Rot4.North);
+            c.Check("fogged approach: hidden rock or hidden floor give the same outline (the fogged cell is not outlined)",
+                hiddenNeighbour.Fogged(map) && emptyOutline.SequenceEqual(solidOutline)
+                && !emptyOutline.Contains(hiddenNeighbour.ToString()),
+                new { emptyOutline, solidOutline });
+            c.Check("fogged approach: and the same placement result (allowed)",
+                emptyReport.Accepted && solidReport.Accepted && emptyReport.Reason == solidReport.Reason,
+                new { empty = emptyReport.Reason, solid = solidReport.Reason });
+            map.fogGrid.Unfog(hiddenNeighbour);
+            var seenReport = CanPlace("AB2_LadderDown", spot, Rot4.North);
+            c.Check("fogged approach: once the rock is explored, the spot is refused for having no approach",
+                !seenReport.Accepted && seenReport.Reason == "AB_LinkNeedsApproach".Translate(),
+                new { reason = seenReport.Reason });
+            hiddenRock.Destroy();
+            map.fogGrid.Refog(CellRect.SingleCell(hiddenNeighbour));
         });
         Do(() => View(At(111, Surface, Z - 3), 6f));
         Do(() => Ghost("AB2_StairsDown", At(110, Surface, Z - 4), Rot4.East));
@@ -905,6 +948,10 @@ public sealed class LandingMatrix : LandingCase
                 ABLinkLanding.RefusedCompletions == before + 1 && questFrame.Spawned && questFogged.Spawned
                 && !At(180, Basement).Fogged(map) && LinkAt(At(180, Surface)) == null);
             questFrame.Destroy(DestroyMode.Cancel);
+
+            var taggedLadder = Link("AB2_LadderDown", At(99, Surface));
+            c.Check("quest plan: a spawned ladder stays unconnected and the tagged plan stands",
+                !Linked(taggedLadder) && questPlan.Spawned);
 
             var foreignLadder = Link("AB2_LadderDown", At(105, Surface));
             c.Check("foreign plan: a spawned ladder stays unconnected and the other faction's plan stands",
