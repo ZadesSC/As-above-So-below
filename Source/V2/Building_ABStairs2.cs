@@ -302,7 +302,10 @@ namespace AsAboveSoBelow
                 if (num2 > num && !ABOrbitRules.LinkMayRise(map, this.OccupiedRect()))
                 {
                     Messages.Message("AB_OrbitLinkNeedsPlatform".Translate(), MessageTypeDefOf.RejectInput, historical: false);
-                    continue;
+                    lastBlock = "AB_OrbitLinkNeedsPlatform".Translate();
+                    // A shaft is all or nothing: without platform it reaches no level, not just the
+                    // lower ones (a partial shaft would also hide Retry behind its live members).
+                    return new List<int>();
                 }
                 ok.Add(num2);
             }
@@ -332,7 +335,8 @@ namespace AsAboveSoBelow
                 return false;
             }
 
-            LandingReport report = ABLinkLanding.Check(map, def, Position, Rotation, seeThroughFog: true, this, targets);
+            LandingReport report = ABLinkLanding.Check(map, def, Position, Rotation, seeThroughFog: true, this, targets,
+                includeNear: true);
             if (!report.Ok)
             {
                 lastBlock = report.Message(map);
