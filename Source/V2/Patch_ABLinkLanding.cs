@@ -27,7 +27,7 @@ namespace AsAboveSoBelow
                 return;
             }
             // The shared preflight, explored cells only (the same rules and fog rule as placement).
-            LandingReport landing = ABLinkLanding.Check(t.Map, built, t.Position, t.Rotation, seeThroughFog: false, t);
+            LandingReport landing = ABLinkLanding.Check(t.Map, built, t.Position, t.Rotation, seeThroughFog: false, t, t.Faction);
             if (!landing.Ok)
             {
                 __result = false;
@@ -57,7 +57,7 @@ namespace AsAboveSoBelow
             // The shared preflight, through fog: everything placement and the gate could not see is
             // checked here, before the player's materials turn into a link.
             LandingReport landing = ABLinkLanding.Check(map, built, __instance.Position, __instance.Rotation,
-                seeThroughFog: true, __instance);
+                seeThroughFog: true, __instance, __instance.Faction);
             if (landing.Ok)
             {
                 return true;

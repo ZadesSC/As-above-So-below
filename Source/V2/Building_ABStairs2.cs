@@ -284,7 +284,7 @@ namespace AsAboveSoBelow
             // The shared preflight, through fog (ABLinkLanding.Check): the same rules placement, the
             // construction gate and frame completion enforce, for every destination, before any endpoint
             // is created. A refusal connects nothing - never part of a shaft.
-            LandingReport report = ABLinkLanding.Check(map, def, Position, Rotation, seeThroughFog: true, this);
+            LandingReport report = ABLinkLanding.Check(map, def, Position, Rotation, seeThroughFog: true, this, Faction);
             if (!report.Ok)
             {
                 lastBlock = report.Message(map);
@@ -351,7 +351,7 @@ namespace AsAboveSoBelow
             CellRect footprint = building_ABStairs?.OccupiedRect() ?? GenAdj.OccupiedRect(intVec, Rotation, thingDef.Size);
             if (building_ABStairs == null)
             {
-                ABLinkLanding.ClearFootprint(map, bands, footprint, targetBand, thingDef);
+                ABLinkLanding.ClearFootprint(map, bands, footprint, targetBand, thingDef, Faction);
             }
             CarveLanding(map, bands, footprint, targetBand, building_ABStairs?.def ?? thingDef);
             if (building_ABStairs == null)

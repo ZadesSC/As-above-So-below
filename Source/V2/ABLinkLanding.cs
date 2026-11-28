@@ -188,15 +188,18 @@ namespace AsAboveSoBelow
         internal static LandingReport CheckForUI(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, Thing ignore)
         {
             uiScratch.Clear();
-            Check(map, linkDef, origin, rot, seeThroughFog: false, ignore, uiScratch, collectAll: true);
+            Check(map, linkDef, origin, rot, seeThroughFog: false, ignore, Faction.OfPlayer, uiScratch, collectAll: true);
             return uiScratch;
         }
 
+        /// <param name="owner">The faction the link belongs to (or will): the player when placing, the
+        /// blueprint's or frame's faction, or the spawned link's own. Things owned by anyone else are
+        /// never adopted, dug out, cleared, cancelled or wiped.</param>
         public static LandingReport Check(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, bool seeThroughFog,
-            Thing ignore)
+            Thing ignore, Faction owner)
         {
             LandingReport report = new LandingReport();
-            Check(map, linkDef, origin, rot, seeThroughFog, ignore, report, collectAll: false);
+            Check(map, linkDef, origin, rot, seeThroughFog, ignore, owner, report, collectAll: false);
             return report;
         }
 
@@ -225,7 +228,7 @@ namespace AsAboveSoBelow
         /// blocker so the overlay can mark every blocked cell.
         /// </summary>
         public static void Check(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, bool seeThroughFog, Thing ignore,
-            LandingReport report, bool collectAll)
+            Faction owner, LandingReport report, bool collectAll)
         {
             ABBandMap bands = ABBands.CompOf(map);
             ThingDef cpDef = CounterpartDefFor(linkDef);
@@ -331,7 +334,7 @@ namespace AsAboveSoBelow
                         {
                             continue;
                         }
-                        LandingBlock why = Classify(t, cpDef, farPos, rot, ignore, out Building_ABStairs2 adopt);
+                        LandingBlock why = Classify(t, cpDef, farPos, rot, ignore, owner, out Building_ABStairs2 adopt);
                         if (adopt != null)
                         {
                             report.Adopt[band] = adopt;
@@ -364,7 +367,7 @@ namespace AsAboveSoBelow
         /// <summary>One thing on a far footprint. Returns None for anything the link may dig out,
         /// clear, cancel or leave; sets <paramref name="adopt"/> for a matching unpaired end.</summary>
         public static LandingBlock Classify(Thing t, ThingDef cpDef, IntVec3 farPos, Rot4 rot, Thing self,
-            out Building_ABStairs2 adopt)
+            Faction owner, out Building_ABStairs2 adopt)
         {
             adopt = null;
             // A quest's thing is never adopted, cancelled, cleared, dug out or wiped. Pawns and items are
@@ -373,6 +376,14 @@ namespace AsAboveSoBelow
             if (!t.questTags.NullOrEmpty() && t.def.category != ThingCategory.Pawn && t.def.category != ThingCategory.Item)
             {
                 return LandingBlock.Protected;
+            }
+            // Ownership, one rule for every branch below: a thing owned by a faction other than the link's
+            // owner is never adopted, dug out, cleared, cancelled or wiped. It blocks - as the player's own
+            // building if it is the player's, otherwise as protected. Things the link leaves untouched (pawns,
+            // items, a conduit or floor plan it stands over) are exempt, as they are from every other rule.
+            if (t.Faction != null && t.Faction != owner && LinkWouldAct(t, cpDef))
+            {
+                return t.Faction == Faction.OfPlayer ? LandingBlock.PlayerBuilding : LandingBlock.Protected;
             }
             if (t is Building_ABStairs2 link)
             {
@@ -405,7 +416,7 @@ namespace AsAboveSoBelow
                 {
                     return LandingBlock.None;
                 }
-                return IsCancellablePlan(t) ? LandingBlock.None : LandingBlock.Protected;
+                return IsCancellablePlan(t, owner) ? LandingBlock.None : LandingBlock.Protected;
             }
             if (t is Frame)
             {
@@ -485,9 +496,30 @@ namespace AsAboveSoBelow
             return t.Faction == null && (t.def.building.isNaturalRock || t is Mineable);
         }
 
-        /// <summary>A blueprint the link may cancel: the player's own, with no quest tags.</summary>
-        public static bool IsCancellablePlan(Thing t) =>
-            t is Blueprint && t.Faction == Faction.OfPlayer && t.questTags.NullOrEmpty();
+        /// <summary>A blueprint the link may cancel: its owner's own plan, with no quest tags.</summary>
+        public static bool IsCancellablePlan(Thing t, Faction owner) =>
+            t is Blueprint && owner != null && t.Faction == owner && t.questTags.NullOrEmpty();
+
+        /// <summary>Whether the link would do anything to <paramref name="t"/>: adopt it (a link), cancel it (a
+        /// plan of an edifice), or dig, clear or wipe it (a building or frame its spawn would wipe, or an
+        /// undestroyable edifice it cannot share a cell with). Pawns, items, plants and filth are never
+        /// owned-and-touched; conduits and floor plans are stood over.</summary>
+        public static bool LinkWouldAct(Thing t, ThingDef cpDef)
+        {
+            if (t is Building_ABStairs2)
+            {
+                return true;
+            }
+            if (t is Blueprint)
+            {
+                return t.def.entityDefToBuild is ThingDef planned && planned.IsEdifice();
+            }
+            if (t.def.category != ThingCategory.Building)
+            {
+                return false;
+            }
+            return GenSpawn.SpawningWipes(cpDef, t.def) || (t.def.IsEdifice() && !t.def.destroyable);
+        }
 
         public static bool HoldsPawn(Thing t)
         {
@@ -567,7 +599,7 @@ namespace AsAboveSoBelow
         /// unowned ruins with their deconstruct yield. Yield and contents are placed on the same
         /// band, off the footprint.
         /// </summary>
-        internal static void ClearFootprint(Map map, ABBandMap bands, CellRect far, int band, ThingDef cpDef)
+        internal static void ClearFootprint(Map map, ABBandMap bands, CellRect far, int band, ThingDef cpDef, Faction owner)
         {
             CellRect bandRect = bands.RectOfBand(band);
             System.Predicate<IntVec3> onBand = c => bandRect.Contains(c) && !bands.InGutter(c) && !far.Contains(c);
@@ -580,7 +612,7 @@ namespace AsAboveSoBelow
                     Thing t = things[i];
                     if (t is Blueprint bp)
                     {
-                        if (IsCancellablePlan(bp) && bp.def.entityDefToBuild is ThingDef built
+                        if (IsCancellablePlan(bp, owner) && bp.def.entityDefToBuild is ThingDef built
                             && built.IsEdifice() && !doomed.Contains(t))
                         {
                             doomed.Add(t);
