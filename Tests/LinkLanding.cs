@@ -1,0 +1,1214 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using AsAboveSoBelow;
+using HarmonyLib;
+using RimWorld;
+using RimWorld.Planet;
+using Rwtf;
+using UnityEngine;
+using Verse;
+using Verse.AI;
+using Verse.AI.Group;
+
+// Issues #28 and #31: what a vertical link does to the landing on the other floor. Standalone rwtf adapter (needs
+// only Harmony and this mod); build it with `rwtf build --adapter Tests/LinkLanding.cs` and run with `--rendered`,
+// because the cases save screenshots for review. Host config: fixtureContract mirrors LandingFixture.Contract,
+// fixtureMode "scenario", progression "native-frames-v1".
+//
+//   landing.matrix        Placement refusals with the red ghost, the far end spawned onto clear ground, rock, ore,
+//                         a ruin, a player wall/bench/blueprint, a steam geyser (far and near), the construction gate,
+//                         Retry connection, ordinary teardown, the three-floor ladder (#31) and orphan adoption.
+//   landing.construction  A colonist finishes three supplied frames: a first ladder into an unexplored basement
+//                         (rock and ore carved, chunks and ore dropped), and two whose landing hides a casket holding
+//                         a pawn or a steam geyser in fog (refused, materials kept, landing revealed, no retry loop).
+//   link.legacy-hub       The shared middle ladder older builds could make, built by reflection; after the runner's
+//                         save/reload both routes work and removing either outer ladder keeps the other route.
+//
+// Map: 192 x 192, three bands of 62 rows in 64-row slots. Band 0 (z 0..61) is the generated basement, band 1
+// (z 64..125) the surface, band 2 (z 128..189) the sky. Each case works on its own column of plots.
+public sealed class LandingFixture : FixtureProvider
+{
+    public override FixtureContract Contract => new FixtureContract
+    {
+        Id = "aasb-link-landing",
+        Version = "1",
+        Intent = "3-floor AASB map (basement, surface, sky) for link landings",
+        HorizonTicks = 16000,
+        Capabilities = new[] { "generated-map", "environment", "save-reload" },
+        Interventions = new[]
+        {
+            "configured-three-bands", "normal-aasb-band-generation-after-layout", "storyteller-disabled",
+            "random-diseases-disabled", "random-mental-states-disabled", "fixed-weather-temperature",
+            "ambient-wildlife-disabled", "setup-pawn-world-retirement", "unused-generated-map-retirement",
+            "controlled-test-plots", "camera-moves-for-screenshots",
+        },
+        Invariants = new Dictionary<string, double> { { "mapWidth", 192 }, { "bands", 3 }, { "outdoorC", 21 } },
+    };
+
+    public override void Setup(Context c)
+    {
+        var modType = AccessTools.TypeByName("AsAboveSoBelow.ABMod");
+        var settings = AccessTools.Property(modType, "Settings")?.GetValue(null)
+            ?? AccessTools.Field(modType, "Settings").GetValue(null);
+        var multiLevel = AccessTools.Field(settings.GetType(), "multiLevel");
+        var old = multiLevel.GetValue(settings);
+        multiLevel.SetValue(settings, false);
+        try
+        {
+            new MapRecipe { Size = 192, Seed = 28031, Biome = "Desert", Weather = "Clear", Temperature = 21 }.Generate(c);
+        }
+        finally
+        {
+            multiLevel.SetValue(settings, old);
+        }
+
+        foreach (var extra in Find.Maps.Where(m => m != c.Map).ToList())
+        {
+            foreach (var pawn in extra.mapPawns.AllPawnsSpawned.ToList())
+            {
+                Retire(pawn);
+            }
+
+            Current.Game.DeinitAndRemoveMap(extra, false);
+        }
+
+        c.ConfigureEnvironment(new EnvironmentPolicy
+        {
+            Weather = "Clear", OutdoorC = 21, Storyteller = false, RandomDiseases = false,
+            RandomMentalStates = false, SuppressWildlife = true,
+        });
+        foreach (var pawn in c.Map.mapPawns.AllPawnsSpawned.ToList())
+        {
+            Retire(pawn);
+        }
+
+        var bands = ABBands.CompOf(c.Map);
+        AccessTools.Method(typeof(ABBandMap), "Setup").Invoke(bands, new object[] { 3, 62, 1 });
+        AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABBandedGeneration"), "Carve").Invoke(null,
+            new object[] { c.Map, bands });
+        AccessTools.Method(typeof(ABBandMap), "FinalizeInit").Invoke(bands, null);
+        c.Map.roofCollapseBuffer.Clear();
+        c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+    }
+
+    public override void Validate(Context c, string stage)
+    {
+        var bands = ABBands.CompOf(c.Map);
+        var pass = c.Map.Size.x == 192 && bands != null && bands.bandCount == 3 && bands.surfaceBand == 1;
+        c.Check("fixture " + stage, pass);
+        c.Event("fixture-validation", new { stage, supported = true, passed = pass, invariants = Contract.Invariants });
+    }
+
+    internal static void Retire(Pawn pawn)
+    {
+        pawn.GetLord()?.Notify_PawnLost(pawn, PawnLostCondition.ExitedMap);
+        pawn.ownership?.UnclaimAll();
+        pawn.jobs?.StopAll();
+        pawn.DeSpawn();
+        Find.WorldPawns.PassToWorld(pawn, PawnDiscardDecideMode.KeepForever);
+    }
+}
+
+/// <summary>Shared frame loop and plot helpers. Steps return true when done; a step may request a screenshot,
+/// which is captured after a short settle and then waited on until the file exists.</summary>
+public abstract class LandingCase : Rwtf.Scenario
+{
+    protected const int Basement = 0;
+    protected const int Surface = 64;
+    protected const int Sky = 128;
+    protected const int Z = 25;
+
+    private readonly List<(string label, Func<bool> step, int maxFrames)> _steps =
+        new List<(string, Func<bool>, int)>();
+    private int _step;
+    private int _frames;
+    private int _wait;
+    private string _pendingShot;
+    private string _writing;
+    private string _writingName;
+    private int _writeFrames;
+    private bool _priorPause;
+    private string _video;
+    private int _videoEvery;
+    private int _videoFrame;
+    private int _videoCount;
+    private static Vector2? s_fakeMouse;
+    private Harmony _harmony;
+
+    protected Context Ctx { get; private set; }
+
+    protected List<string> Shots { get; } = new List<string>();
+
+    protected List<string> MissingShots { get; } = new List<string>();
+
+    protected List<string> TimedOut { get; } = new List<string>();
+
+    public override string EvidenceLevel => "assigned-job";
+
+    public override string ProgressionMode => "native-frames-v1";
+
+    public override string[] SupportedGameVersions => new[] { "1.7" };
+
+    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2" };
+
+    public override FixtureProvider Fixture => new LandingFixture();
+
+    protected Map Map => Ctx.Map;
+
+    public override void Setup(Context c)
+    {
+        Ctx = c;
+        _priorPause = Prefs.PauseOnLoad;
+        Prefs.PauseOnLoad = false;
+        _harmony = new Harmony("aasb.test.link-landing." + Id);
+        _harmony.Patch(AccessTools.PropertyGetter(typeof(UI), nameof(UI.MousePositionOnUI)),
+            prefix: new HarmonyMethod(typeof(LandingCase), nameof(MousePrefix)));
+        // The game draws placement text beside the real GUI mouse, which a test cannot move; draw the place workers'
+        // cursor text beside the faked cursor instead, through the same PlaceWorker method.
+        _harmony.Patch(AccessTools.Method(typeof(DesignatorManager), nameof(DesignatorManager.DesignationManagerOnGUI)),
+            postfix: new HarmonyMethod(typeof(LandingCase), nameof(AttachmentsPostfix)));
+        // Keep the case's own camera for the runner's capture after reload (it otherwise jumps to the map centre).
+        _harmony.Patch(AccessTools.Method(typeof(CameraDriver), nameof(CameraDriver.JumpToCurrentMapLoc),
+            new[] { typeof(IntVec3) }), prefix: new HarmonyMethod(typeof(LandingCase), nameof(JumpPrefix)));
+        Find.TickManager.gameStartAbsTick +=
+            ((12 - GenLocalDate.HourOfDay(c.Map) + 24) % 24) * GenDate.TicksPerHour;
+        Arrange(c);
+    }
+
+    protected abstract void Arrange(Context c);
+
+    private static bool MousePrefix(ref Vector2 __result)
+    {
+        if (s_fakeMouse == null)
+        {
+            return true;
+        }
+
+        __result = s_fakeMouse.Value;
+        return false;
+    }
+
+    protected static bool KeepCamera;
+
+    private static bool JumpPrefix() => !KeepCamera;
+
+    private static void AttachmentsPostfix()
+    {
+        if (s_fakeMouse == null || !(Find.DesignatorManager.SelectedDesignator is Designator_Place place)
+            || !(place.PlacingDef is ThingDef def) || def.PlaceWorkers == null)
+        {
+            return;
+        }
+
+        var rot = (Rot4)AccessTools.Field(typeof(Designator_Place), "placingRot").GetValue(place);
+        var at = new Vector2(s_fakeMouse.Value.x, UI.screenHeight - s_fakeMouse.Value.y)
+            + Designator_Place.PlaceMouseAttachmentDrawOffset;
+        var y = at.y;
+        foreach (var worker in def.PlaceWorkers)
+        {
+            worker.DrawPlaceMouseAttachments(at.x, ref y, def, UI.MouseCell(), rot);
+        }
+    }
+
+    /// <summary>Point the game's mouse at a cell on the current view (screen space is recomputed after camera
+    /// moves, so call this after View has settled).</summary>
+    protected static void Point(IntVec3 cell)
+    {
+        s_fakeMouse = null;
+        var screen = Find.Camera.WorldToScreenPoint(cell.ToVector3Shifted());
+        s_fakeMouse = new Vector2(screen.x, screen.y) / Prefs.UIScale;
+    }
+
+    protected static void ReleaseMouse() => s_fakeMouse = null;
+
+    protected void Do(Action action) => _steps.Add(("do", () => { action(); return true; }, 1));
+
+    /// <summary>Wait (game running) until <paramref name="done"/>; a timeout is recorded and fails the case.</summary>
+    protected void Until(string label, Func<bool> done, int maxFrames) => _steps.Add((label, done, maxFrames));
+
+    /// <summary>Let the game run for a number of frames (for the video).</summary>
+    protected void Hold(int frames)
+    {
+        var n = 0;
+        Until("hold", () => ++n >= frames, frames + 5);
+    }
+
+    protected void View(IntVec3 at, float size = 10f, bool clearMessages = true)
+    {
+        if (clearMessages)
+        {
+            Messages.Clear();
+        }
+
+        ABBandView.SetBand(Map, ABBands.BandOf(Map, at), false);
+        Find.CameraDriver.SetRootPosAndSize(new Vector3(at.x + .5f, 0f, at.z + .5f), size);
+        _wait = 20;
+    }
+
+    protected void Shot(string name)
+    {
+        _pendingShot = name;
+        _wait = 15;
+    }
+
+    protected void StartVideo(string name, int every)
+    {
+        _video = name;
+        _videoEvery = every;
+        _videoFrame = 0;
+        Directory.CreateDirectory(Path.Combine(Ctx.Output, "video-" + name));
+    }
+
+    protected void StopVideo()
+    {
+        Ctx.Event("video", new { name = _video, frames = _videoCount });
+        _video = null;
+    }
+
+    protected string ShotPath(string name) => Path.Combine(Ctx.Output, name + ".png");
+
+    public override bool AdvanceNative(Context c)
+    {
+        if (_video != null && ++_videoFrame % _videoEvery == 0)
+        {
+            ScreenCapture.CaptureScreenshot(Path.Combine(c.Output, "video-" + _video, $"f{_videoCount++:D5}.png"));
+        }
+
+        if (_writing != null)
+        {
+            if (File.Exists(_writing))
+            {
+                Shots.Add(_writingName);
+                _writing = null;
+                _wait = 5;
+            }
+            else if (++_writeFrames > 120)
+            {
+                MissingShots.Add(_writingName);
+                _writing = null;
+            }
+
+            return false;
+        }
+
+        if (_pendingShot != null)
+        {
+            if (--_wait <= 0)
+            {
+                var path = ShotPath(_pendingShot);
+                ScreenCapture.CaptureScreenshot(path);
+                c.Event("screenshot", new { path, tick = c.Tick });
+                _writingName = _pendingShot;
+                _writing = path;
+                _writeFrames = 0;
+                _pendingShot = null;
+            }
+
+            return false;
+        }
+
+        if (_wait > 0)
+        {
+            _wait--;
+            return false;
+        }
+
+        if (_step >= _steps.Count)
+        {
+            return true;
+        }
+
+        var (label, step, max) = _steps[_step];
+        if (step())
+        {
+            _step++;
+            _frames = 0;
+        }
+        else if (++_frames > max)
+        {
+            TimedOut.Add(label);
+            c.Event("timeout", new { label, frames = _frames });
+            _step++;
+            _frames = 0;
+        }
+
+        return false;
+    }
+
+    public override void Assert(Context c)
+    {
+        c.Check("all steps ran", _step >= _steps.Count, new { step = _step, of = _steps.Count });
+        c.Check("no step timed out", TimedOut.Count == 0, new { TimedOut });
+        c.Check("every screenshot was written", MissingShots.Count == 0, new { missing = MissingShots });
+        Verify(c);
+    }
+
+    protected virtual void Verify(Context c)
+    {
+    }
+
+    protected static void Select(Thing t)
+    {
+        Find.Selector.ClearSelection();
+        if (t != null && t.Spawned)
+        {
+            Find.Selector.Select(t, false, false);
+        }
+    }
+
+    public override void Teardown(Context c)
+    {
+        KeepCamera = false;
+        s_fakeMouse = null;
+        Find.DesignatorManager.Deselect();
+        _harmony?.UnpatchAll(_harmony.Id);
+        Prefs.PauseOnLoad = _priorPause;
+    }
+
+    // ---- plots ----
+
+    protected static IntVec3 At(int x, int floorOffset, int z = Z) => new IntVec3(x, 0, z + floorOffset);
+
+    protected void ClearCell(IntVec3 cell)
+    {
+        foreach (var t in cell.GetThingList(Map).ToList())
+        {
+            if (t is Pawn p)
+            {
+                LandingFixture.Retire(p);
+            }
+            else if (t.def.destroyable)
+            {
+                t.Destroy();
+            }
+            else
+            {
+                t.DeSpawn();
+            }
+        }
+    }
+
+    // ±5 rows: every cell of a dug-out basement room stays within 6.9 cells of the rock around it, so the
+    // overhead mountain does not collapse.
+    protected IEnumerable<IntVec3> Plot(int x0, int x1, int floorOffset, int z0 = Z - 5, int z1 = Z + 5) =>
+        CellRect.FromLimits(x0, z0 + floorOffset, x1, z1 + floorOffset).Cells;
+
+    /// <summary>Open surface ground: gravel, no roof, explored.</summary>
+    protected void SurfacePlot(int x0, int x1)
+    {
+        foreach (var cell in Plot(x0, x1, Surface))
+        {
+            ClearCell(cell);
+            Map.terrainGrid.SetTerrain(cell, Ctx.Def<TerrainDef>("Gravel"));
+            Map.roofGrid.SetRoof(cell, null);
+            Map.fogGrid.Unfog(cell);
+        }
+    }
+
+    /// <summary>A dug-out basement room: gravel under a thick rock roof, explored, with granite pillars every 4
+    /// cells along its north and south rows so the roof stands even where the generated basement is open cavern.
+    /// </summary>
+    protected void BasementRoom(int x0, int x1)
+    {
+        foreach (var cell in Plot(x0, x1, Basement))
+        {
+            ClearCell(cell);
+            Map.terrainGrid.SetTerrain(cell, Ctx.Def<TerrainDef>("Gravel"));
+            Map.roofGrid.SetRoof(cell, RoofDefOf.RoofRockThick);
+            Map.fogGrid.Unfog(cell);
+        }
+
+        for (var x = x0; x <= x1 + 3; x += 4)
+        {
+            var px = Math.Min(x, x1);
+            GenSpawn.Spawn(Ctx.Def<ThingDef>("Granite"), At(px, Basement, Z - 5), Map);
+            GenSpawn.Spawn(Ctx.Def<ThingDef>("Granite"), At(px, Basement, Z + 5), Map);
+        }
+
+        Map.roofCollapseBuffer.Clear();
+    }
+
+    /// <summary>Solid unexplored basement rock.</summary>
+    protected void BasementRock(int x0, int x1, string rock = "Granite")
+    {
+        foreach (var cell in Plot(x0, x1, Basement))
+        {
+            ClearCell(cell);
+            Map.terrainGrid.SetTerrain(cell, Ctx.Def<TerrainDef>("Gravel"));
+            Map.roofGrid.SetRoof(cell, RoofDefOf.RoofRockThick);
+            GenSpawn.Spawn(Ctx.Def<ThingDef>(rock), cell, Map);
+        }
+
+        Map.fogGrid.Refog(CellRect.FromLimits(x0, Z - 5, x1, Z + 5));
+    }
+
+    /// <summary>A walkable sky floor (rows Z-3..Z+3): a constructed roof on the surface below makes rooftop above
+    /// it, held up by steel columns on rows Z-3 and Z+3.</summary>
+    protected void SkyPlot(int x0, int x1)
+    {
+        for (var x = x0; x <= x1; x += 5)
+        {
+            Build("Column", At(x, Surface, Z - 3), "Steel", Faction.OfPlayer);
+            Build("Column", At(x, Surface, Z + 3), "Steel", Faction.OfPlayer);
+        }
+
+        foreach (var cell in Plot(x0, x1, Surface, Z - 3, Z + 3))
+        {
+            Map.roofGrid.SetRoof(cell, RoofDefOf.RoofConstructed);
+        }
+
+        foreach (var cell in Plot(x0, x1, Sky, Z - 3, Z + 3))
+        {
+            foreach (var t in cell.GetThingList(Map).ToList())
+            {
+                if (!(t is Pawn) && t.def.destroyable)
+                {
+                    t.Destroy();
+                }
+            }
+
+            Map.fogGrid.Unfog(cell);
+        }
+    }
+
+    protected Building_ABStairs2 Link(string defName, IntVec3 at, Rot4? rot = null)
+    {
+        var def = Ctx.Def<ThingDef>(defName);
+        var thing = ThingMaker.MakeThing(def, GenStuff.DefaultStuffFor(def));
+        thing.SetFactionDirect(Faction.OfPlayer);
+        return (Building_ABStairs2)GenSpawn.Spawn(thing, at, Map, rot ?? Rot4.North);
+    }
+
+    /// <summary>A link end spawned on its own, as an orphan would be (no far end established).</summary>
+    protected Building_ABStairs2 LoneEnd(string defName, IntVec3 at, Rot4? rot = null)
+    {
+        var flag = AccessTools.Field(typeof(Building_ABStairs2), "spawningCounterpart");
+        flag.SetValue(null, true);
+        try
+        {
+            return Link(defName, at, rot);
+        }
+        finally
+        {
+            flag.SetValue(null, false);
+        }
+    }
+
+    protected Thing Build(string defName, IntVec3 at, string stuff = null, Faction faction = null, Rot4? rot = null)
+    {
+        var def = Ctx.Def<ThingDef>(defName);
+        var thing = ThingMaker.MakeThing(def, stuff == null ? (def.MadeFromStuff ? GenStuff.DefaultStuffFor(def) : null)
+            : Ctx.Def<ThingDef>(stuff));
+        if (faction != null)
+        {
+            thing.SetFactionDirect(faction);
+        }
+
+        return GenSpawn.Spawn(thing, at, Map, rot ?? Rot4.North);
+    }
+
+    protected Thing PlayerWall(IntVec3 at) => Build("Wall", at, "BlocksGranite", Faction.OfPlayer);
+
+    protected AcceptanceReport CanPlace(string defName, IntVec3 at, Rot4 rot)
+    {
+        var def = Ctx.Def<ThingDef>(defName);
+        return GenConstruct.CanPlaceBlueprintAt(def, at, rot, Map, false, null, null, GenStuff.DefaultStuffFor(def));
+    }
+
+    protected static bool Linked(Building_ABStairs2 link) => link != null && link.Spawned && link.AnyLiveCounterpart;
+
+    protected static Building_ABStairs2 Far(Building_ABStairs2 link) =>
+        link?.Counterparts.FirstOrDefault(x => x != null && x.Spawned);
+
+    protected Building_ABStairs2 LinkAt(IntVec3 cell) => cell.GetThingList(Map).OfType<Building_ABStairs2>().FirstOrDefault();
+
+    protected int CountOf(string defName, IEnumerable<IntVec3> cells) =>
+        cells.Sum(cell => cell.GetThingList(Map).Where(t => t.def.defName == defName).Sum(t => t.stackCount));
+
+    protected bool CanReach(IntVec3 from, IntVec3 to) => Map.reachability.CanReach(from, to, PathEndMode.OnCell,
+        TraverseParms.For(TraverseMode.PassDoors, Danger.Deadly));
+
+    protected static string Things(Map map, IntVec3 cell) =>
+        string.Join(",", cell.GetThingList(map).Select(t => t.def.defName));
+
+    /// <summary>Show the build ghost for <paramref name="defName"/> at <paramref name="at"/>, and the message a
+    /// click there would give, as vanilla's designator does on a rejected click.</summary>
+    protected void Ghost(string defName, IntVec3 at, Rot4 rot)
+    {
+        var def = Ctx.Def<ThingDef>(defName);
+        var designator = new Designator_Build(def);
+        if (def.MadeFromStuff)
+        {
+            designator.SetStuffDef(GenStuff.DefaultStuffFor(def));
+        }
+
+        Select(null);
+        Find.DesignatorManager.Select(designator);
+        AccessTools.Field(typeof(Designator_Place), "placingRot").SetValue(designator, rot);
+        Point(at);
+        Messages.Clear();
+        var report = designator.CanDesignateCell(at);
+        if (!report.Accepted && !report.Reason.NullOrEmpty())
+        {
+            Messages.Message(report.Reason, MessageTypeDefOf.RejectInput, false);
+        }
+    }
+
+    protected void EndGhost()
+    {
+        Find.DesignatorManager.Deselect();
+        ReleaseMouse();
+    }
+
+    protected void Speed(TimeSpeed speed) => Find.TickManager.CurTimeSpeed = speed;
+}
+
+public sealed class LandingMatrix : LandingCase
+{
+    public override string Id => "landing.matrix";
+
+    public override string Intent =>
+        "Issues #28/#31: link landings never destroy buildings; refusals at placement; one ladder per landing";
+
+    private Pawn _walker;
+    private Building_ABStairs2 _clear;
+    private bool _crossedDown;
+
+    protected override void Arrange(Context c)
+    {
+        var map = c.Map;
+
+        // A x 8..16: ladder down onto a clear basement room; a colonist walks down and back.
+        SurfacePlot(8, 16);
+        BasementRoom(8, 16);
+        _clear = Link("AB2_LadderDown", At(12, Surface));
+        c.Check("clear: ladder linked to the room below", Linked(_clear) && Far(_clear).Position == At(12, Basement),
+            new { far = Far(_clear)?.Position.ToString() });
+
+        // B x 20..32: a ladder and 1x2 stairs (facing east) into solid unexplored rock.
+        SurfacePlot(20, 32);
+        BasementRock(20, 32);
+        Rand.PushState(2803);
+        var ladderB = Link("AB2_LadderDown", At(23, Surface));
+        var stairsB = Link("AB2_StairsDown", At(29, Surface), Rot4.East);
+        Rand.PopState();
+        var ladderApron = CellRect.CenteredOn(At(23, Basement), 1);
+        var stairsFar = Far(stairsB);
+        var stairsApron = stairsFar == null ? CellRect.Empty : stairsFar.OccupiedRect().ExpandedBy(1);
+        c.Check("rock: ladder and east-facing stairs linked", Linked(ladderB) && Linked(stairsB),
+            new { stairsFar = stairsFar?.OccupiedRect().ToString(), near = stairsB.OccupiedRect().ToString() });
+        c.Check("rock: the far stairs footprint matches the near one, rotated east",
+            stairsFar != null && stairsFar.Rotation == Rot4.East && stairsFar.OccupiedRect().Width == 2
+            && stairsFar.OccupiedRect().minX == stairsB.OccupiedRect().minX);
+        c.Check("rock: both landings and their aprons are dug out", ladderApron.Cells.Concat(stairsApron.Cells)
+            .All(cell => cell.GetEdifice(map) == null || cell.GetEdifice(map) is Building_ABStairs2));
+        var chunks = CountOf("ChunkGranite", ladderApron.ExpandedBy(2).Cells.Concat(stairsApron.ExpandedBy(2).Cells)
+            .Distinct());
+        c.Check("rock: carving drops granite chunks as mining would", chunks > 0, new { chunks });
+        c.Check("rock: no chunk lands on a link footprint",
+            !Far(ladderB).OccupiedRect().Cells.Concat(stairsFar?.OccupiedRect().Cells ?? Enumerable.Empty<IntVec3>())
+                .Any(cell => cell.GetThingList(map).Any(t => t.def.defName == "ChunkGranite")));
+        c.Event("rock", new { chunks });
+
+        // C x 36..44: a ladder into a steel vein.
+        SurfacePlot(36, 44);
+        BasementRock(36, 44, "MineableSteel");
+        var ladderC = Link("AB2_LadderDown", At(40, Surface));
+        var steel = CountOf("Steel", CellRect.CenteredOn(At(40, Basement), 4).Cells);
+        var perRock = c.Def<ThingDef>("MineableSteel").building.EffectiveMineableYield;
+        c.Check("ore: linked into the vein", Linked(ladderC));
+        c.Check("ore: carving the 3x3 landing yields full-yield steel for every vein cell",
+            steel >= perRock * 9 * c.Def<ThingDef>("MineableSteel").building.mineableDropChance * 0.99f && steel > 0,
+            new { steel, perRock });
+        c.Check("ore: dropped steel is not forbidden", CellRect.CenteredOn(At(40, Basement), 4).Cells
+            .SelectMany(cell => cell.GetThingList(map)).Where(t => t.def == ThingDefOf.Steel).All(t => !t.IsForbidden(Faction.OfPlayer)));
+
+        // D x 48..56: an unowned granite ruin wall where the ladder lands.
+        SurfacePlot(48, 56);
+        BasementRoom(48, 56);
+        var ruin = Build("Wall", At(52, Basement), "BlocksGranite");
+        c.Check("ruin: the wall is unowned", ruin.Faction == null);
+
+        // E x 58..72: 1x2 stairs with a player wall on one edge cell of the far footprint (centre clear); 3x3 grand
+        // stairs with a player wall on one far corner; a granite boulder in each apron that must not be carved.
+        SurfacePlot(58, 72);
+        BasementRoom(58, 72);
+        var stairsRect = GenAdj.OccupiedRect(At(60, Surface), Rot4.South, new IntVec2(1, 2));
+        var edgeCell = new IntVec3(60, 0, stairsRect.minZ - Surface);
+        var edgeWall = PlayerWall(edgeCell);
+        var edgeRock = Build("Granite", new IntVec3(61, 0, Z - 3));
+        var grandWall = PlayerWall(At(68, Basement, Z + 1));
+        c.Check("edge: the wall sits on one cell of the far footprint", stairsRect.Contains(At(60, Surface,
+            edgeCell.z)), new { stairs = stairsRect.ToString(), wall = edgeCell.ToString() });
+
+        // F x 74..82: a player butcher table (3x1) under the ladder.
+        SurfacePlot(74, 82);
+        BasementRoom(74, 82);
+        var bench = Build("TableButcher", At(78, Basement), null, Faction.OfPlayer);
+
+        // G x 86..94: a blueprint placed first, then a wall built on its landing.
+        SurfacePlot(86, 94);
+        BasementRoom(86, 94);
+
+        // H x 98..106: a player wall blueprint on the landing.
+        SurfacePlot(98, 106);
+        BasementRoom(98, 106);
+        var wallPlan = GenConstruct.PlaceBlueprintForBuild(ThingDefOf.Wall, At(102, Basement), map, Rot4.North,
+            Faction.OfPlayer, c.Def<ThingDef>("BlocksGranite"));
+
+        // I x 108..122: a steam geyser under a ladder, and one on the surface itself.
+        SurfacePlot(108, 122);
+        BasementRoom(108, 122);
+        var geyser = Build("SteamGeyser", At(112, Basement));
+        var surfaceGeyser = Build("SteamGeyser", At(119, Surface));
+
+        // J x 126..134: ordinary ladder pairs for teardown.
+        SurfacePlot(126, 134);
+        BasementRoom(126, 134);
+
+        // K x 138..150: three floors at one spot (#31). L x 154..162: orphan adoption.
+        SurfacePlot(138, 150);
+        BasementRoom(138, 150);
+        SkyPlot(138, 150);
+        SurfacePlot(154, 162);
+        BasementRoom(154, 162);
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+        // ---- placement: refusals and ghosts ----
+        var edgeReport = CanPlace("AB2_StairsDown", At(60, Surface), Rot4.South);
+        c.Check("edge: placing the 1x2 stairs is refused, naming the level and the wall", !edgeReport.Accepted
+            && edgeReport.Reason.Contains("level -1") && edgeReport.Reason.Contains(edgeWall.LabelShort),
+            new { reason = edgeReport.Reason });
+        var grandReport = CanPlace("AB2_GrandStairsDown", At(67, Surface), Rot4.South);
+        c.Check("edge: placing grand stairs over a corner wall is refused", !grandReport.Accepted
+            && grandReport.Reason.Contains(grandWall.LabelShort), new { reason = grandReport.Reason });
+        var benchReport = CanPlace("AB2_LadderDown", At(78, Surface), Rot4.North);
+        c.Check("bench: placing the ladder is refused", !benchReport.Accepted
+            && benchReport.Reason.Contains(bench.LabelShort), new { reason = benchReport.Reason });
+        var geyserReport = CanPlace("AB2_LadderDown", At(112, Surface), Rot4.North);
+        c.Check("geyser: placing a ladder over a geyser below is refused", !geyserReport.Accepted
+            && geyserReport.Reason.Contains("geyser"), new { reason = geyserReport.Reason });
+        var nearGeyserReport = CanPlace("AB2_LadderDown", At(119, Surface), Rot4.North);
+        c.Check("geyser: placing a ladder over a geyser on its own floor is refused", !nearGeyserReport.Accepted
+            && nearGeyserReport.Reason.Contains("geyser"), new { reason = nearGeyserReport.Reason });
+        c.Check("ruin: placing over an unowned ruin is allowed", CanPlace("AB2_LadderDown", At(52, Surface),
+            Rot4.North).Accepted);
+        c.Check("blueprint: placing over a planned wall is allowed", CanPlace("AB2_LadderDown", At(102, Surface),
+            Rot4.North).Accepted);
+        c.Check("rock: placing into unexplored rock is allowed",
+            CanPlace("AB2_LadderDown", At(33, Surface, Z + 5), Rot4.North).Accepted);
+        var landing = ABLinkLanding.Check(map, c.Def<ThingDef>("AB2_StairsDown"), At(60, Surface), Rot4.South, false,
+            null);
+        c.Check("edge: the classifier marks exactly the wall cell", landing.BlockedCells.Count == 1
+            && landing.BlockedCells[0] == edgeCell, new { cells = landing.BlockedCells.Select(x => x.ToString()) });
+
+        Do(() => View(At(63, Surface), 7f));
+        Do(() => Ghost("AB2_StairsDown", At(60, Surface), Rot4.South));
+        Do(() => Shot("01-placement-edge-stairs"));
+        Do(() => Ghost("AB2_GrandStairsDown", At(67, Surface), Rot4.South));
+        Do(() => Shot("02-placement-grand-stairs-corner"));
+        Do(() => { EndGhost(); View(At(64, Basement), 9f); });
+        Do(() => Shot("03-basement-walls-under-the-ghosts"));
+        Do(() => View(At(115, Surface), 7f));
+        Do(() => Ghost("AB2_LadderDown", At(112, Surface), Rot4.North));
+        Do(() => Shot("04-placement-geyser-below"));
+        Do(() => Ghost("AB2_LadderDown", At(119, Surface), Rot4.North));
+        Do(() => Shot("05-placement-geyser-here"));
+        Do(() => { EndGhost(); View(At(35, Surface, Z + 3), 7f); });
+        Do(() => Ghost("AB2_LadderDown", At(33, Surface, Z + 5), Rot4.North));
+        Do(() => Shot("06-placement-unexplored-hint"));
+        Do(EndGhost);
+
+        // ---- the far end spawned directly (dev spawn, generation, other mods) ----
+        Do(() =>
+        {
+            var ladderD = Link("AB2_LadderDown", At(52, Surface));
+            c.Check("ruin: ladder linked", Linked(ladderD));
+            c.Check("ruin: the ruin wall was cleared", ruin.Destroyed);
+            var blocks = CountOf("BlocksGranite", CellRect.CenteredOn(At(52, Basement), 3).Cells);
+            c.Check("ruin: it left its deconstruct yield", blocks > 0, new { blocks });
+            c.Check("ruin: the yield is off the landing", !At(52, Basement).GetThingList(map)
+                .Any(t => t.def.defName == "BlocksGranite"));
+
+            var stairsE = Link("AB2_StairsDown", At(60, Surface), Rot4.South);
+            c.Check("edge: spawned stairs stay unconnected", !Linked(stairsE));
+            c.Check("edge: the player wall stands", edgeWall.Spawned && !edgeWall.Destroyed);
+            c.Check("edge: nothing was carved", edgeRock.Spawned);
+            c.Check("edge: the inspect string says why", stairsE.GetInspectString().Contains("Not connected")
+                && stairsE.GetInspectString().Contains(edgeWall.LabelShort), new { inspect = stairsE.GetInspectString() });
+            var grandE = Link("AB2_GrandStairsDown", At(67, Surface), Rot4.South);
+            c.Check("edge: spawned grand stairs stay unconnected and the corner wall stands",
+                !Linked(grandE) && grandWall.Spawned);
+
+            var ladderF = Link("AB2_LadderDown", At(78, Surface));
+            c.Check("bench: spawned ladder stays unconnected and the bench stands", !Linked(ladderF) && bench.Spawned
+                && !bench.Destroyed);
+
+            var ladderH = Link("AB2_LadderDown", At(102, Surface));
+            c.Check("blueprint: ladder linked and the wall plan cancelled", Linked(ladderH) && wallPlan.Destroyed);
+
+            var ladderI = Link("AB2_LadderDown", At(112, Surface));
+            c.Check("geyser: spawned ladder stays unconnected and the geyser is untouched", !Linked(ladderI)
+                && geyser.Spawned);
+            c.Check("geyser: the surface geyser is untouched", surfaceGeyser.Spawned);
+
+            // Retry: remove the edge wall, press the gizmo.
+            edgeWall.Destroy(DestroyMode.Deconstruct);
+            var retry = stairsE.GetGizmos().OfType<Command_Action>()
+                .FirstOrDefault(g => g.defaultLabel == "AB_RetryConnection".Translate());
+            c.Check("retry: an unconnected link offers Retry connection", retry != null);
+            retry?.action();
+            c.Check("retry: after clearing the wall, Retry connects it", Linked(stairsE));
+            c.Check("retry: a connected link no longer offers it", !stairsE.GetGizmos().OfType<Command_Action>()
+                .Any(g => g.defaultLabel == "AB_RetryConnection".Translate()));
+        });
+        Do(() => { View(At(63, Basement), 7f); Select(LinkAt(At(60, Basement))); });
+        Do(() => Shot("07-basement-wall-kept-then-retried"));
+        Do(() => View(At(78, Basement), 7f));
+        Do(() => Shot("08-basement-bench-kept"));
+        Do(() => View(At(52, Basement), 7f));
+        Do(() => Shot("09-basement-ruin-cleared"));
+        Do(() => View(At(28, Basement), 9f));
+        Do(() => Shot("10-basement-rock-carved-chunks"));
+        Do(() => View(At(40, Basement), 7f));
+        Do(() => Shot("11-basement-ore-carved"));
+        Do(() => View(At(110, Basement), 7f));
+        Do(() => Shot("12-basement-geyser-kept"));
+
+        // ---- the construction gate: a wall built on the landing after the blueprint ----
+        Pawn builder = null;
+        Blueprint plan = null;
+        Do(() =>
+        {
+            builder = c.SpawnPawn("gate-builder", "Colonist", At(89, Surface), Faction.OfPlayer);
+            plan = (Blueprint)GenConstruct.PlaceBlueprintForBuild(c.Def<ThingDef>("AB2_LadderDown"), At(90, Surface),
+                map, Rot4.North, Faction.OfPlayer, GenStuff.DefaultStuffFor(c.Def<ThingDef>("AB2_LadderDown")));
+            JobFailReason.Clear();
+            var before = GenConstruct.CanConstruct(plan, builder, false, true);
+            c.Check("gate: the blueprint can be worked while its landing is clear", before,
+                new { reason = JobFailReason.Reason });
+            var wall = PlayerWall(At(90, Basement));
+            JobFailReason.Clear();
+            var blocked = GenConstruct.CanConstruct(plan, builder, false, true);
+            c.Check("gate: a wall built on the landing pauses it, with the reason", !blocked
+                && (JobFailReason.Reason ?? "").Contains(wall.LabelShort), new { reason = JobFailReason.Reason });
+            wall.Destroy();
+            c.Check("gate: work resumes once the wall is gone", GenConstruct.CanConstruct(plan, builder, false, true));
+            plan.Destroy(DestroyMode.Cancel);
+            builder.drafter.Drafted = true;
+        });
+
+        // ---- teardown (ordinary pairs, unchanged) ----
+        Do(() =>
+        {
+            var upper = Link("AB2_LadderDown", At(128, Surface));
+            var lower = Far(upper);
+            upper.Destroy(DestroyMode.Deconstruct);
+            c.Check("teardown: removing the near end removes the far end", lower != null && lower.Destroyed);
+            var upper2 = Link("AB2_LadderDown", At(132, Surface));
+            var lower2 = Far(upper2);
+            lower2?.Destroy(DestroyMode.Deconstruct);
+            c.Check("teardown: removing the far end removes the near end", lower2 != null && upper2.Destroyed);
+        });
+
+        // ---- three floors at one spot (#31) ----
+        Building_ABStairs2 bottom = null, middle = null, top = null, beside = null;
+        Do(() =>
+        {
+            bottom = Link("AB2_LadderUp", At(142, Basement));
+            middle = Far(bottom);
+            c.Check("three floors: ladder up from the basement linked to the surface", Linked(bottom)
+                && middle?.Position == At(142, Surface));
+            var skyTerrain = map.terrainGrid.TerrainAt(At(142, Sky))?.defName;
+            c.Event("sky", new { skyTerrain });
+            var report = CanPlace("AB2_LadderDown", At(142, Sky), Rot4.North);
+            c.Check("three floors: a ladder down from the sky onto the same spot is refused (place it one over)",
+                !report.Accepted && report.Reason.Contains("one cell over"), new { reason = report.Reason, skyTerrain });
+        });
+        Do(() => View(At(142, Sky), 7f));
+        Do(() => Ghost("AB2_LadderDown", At(142, Sky), Rot4.North));
+        Do(() => Shot("13-three-floors-refused-from-the-sky"));
+        Do(EndGhost);
+        Do(() =>
+        {
+            top = Link("AB2_LadderDown", At(142, Sky));
+            c.Check("three floors: spawned anyway, it stays unconnected", !Linked(top));
+            c.Check("three floors: the first ladder keeps its own landing", Linked(bottom) && Far(bottom) == middle
+                && middle.Counterparts.Count == 1);
+            beside = Link("AB2_LadderDown", At(143, Sky));
+            c.Check("three floors: one cell over, it links", Linked(beside));
+        });
+        Do(() => { View(At(142, Surface), 7f); Select(LinkAt(At(142, Surface))); });
+        Do(() => Shot("14-three-floors-surface-both-landings"));
+        Do(() => Select(null));
+        Do(() =>
+        {
+            beside.Destroy(DestroyMode.Deconstruct);
+            top.Destroy(DestroyMode.Deconstruct);
+            c.Check("three floors: removing the sky ladders keeps the basement route", Linked(bottom)
+                && CanReach(At(142, Basement, Z + 2), At(142, Surface, Z + 2)));
+        });
+
+        // ---- orphan adoption ----
+        Do(() =>
+        {
+            var orphan = LoneEnd("AB2_LadderUp", At(158, Basement));
+            c.Check("orphan: a lone ladder end starts unconnected", !Linked(orphan));
+            var down = Link("AB2_LadderDown", At(158, Surface));
+            c.Check("orphan: building the missing end adopts it", Linked(down) && Far(down) == orphan
+                && At(158, Basement).GetThingList(map).OfType<Building_ABStairs2>().Count() == 1);
+            var wrongRot = LoneEnd("AB2_LadderUp", At(160, Basement), Rot4.East);
+            var report = CanPlace("AB2_LadderDown", At(160, Surface), Rot4.North);
+            c.Check("orphan: a lone end facing another way is not adopted", !report.Accepted,
+                new { reason = report.Reason });
+            wrongRot.Destroy();
+        });
+
+        // ---- a colonist walks down the clear ladder and back ----
+        Do(() =>
+        {
+            Speed(TimeSpeed.Superfast);
+            _walker = c.SpawnPawn("walker", "Colonist", At(12, Surface, Z + 3), Faction.OfPlayer);
+            _walker.drafter.Drafted = true;
+            _walker.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, At(12, Basement, Z - 3)));
+        });
+        Until("walker reaches the basement", () =>
+        {
+            if (_walker.Position == At(12, Basement, Z - 3))
+            {
+                _crossedDown = true;
+                return true;
+            }
+
+            return false;
+        }, 6000);
+        Do(() => _walker.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, At(12, Surface, Z + 3))));
+        Until("walker returns to the surface", () => _walker.Position == At(12, Surface, Z + 3), 6000);
+        Do(() => Speed(TimeSpeed.Normal));
+    }
+
+    protected override void Verify(Context c)
+    {
+        c.Check("clear: a colonist crossed down and back", _crossedDown && _walker.Position == At(12, Surface, Z + 3));
+        c.Check("screenshots taken", Shots.Count == 14, new { shots = Shots });
+    }
+}
+
+public sealed class LandingConstruction : LandingCase
+{
+    public override string Id => "landing.construction";
+
+    public override string Intent =>
+        "Issue #28: the first ladder into unexplored ground carves cleanly; a hidden protected thing pauses the frame";
+
+    private Pawn _builder;
+    private Frame _first;
+    private Frame _casketFrame;
+    private Frame _geyserFrame;
+    private Thing _casket;
+    private Thing _geyser;
+    private int _refusedAt;
+    private int _loops;
+    private float _casketFrameMaterials;
+
+    protected override void Arrange(Context c)
+    {
+        var map = c.Map;
+        SurfacePlot(20, 100);
+        // Unexplored basement: granite with a steel vein through the first ladder's landing.
+        BasementRock(24, 36);
+        foreach (var cell in new[] { At(31, Basement, Z), At(31, Basement, Z + 1), At(30, Basement, Z + 1) })
+        {
+            ClearCell(cell);
+            GenSpawn.Spawn(c.Def<ThingDef>("MineableSteel"), cell, map);
+        }
+
+        map.fogGrid.Refog(CellRect.FromLimits(24, Z - 5, 36, Z + 5));
+        // A casket holding a pawn, in an unexplored room under the second frame.
+        BasementRoom(54, 66);
+        _casket = Build("AncientCryptosleepCasket", At(60, Basement));
+        var sleeper = PawnGenerator.GeneratePawn(new PawnGenerationRequest(c.Def<PawnKindDef>("Megascarab"), null,
+            forceGenerateNewPawn: true));
+        ((Building_Casket)_casket).TryAcceptThing(sleeper);
+        map.fogGrid.Refog(CellRect.FromLimits(54, Z - 5, 66, Z + 5));
+        // A steam geyser in an unexplored room under the third frame.
+        BasementRoom(84, 96);
+        _geyser = Build("SteamGeyser", At(90, Basement));
+        map.fogGrid.Refog(CellRect.FromLimits(84, Z - 5, 96, Z + 5));
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+        c.Check("the hidden things are unfogged-only from the player's view", At(60, Basement).Fogged(map)
+            && At(90, Basement).Fogged(map) && At(30, Basement).Fogged(map));
+        c.Check("placement allows all three: nothing visible is in the way",
+            CanPlace("AB2_LadderDown", At(30, Surface), Rot4.North).Accepted
+            && CanPlace("AB2_LadderDown", At(60, Surface), Rot4.North).Accepted
+            && CanPlace("AB2_LadderDown", At(90, Surface), Rot4.North).Accepted);
+
+        _first = SuppliedFrame(At(30, Surface));
+        _casketFrame = SuppliedFrame(At(60, Surface));
+        _geyserFrame = SuppliedFrame(At(90, Surface));
+        _casketFrameMaterials = _casketFrame.resourceContainer.TotalStackCount;
+        _builder = SpawnBuilder(c, At(45, Surface));
+        ABLinkLanding.RefusedCompletions = 0;
+
+        // One frame at a time, so the video follows each event: all three stay forbidden through the runner's warm-up
+        // and are released in turn.
+        _first.SetForbidden(true, false);
+        _casketFrame.SetForbidden(true, false);
+        _geyserFrame.SetForbidden(true, false);
+        Do(() =>
+        {
+            View(At(36, Surface), 6f);
+            StartVideo("construction", 3);
+            Teleport(At(32, Surface, Z + 1));
+            _first.SetForbidden(false, false);
+            Speed(TimeSpeed.Fast);
+        });
+        Until("the first ladder is finished", () => _first.Destroyed && LinkAt(At(30, Surface)) != null, 6000);
+        Do(() => Speed(TimeSpeed.Normal));
+        Hold(30);
+        Do(() => { View(At(30, Basement), 6f, false); Select(LinkAt(At(30, Basement))); });
+        Do(() => Shot("20-first-ladder-into-unexplored-basement"));
+        Hold(60);
+        Do(() =>
+        {
+            Select(null);
+            View(At(60, Surface), 6f);
+            Teleport(At(62, Surface, Z + 1));
+            _casketFrame.SetForbidden(false, false);
+            Speed(TimeSpeed.Fast);
+        });
+        Until("the casket landing was refused", () => ABLinkLanding.RefusedCompletions >= 1, 6000);
+        Do(() => Speed(TimeSpeed.Normal));
+        Hold(30);
+        Do(() => { View(At(60, Surface), 6f, false); Select(_casketFrame); });
+        Do(() => Shot("21-refused-frame-kept-with-message"));
+        Hold(40);
+        Do(() => { View(At(60, Basement), 6f, false); Select(_casket); });
+        Do(() => Shot("22-casket-revealed"));
+        Hold(60);
+        Do(() =>
+        {
+            Select(null);
+            View(At(90, Surface), 6f, false);
+            Teleport(At(92, Surface, Z + 1));
+            _geyserFrame.SetForbidden(false, false);
+            Speed(TimeSpeed.Fast);
+        });
+        Until("the geyser landing was refused", () => ABLinkLanding.RefusedCompletions >= 2, 6000);
+        Do(() => Speed(TimeSpeed.Normal));
+        Hold(30);
+        Do(() => { View(At(90, Basement), 6f, false); Select(_geyser); });
+        Do(() => Shot("23-geyser-revealed"));
+        Hold(60);
+        Do(() =>
+        {
+            StopVideo();
+            Select(null);
+            View(At(75, Surface), 9f);
+            _refusedAt = Find.TickManager.TicksGame;
+            Speed(TimeSpeed.Superfast);
+        });
+        Until("2500 ticks pass after the refusals", () =>
+        {
+            var job = _builder.CurJob;
+            if (job != null && job.def == JobDefOf.FinishFrame
+                && (job.targetA.Thing == _casketFrame || job.targetA.Thing == _geyserFrame))
+            {
+                _loops++;
+            }
+
+            return Find.TickManager.TicksGame - _refusedAt > 2500;
+        }, 20000);
+        Do(() => Speed(TimeSpeed.Normal));
+    }
+
+    /// <summary>Put the builder beside the next frame, so the video shows the work rather than the walk.</summary>
+    private void Teleport(IntVec3 cell)
+    {
+        _builder.jobs.StopAll();
+        _builder.Position = cell;
+        _builder.Notify_Teleported();
+    }
+
+    private Frame SuppliedFrame(IntVec3 at)
+    {
+        var def = Ctx.Def<ThingDef>("AB2_LadderDown");
+        var frame = (Frame)ThingMaker.MakeThing(def.frameDef, GenStuff.DefaultStuffFor(def));
+        frame.SetFactionDirect(Faction.OfPlayer);
+        GenSpawn.Spawn(frame, at, Map, Rot4.North);
+        foreach (var cost in frame.TotalMaterialCost())
+        {
+            var t = ThingMaker.MakeThing(cost.thingDef);
+            t.stackCount = cost.count;
+            frame.resourceContainer.TryAdd(t);
+        }
+
+        frame.workDone = frame.WorkToBuild * 0.8f;
+        return frame;
+    }
+
+    private static Pawn SpawnBuilder(Context c, IntVec3 at)
+    {
+        // Generated here rather than as a named rwtf subject, so candidates unable to build can be discarded.
+        Pawn pawn = null;
+        for (var i = 0; i < 20 && pawn == null; i++)
+        {
+            var candidate = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist,
+                Faction.OfPlayer, forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+            if (!candidate.WorkTypeIsDisabled(WorkTypeDefOf.Construction))
+            {
+                pawn = candidate;
+            }
+            else
+            {
+                Find.WorldPawns.PassToWorld(candidate, PawnDiscardDecideMode.Discard);
+            }
+        }
+
+        if (pawn == null)
+        {
+            throw new Unsupported("no colonist able to construct");
+        }
+
+        GenSpawn.Spawn(pawn, at, c.Map);
+        c.Event("builder", new { pawn = pawn.LabelShort });
+
+        pawn.workSettings.EnableAndInitialize();
+        foreach (var w in DefDatabase<WorkTypeDef>.AllDefs)
+        {
+            if (!pawn.WorkTypeIsDisabled(w))
+            {
+                pawn.workSettings.SetPriority(w, w == WorkTypeDefOf.Construction ? 1 : 0);
+            }
+        }
+
+        pawn.skills.GetSkill(SkillDefOf.Construction).Level = 12;
+        return pawn;
+    }
+
+    protected override void Verify(Context c)
+    {
+        var map = c.Map;
+        var first = LinkAt(At(30, Surface));
+        c.Check("first ladder: built and linked into the unexplored basement", Linked(first));
+        var apron = CellRect.CenteredOn(At(30, Basement), 1);
+        c.Check("first ladder: its landing and apron were dug out", apron.Cells.All(cell =>
+            cell.GetEdifice(map) == null || cell.GetEdifice(map) is Building_ABStairs2));
+        var near = CellRect.CenteredOn(At(30, Basement), 4).Cells.ToList();
+        var steel = CountOf("Steel", near);
+        var chunks = CountOf("ChunkGranite", near);
+        c.Check("first ladder: the steel vein dropped steel", steel > 0, new { steel, chunks });
+        c.Event("first-ladder-yield", new { steel, chunks });
+        c.Check("first ladder: the landing is explored", !At(30, Basement).Fogged(map));
+
+        c.Check("hidden landings: both frames refused exactly once each", ABLinkLanding.RefusedCompletions == 2,
+            new { refused = ABLinkLanding.RefusedCompletions });
+        c.Check("hidden landings: both frames still stand", _casketFrame.Spawned && _geyserFrame.Spawned);
+        c.Check("hidden landings: the frame kept every material",
+            _casketFrame.resourceContainer.TotalStackCount == _casketFrameMaterials,
+            new { now = _casketFrame.resourceContainer.TotalStackCount, before = _casketFrameMaterials });
+        c.Check("hidden landings: casket and geyser untouched", _casket.Spawned && _geyser.Spawned
+            && ABLinkLanding.HoldsPawn(_casket));
+        c.Check("hidden landings: both landings are now explored", !At(60, Basement).Fogged(map)
+            && !At(90, Basement).Fogged(map));
+        c.Check("hidden landings: no link was spawned", LinkAt(At(60, Surface)) == null && LinkAt(At(90, Surface)) == null);
+        c.Check("hidden landings: the builder did not go back to the refused frames", _loops == 0, new { _loops });
+        JobFailReason.Clear();
+        c.Check("hidden landings: the construction gate now gives the reason",
+            !GenConstruct.CanConstruct(_casketFrame, _builder, false, true)
+            && (JobFailReason.Reason ?? "").Contains(_casket.LabelShort), new { reason = JobFailReason.Reason });
+        c.Check("screenshots taken", Shots.Count == 4, new { shots = Shots });
+    }
+}
+
+public sealed class LegacyHub : LandingCase
+{
+    public override string Id => "link.legacy-hub";
+
+    public override string Intent =>
+        "Issue #31: a middle ladder shared by two ladders (saved by older builds) keeps both routes and tears down safely";
+
+    // Hub x 84: removing the TOP ladder keeps the basement route. Hub x 92: removing the BOTTOM keeps the sky
+    // route. Hub x 100: removing the MIDDLE removes both. Hub x 108: removing top then bottom removes the middle
+    // with the second one. Near the map centre, where the runner's rendered capture after reload looks.
+    private static readonly int[] Hubs = { 84, 92, 100, 108 };
+
+    protected override void Arrange(Context c)
+    {
+        SurfacePlot(78, 114);
+        BasementRoom(78, 114);
+        SkyPlot(78, 114);
+        c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        var add = AccessTools.Method(typeof(Building_ABStairs2), "AddCounterpart");
+        foreach (var x in Hubs)
+        {
+            var bottom = Link("AB2_LadderUp", At(x, Basement));
+            var middle = Far(bottom);
+            // What builds before #31 did: the sky ladder down adopted the already paired middle end.
+            var top = LoneEnd("AB2_LadderDown", At(x, Sky));
+            add.Invoke(top, new object[] { middle });
+            add.Invoke(middle, new object[] { top });
+            ABWormhole.Link(top, middle);
+            c.Check("hub " + x + ": the legacy shared state was built", middle != null && middle.Counterparts.Count == 2
+                && Linked(top) && Linked(bottom));
+        }
+
+        Do(() => View(At(96, Surface), 12f));
+        Do(() => Shot("30-legacy-hubs-surface-before-save"));
+        Do(() => View(At(96, Sky), 12f));
+        Do(() => Shot("31-legacy-hubs-sky-before-save"));
+    }
+
+    protected override void Verify(Context c)
+    {
+        c.Check("screenshots taken", Shots.Count == 2, new { shots = Shots });
+    }
+
+    public override void AfterReload(Context c)
+    {
+        var map = c.Map;
+        // The runner's rendered capture after this: the surface over hubs 84..108, the kept middle of hub 84 selected.
+        KeepCamera = true;
+        ABBandView.SetBand(map, 1, false);
+        Find.CameraDriver.SetRootPosAndSize(new Vector3(96.5f, 0f, Z + Surface + .5f), 9f);
+        Messages.Clear();
+        Building_ABStairs2 Bottom(int x) => LinkAt(At(x, Basement));
+        Building_ABStairs2 Middle(int x) => LinkAt(At(x, Surface));
+        Building_ABStairs2 Top(int x) => LinkAt(At(x, Sky));
+        foreach (var x in Hubs)
+        {
+            c.Check("hub " + x + ": after reload the middle still has both ladders",
+                Middle(x)?.Counterparts.Count(cp => cp != null && cp.Spawned) == 2);
+            c.Check("hub " + x + ": after reload both routes work",
+                CanReach(At(x, Basement, Z + 2), At(x, Surface, Z + 2)) && CanReach(At(x, Sky, Z + 2), At(x, Surface, Z + 2)));
+        }
+
+        Top(84).Destroy(DestroyMode.Deconstruct);
+        c.Check("hub 84: removing the top ladder keeps the middle and the basement route",
+            Middle(84) != null && Linked(Bottom(84)) && CanReach(At(84, Basement, Z + 2), At(84, Surface, Z + 2)));
+
+        Bottom(92).Destroy(DestroyMode.Deconstruct);
+        c.Check("hub 92: removing the bottom ladder keeps the middle and the sky route",
+            Middle(92) != null && Linked(Top(92)) && CanReach(At(92, Sky, Z + 2), At(92, Surface, Z + 2)));
+
+        var b100 = Bottom(100);
+        var t100 = Top(100);
+        Middle(100).Destroy(DestroyMode.Deconstruct);
+        c.Check("hub 100: removing the middle removes both ladders", b100.Destroyed && t100.Destroyed);
+
+        var m108 = Middle(108);
+        Top(108).Destroy(DestroyMode.Deconstruct);
+        c.Check("hub 108: after the top goes the middle stays", m108.Spawned && Linked(Bottom(108)));
+        Bottom(108).Destroy(DestroyMode.Deconstruct);
+        c.Check("hub 108: the middle goes with the second ladder", m108.Destroyed);
+
+        var survivors = map.listerThings.AllThings.OfType<Building_ABStairs2>().ToList();
+        c.Check("no unconnected link is left behind", survivors.All(Linked),
+            new { links = survivors.Select(l => l.def.defName + "@" + l.Position + ":" + Linked(l)) });
+        c.Event("legacy-hub-after", new { links = survivors.Count });
+        Select(Middle(84));
+    }
+}
