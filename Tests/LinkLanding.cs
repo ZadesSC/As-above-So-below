@@ -774,6 +774,14 @@ public sealed class LandingMatrix : LandingCase
             Build("Granite", rock);
         }
 
+        // X (sixth review of #34): owned natural rock in plot J's basement. Player-owned granite on the footprint of
+        // a ladder at (128, Z+3); granite owned by another faction in the apron of a ladder at (132, Z+3), with an
+        // ordinary boulder on the other side of that apron.
+        var ownedFoot = Build("Granite", At(128, Basement, Z + 3), null, Faction.OfPlayer);
+        var ownedApron = Build("Granite", At(133, Basement, Z + 3), null, other);
+        var plainApron = Build("Granite", At(131, Basement, Z + 3));
+        c.Check("owned rock: the fixture's rocks are owned as intended", ownedFoot.Faction == Faction.OfPlayer
+            && ownedApron.Faction == other && plainApron.Faction == null);
         var hiddenNeighbour = At(116, Surface, Z + 2);
         map.fogGrid.Refog(CellRect.SingleCell(hiddenNeighbour));
         // V (third review of #34): a quest-tagged lone ladder end that would otherwise be adopted (x 156), and a
@@ -1245,6 +1253,18 @@ public sealed class LandingMatrix : LandingCase
             c.Check("top-level elevator: with platform laid, Retry builds the whole shaft", topRiseOk
                 && topMembers.Count == 3 && topMembers.All(m => m.Counterparts.Count(cp => cp != null && cp.Spawned) == 2),
                 new { members = topMembers.Select(m => m.Position.ToString()) });
+
+            // Sixth review: owned natural rock is never dug out.
+            var ownedReport = CanPlace("AB2_LadderDown", At(128, Surface, Z + 3), Rot4.North);
+            c.Check("owned rock: player-owned rock on the landing refuses placement", !ownedReport.Accepted
+                && ownedReport.Reason.Contains(ownedFoot.LabelShort), new { reason = ownedReport.Reason });
+            var ownedLadder = Link("AB2_LadderDown", At(128, Surface, Z + 3));
+            c.Check("owned rock: a spawned ladder over it stays unconnected and the rock stands",
+                !Linked(ownedLadder) && ownedFoot.Spawned);
+            var apronOwnedLadder = Link("AB2_LadderDown", At(132, Surface, Z + 3));
+            c.Check("owned rock: with owned rock only in the apron the ladder links, the owned rock stands and the "
+                + "ordinary boulder beside it is dug out", Linked(apronOwnedLadder) && ownedApron.Spawned
+                && plainApron.Destroyed);
 
             var foreignLadder = Link("AB2_LadderDown", At(105, Surface));
             c.Check("foreign plan: a spawned ladder stays unconnected and the other faction's plan stands",
