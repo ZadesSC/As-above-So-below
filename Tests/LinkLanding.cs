@@ -786,6 +786,12 @@ public sealed class LandingMatrix : LandingCase
         // x 154 would land (same def, position and rotation).
         var foreignOrphan = LoneEnd("AB2_LadderUp", At(154, Basement));
         foreignOrphan.SetFaction(other);
+        // Z (eighth review of #34): a factionless lone ladder-up end where a player ladder at x 162 would land, and
+        // another factionless one at x 161 for a factionless ladder down to adopt.
+        var factionlessOrphan = LoneEnd("AB2_LadderUp", At(162, Basement));
+        factionlessOrphan.SetFaction(null);
+        var factionlessPair = LoneEnd("AB2_LadderUp", At(161, Basement));
+        factionlessPair.SetFaction(null);
         var hiddenNeighbour = At(116, Surface, Z + 2);
         map.fogGrid.Refog(CellRect.SingleCell(hiddenNeighbour));
         // V (third review of #34): a quest-tagged lone ladder end that would otherwise be adopted (x 156), and a
@@ -1285,6 +1291,25 @@ public sealed class LandingMatrix : LandingCase
             overForeign.Destroy(DestroyMode.Deconstruct);
             c.Check("foreign orphan: removing the player ladder leaves the foreign end standing",
                 foreignOrphan.Spawned && !foreignOrphan.Destroyed);
+
+            // Eighth review: a player ladder does not adopt a factionless orphan; two factionless ends still connect.
+            var factionlessReport = CanPlace("AB2_LadderDown", At(162, Surface), Rot4.North);
+            c.Check("factionless orphan: placing a player ladder over it is refused", !factionlessReport.Accepted
+                && factionlessReport.Reason.Contains(factionlessOrphan.LabelShort), new { reason = factionlessReport.Reason });
+            var overFactionless = Link("AB2_LadderDown", At(162, Surface));
+            var factionlessRetry = overFactionless.GetGizmos().OfType<Command_Action>()
+                .FirstOrDefault(g => g.defaultLabel == "AB_RetryConnection".Translate());
+            factionlessRetry?.action();
+            c.Check("factionless orphan: a spawned player ladder and Retry stay unconnected; the end is not adopted",
+                !Linked(overFactionless) && factionlessRetry != null && factionlessOrphan.Counterparts.Count == 0
+                && factionlessOrphan.Faction == null);
+            overFactionless.Destroy(DestroyMode.Deconstruct);
+            c.Check("factionless orphan: removing the player ladder leaves it standing", factionlessOrphan.Spawned);
+            var downDef = c.Def<ThingDef>("AB2_LadderDown");
+            var factionlessDown = (Building_ABStairs2)GenSpawn.Spawn(ThingMaker.MakeThing(downDef,
+                GenStuff.DefaultStuffFor(downDef)), At(161, Surface), map, Rot4.North);
+            c.Check("factionless pair: a factionless ladder down adopts the factionless end and links",
+                factionlessDown.Faction == null && Linked(factionlessDown) && Far(factionlessDown) == factionlessPair);
 
             var foreignLadder = Link("AB2_LadderDown", At(105, Surface));
             c.Check("foreign plan: a spawned ladder stays unconnected and the other faction's plan stands",
