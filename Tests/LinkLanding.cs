@@ -943,9 +943,16 @@ public sealed class LandingMatrix : LandingCase
                 platform = platformGround.Invoke(null, new object[] { map, riseHidden }),
             });
             map.fogGrid.Unfog(riseHidden);
+            AcceptanceReport seenVacuum;
             Vacuum = true;
-            var seenVacuum = worker.AllowsPlacing(stairsUp, riseAnchor, Rot4.East, map);
-            Vacuum = false;
+            try
+            {
+                seenVacuum = worker.AllowsPlacing(stairsUp, riseAnchor, Rot4.East, map);
+            }
+            finally
+            {
+                Vacuum = false;
+            }
             c.Check("vacuum: once the bare cell is explored, placement is refused for needing a platform",
                 !seenVacuum.Accepted && seenVacuum.Reason == "AB_OrbitLinkNeedsPlatform".Translate(),
                 new { reason = seenVacuum.Reason });
@@ -1091,6 +1098,74 @@ public sealed class LandingMatrix : LandingCase
             }
 
             riseFrame.Destroy(DestroyMode.Cancel);
+
+            // Fourth review: a ladder spawned straight onto a geyser, destination clear.
+            var geyserLadder = Link("AB2_LadderDown", At(119, Surface));
+            c.Check("near geyser: a ladder spawned directly onto a geyser stays unconnected", !Linked(geyserLadder)
+                && surfaceGeyser.Spawned && geyserLadder.Counterparts.Count == 0);
+            var geyserRetry = geyserLadder.GetGizmos().OfType<Command_Action>()
+                .FirstOrDefault(g => g.defaultLabel == "AB_RetryConnection".Translate());
+            geyserRetry?.action();
+            c.Check("near geyser: Retry with the geyser still there stays unconnected", geyserRetry != null
+                && !Linked(geyserLadder) && geyserLadder.Counterparts.Count == 0);
+            geyserLadder.Destroy();
+
+            // Fourth review: an elevator spawned on bare ground in vacuum, on the surface with a level above and
+            // below. It must create no endpoint at all, then the whole shaft once platform is laid.
+            var elevatorDef = c.Def<ThingDef>("AB2_Elevator");
+            var elevatorAt = At(182, Surface, Z + 3);
+            var elevatorRect = GenAdj.OccupiedRect(elevatorAt, Rot4.North, elevatorDef.Size);
+            foreach (var cell in elevatorRect)
+            {
+                map.terrainGrid.SetTerrain(cell, bare);
+            }
+
+            Building_ABStairs2 elevator;
+            Vacuum = true;
+            try
+            {
+                elevator = Link("AB2_Elevator", elevatorAt);
+            }
+            finally
+            {
+                Vacuum = false;
+            }
+
+            var shaftBefore = map.listerThings.ThingsOfDef(elevatorDef).Count;
+            c.Check("elevator: on bare ground in vacuum no shaft member is created",
+                elevator.Counterparts.Count == 0 && shaftBefore == 1
+                && elevator.GetInspectString().Contains("AB_OrbitLinkNeedsPlatform".Translate()),
+                new { members = shaftBefore, inspect = elevator.GetInspectString() });
+            var elevatorRetry = elevator.GetGizmos().OfType<Command_Action>()
+                .FirstOrDefault(g => g.defaultLabel == "AB_RetryConnection".Translate());
+            c.Check("elevator: Retry connection is offered", elevatorRetry != null);
+            foreach (var cell in elevatorRect)
+            {
+                map.terrainGrid.SetTerrain(cell, platform);
+            }
+
+            // The platform rule is checked under simulated vacuum; Retry itself runs with it off, because carving
+            // the landings runs vanilla's vacuum path-grid code, which needs Odyssey really loaded.
+            var mayRise = AccessTools.Method(orbit, "LinkMayRise", new[] { typeof(Map), typeof(CellRect) });
+            bool riseOk;
+            Vacuum = true;
+            try
+            {
+                riseOk = (bool)mayRise.Invoke(null, new object[] { map, elevator.OccupiedRect() });
+            }
+            finally
+            {
+                Vacuum = false;
+            }
+
+            c.Check("elevator: with platform laid, the vacuum platform rule passes", riseOk);
+            elevatorRetry?.action();
+
+            var members = map.listerThings.ThingsOfDef(elevatorDef).OfType<Building_ABStairs2>().ToList();
+            c.Check("elevator: after platform and Retry the whole shaft exists, every member linked to the other two",
+                members.Count == 3 && members.All(m => m.Counterparts.Count(cp => cp != null && cp.Spawned) == 2)
+                && members.Select(m => ABBands.BandOf(map, m.Position)).Distinct().Count() == 3,
+                new { members = members.Select(m => m.Position.ToString()) });
 
             var foreignLadder = Link("AB2_LadderDown", At(105, Surface));
             c.Check("foreign plan: a spawned ladder stays unconnected and the other faction's plan stands",
