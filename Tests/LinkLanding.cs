@@ -169,6 +169,8 @@ public abstract class LandingCase : Rwtf.Scenario
         // cursor text beside the faked cursor instead, through the same PlaceWorker method.
         _harmony.Patch(AccessTools.Method(typeof(DesignatorManager), nameof(DesignatorManager.DesignationManagerOnGUI)),
             postfix: new HarmonyMethod(typeof(LandingCase), nameof(AttachmentsPostfix)));
+        _harmony.Patch(AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABOrbitRules"), "InVacuum"),
+            prefix: new HarmonyMethod(typeof(LandingCase), nameof(VacuumPrefix)));
         // Keep the case's own camera for the runner's capture after reload (it otherwise jumps to the map centre).
         _harmony.Patch(AccessTools.Method(typeof(CameraDriver), nameof(CameraDriver.JumpToCurrentMapLoc),
             new[] { typeof(IntVec3) }), prefix: new HarmonyMethod(typeof(LandingCase), nameof(JumpPrefix)));
@@ -191,6 +193,20 @@ public abstract class LandingCase : Rwtf.Scenario
     }
 
     protected static bool KeepCamera;
+
+    /// <summary>Test seam: while set, AASB's InVacuum answers true (this fixture is not a space map).</summary>
+    protected static bool Vacuum;
+
+    private static bool VacuumPrefix(ref bool __result)
+    {
+        if (!Vacuum)
+        {
+            return true;
+        }
+
+        __result = true;
+        return false;
+    }
 
     private static bool JumpPrefix() => !KeepCamera;
 
@@ -363,6 +379,7 @@ public abstract class LandingCase : Rwtf.Scenario
     public override void Teardown(Context c)
     {
         KeepCamera = false;
+        Vacuum = false;
         s_fakeMouse = null;
         Find.DesignatorManager.Deselect();
         _harmony?.UnpatchAll(_harmony.Id);
@@ -739,6 +756,25 @@ public sealed class LandingMatrix : LandingCase
 
         var hiddenNeighbour = At(116, Surface, Z + 2);
         map.fogGrid.Refog(CellRect.SingleCell(hiddenNeighbour));
+        // V (third review of #34): a quest-tagged lone ladder end that would otherwise be adopted (x 156), and a
+        // quest-tagged player conduit plan (x 175), each where a ladder lands.
+        var taggedOrphan = LoneEnd("AB2_LadderUp", At(156, Basement));
+        taggedOrphan.questTags = new List<string> { "aasb.test.quest" };
+        var taggedConduit = GenConstruct.PlaceBlueprintForBuild(ThingDefOf.PowerConduit, At(175, Basement), map,
+            Rot4.North, Faction.OfPlayer, null);
+        taggedConduit.questTags = new List<string> { "aasb.test.quest" };
+        // W (third review of #34): east-facing stairs up at (170, Z+3) on the surface in vacuum. The anchor cell is
+        // explored platform; the other cell (171, Z+3) is unexplored and is either platform or bare concrete.
+        var orbit = AccessTools.TypeByName("AsAboveSoBelow.ABOrbitRules");
+        var isPlatform = AccessTools.Method(orbit, "IsPlatformDef");
+        var platform = DefDatabase<TerrainDef>.AllDefs.FirstOrDefault(t => (bool)isPlatform.Invoke(null, new object[] { t })
+            && t.affordances != null && t.affordances.Contains(TerrainAffordanceDefOf.Heavy));
+        var bare = c.Def<TerrainDef>("Concrete");
+        c.Check("vacuum: a platform terrain exists and concrete is not one", platform != null
+            && !(bool)isPlatform.Invoke(null, new object[] { bare }), new { platform = platform?.defName });
+        var riseAnchor = At(170, Surface, Z + 3);
+        var riseHidden = At(171, Surface, Z + 3);
+        map.terrainGrid.SetTerrain(riseAnchor, platform);
         map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
 
         // ---- placement: refusals and ghosts ----
@@ -844,6 +880,47 @@ public sealed class LandingMatrix : LandingCase
                 new { reason = seenReport.Reason });
             hiddenRock.Destroy();
             map.fogGrid.Refog(CellRect.SingleCell(hiddenNeighbour));
+
+            var orphanReport = CanPlace("AB2_LadderDown", At(156, Surface), Rot4.North);
+            c.Check("quest orphan: a quest-tagged lone end that matches is not adopted; placement is refused",
+                !orphanReport.Accepted && orphanReport.Reason.Contains(taggedOrphan.LabelShort),
+                new { reason = orphanReport.Reason });
+            var conduitReport = CanPlace("AB2_LadderDown", At(175, Surface), Rot4.North);
+            c.Check("quest conduit plan: a quest-tagged player conduit plan on the landing refuses placement",
+                !conduitReport.Accepted && conduitReport.Reason.Contains(taggedConduit.LabelShort),
+                new { reason = conduitReport.Reason });
+
+            var worker = new PlaceWorker_ABLinkApproach();
+            var stairsUp = c.Def<ThingDef>("AB2_StairsUp");
+            AcceptanceReport Rise(TerrainDef hidden)
+            {
+                map.terrainGrid.SetTerrain(riseHidden, hidden);
+                map.fogGrid.Refog(CellRect.SingleCell(riseHidden));
+                Vacuum = true;
+                try
+                {
+                    return worker.AllowsPlacing(stairsUp, riseAnchor, Rot4.East, map);
+                }
+                finally
+                {
+                    Vacuum = false;
+                }
+            }
+
+            var overPlatform = Rise(platform);
+            var overVacuum = Rise(bare);
+            c.Check("vacuum: hidden platform and hidden bare ground give the same placement result while fogged",
+                riseHidden.Fogged(map) && !riseAnchor.Fogged(map) && overPlatform.Accepted == overVacuum.Accepted
+                && overPlatform.Reason == overVacuum.Reason && overPlatform.Accepted,
+                new { platform = overPlatform.Reason, bare = overVacuum.Reason });
+            map.fogGrid.Unfog(riseHidden);
+            Vacuum = true;
+            var seenVacuum = worker.AllowsPlacing(stairsUp, riseAnchor, Rot4.East, map);
+            Vacuum = false;
+            c.Check("vacuum: once the bare cell is explored, placement is refused for needing a platform",
+                !seenVacuum.Accepted && seenVacuum.Reason == "AB_OrbitLinkNeedsPlatform".Translate(),
+                new { reason = seenVacuum.Reason });
+            map.fogGrid.Refog(CellRect.SingleCell(riseHidden));
         });
         Do(() => View(At(111, Surface, Z - 3), 6f));
         Do(() => Ghost("AB2_StairsDown", At(110, Surface, Z - 4), Rot4.East));
@@ -952,6 +1029,36 @@ public sealed class LandingMatrix : LandingCase
             var taggedLadder = Link("AB2_LadderDown", At(99, Surface));
             c.Check("quest plan: a spawned ladder stays unconnected and the tagged plan stands",
                 !Linked(taggedLadder) && questPlan.Spawned);
+
+            var orphanLadder = Link("AB2_LadderDown", At(156, Surface));
+            c.Check("quest orphan: a spawned ladder stays unconnected and the tagged end is left alone",
+                !Linked(orphanLadder) && taggedOrphan.Spawned && !Linked(taggedOrphan));
+            orphanLadder.Destroy(DestroyMode.Deconstruct);
+            c.Check("quest orphan: removing that ladder leaves the tagged end standing", taggedOrphan.Spawned);
+            var conduitLadder = Link("AB2_LadderDown", At(175, Surface));
+            c.Check("quest conduit plan: a spawned ladder stays unconnected and the plan stands",
+                !Linked(conduitLadder) && taggedConduit.Spawned);
+
+            var riseFrame = SuppliedFrame(riseAnchor, "AB2_StairsUp", Rot4.East);
+            var beforeRise = ABLinkLanding.RefusedCompletions;
+            Vacuum = true;
+            try
+            {
+                riseFrame.CompleteConstruction(builder);
+                c.Check("vacuum: finishing stairs up over hidden bare ground is refused, frame kept, cell revealed",
+                    ABLinkLanding.RefusedCompletions == beforeRise + 1 && riseFrame.Spawned && !riseHidden.Fogged(map)
+                    && LinkAt(riseAnchor) == null, new { refused = ABLinkLanding.RefusedCompletions - beforeRise });
+                JobFailReason.Clear();
+                c.Check("vacuum: the construction gate then pauses it with the reason",
+                    !GenConstruct.CanConstruct(riseFrame, builder, false, true)
+                    && JobFailReason.Reason == "AB_OrbitLinkNeedsPlatform".Translate(), new { reason = JobFailReason.Reason });
+            }
+            finally
+            {
+                Vacuum = false;
+            }
+
+            riseFrame.Destroy(DestroyMode.Cancel);
 
             var foreignLadder = Link("AB2_LadderDown", At(105, Surface));
             c.Check("foreign plan: a spawned ladder stays unconnected and the other faction's plan stands",
