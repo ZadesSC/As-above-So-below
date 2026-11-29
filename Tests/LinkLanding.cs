@@ -1731,6 +1731,8 @@ public sealed class LandingMarkers : LandingCase
     private Frame _manualFrame;
     private Frame _moveFrame;
     private Frame _dragFrame;
+    private Frame _transitFrame;
+    private int _transitId;
     private Thing _blockedWall;
     private Thing _manualWall;
     private Pawn _builder;
@@ -1879,6 +1881,10 @@ public sealed class LandingMarkers : LandingCase
         PlayerWall(At(106, Basement));
         _dragFrame = SuppliedFrame(At(24, Surface), "AB2_GrandStairsDown");
         _dragFrame.SetForbidden(true, false);
+        // Re-review: a refused frame that is in transit (despawned, not destroyed) when the game is saved.
+        _transitFrame = SuppliedFrame(At(110, Surface));
+        _transitFrame.SetForbidden(true, false);
+        PlayerWall(At(110, Basement));
         _refusedBefore = ABLinkLanding.RefusedCompletions;
 
         Do(() => { View(At(43, Basement), 6f); Select(Markers(_grand).First(m => m.Anchor)); });
@@ -1961,6 +1967,14 @@ public sealed class LandingMarkers : LandingCase
                 moved.Count == 1 && moved[0].Position == At(108, Basement) && _moveFrame.IsForbidden(Faction.OfPlayer)
                 && comp.Refused.Contains(_moveFrame), new { cells = Cells(moved) });
 
+            // In transit at save time: refused, then despawned and left off the map, as a gravship carries it.
+            _transitFrame.CompleteConstruction(_builder);
+            c.Check("transit: the frame was refused and tracked", comp.Refused.Contains(_transitFrame));
+            _transitId = _transitFrame.thingIDNumber;
+            _transitFrame.DeSpawn(DestroyMode.WillReplace);
+            c.Check("transit: in transit, its refusal is recorded by id for the save",
+                ABLinkTransit.Instance.IsRefusedInTransit(_transitId) && !comp.Refused.Contains(_transitFrame));
+
             // Area Cancel dragged across every cell of a supplied frame's planned landing.
             var delivered = _dragFrame.resourceContainer.TotalStackCount;
             var dragCells = Markers(_dragFrame).Select(m => m.Position).ToList();
@@ -2005,6 +2019,23 @@ public sealed class LandingMarkers : LandingCase
         var manual = At(100, Surface).GetThingList(map).OfType<Frame>().FirstOrDefault();
         c.Check("reload: the refused frame is still forbidden and still tracked", manual != null
             && manual.IsForbidden(Faction.OfPlayer) && ABPlannedLandings.Of(map).Refused.Contains(manual));
+        // The frame in transit arrives as a new instance with the same id - what a gravship's deep save gives back
+        // after a reload - at a spot whose landing is clear.
+        var transit = ABLinkTransit.Instance;
+        c.Check("transit: after reload the refusal in transit is still recorded", transit.IsRefusedInTransit(_transitId));
+        var ladderDef = c.Def<ThingDef>("AB2_LadderDown");
+        var arrived = (Frame)ThingMaker.MakeThing(ladderDef.frameDef, GenStuff.DefaultStuffFor(ladderDef));
+        arrived.thingIDNumber = _transitId;
+        arrived.SetFactionDirect(Faction.OfPlayer);
+        GenSpawn.Spawn(arrived, At(104, Surface), map, Rot4.North, WipeMode.Vanish, respawningAfterLoad: true);
+        arrived.SetForbidden(true, false);
+        var landingComp = ABPlannedLandings.Of(map);
+        c.Check("transit: on arrival it is tracked again, gets its markers, and the record is consumed",
+            landingComp.Refused.Contains(arrived) && Markers(arrived).Count == 1
+            && Markers(arrived)[0].Position == At(104, Basement) && !transit.IsRefusedInTransit(_transitId));
+        landingComp.RecheckRefused();
+        c.Check("transit: with its landing clear, the next re-check releases it", !arrived.IsForbidden(Faction.OfPlayer)
+            && !landingComp.Refused.Contains(arrived));
         ABBandView.SetBand(map, 0, false);
         KeepCamera = true;
         Find.CameraDriver.SetRootPosAndSize(new Vector3(48.5f, 0f, Z + .5f), 9f);
