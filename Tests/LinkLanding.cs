@@ -1733,6 +1733,30 @@ public sealed class LandingMarkers : LandingCase
     private Frame _dragFrame;
     private Frame _transitFrame;
     private int _transitId;
+    private Thing _crate;
+    private readonly List<string> _lostIds = new List<string>();
+    private Harmony _legacyHarmony;
+
+    /// <summary>Test-only: makes the retired ABLinkTransit component write its old keys into the save, as a save
+    /// made with the earlier build of this change would contain them.</summary>
+    private static void WriteLegacyTransit()
+    {
+        if (Scribe.mode != LoadSaveMode.Saving)
+        {
+            return;
+        }
+
+        var moving = new HashSet<int> { 990001, 990002 };
+        var refused = new HashSet<int> { 990002 };
+        Scribe_Collections.Look(ref moving, "AB_linkPlansInTransit", LookMode.Value);
+        Scribe_Collections.Look(ref refused, "AB_refusedFramesInTransit", LookMode.Value);
+    }
+
+    public override void Teardown(Context c)
+    {
+        _legacyHarmony?.UnpatchAll(_legacyHarmony.Id);
+        base.Teardown(c);
+    }
     private Thing _blockedWall;
     private Thing _manualWall;
     private Pawn _builder;
@@ -1967,13 +1991,50 @@ public sealed class LandingMarkers : LandingCase
                 moved.Count == 1 && moved[0].Position == At(108, Basement) && _moveFrame.IsForbidden(Faction.OfPlayer)
                 && comp.Refused.Contains(_moveFrame), new { cells = Cells(moved) });
 
-            // In transit at save time: refused, then despawned and left off the map, as a gravship carries it.
+            // In transit at save time: refused, then despawned and carried in a container that deep-saves it, as a
+            // gravship carries what it lifts.
             _transitFrame.CompleteConstruction(_builder);
-            c.Check("transit: the frame was refused and tracked", comp.Refused.Contains(_transitFrame));
+            var state = _transitFrame.TryGetComp<CompABLinkPlan>();
+            c.Check("transit: the frame was refused, tracked, and carries the refusal itself", comp.Refused.Contains(_transitFrame)
+                && state != null && state.RefusedByMod);
             _transitId = _transitFrame.thingIDNumber;
             _transitFrame.DeSpawn(DestroyMode.WillReplace);
-            c.Check("transit: in transit, its refusal is recorded by id for the save",
-                ABLinkTransit.Instance.IsRefusedInTransit(_transitId) && !comp.Refused.Contains(_transitFrame));
+            _crate = Build("AncientHermeticCrate", At(98, Surface, Z + 4));
+            var carried = ((IThingHolder)_crate).GetDirectlyHeldThings().TryAdd(_transitFrame, false);
+            c.Check("transit: in transit it is off the map's list and marked in transit on itself", carried
+                && !comp.Refused.Contains(_transitFrame) && state.InTransit && state.RefusedByMod);
+
+            // Plans that never come back: destroyed while off the map, discarded, or just dropped by their holder.
+            foreach (var how in new[] { "destroyed", "discarded", "dropped" })
+            {
+                var lost = SuppliedFrame(At(how == "destroyed" ? 74 : how == "discarded" ? 76 : 78, Surface));
+                PlayerWall(At(lost.Position.x, Basement));
+                lost.CompleteConstruction(_builder);
+                lost.DeSpawn(DestroyMode.WillReplace);
+                _lostIds.Add(lost.ThingID);
+                if (how == "destroyed")
+                {
+                    lost.Destroy();
+                }
+                else if (how == "discarded")
+                {
+                    lost.Discard();
+                }
+            }
+
+            c.Check("lost plans: none is left on the map's refused list", comp.Refused.All(f => !_lostIds.Contains(f.ThingID)));
+            // A frame the player forbade (not refused) is never put on the release check, moved or not.
+            var playerForbidden = SuppliedFrame(At(86, Surface));
+            playerForbidden.SetForbidden(true, false);
+            playerForbidden.DeSpawn(DestroyMode.WillReplace);
+            GenSpawn.Spawn(playerForbidden, At(88, Surface), c.Map, Rot4.North);
+            c.Check("player-forbidden: a frame the player forbade is not tracked after a move and stays forbidden",
+                !comp.Refused.Contains(playerForbidden) && playerForbidden.IsForbidden(Faction.OfPlayer)
+                && Markers(playerForbidden).Count == 1);
+            // Write the retired component's old keys into the coming save, as an earlier build would have.
+            _legacyHarmony = new Harmony("aasb.test.legacy-transit");
+            _legacyHarmony.Patch(AccessTools.Method(typeof(ABLinkTransit), nameof(ABLinkTransit.ExposeData)),
+                postfix: new HarmonyMethod(typeof(LandingMarkers), nameof(WriteLegacyTransit)));
 
             // Area Cancel dragged across every cell of a supplied frame's planned landing.
             var delivered = _dragFrame.resourceContainer.TotalStackCount;
@@ -2019,23 +2080,37 @@ public sealed class LandingMarkers : LandingCase
         var manual = At(100, Surface).GetThingList(map).OfType<Frame>().FirstOrDefault();
         c.Check("reload: the refused frame is still forbidden and still tracked", manual != null
             && manual.IsForbidden(Faction.OfPlayer) && ABPlannedLandings.Of(map).Refused.Contains(manual));
-        // The frame in transit arrives as a new instance with the same id - what a gravship's deep save gives back
-        // after a reload - at a spot whose landing is clear.
-        var transit = ABLinkTransit.Instance;
-        c.Check("transit: after reload the refusal in transit is still recorded", transit.IsRefusedInTransit(_transitId));
-        var ladderDef = c.Def<ThingDef>("AB2_LadderDown");
-        var arrived = (Frame)ThingMaker.MakeThing(ladderDef.frameDef, GenStuff.DefaultStuffFor(ladderDef));
-        arrived.thingIDNumber = _transitId;
-        arrived.SetFactionDirect(Faction.OfPlayer);
-        GenSpawn.Spawn(arrived, At(104, Surface), map, Rot4.North, WipeMode.Vanish, respawningAfterLoad: true);
-        arrived.SetForbidden(true, false);
-        var landingComp = ABPlannedLandings.Of(map);
-        c.Check("transit: on arrival it is tracked again, gets its markers, and the record is consumed",
-            landingComp.Refused.Contains(arrived) && Markers(arrived).Count == 1
-            && Markers(arrived)[0].Position == At(104, Basement) && !transit.IsRefusedInTransit(_transitId));
-        landingComp.RecheckRefused();
-        c.Check("transit: with its landing clear, the next re-check releases it", !arrived.IsForbidden(Faction.OfPlayer)
-            && !landingComp.Refused.Contains(arrived));
+        // The saved game: the retired component's old data was in it and loaded without errors (the runner
+        // fails on any), and nothing of the lost plans was saved.
+        var saveText = File.ReadAllText(GenFilePaths.FilePathForSavedGame("checkpoint"));
+        c.Check("old save data: the save carried the retired component's keys, and it loaded",
+            saveText.Contains("AB_linkPlansInTransit"));
+        c.Check("lost plans: no trace of a plan that never came back is saved",
+            _lostIds.All(id => !saveText.Contains(id)), new { _lostIds });
+
+        // The carried frame arrives, deep-loaded as a new instance with the same id, at a spot whose landing is
+        // clear.
+        var crate = map.listerThings.AllThings.FirstOrDefault(t => t.def.defName == "AncientHermeticCrate"
+            && t.Position == At(98, Surface, Z + 4));
+        var held = crate == null ? null : ((IThingHolder)crate).GetDirectlyHeldThings();
+        var arrived = held?.OfType<Frame>().FirstOrDefault();
+        var arrivedState = arrived?.TryGetComp<CompABLinkPlan>();
+        c.Check("transit: after reload the carried frame is a new instance with the same id and its state",
+            arrived != null && arrived.thingIDNumber == _transitId && arrivedState != null && arrivedState.InTransit
+            && arrivedState.RefusedByMod && arrived.IsForbidden(Faction.OfPlayer));
+        if (arrived != null)
+        {
+            held.Remove(arrived);
+            GenSpawn.Spawn(arrived, At(104, Surface), map, Rot4.North);
+            var landingComp = ABPlannedLandings.Of(map);
+            c.Check("transit: on arrival it is tracked again and gets its markers; it is no longer in transit",
+                landingComp.Refused.Contains(arrived) && Markers(arrived).Count == 1
+                && Markers(arrived)[0].Position == At(104, Basement) && !arrivedState.InTransit);
+            landingComp.RecheckRefused();
+            c.Check("transit: with its landing clear, the next re-check releases it", !arrived.IsForbidden(Faction.OfPlayer)
+                && !landingComp.Refused.Contains(arrived) && !arrivedState.RefusedByMod);
+        }
+
         ABBandView.SetBand(map, 0, false);
         KeepCamera = true;
         Find.CameraDriver.SetRootPosAndSize(new Vector3(48.5f, 0f, Z + .5f), 9f);
