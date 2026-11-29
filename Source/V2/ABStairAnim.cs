@@ -79,8 +79,17 @@ namespace AsAboveSoBelow
         // as fast as it did on screen. If the motion now reads hurried rather than the
         // crossing reading long, DOUBLE these - that is the other defensible reading of the
         // same approval, and it costs 2.67s per staircase.
+        /// <summary>The entry hold for a crossable link: the def's own <see cref="ABBandStairsExt.portalDelayTicks"/>
+        /// when set, else this mod's values, else the stairs value for any other directional link (another mod's
+        /// stairs). Zero, and so not crossable, for the elevator and for anything that is not a link.</summary>
         internal static bool TryPortalDelay(Building_Door link, out int ticks)
         {
+            int own = link.def.GetModExtension<ABBandStairsExt>()?.portalDelayTicks ?? 0;
+            if (own > 0)
+            {
+                ticks = own;
+                return true;
+            }
             ticks = link.def.defName switch
             {
                 "AB2_LadderUp" or "AB2_LadderDown" => LadderEntry,
@@ -89,6 +98,10 @@ namespace AsAboveSoBelow
                 "AB2_GrandStairsUp" or "AB2_GrandStairsDown" => GrandEntry,
                 _ => 0
             };
+            if (ticks == 0 && link is Building_ABStairs2 && ABLinkApproach.Directional(link))
+            {
+                ticks = StairsEntry;
+            }
             return ticks > 0;
         }
 

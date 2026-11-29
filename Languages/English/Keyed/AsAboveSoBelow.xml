@@ -32,6 +32,9 @@
   <AB_LandingPairedLink>A link already lands here on level {0}. Place it one cell over.</AB_LandingPairedLink>
   <AB_LinkRotationUnpinned>Its far end could land facing the wrong way, because another mod changed how things are spawned. The log has the patch error.</AB_LinkRotationUnpinned>
   <AB_LinkNotConnectedPatch>{0} is not connected: {1}</AB_LinkNotConnectedPatch>
+  <AB_ElevatorDisabled>Elevator disabled pending rework</AB_ElevatorDisabled>
+  <AB_LinkNotCrossable>this link can't be crossed.</AB_LinkNotCrossable>
+  <AB_LinkMouthOffLevel>The opening would face off the level.</AB_LinkMouthOffLevel>
   <AB_LinkCancelledPlan>Cancelled the {0} where the {1} was placed.</AB_LinkCancelledPlan>
   <AB_LandingGeyser>The landing on level {0} would cover a {1}.</AB_LandingGeyser>
   <AB_LandingOutOfBand>The landing on level {0} would not fit on that level. Move it away from the level's edge.</AB_LandingOutOfBand>

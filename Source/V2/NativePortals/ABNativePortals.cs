@@ -50,7 +50,6 @@ internal static class ABNativePortals
     private sealed class Geometry
     {
         public readonly List<Link> Links = new();
-        public bool HasSpecialConnector;
     }
 
     internal sealed class SearchContext
@@ -100,15 +99,9 @@ internal static class ABNativePortals
         var geometry = new Geometry();
         foreach (var pair in ABWormhole.PortalPairs(map))
         {
-            if (!ABStairAnim.TryPortalDelay(pair.Key, out int firstDelay)
-                || !ABStairAnim.TryPortalDelay(pair.Value, out int secondDelay)
-                || !ABLinkApproach.TryGet(pair.Key, out ABApproach first)
-                || !ABLinkApproach.TryGet(pair.Value, out ABApproach second)
-                || !first.mouth.InBounds(map) || !second.mouth.InBounds(map)
-                || ABBands.InGutter(map, first.mouth) || ABBands.InGutter(map, second.mouth)
-                || ABBands.SameBand(map, first.mouth, second.mouth))
+            if (!Crossable(pair.Key, pair.Value, out ABApproach first, out ABApproach second, out int firstDelay,
+                    out int secondDelay))
             {
-                geometry.HasSpecialConnector = true;
                 continue;
             }
 
@@ -118,10 +111,31 @@ internal static class ABNativePortals
         return geometry;
     }
 
-    // Keep the segmented planner on maps with connectors whose choreography
-    // still requires it. Ordinary maps use the whole native grid even with no links.
+    /// <summary>Whether native routing can cross between these two link ends: both directional (not the elevator),
+    /// both with a portal delay, both mouths on a level, on different levels. The ONE rule: ABWormhole only stitches
+    /// regions for pairs that pass it, so region reachability never offers a trip the pather cannot make.</summary>
+    internal static bool Crossable(Building_Door a, Building_Door b) => Crossable(a, b, out _, out _, out _, out _);
+
+    internal static bool Crossable(Building_Door a, Building_Door b, out ABApproach first, out ABApproach second,
+        out int firstDelay, out int secondDelay)
+    {
+        first = default;
+        second = default;
+        firstDelay = secondDelay = 0;
+        if (a == null || b == null || !a.Spawned || !b.Spawned || a.Map != b.Map)
+            return false;
+        Map map = a.Map;
+        return ABStairAnim.TryPortalDelay(a, out firstDelay) && ABStairAnim.TryPortalDelay(b, out secondDelay)
+            && ABLinkApproach.TryGet(a, out first) && ABLinkApproach.TryGet(b, out second)
+            && first.mouth.InBounds(map) && second.mouth.InBounds(map)
+            && !ABBands.InGutter(map, first.mouth) && !ABBands.InGutter(map, second.mouth)
+            && !ABBands.SameBand(map, first.mouth, second.mouth);
+    }
+
+    // Native routing is the only crossing implementation: every banded map uses it. A pair it cannot cross is
+    // simply not a crossing (and not stitched), instead of switching the whole map to another planner.
     internal static bool UsesNativeRouting(Map map) =>
-        active && map != null && ABBands.Banded(map) && !GraphFor(map).HasSpecialConnector;
+        active && map != null && ABBands.Banded(map);
 
     private static bool CanCross(Pawn pawn, Building_Door near, Building_Door far) =>
         pawn.Spawned && near.Spawned && far.Spawned && near.Map == pawn.Map && far.Map == pawn.Map
