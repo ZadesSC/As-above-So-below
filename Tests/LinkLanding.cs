@@ -1865,6 +1865,20 @@ public sealed class LandingMarkers : LandingCase
         c.Check("cancel: cancelling from a marker cancels the plan and its marker", canCancel && stairs.Destroyed
             && Markers(stairs).Count == 0);
 
+        // ---- the per-cell markers of the earlier build, on a 3x3 landing: nine 1x1 markers ----
+        var perCell = Plan("AB2_GrandStairsDown", At(37, Surface));
+        ABPlannedLandings.Of(map).RemoveFor(perCell);
+        var bind = AccessTools.Method(typeof(PlannedLanding), "Bind");
+        foreach (var cell in GenAdj.OccupiedRect(At(37, Basement), Rot4.North, c.Def<ThingDef>("AB2_GrandStairsUp").Size))
+        {
+            var old = (PlannedLanding)ThingMaker.MakeThing(ABPlannedLandings.MarkerDef);
+            bind.Invoke(old, new object[] { perCell });
+            GenSpawn.Spawn(old, cell, map);
+        }
+
+        c.Check("per-cell: the earlier build's nine 1x1 markers are set up", Markers(perCell).Count == 9
+            && Markers(perCell).All(m => m.def.size == new IntVec2(1, 1)));
+
         // ---- legacy saves: a plan with no markers, and an orphan marker ----
         _legacy = Plan("AB2_LadderDown", At(80, Surface));
         ABPlannedLandings.Of(map).RemoveFor(_legacy);
@@ -2097,6 +2111,11 @@ public sealed class LandingMarkers : LandingCase
         var elevator = At(56, Surface).GetThingList(map).OfType<Blueprint>().FirstOrDefault();
         c.Check("reload: the elevator plan's markers are still linked to it", elevator != null
             && Markers(elevator).Count == 2);
+        var perCellPlan = At(37, Surface).GetThingList(map).OfType<Blueprint>().FirstOrDefault();
+        var perCellMarkers = perCellPlan == null ? new List<PlannedLanding>() : Markers(perCellPlan);
+        c.Check("reload: nine per-cell markers are replaced by one 3x3 marker", perCellPlan != null
+            && perCellMarkers.Count == 1 && perCellMarkers[0].OccupiedRect().Area == 9
+            && perCellMarkers[0].Position == At(37, Basement), new { n = perCellMarkers.Count });
         var legacy = At(80, Surface).GetThingList(map).OfType<Blueprint>().FirstOrDefault();
         c.Check("reload: a plan saved without markers gets them on load", legacy != null && Markers(legacy).Count == 1
             && Markers(legacy)[0].Position == At(80, Basement));
@@ -2196,6 +2215,23 @@ public sealed class LandingMarkerSelect : LandingCase
             Faction.OfPlayer, GenStuff.DefaultStuffFor(elevatorDef));
         var stairsFar = GenAdj.OccupiedRect(At(30, Basement), Rot4.North, c.Def<ThingDef>("AB2_StairsUp").Size);
         var grandFar = GenAdj.OccupiedRect(At(44, Surface), Rot4.North, c.Def<ThingDef>("AB2_GrandStairsDown").Size);
+        // Review: an east-facing (non-square, rotated) 1x2 end, and grand-stairs landings on the surface that are
+        // partly fogged (Position cell fogged, one outer cell explored) and wholly fogged.
+        var east = GenConstruct.PlaceBlueprintForBuild(stairsDef, At(20, Surface), map, Rot4.East, Faction.OfPlayer,
+            GenStuff.DefaultStuffFor(stairsDef));
+        var eastFar = GenAdj.OccupiedRect(At(20, Basement), Rot4.East, c.Def<ThingDef>("AB2_StairsUp").Size);
+        var partly = GenConstruct.PlaceBlueprintForBuild(grandDef, At(36, Basement), map, Rot4.North, Faction.OfPlayer,
+            GenStuff.DefaultStuffFor(grandDef));
+        var partlyFar = GenAdj.OccupiedRect(At(36, Surface), Rot4.North, c.Def<ThingDef>("AB2_GrandStairsDown").Size);
+        var explored = new IntVec3(partlyFar.minX, 0, partlyFar.minZ);
+        foreach (var cell in partlyFar.Cells.Where(cell => cell != explored))
+        {
+            map.fogGrid.Refog(CellRect.SingleCell(cell));
+        }
+
+        var hidden = GenConstruct.PlaceBlueprintForBuild(grandDef, At(50, Basement), map, Rot4.North, Faction.OfPlayer,
+            GenStuff.DefaultStuffFor(grandDef));
+        map.fogGrid.Refog(GenAdj.OccupiedRect(At(50, Surface), Rot4.North, grandDef.Size));
 
         int Distinct(Thing source, CellRect rect) => rect.Cells.SelectMany(cell => cell.GetThingList(map))
             .OfType<PlannedLanding>().Where(m => m.Source == source).Distinct().Count();
@@ -2217,12 +2253,79 @@ public sealed class LandingMarkerSelect : LandingCase
         Do(() => View(At(44, Surface), 5f));
         Do(() => ClickAt(c, "grand 3x3", At(45, Surface, Z + 1), grand, grandFar));
         Do(() => Shot("51-select-3x3-landing"));
+        // Every cell of the east-facing 1x2 end selects the one landing.
+        Do(() => View(At(20, Basement), 4f));
+        foreach (var cell in eastFar.Cells.ToList())
+        {
+            Do(() => ClickAt(c, "east 1x2 cell " + cell, cell, east, eastFar));
+        }
+
+        // Drag-select and select-all through the real selector, over the north-facing 3x3 landing on the surface.
+        Do(() => View(At(44, Surface), 5f));
+        Do(() =>
+        {
+            Find.Selector.ClearSelection();
+            Find.Selector.dragBox.start = new Vector3(grandFar.minX - 0.4f, 0f, grandFar.minZ - 0.4f);
+            Point(new IntVec3(grandFar.maxX, 0, grandFar.maxZ));
+            AccessTools.Method(typeof(Selector), "SelectInsideDragBox").Invoke(Find.Selector, null);
+            var dragged = Find.Selector.SelectedObjects.OfType<PlannedLanding>().ToList();
+            c.Check("drag-select over the whole 3x3 landing lists one planned landing", dragged.Count == 1
+                && dragged[0].Source == grand, new { n = dragged.Count });
+            Find.Selector.ClearSelection();
+            Point(new IntVec3(grandFar.minX, 0, grandFar.maxZ));
+            AccessTools.Method(typeof(Selector), "SelectAllMatchingObjectUnderMouseOnScreen").Invoke(Find.Selector, null);
+            var all = Find.Selector.SelectedObjects.OfType<PlannedLanding>().ToList();
+            c.Check("select-all from a 3x3 landing lists each 3x3 landing on screen once", all.Count >= 1
+                && all.Count == all.Distinct().Count() && all.All(m => m.OccupiedRect().Area == 9)
+                && all.Count(m => m.Source == grand) == 1, new { n = all.Count });
+            Find.Selector.ClearSelection();
+        });
+
+        // Partly fogged: drawn though its Position cell is fogged; a wholly fogged landing is not drawn.
+        Do(() => View(At(36, Surface), 6f));
+        Hold(10);
+        Do(() =>
+        {
+            var partlyMarker = Markers(partly).Single();
+            var hiddenMarker = Markers(hidden).Single();
+            c.Check("fog: a partly explored landing whose Position cell is fogged is drawn",
+                partlyMarker.Position.Fogged(map) && Time.frameCount - partlyMarker.DrawnFrame < 10,
+                new { drawn = partlyMarker.DrawnFrame, now = Time.frameCount });
+            c.Check("fog: a wholly unexplored landing is not drawn", hiddenMarker.DrawnFrame < 0,
+                new { drawn = hiddenMarker.DrawnFrame });
+        });
+        Do(() => Shot("56-partly-fogged-landing-drawn"));
+        // Area Cancel over only a fogged cell of it does nothing; over its explored cell it cancels the plan once.
+        Do(() =>
+        {
+            var tool = new Designator_Cancel();
+            var fogged = partlyFar.Cells.First(cell => cell != explored);
+            tool.DesignateMultiCell(new List<IntVec3> { fogged });
+            c.Check("area cancel: a drag over only a fogged cell of a partly explored landing keeps the plan",
+                partly.Spawned && Markers(partly).Count == 1);
+            tool.DesignateMultiCell(new List<IntVec3> { explored, fogged });
+            c.Check("area cancel: a drag that touches its explored cell cancels the plan", partly.Destroyed
+                && Markers(partly).Count == 0);
+            c.Check("area cancel: the wholly fogged plan is untouched", hidden.Spawned && Markers(hidden).Count == 1);
+        });
+
+        // The def lookup finds a size missing from its cache (as after a hot reload) by looking again.
+        Do(() =>
+        {
+            var defs = AccessTools.TypeByName("AsAboveSoBelow.ABPlannedLandingDefs");
+            var bySize = AccessTools.Field(defs, "bySize").GetValue(null) as System.Collections.IDictionary;
+            bySize?.Remove(new IntVec2(3, 3));
+            var found = AccessTools.Method(defs, "For").Invoke(null, new object[] { new IntVec2(3, 3) }) as ThingDef;
+            c.Check("defs: a size missing from the cache is found by looking again", found != null
+                && found.size == new IntVec2(3, 3), new { found = found?.defName });
+        });
         Do(() => { Find.Selector.ClearSelection(); ReleaseMouse(); });
     }
+
 
     protected override void Verify(Context c)
     {
         c.Event("selection", _results);
-        c.Check("screenshots taken", Shots.Count == 2, new { shots = Shots });
+        c.Check("screenshots taken", Shots.Count == 3, new { shots = Shots });
     }
 }
