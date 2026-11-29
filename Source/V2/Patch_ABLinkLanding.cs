@@ -6,37 +6,6 @@ using Verse.AI;
 namespace AsAboveSoBelow
 {
     /// <summary>
-    /// Issue #28: pauses construction of a link while its far landing is blocked by something
-    /// the player can see (typically: a wall was built on the landing after the stairs were
-    /// placed). This one method gates material delivery, blueprint to frame and frame finishing,
-    /// so pawns stop with the reason on right-click and carry on by themselves once the blocker
-    /// is gone.
-    ///
-    /// Deliberately NOT <c>GenConstruct.FirstBlockingThing</c>: that would send a pawn to
-    /// deconstruct the player's wall on the other floor.
-    /// </summary>
-    [HarmonyPatch(typeof(GenConstruct), nameof(GenConstruct.CanConstruct),
-        new[] { typeof(Thing), typeof(Pawn), typeof(bool), typeof(bool), typeof(JobDef) })]
-    public static class Patch_GenConstruct_ABLinkLandingGate
-    {
-        public static void Postfix(Thing t, ref bool __result)
-        {
-            if (!__result || t == null || !t.Spawned || !(t.def.entityDefToBuild is ThingDef built)
-                || !ABLinkLanding.IsLinkDef(built))
-            {
-                return;
-            }
-            // The shared preflight, explored cells only (the same rules and fog rule as placement).
-            LandingReport landing = ABLinkLanding.Check(t.Map, built, t.Position, t.Rotation, seeThroughFog: false, t, t.Faction);
-            if (!landing.Ok)
-            {
-                __result = false;
-                JobFailReason.Is(landing.Message(t.Map));
-            }
-        }
-    }
-
-    /// <summary>
     /// Issue #28: the one place unexplored landings are checked during normal play. If a
     /// protected thing was hidden in fog on the landing, the frame is NOT completed: it keeps all
     /// its materials and work, the landing and its apron are revealed, and a message points at
@@ -77,9 +46,7 @@ namespace AsAboveSoBelow
                         map.fogGrid.Unfog(c);
                     }
                 }
-                ABLinkLanding.RefusedCompletions++;
-                Messages.Message(landing.Message(map), new LookTargets(landing.Blocker ?? __instance),
-                    MessageTypeDefOf.RejectInput, historical: false);
+                Refuse(__instance, map, landing.Message(map), landing.Blocker ?? __instance);
                 return false;
             }
 
@@ -105,12 +72,22 @@ namespace AsAboveSoBelow
                     }
                 }
             }
-            ABLinkLanding.RefusedCompletions++;
             int level = landing.BlockedCell.IsValid ? ABBands.LevelOf(map, landing.BlockedCell) : 0;
-            string text = "AB_LandingRevealed".Translate(built.label, level, landing.Blocker?.LabelShort ?? "?");
-            Messages.Message(text,
-                new LookTargets(landing.Blocker), MessageTypeDefOf.RejectInput, historical: false);
+            Refuse(__instance, map, "AB_LandingRevealed".Translate(built.label, level, landing.Blocker?.LabelShort ?? "?"),
+                landing.Blocker);
             return false;
+        }
+
+        /// <summary>Refused: the frame keeps its materials and work and is forbidden, so no pawn comes back
+        /// to it; <see cref="ABPlannedLandings"/> re-checks it every 250 ticks and releases it once the
+        /// landing is clear. Un-forbidding it by hand while it is still blocked just refuses (and forbids)
+        /// again on the next attempt - the attempt ends the job, and a forbidden frame is never offered.</summary>
+        private static void Refuse(Frame frame, Map map, string text, Thing lookAt)
+        {
+            ABLinkLanding.RefusedCompletions++;
+            frame.SetForbidden(true, warnOnFail: false);
+            ABPlannedLandings.Of(map)?.NoteRefused(frame);
+            Messages.Message(text, new LookTargets(lookAt ?? frame), MessageTypeDefOf.RejectInput, historical: false);
         }
     }
 }

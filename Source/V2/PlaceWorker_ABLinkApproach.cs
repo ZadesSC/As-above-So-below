@@ -155,10 +155,16 @@ namespace AsAboveSoBelow
             }
             LandingReport landing = ABLinkLanding.CheckForUI(map, def, center, rot, thing);
             ghostBlocked.Clear();
+            ghostBlockedSet.Clear();
             int here = bands.BandOf(center);
             for (int i = 0; i < landing.BlockedCells.Count; i++)
             {
-                ghostBlocked.Add(bands.Translate(landing.BlockedCells[i], here));
+                // Projected onto this floor; an elevator's landings on several floors share cells.
+                IntVec3 projected = bands.Translate(landing.BlockedCells[i], here);
+                if (ghostBlockedSet.Add(projected))
+                {
+                    ghostBlocked.Add(projected);
+                }
             }
             if (ghostBlocked.Count == 0)
             {
@@ -174,6 +180,8 @@ namespace AsAboveSoBelow
         }
 
         private static readonly List<IntVec3> ghostBlocked = new List<IntVec3>();
+
+        private static readonly HashSet<IntVec3> ghostBlockedSet = new HashSet<IntVec3>();
 
         /// <summary>Scratch for <see cref="DrawGhost"/>. Main thread only - PlaceWorkers are
         /// drawn from the UI pass and never off it.</summary>

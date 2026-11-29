@@ -1,0 +1,510 @@
+using System.Collections.Generic;
+using HarmonyLib;
+using RimWorld;
+using UnityEngine;
+using Verse;
+
+namespace AsAboveSoBelow
+{
+    /// <summary>
+    /// The planned landing of a link that is still a blueprint or frame: one per cell of every far
+    /// footprint (def <c>AB_PlannedLanding</c>). While it stands, plans that would block the landing
+    /// can't be placed there, so construction never has to look at the other floor again; frame
+    /// completion checks once more for what a marker can't prevent (raiders, quests, other mods, dev
+    /// spawns, things hidden in fog).
+    ///
+    /// Linked both ways: the marker saves its source, and <see cref="ABPlannedLandings"/> indexes
+    /// markers by source. An ethereal thing, so it shares cells with rock and ore, is never built,
+    /// hauled or damaged, never blocks a path and is never wiped by a spawn. It is hidden in fog like
+    /// any thing: not drawn (checked here), not selectable (vanilla's fog rule for map clicks).
+    /// </summary>
+    public class PlannedLanding : Thing
+    {
+        private Thing source;
+        private bool anchor;
+
+        private static readonly Color GhostColour = new Color(0.5f, 0.8f, 1f, 0.6f);
+
+        private static readonly Color EdgeColour = new Color(0.55f, 0.85f, 1f);
+
+        /// <summary>The far footprint, for the outline (the anchor only; built on first draw).</summary>
+        private List<IntVec3> outline;
+
+        /// <summary>The link blueprint or frame this landing belongs to.</summary>
+        public Thing Source => source;
+
+        /// <summary>The marker on the far end's own Position, which draws the ghost of the far end.</summary>
+        public bool Anchor => anchor;
+
+        public ThingDef LinkDef => source?.def.entityDefToBuild as ThingDef;
+
+        public ThingDef FarDef => ABLinkLanding.CounterpartDefFor(LinkDef);
+
+        /// <summary>False in fog: nothing about an unexplored floor is shown.</summary>
+        public bool VisibleToPlayer => Spawned && !Position.Fogged(Map);
+
+        internal void Bind(Thing s, bool isAnchor)
+        {
+            source = s;
+            anchor = isAnchor;
+        }
+
+        internal void Relink(Thing s)
+        {
+            source = s;
+            outline = null;
+        }
+
+        /// <summary>"Planned landing for the ladder down from level 0."</summary>
+        public string Describe()
+        {
+            string label = LinkDef?.label ?? "link";
+            int level = source != null && source.Spawned ? ABBands.LevelOf(source.Map, source.Position) : 0;
+            return "AB_PlannedLandingFor".Translate(label, level);
+        }
+
+        public override void SpawnSetup(Map map, bool respawningAfterLoad)
+        {
+            base.SpawnSetup(map, respawningAfterLoad);
+            ABPlannedLandings.Of(map)?.Register(this);
+        }
+
+        public override void DeSpawn(DestroyMode mode = DestroyMode.Vanish)
+        {
+            ABPlannedLandings.Of(Map)?.Unregister(this);
+            base.DeSpawn(mode);
+        }
+
+        protected override void DrawAt(Vector3 drawLoc, bool flip = false)
+        {
+            if (!anchor || !VisibleToPlayer || source == null || !source.Spawned)
+            {
+                return;
+            }
+            ThingDef far = FarDef;
+            if (far != null)
+            {
+                GhostDrawer.DrawGhostThing(Position, source.Rotation, far, null, GhostColour, AltitudeLayer.Blueprint,
+                    null, drawPlaceWorkers: false);
+                if (outline == null)
+                {
+                    outline = new List<IntVec3>(GenAdj.OccupiedRect(Position, source.Rotation, far.Size).Cells);
+                }
+                GenDraw.DrawFieldEdges(outline, EdgeColour);
+            }
+        }
+
+        public override string GetInspectString()
+        {
+            string s = base.GetInspectString();
+            string mine = Describe();
+            return string.IsNullOrEmpty(s) ? mine : s + "\n" + mine;
+        }
+
+        public override IEnumerable<Gizmo> GetGizmos()
+        {
+            foreach (Gizmo g in base.GetGizmos())
+            {
+                yield return g;
+            }
+            if (source != null && source.Spawned && source.Faction == Faction.OfPlayer)
+            {
+                yield return new Command_Action
+                {
+                    defaultLabel = "DesignatorCancel".Translate(),
+                    defaultDesc = "AB_PlannedLandingCancelDesc".Translate(),
+                    icon = ContentFinder<Texture2D>.Get("UI/Designators/Cancel"),
+                    action = () =>
+                    {
+                        // Vanilla cancel: a blueprint just goes, a frame refunds what was delivered.
+                        if (source != null && !source.Destroyed)
+                        {
+                            source.Destroy(DestroyMode.Cancel);
+                        }
+                    }
+                };
+            }
+        }
+
+        public override void ExposeData()
+        {
+            base.ExposeData();
+            Scribe_References.Look(ref source, "AB_source");
+            Scribe_Values.Look(ref anchor, "AB_anchor");
+        }
+    }
+
+    /// <summary>
+    /// Per map: the planned-landing markers indexed by their source, and the link frames whose
+    /// completion was refused (and which this mod therefore forbade). Those few frames are re-checked
+    /// every 250 ticks and released once their landing is clear; nothing else is checked during
+    /// construction.
+    /// </summary>
+    public class ABPlannedLandings : MapComponent
+    {
+        private readonly Dictionary<Thing, List<PlannedLanding>> bySource = new Dictionary<Thing, List<PlannedLanding>>();
+
+        private List<Frame> refused = new List<Frame>();
+
+        private readonly LandingReport scratch = new LandingReport();
+
+        /// <summary>Bumped whenever a marker appears or goes; part of the placement-check cache key.</summary>
+        public static int Version;
+
+        /// <summary>The link blueprint being replaced by its frame, while vanilla destroys one and spawns the
+        /// other (<c>Blueprint.TryReplaceWithSolidThing</c>): its markers are kept and handed over.</summary>
+        internal static Thing TransferringFrom;
+
+        private static ThingDef markerDef;
+
+        public static ThingDef MarkerDef => markerDef ?? (markerDef = DefDatabase<ThingDef>.GetNamedSilentFail("AB_PlannedLanding"));
+
+        public IReadOnlyList<Frame> Refused => refused;
+
+        public ABPlannedLandings(Map map) : base(map)
+        {
+        }
+
+        public static ABPlannedLandings Of(Map map) => map?.GetComponent<ABPlannedLandings>();
+
+        /// <summary>A blueprint or frame of a vertical link.</summary>
+        public static bool IsLinkPlan(Thing t) =>
+            (t is Blueprint || t is Frame) && t.def.entityDefToBuild is ThingDef d && ABLinkLanding.IsLinkDef(d);
+
+        internal void Register(PlannedLanding m)
+        {
+            Version++;
+            if (m.Source == null)
+            {
+                return;
+            }
+            if (!bySource.TryGetValue(m.Source, out List<PlannedLanding> list))
+            {
+                bySource[m.Source] = list = new List<PlannedLanding>();
+            }
+            if (!list.Contains(m))
+            {
+                list.Add(m);
+            }
+        }
+
+        internal void Unregister(PlannedLanding m)
+        {
+            Version++;
+            if (m.Source != null && bySource.TryGetValue(m.Source, out List<PlannedLanding> list))
+            {
+                list.Remove(m);
+                if (list.Count == 0)
+                {
+                    bySource.Remove(m.Source);
+                }
+            }
+        }
+
+        public List<PlannedLanding> MarkersOf(Thing source) =>
+            source != null && bySource.TryGetValue(source, out List<PlannedLanding> list) ? list : null;
+
+        /// <summary>Spawn the markers for a link plan: every cell of every far footprint that lies inside its
+        /// level. Nothing is spawned for a destination the link could never use (no such level, or the
+        /// footprint would leave the level); the preflight refuses those anyway.</summary>
+        public void CreateFor(Thing source)
+        {
+            ThingDef linkDef = source?.def.entityDefToBuild as ThingDef;
+            ABBandMap bands = ABBands.CompOf(map);
+            ThingDef cpDef = ABLinkLanding.CounterpartDefFor(linkDef);
+            if (MarkerDef == null || linkDef == null || cpDef == null || bands == null || !bands.Banded
+                || !source.Spawned || MarkersOf(source) != null)
+            {
+                return;
+            }
+            List<int> targets = new List<int>();
+            ABLinkLanding.TargetBands(bands, linkDef, source.Position, targets);
+            for (int b = 0; b < targets.Count; b++)
+            {
+                int band = targets[b];
+                CellRect far = ABLinkLanding.FarRect(bands, cpDef, source.Position, source.Rotation, band);
+                CellRect level = bands.RectOfBand(band);
+                if (!far.InBounds(map) || !level.Contains(new IntVec3(far.minX, 0, far.minZ))
+                    || !level.Contains(new IntVec3(far.maxX, 0, far.maxZ)))
+                {
+                    continue;
+                }
+                IntVec3 farPos = bands.Translate(source.Position, band);
+                foreach (IntVec3 c in far)
+                {
+                    PlannedLanding m = (PlannedLanding)ThingMaker.MakeThing(MarkerDef);
+                    m.Bind(source, c == farPos);
+                    GenSpawn.Spawn(m, c, map, WipeMode.Vanish);
+                }
+            }
+        }
+
+        public void RemoveFor(Thing source)
+        {
+            List<PlannedLanding> list = MarkersOf(source);
+            if (list == null)
+            {
+                return;
+            }
+            foreach (PlannedLanding m in list.ToArray())
+            {
+                if (!m.Destroyed)
+                {
+                    m.Destroy(DestroyMode.Vanish);
+                }
+            }
+            bySource.Remove(source);
+        }
+
+        internal void Relink(Thing from, Thing to)
+        {
+            List<PlannedLanding> list = MarkersOf(from);
+            if (list == null)
+            {
+                CreateFor(to);
+                return;
+            }
+            bySource.Remove(from);
+            foreach (PlannedLanding m in list)
+            {
+                m.Relink(to);
+            }
+            bySource[to] = list;
+            Version++;
+        }
+
+        /// <summary>A frame whose completion was refused and which was forbidden for it.</summary>
+        internal void NoteRefused(Frame f)
+        {
+            if (!refused.Contains(f))
+            {
+                refused.Add(f);
+            }
+        }
+
+        internal void Forget(Frame f) => refused.Remove(f);
+
+        public override void MapComponentTick()
+        {
+            if (refused.Count == 0 || Find.TickManager.TicksGame % 250 != 0)
+            {
+                return;
+            }
+            for (int i = refused.Count - 1; i >= 0; i--)
+            {
+                Frame f = refused[i];
+                if (f == null || !f.Spawned || f.Map != map)
+                {
+                    refused.RemoveAt(i);
+                    continue;
+                }
+                // The player un-forbade it: theirs to manage. If it is still blocked, the next completion
+                // attempt refuses and forbids it again (and it comes back here).
+                if (!f.IsForbidden(Faction.OfPlayer))
+                {
+                    refused.RemoveAt(i);
+                    continue;
+                }
+                if (f.def.entityDefToBuild is ThingDef built)
+                {
+                    scratch.Clear();
+                    ABLinkLanding.Check(map, built, f.Position, f.Rotation, seeThroughFog: true, f, f.Faction, scratch,
+                        collectAll: false);
+                    if (scratch.Ok)
+                    {
+                        f.SetForbidden(false, warnOnFail: false);
+                        refused.RemoveAt(i);
+                    }
+                }
+            }
+        }
+
+        public override void ExposeData()
+        {
+            base.ExposeData();
+            Scribe_Collections.Look(ref refused, "AB_refusedLinkFrames", LookMode.Reference);
+            if (Scribe.mode == LoadSaveMode.PostLoadInit)
+            {
+                if (refused == null)
+                {
+                    refused = new List<Frame>();
+                }
+                refused.RemoveAll(f => f == null);
+            }
+        }
+
+        /// <summary>After load: drop markers whose source is gone, and give link plans from saves made before
+        /// markers existed their markers - only where the plan's landing passes the normal (explored-cells)
+        /// preflight, as placement would have required.</summary>
+        public override void FinalizeInit()
+        {
+            base.FinalizeInit();
+            if (MarkerDef == null)
+            {
+                return;
+            }
+            foreach (Thing t in map.listerThings.ThingsOfDef(MarkerDef).ToArray())
+            {
+                if (t is PlannedLanding m && (m.Source == null || !m.Source.Spawned || m.Source.Map != map
+                    || !IsLinkPlan(m.Source)))
+                {
+                    m.Destroy(DestroyMode.Vanish);
+                }
+            }
+            List<Thing> plans = new List<Thing>(map.listerThings.ThingsInGroup(ThingRequestGroup.Blueprint));
+            plans.AddRange(map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingFrame));
+            for (int i = 0; i < plans.Count; i++)
+            {
+                Thing p = plans[i];
+                if (!IsLinkPlan(p) || MarkersOf(p) != null || !(p.def.entityDefToBuild is ThingDef built))
+                {
+                    continue;
+                }
+                scratch.Clear();
+                ABLinkLanding.Check(map, built, p.Position, p.Rotation, seeThroughFog: false, p, p.Faction, scratch,
+                    collectAll: false);
+                if (scratch.Ok)
+                {
+                    CreateFor(p);
+                }
+            }
+        }
+    }
+
+    /// <summary>Markers appear with a link blueprint (not when one is loaded: <see cref="ABPlannedLandings.FinalizeInit"/>
+    /// reconciles saves).</summary>
+    [HarmonyPatch(typeof(Blueprint), nameof(Blueprint.SpawnSetup))]
+    public static class Patch_Blueprint_ABPlannedLandingSpawn
+    {
+        public static void Postfix(Blueprint __instance, bool respawningAfterLoad)
+        {
+            if (!respawningAfterLoad && ABPlannedLandings.IsLinkPlan(__instance))
+            {
+                ABPlannedLandings.Of(__instance.Map)?.CreateFor(__instance);
+            }
+        }
+    }
+
+    /// <summary>...and go with it (cancelled, replaced by something else, destroyed) - except while vanilla is
+    /// turning it into its frame, when they are handed over instead.</summary>
+    [HarmonyPatch(typeof(Blueprint), nameof(Blueprint.DeSpawn))]
+    public static class Patch_Blueprint_ABPlannedLandingDespawn
+    {
+        public static void Prefix(Blueprint __instance)
+        {
+            if (__instance != ABPlannedLandings.TransferringFrom && ABPlannedLandings.IsLinkPlan(__instance))
+            {
+                ABPlannedLandings.Of(__instance.Map)?.RemoveFor(__instance);
+            }
+        }
+    }
+
+    /// <summary>Blueprint to frame: vanilla destroys the blueprint, then spawns the frame. The markers are
+    /// kept across the gap and re-linked to the frame.</summary>
+    [HarmonyPatch(typeof(Blueprint), nameof(Blueprint.TryReplaceWithSolidThing))]
+    public static class Patch_Blueprint_ABPlannedLandingTransfer
+    {
+        public static void Prefix(Blueprint __instance, out Map __state)
+        {
+            __state = __instance.Map;
+            if (ABPlannedLandings.IsLinkPlan(__instance))
+            {
+                ABPlannedLandings.TransferringFrom = __instance;
+            }
+        }
+
+        public static void Postfix(Blueprint __instance, ref Thing createdThing, Map __state)
+        {
+            if (ABPlannedLandings.TransferringFrom != __instance)
+            {
+                return;
+            }
+            ABPlannedLandings.TransferringFrom = null;
+            ABPlannedLandings comp = ABPlannedLandings.Of(__state);
+            if (comp == null)
+            {
+                return;
+            }
+            if (createdThing is Frame frame && frame.Spawned)
+            {
+                comp.Relink(__instance, frame);
+            }
+            else if (__instance.Destroyed)
+            {
+                comp.RemoveFor(__instance);
+            }
+        }
+
+        public static System.Exception Finalizer(System.Exception __exception)
+        {
+            ABPlannedLandings.TransferringFrom = null;
+            return __exception;
+        }
+    }
+
+    /// <summary>A link frame spawned any other way (dev tools, other mods) gets its own markers.</summary>
+    [HarmonyPatch(typeof(Building), nameof(Building.SpawnSetup))]
+    public static class Patch_Building_ABPlannedLandingFrameSpawn
+    {
+        public static void Postfix(Building __instance, bool respawningAfterLoad)
+        {
+            if (__instance is Frame && !respawningAfterLoad && ABPlannedLandings.TransferringFrom == null
+                && ABPlannedLandings.IsLinkPlan(__instance))
+            {
+                ABPlannedLandings.Of(__instance.Map)?.CreateFor(__instance);
+            }
+        }
+    }
+
+    /// <summary>A link frame's markers go with it: completed (the real far end replaces them), cancelled
+    /// (vanilla refunds), deconstructed or destroyed.</summary>
+    [HarmonyPatch(typeof(Frame), nameof(Frame.Destroy))]
+    public static class Patch_Frame_ABPlannedLandingDestroy
+    {
+        public static void Prefix(Frame __instance)
+        {
+            if (__instance.Spawned && ABPlannedLandings.IsLinkPlan(__instance))
+            {
+                ABPlannedLandings comp = ABPlannedLandings.Of(__instance.Map);
+                comp?.RemoveFor(__instance);
+                comp?.Forget(__instance);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Placing any plan (build, install, reinstall all go through this) that would block a planned
+    /// landing on one of its cells is refused, naming the link. Runs only while placing, and only
+    /// reads the cells being placed. This covers link plans too, for their own footprint; a link whose
+    /// far landing would meet a marker is refused by its preflight (<see cref="LandingBlock.Planned"/>).
+    /// </summary>
+    [HarmonyPatch(typeof(GenConstruct), nameof(GenConstruct.CanPlaceBlueprintAt_NewTemp))]
+    public static class Patch_GenConstruct_ABPlannedLandingPlacement
+    {
+        public static void Postfix(BuildableDef entDef, IntVec3 center, Rot4 rot, Map map,
+            ref AcceptanceReport __result)
+        {
+            if (!__result.Accepted || map == null || !(entDef is ThingDef def) || ABPlannedLandings.MarkerDef == null)
+            {
+                return;
+            }
+            foreach (IntVec3 c in GenAdj.OccupiedRect(center, rot, def.Size))
+            {
+                if (!c.InBounds(map))
+                {
+                    continue;
+                }
+                List<Thing> things = c.GetThingList(map);
+                for (int i = 0; i < things.Count; i++)
+                {
+                    if (things[i] is PlannedLanding m && m.VisibleToPlayer && m.FarDef != null
+                        && (GenSpawn.SpawningWipes(m.FarDef, def) || (def.IsEdifice() && !def.destroyable)))
+                    {
+                        __result = new AcceptanceReport(m.Describe());
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+
+  <!-- The planned landing of a link that is still a blueprint or frame: one marker per cell of the
+       far footprint, on every floor the link will reach. It reserves those cells against the
+       player's own plans (placing a wall or bench plan on it is refused) so construction never has
+       to re-check the landing; only frame completion checks it once more, for things a marker
+       cannot prevent.
+
+       Deliberately an ETHEREAL thing, not a building: it must share cells with natural rock and ore
+       (the first ladder into solid rock has its landing inside rock), must never be built, hauled,
+       claimed, damaged or pathed around, and spawning the far end must not wipe anything for it.
+       It has no faction for the same reason (only buildings, pawns and plans can have one). -->
+  <ThingDef>
+    <defName>AB_PlannedLanding</defName>
+    <label>planned landing</label>
+    <description>Where a planned stairway, ladder, ramp or elevator will arrive on this floor. Plans for buildings that would block it can't be placed here. Cancel it to cancel the link.</description>
+    <thingClass>AsAboveSoBelow.PlannedLanding</thingClass>
+    <category>Ethereal</category>
+    <altitudeLayer>MetaOverlays</altitudeLayer>
+    <drawerType>RealtimeOnly</drawerType>
+    <selectable>true</selectable>
+    <useHitPoints>false</useHitPoints>
+    <destroyable>true</destroyable>
+    <rotatable>false</rotatable>
+    <passability>Standable</passability>
+    <size>(1,1)</size>
+    <tickerType>Never</tickerType>
+    <graphicData>
+      <!-- Only the inspector icon uses this; the marker draws itself as a ghost of the far end. -->
+      <texPath>Things/Building/AB_StairsUp</texPath>
+      <graphicClass>Graphic_Single</graphicClass>
+      <shaderType>Transparent</shaderType>
+    </graphicData>
+  </ThingDef>
+
+</Defs>

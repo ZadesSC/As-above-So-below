@@ -29,6 +29,8 @@ namespace AsAboveSoBelow
         NeedsPlatform,
         /// <summary>A far footprint would leave its level (into a gutter or off the map).</summary>
         OutOfBand,
+        /// <summary>Another link's planned landing (<see cref="PlannedLanding"/>) is here.</summary>
+        Planned,
     }
 
     /// <summary>The result of <see cref="ABLinkLanding.Check"/>.</summary>
@@ -39,8 +41,18 @@ namespace AsAboveSoBelow
         public int BlockedBand = -1;
         public IntVec3 BlockedCell = IntVec3.Invalid;
 
-        /// <summary>Every far-side cell that holds a blocker (for the placement overlay).</summary>
+        /// <summary>Every far-side cell that holds a blocker (for the placement overlay), each once.</summary>
         public readonly List<IntVec3> BlockedCells = new List<IntVec3>();
+
+        private readonly HashSet<IntVec3> blockedSet = new HashSet<IntVec3>();
+
+        internal void AddBlocked(IntVec3 c)
+        {
+            if (blockedSet.Add(c))
+            {
+                BlockedCells.Add(c);
+            }
+        }
 
         /// <summary>Per target band, the unpaired matching end to adopt instead of spawning.</summary>
         public readonly Dictionary<int, Building_ABStairs2> Adopt = new Dictionary<int, Building_ABStairs2>();
@@ -63,6 +75,7 @@ namespace AsAboveSoBelow
             BlockedBand = -1;
             BlockedCell = IntVec3.Invalid;
             BlockedCells.Clear();
+            blockedSet.Clear();
             Adopt.Clear();
             Bands.Clear();
             AnyFogged = false;
@@ -97,6 +110,8 @@ namespace AsAboveSoBelow
                     return (NoLevelAbove ? "AB_NoLevelAbove" : "AB_NoLevelBelow").Translate();
                 case LandingBlock.NeedsPlatform:
                     return "AB_OrbitLinkNeedsPlatform".Translate();
+                case LandingBlock.Planned:
+                    return (Blocker as PlannedLanding)?.Describe() ?? "AB_LandingBlocked".Translate(level, label);
                 case LandingBlock.OutOfBand:
                     return "AB_LandingOutOfBand".Translate(level);
                 default:
@@ -185,12 +200,44 @@ namespace AsAboveSoBelow
             GenAdj.OccupiedRect(bands.Translate(origin, band), rot, counterpartDef.Size);
 
         /// <summary>Placement-time check, reusing one report (main thread only).</summary>
+        /// <summary>
+        /// The placement check, shared within a frame: the two <c>AllowsPlacing</c> calls a frame makes,
+        /// <c>DrawGhost</c> and the cursor text all ask the same question for the same cell, so it is
+        /// answered once per (map, def, cell, rotation, ignored thing, frame, tick, marker version). A
+        /// different cell, a new frame, a game tick or any planned landing appearing or going is a fresh
+        /// check, so the click that places a plan is never answered from stale state.
+        /// </summary>
         internal static LandingReport CheckForUI(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, Thing ignore)
         {
+            int frame = Time.frameCount;
+            int tick = Find.TickManager?.TicksGame ?? 0;
+            if (map == uiMap && linkDef == uiDef && origin == uiOrigin && rot == uiRot && ignore == uiIgnore
+                && frame == uiFrame && tick == uiTick && ABPlannedLandings.Version == uiVersion)
+            {
+                return uiScratch;
+            }
             uiScratch.Clear();
-            Check(map, linkDef, origin, rot, seeThroughFog: false, ignore, Faction.OfPlayer, uiScratch, collectAll: true);
+            Check(map, linkDef, origin, rot, seeThroughFog: false, ignore, Faction.OfPlayer, uiScratch, collectAll: true,
+                wantFogHint: true);
+            uiMap = map;
+            uiDef = linkDef;
+            uiOrigin = origin;
+            uiRot = rot;
+            uiIgnore = ignore;
+            uiFrame = frame;
+            uiTick = tick;
+            uiVersion = ABPlannedLandings.Version;
             return uiScratch;
         }
+
+        private static Map uiMap;
+        private static ThingDef uiDef;
+        private static IntVec3 uiOrigin;
+        private static Rot4 uiRot;
+        private static Thing uiIgnore;
+        private static int uiFrame = -1;
+        private static int uiTick = -1;
+        private static int uiVersion = -1;
 
         /// <param name="owner">The faction the link belongs to (or will): the player when placing, the
         /// blueprint's or frame's faction, or the spawned link's own. Things owned by anyone else are
@@ -228,7 +275,7 @@ namespace AsAboveSoBelow
         /// blocker so the overlay can mark every blocked cell.
         /// </summary>
         public static void Check(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, bool seeThroughFog, Thing ignore,
-            Faction owner, LandingReport report, bool collectAll)
+            Faction owner, LandingReport report, bool collectAll, bool wantFogHint = false)
         {
             ABBandMap bands = ABBands.CompOf(map);
             ThingDef cpDef = CounterpartDefFor(linkDef);
@@ -292,10 +339,7 @@ namespace AsAboveSoBelow
                             report.BlockedBand = bands.BandOf(origin);
                             report.BlockedCell = c;
                         }
-                        if (!report.BlockedCells.Contains(c))
-                        {
-                            report.BlockedCells.Add(c);
-                        }
+                        report.AddBlocked(c);
                         if (!collectAll)
                         {
                             return;
@@ -309,7 +353,9 @@ namespace AsAboveSoBelow
                 int band = report.Bands[b];
                 IntVec3 farPos = bands.Translate(origin, band);
                 CellRect far = FarRect(bands, cpDef, origin, rot, band);
-                if (!report.AnyFogged)
+                // Only the placement cursor shows the "leads into unexplored ground" hint, so only it pays for
+                // scanning the apron (81 cells for a vehicle ramp).
+                if (wantFogHint && !report.AnyFogged)
                 {
                     foreach (IntVec3 c in Building_ABStairs2.LandingApron(map, far, cpDef))
                     {
@@ -351,10 +397,7 @@ namespace AsAboveSoBelow
                             report.BlockedBand = band;
                             report.BlockedCell = c;
                         }
-                        if (!report.BlockedCells.Contains(c))
-                        {
-                            report.BlockedCells.Add(c);
-                        }
+                        report.AddBlocked(c);
                         if (!collectAll)
                         {
                             return;
@@ -370,6 +413,11 @@ namespace AsAboveSoBelow
             Faction owner, out Building_ABStairs2 adopt)
         {
             adopt = null;
+            // A planned landing: our own (this plan's) is fine; another link's reserves the cells.
+            if (t is PlannedLanding planned)
+            {
+                return planned.Source == null || planned.Source == self ? LandingBlock.None : LandingBlock.Planned;
+            }
             // A quest's thing is never adopted, cancelled, cleared, dug out or wiped. Pawns and items are
             // exempt because the link never touches them (they stay where they are), so a quest pawn or
             // reward standing on the landing does not block it.
