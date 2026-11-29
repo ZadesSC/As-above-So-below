@@ -33,6 +33,7 @@
   <AB_LandingGeyser>The landing on level {0} would cover a {1}.</AB_LandingGeyser>
   <AB_LandingOutOfBand>The landing on level {0} would not fit on that level. Move it away from the level's edge.</AB_LandingOutOfBand>
   <AB_PlannedLandingFor>Planned landing for the {0} from level {1}.</AB_PlannedLandingFor>
+  <AB_LinkOverPlan>Something is already planned here: {0}.</AB_LinkOverPlan>
   <AB_LinkOverGeyser>Can't build a link over a steam geyser.</AB_LinkOverGeyser>
   <AB_LandingUnexplored>Leads into unexplored ground. Rock and ruins there will be cleared.</AB_LandingUnexplored>
   <AB_LandingRevealed>The {0} reached level {1}, but {2} is in the way. Construction is paused; the materials stay in the frame.</AB_LandingRevealed>

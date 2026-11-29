@@ -21,6 +21,8 @@ namespace AsAboveSoBelow
         Geyser,
         /// <summary>A steam geyser under the link's own footprint, on its own floor.</summary>
         NearGeyser,
+        /// <summary>A plan (blueprint or frame) of a building under the link's own footprint.</summary>
+        NearPlan,
         /// <summary>The map has no levels.</summary>
         NotBanded,
         /// <summary>There is no level in the link's direction (or, for a shaft, no other level).</summary>
@@ -102,6 +104,8 @@ namespace AsAboveSoBelow
                     return "AB_LandingPairedLink".Translate(level);
                 case LandingBlock.Geyser:
                     return "AB_LandingGeyser".Translate(level, label);
+                case LandingBlock.NearPlan:
+                    return "AB_LinkOverPlan".Translate(label);
                 case LandingBlock.NearGeyser:
                     return "AB_LinkOverGeyser".Translate();
                 case LandingBlock.NotBanded:
@@ -333,13 +337,16 @@ namespace AsAboveSoBelow
                     List<Thing> here = c.GetThingList(map);
                     for (int i = 0; i < here.Count; i++)
                     {
-                        if (here[i] == ignore || !IsGeyserLike(here[i].def))
+                        // A geyser (vanilla lets an edifice cover one) or a plan of a building (vanilla lets a door -
+                        // and so a link - be placed over a wall plan, replacing it).
+                        bool geyser = IsGeyserLike(here[i].def);
+                        if (here[i] == ignore || (!geyser && !IsBuildingPlan(here[i])))
                         {
                             continue;
                         }
                         if (report.Reason == LandingBlock.None)
                         {
-                            report.Reason = LandingBlock.NearGeyser;
+                            report.Reason = geyser ? LandingBlock.NearGeyser : LandingBlock.NearPlan;
                             report.Blocker = here[i];
                             report.BlockedBand = bands.BandOf(origin);
                             report.BlockedCell = c;
@@ -368,6 +375,37 @@ namespace AsAboveSoBelow
                         {
                             report.AnyFogged = true;
                             break;
+                        }
+                    }
+                }
+                // The apron (the ring dug out around the landing for its approach): a plan of a building there would
+                // be built across the approach, so it blocks like one on the landing. Nothing else in the apron is
+                // touched except rock, which is dug out.
+                foreach (IntVec3 c in Building_ABStairs2.LandingApron(map, far, cpDef))
+                {
+                    if (far.Contains(c) || (!seeThroughFog && c.Fogged(map)) || !bands.RectOfBand(band).Contains(c))
+                    {
+                        continue;
+                    }
+                    List<Thing> inApron = c.GetThingList(map);
+                    for (int i = 0; i < inApron.Count; i++)
+                    {
+                        Thing t = inApron[i];
+                        if (t == ignore || !IsBuildingPlan(t))
+                        {
+                            continue;
+                        }
+                        if (report.Reason == LandingBlock.None)
+                        {
+                            report.Reason = t.Faction == Faction.OfPlayer ? LandingBlock.PlayerBuilding : LandingBlock.Protected;
+                            report.Blocker = t;
+                            report.BlockedBand = band;
+                            report.BlockedCell = c;
+                        }
+                        report.AddBlocked(c);
+                        if (!collectAll)
+                        {
+                            return;
                         }
                     }
                 }
@@ -469,14 +507,14 @@ namespace AsAboveSoBelow
             }
             if (t is Blueprint)
             {
-                // A plan of something the link can stand over is left alone. The player's own plan of an
-                // edifice is cancelled, as vanilla does when placing over a plan - unless a quest tags it.
-                // Another faction's plan is theirs, not ours to cancel.
-                if (!(def.entityDefToBuild is ThingDef plannedDef) || !plannedDef.IsEdifice())
+                // A plan of something the link stands over (a conduit, a floor) is left alone and is built under
+                // it later. Any plan of a building is refused - the player's own too: placing a link never
+                // cancels a plan.
+                if (!IsBuildingPlan(t))
                 {
                     return LandingBlock.None;
                 }
-                return IsCancellablePlan(t, owner) ? LandingBlock.None : LandingBlock.Protected;
+                return t.Faction == Faction.OfPlayer ? LandingBlock.PlayerBuilding : LandingBlock.Protected;
             }
             if (t is Frame)
             {
@@ -555,6 +593,11 @@ namespace AsAboveSoBelow
             // Owned rock (any faction) is someone's building: it goes through the ownership rules instead.
             return t.Faction == null && (t.def.building.isNaturalRock || t is Mineable);
         }
+
+        /// <summary>A blueprint or frame of a building (an edifice): what a link refuses to be placed on or next to.
+        /// Plans of things a link stands over - conduits, floors - are not.</summary>
+        public static bool IsBuildingPlan(Thing t) =>
+            (t is Blueprint || t is Frame) && t.def.entityDefToBuild is ThingDef planned && planned.IsEdifice();
 
         /// <summary>A blueprint the link may cancel: its owner's own plan, with no quest tags.</summary>
         public static bool IsCancellablePlan(Thing t, Faction owner) =>
@@ -654,9 +697,7 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// Prepares a validated far footprint for spawning: cancels blueprints of edifices (a
-        /// wall planned there would otherwise be built over the link later and wipe it) and clears
-        /// unowned ruins with their deconstruct yield. Yield and contents are placed on the same
+        /// Prepares a validated far footprint for spawning: clears unowned ruins with their deconstruct yield. Yield and contents are placed on the same
         /// band, off the footprint.
         /// </summary>
         internal static void ClearFootprint(Map map, ABBandMap bands, CellRect far, int band, ThingDef cpDef, Faction owner)
@@ -670,16 +711,9 @@ namespace AsAboveSoBelow
                 for (int i = 0; i < things.Count; i++)
                 {
                     Thing t = things[i];
-                    if (t is Blueprint bp)
-                    {
-                        if (IsCancellablePlan(bp, owner) && bp.def.entityDefToBuild is ThingDef built
-                            && built.IsEdifice() && !doomed.Contains(t))
-                        {
-                            doomed.Add(t);
-                        }
-                        continue;
-                    }
-                    if (t is Building_ABStairs2 || t is Frame || t.def.category != ThingCategory.Building
+                    // Plans are never cancelled here: the preflight refuses any plan of a building, and conduit or
+                    // floor plans stay and are built under the link.
+                    if (t is Blueprint || t is Building_ABStairs2 || t is Frame || t.def.category != ThingCategory.Building
                         || IsDiggable(t) || IsGeyserLike(t.def))
                     {
                         continue;
@@ -695,11 +729,6 @@ namespace AsAboveSoBelow
                 Thing t = doomed[i];
                 if (t.Destroyed)
                 {
-                    continue;
-                }
-                if (t is Blueprint)
-                {
-                    t.Destroy(DestroyMode.Cancel);
                     continue;
                 }
                 IntVec3 at = t.Position;
