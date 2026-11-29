@@ -339,7 +339,7 @@ public sealed class RoofCase : Rwtf.Scenario
         var outer = LandingBackfillProbe(c);
         map.terrainGrid.SetTerrain(outer, roofSurface);
         c.Check("excluded second ring remains unroofed before checkpoint",
-            map.roofGrid.RoofAt(outer - LevelOffset) == null);
+            map.roofGrid.RoofAt(outer - LevelOffset) == null, Diagnose(c, outer));
     }
 
     private static void CheckOccupiedExit(Context c, Pawn traveler)
@@ -411,6 +411,22 @@ public sealed class RoofCase : Rwtf.Scenario
         c.Check(phase, job.Wait(600, 30, () => traveler.Position == destination) == JobOutcome.Succeeded);
     }
 
+    /// <summary>On failure, what the probe actually held (upper terrain and its under-terrain, the roof on the
+    /// floor below) and which map this was, since the map is regenerated per launch.</summary>
+    private static object Diagnose(Context c, IntVec3 upper)
+    {
+        var map = c.Map;
+        return new
+        {
+            cell = upper.ToString(),
+            upperTerrain = map.terrainGrid.TerrainAt(upper)?.defName,
+            upperUnder = map.terrainGrid.UnderTerrainAt(upper)?.defName,
+            lowerRoof = map.roofGrid.RoofAt(upper - LevelOffset)?.defName,
+            worldSeed = Find.World?.info?.seedString,
+            tile = map.Tile.ToString(),
+        };
+    }
+
     private static IntVec3 LandingBackfillProbe(Context c)
     {
         var footprint = ConnectorFootprint(c, 0, ConnectorCell(0) + LevelOffset);
@@ -468,7 +484,7 @@ public sealed class RoofCase : Rwtf.Scenario
             var outside = LandingBackfillProbe(c);
             c.Check("reload backfill does not restore a roof on the second ring",
                 map.terrainGrid.TerrainAt(outside) == rooftop &&
-                map.roofGrid.RoofAt(outside - LevelOffset) == null);
+                map.roofGrid.RoofAt(outside - LevelOffset) == null, Diagnose(c, outside));
             _cameraCell = ConnectorCell(c.Parameter("capture") == "landing-ladder" ? 1 : 5) + LevelOffset;
         }
         new Harmony(CameraPatchId).Patch(AccessTools.Method(typeof(CameraDriver), nameof(CameraDriver.Update)),

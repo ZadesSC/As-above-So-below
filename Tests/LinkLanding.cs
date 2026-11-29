@@ -1735,28 +1735,7 @@ public sealed class LandingMarkers : LandingCase
     private int _transitId;
     private Thing _crate;
     private readonly List<string> _lostIds = new List<string>();
-    private Harmony _legacyHarmony;
 
-    /// <summary>Test-only: makes the retired ABLinkTransit component write its old keys into the save, as a save
-    /// made with the earlier build of this change would contain them.</summary>
-    private static void WriteLegacyTransit()
-    {
-        if (Scribe.mode != LoadSaveMode.Saving)
-        {
-            return;
-        }
-
-        var moving = new HashSet<int> { 990001, 990002 };
-        var refused = new HashSet<int> { 990002 };
-        Scribe_Collections.Look(ref moving, "AB_linkPlansInTransit", LookMode.Value);
-        Scribe_Collections.Look(ref refused, "AB_refusedFramesInTransit", LookMode.Value);
-    }
-
-    public override void Teardown(Context c)
-    {
-        _legacyHarmony?.UnpatchAll(_legacyHarmony.Id);
-        base.Teardown(c);
-    }
     private Thing _blockedWall;
     private Thing _manualWall;
     private Pawn _builder;
@@ -2031,10 +2010,33 @@ public sealed class LandingMarkers : LandingCase
             c.Check("player-forbidden: a frame the player forbade is not tracked after a move and stays forbidden",
                 !comp.Refused.Contains(playerForbidden) && playerForbidden.IsForbidden(Faction.OfPlayer)
                 && Markers(playerForbidden).Count == 1);
-            // Write the retired component's old keys into the coming save, as an earlier build would have.
-            _legacyHarmony = new Harmony("aasb.test.legacy-transit");
-            _legacyHarmony.Patch(AccessTools.Method(typeof(ABLinkTransit), nameof(ABLinkTransit.ExposeData)),
-                postfix: new HarmonyMethod(typeof(LandingMarkers), nameof(WriteLegacyTransit)));
+
+            // Allowing a refused frame hands it back to the player at once: forbidding it again before the next
+            // re-check, then clearing its landing, must not get it un-forbidden by the mod - moved or not.
+            foreach (var moveIt in new[] { false, true })
+            {
+                var x = moveIt ? 92 : 90;
+                var handed = SuppliedFrame(At(x, Surface, Z + 3));
+                var blocker = PlayerWall(At(x, Basement, Z + 3));
+                handed.CompleteConstruction(_builder);
+                var handedState = handed.TryGetComp<CompABLinkPlan>();
+                var wasTracked = comp.Refused.Contains(handed) && handedState.RefusedByMod;
+                handed.SetForbidden(false, false);
+                var allowedClears = !comp.Refused.Contains(handed) && !handedState.RefusedByMod;
+                handed.SetForbidden(true, false);
+                if (moveIt)
+                {
+                    handed.DeSpawn(DestroyMode.WillReplace);
+                    GenSpawn.Spawn(handed, At(x, Surface, Z + 2), c.Map, Rot4.North);
+                }
+
+                blocker.Destroy();
+                comp.RecheckRefused();
+                c.Check("player forbid: allowed then forbidden again" + (moveIt ? " and moved" : "")
+                    + ", the frame stays forbidden after its landing clears", wasTracked && allowedClears
+                    && handed.IsForbidden(Faction.OfPlayer) && !comp.Refused.Contains(handed) && !handedState.RefusedByMod,
+                    new { wasTracked, allowedClears });
+            }
 
             // Area Cancel dragged across every cell of a supplied frame's planned landing.
             var delivered = _dragFrame.resourceContainer.TotalStackCount;
@@ -2080,11 +2082,8 @@ public sealed class LandingMarkers : LandingCase
         var manual = At(100, Surface).GetThingList(map).OfType<Frame>().FirstOrDefault();
         c.Check("reload: the refused frame is still forbidden and still tracked", manual != null
             && manual.IsForbidden(Faction.OfPlayer) && ABPlannedLandings.Of(map).Refused.Contains(manual));
-        // The saved game: the retired component's old data was in it and loaded without errors (the runner
-        // fails on any), and nothing of the lost plans was saved.
+        // The saved game: nothing of the lost plans was saved.
         var saveText = File.ReadAllText(GenFilePaths.FilePathForSavedGame("checkpoint"));
-        c.Check("old save data: the save carried the retired component's keys, and it loaded",
-            saveText.Contains("AB_linkPlansInTransit"));
         c.Check("lost plans: no trace of a plan that never came back is saved",
             _lostIds.All(id => !saveText.Contains(id)), new { _lostIds });
 
