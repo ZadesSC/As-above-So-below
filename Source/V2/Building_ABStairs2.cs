@@ -372,7 +372,7 @@ namespace AsAboveSoBelow
         private string lastBlock;
 
         /// <summary>Spawn (or adopt) the far end on one band of an already validated landing:
-        /// cancel blueprints and clear ruins on the footprint, carve the apron with mining yield,
+        /// clear ruins on the footprint (building plans were already refused), carve the apron with mining yield,
         /// spawn with matching rotation and an explicit FullRefund wipe, unfog. Returns null on
         /// failure.</summary>
         private Building_ABStairs2 EstablishEnd(Map map, ABBandMap bands, int targetBand, Building_ABStairs2 adopt)
