@@ -1751,7 +1751,7 @@ public sealed class LandingMarkers : LandingCase
     }
 
     private List<PlannedLanding> Markers(Thing source) =>
-        Map.listerThings.ThingsOfDef(MarkerDef).OfType<PlannedLanding>().Where(m => m.Source == source).ToList();
+        Map.listerThings.AllThings.OfType<PlannedLanding>().Where(m => m.Source == source).ToList();
 
     private static string Cells(IEnumerable<PlannedLanding> markers) =>
         string.Join(" ", markers.Select(m => m.Position.ToString()).OrderBy(x => x));
@@ -1775,35 +1775,38 @@ public sealed class LandingMarkers : LandingCase
         _grand = Plan("AB2_GrandStairsDown", At(42, Surface));
         _elevator = Plan("AB2_Elevator", At(56, Surface));
         c.Check("markers: a ladder plan reserves its one landing cell", Markers(ladder).Count == 1
-            && Markers(ladder)[0].Position == At(20, Basement) && Markers(ladder)[0].Anchor);
+            && Markers(ladder)[0].Position == At(20, Basement));
         var stairsFar = GenAdj.OccupiedRect(At(30, Basement), Rot4.East, c.Def<ThingDef>("AB2_StairsUp").Size);
-        c.Check("markers: east-facing stairs reserve both landing cells", Markers(stairs).Count == 2
-            && Markers(stairs).All(m => stairsFar.Contains(m.Position)), new { cells = Cells(Markers(stairs)) });
-        c.Check("markers: grand stairs reserve all nine landing cells", Markers(_grand).Count == 9);
+        c.Check("markers: east-facing stairs get one marker covering both landing cells", Markers(stairs).Count == 1
+            && Markers(stairs)[0].OccupiedRect() == stairsFar, new { rect = Markers(stairs)[0].OccupiedRect().ToString() });
+        c.Check("markers: grand stairs get one marker covering all nine landing cells", Markers(_grand).Count == 1
+            && Markers(_grand)[0].OccupiedRect().Area == 9);
         var elevatorMarkers = Markers(_elevator);
-        c.Check("markers: an elevator plan reserves its landing on every other floor (four cells each)",
-            elevatorMarkers.Count == 8 && elevatorMarkers.Count(m => ABBands.BandOf(map, m.Position) == 0) == 4
-            && elevatorMarkers.Count(m => ABBands.BandOf(map, m.Position) == 2) == 4, new { cells = Cells(elevatorMarkers) });
+        c.Check("markers: an elevator plan gets one 2x2 marker on every other floor",
+            elevatorMarkers.Count == 2 && elevatorMarkers.Count(m => ABBands.BandOf(map, m.Position) == 0) == 1
+            && elevatorMarkers.Count(m => ABBands.BandOf(map, m.Position) == 2) == 1
+            && elevatorMarkers.All(m => m.OccupiedRect().Area == 4), new { cells = Cells(elevatorMarkers) });
         var rampDef = DefDatabase<ThingDef>.GetNamedSilentFail("AB2_VehicleRampDown");
         c.Event("ramp-def", new { loaded = rampDef != null });
         if (rampDef != null)
         {
             var ramp = Plan("AB2_VehicleRampDown", At(96, Surface));
-            c.Check("markers: a vehicle ramp plan reserves all 25 landing cells", Markers(ramp).Count == 25);
+            c.Check("markers: a vehicle ramp plan gets one marker covering all 25 landing cells", Markers(ramp).Count == 1
+                && Markers(ramp)[0].OccupiedRect().Area == 25);
             ramp.Destroy(DestroyMode.Cancel);
         }
 
         // Review of the markers: a roof collapse on an anchor and a non-anchor cell of the elevator's planned
         // landing below. The markers survive the collapse's Kill; with the debris mined away the cells still
         // refuse a wall plan.
-        var below = elevatorMarkers.Where(m => ABBands.BandOf(map, m.Position) == 0).ToList();
-        var collapseCells = new List<IntVec3> { below.First(m => m.Anchor).Position, below.First(m => !m.Anchor).Position };
+        var below = elevatorMarkers.First(m => ABBands.BandOf(map, m.Position) == 0);
+        var collapseCells = new List<IntVec3> { below.Position, below.OccupiedRect().Cells.First(cell => cell != below.Position) };
         RoofCollapserImmediate.DropRoofInCells(collapseCells, map);
         var debris = collapseCells.SelectMany(cell => cell.GetThingList(map)).Where(t => t.def.defName == "CollapsedRocks")
             .ToList();
         c.Check("collapse: the elevator's planned landing survives a roof collapse on anchor and non-anchor cells",
             collapseCells.All(cell => cell.GetThingList(map).OfType<PlannedLanding>().Any(m => m.Source == _elevator))
-            && Markers(_elevator).Count == 8, new { debris = debris.Count });
+            && Markers(_elevator).Count == 2 && below.Spawned, new { debris = debris.Count });
         foreach (var rock in debris)
         {
             rock.Destroy(DestroyMode.KillFinalize);
@@ -1855,10 +1858,11 @@ public sealed class LandingMarkers : LandingCase
         ladder.Destroy(DestroyMode.Cancel);
         c.Check("cancel: cancelling the plan removes its marker", Markers(ladder).Count == 0
             && !At(20, Basement).GetThingList(map).Any(t => t is PlannedLanding));
-        var cancel = Markers(stairs)[0].GetGizmos().OfType<Command_Action>()
-            .FirstOrDefault(g => g.defaultLabel == "DesignatorCancel".Translate());
-        cancel?.action();
-        c.Check("cancel: cancelling from a marker cancels the plan and every marker", cancel != null && stairs.Destroyed
+        // The Cancel button on a selected marker is vanilla's Cancel designator acting on it.
+        var cancelOne = new Designator_Cancel();
+        var canCancel = cancelOne.CanDesignateThing(Markers(stairs)[0]).Accepted;
+        cancelOne.DesignateThing(Markers(stairs)[0]);
+        c.Check("cancel: cancelling from a marker cancels the plan and its marker", canCancel && stairs.Destroyed
             && Markers(stairs).Count == 0);
 
         // ---- legacy saves: a plan with no markers, and an orphan marker ----
@@ -1890,7 +1894,7 @@ public sealed class LandingMarkers : LandingCase
         PlayerWall(At(110, Basement));
         _refusedBefore = ABLinkLanding.RefusedCompletions;
 
-        Do(() => { View(At(43, Basement), 6f); Select(Markers(_grand).First(m => m.Anchor)); });
+        Do(() => { View(At(43, Basement), 6f); Select(Markers(_grand).First()); });
         Do(() => Shot("40-planned-landing-on-the-floor-below"));
         Do(() => Ghost("Wall", At(42, Basement), Rot4.North));
         Do(() => Shot("41-wall-plan-refused-on-a-planned-landing"));
@@ -1903,13 +1907,12 @@ public sealed class LandingMarkers : LandingCase
             _grand.TryReplaceWithSolidThing(_builder, out var created, out _);
             var frame = created as Frame;
             var after = Markers(frame);
-            c.Check("relink: blueprint to frame keeps the same markers, now linked to the frame", frame != null
-                && frame.Spawned && after.Count == 9 && after.All(before.Contains) && Markers(_grand).Count == 0,
+            c.Check("relink: blueprint to frame keeps the same marker, now linked to the frame", frame != null
+                && frame.Spawned && after.Count == 1 && after.All(before.Contains) && Markers(_grand).Count == 0,
                 new { before = before.Count, after = after.Count });
-            // One marker lost before saving (as a reservation hole would be): the load must put it back.
-            var lost = after.First(m => !m.Anchor);
-            AccessTools.Method(typeof(PlannedLanding), "Remove").Invoke(lost, null);
-            c.Check("reconcile: the frame has one marker fewer before saving", Markers(frame).Count == 8);
+            // Its marker lost before saving (as a reservation hole would be): the load must put it back.
+            AccessTools.Method(typeof(PlannedLanding), "Remove").Invoke(after[0], null);
+            c.Check("reconcile: the frame has no marker before saving", Markers(frame).Count == 0);
         });
 
         Do(() =>
@@ -2058,7 +2061,7 @@ public sealed class LandingMarkers : LandingCase
 
             // Area Cancel dragged across every cell of a supplied frame's planned landing.
             var delivered = _dragFrame.resourceContainer.TotalStackCount;
-            var dragCells = Markers(_dragFrame).Select(m => m.Position).ToList();
+            var dragCells = Markers(_dragFrame)[0].OccupiedRect().Cells.ToList();
             var itemsBefore = GenRadial.RadialCellsAround(At(24, Surface), 4f, true)
                 .SelectMany(cell => cell.GetThingList(c.Map)).Where(t => t.def.category == ThingCategory.Item)
                 .Sum(t => t.stackCount);
@@ -2089,10 +2092,11 @@ public sealed class LandingMarkers : LandingCase
     {
         var map = c.Map;
         var grandFrame = At(42, Surface).GetThingList(map).OfType<Frame>().FirstOrDefault();
-        c.Check("reload: the frame's markers are still linked to it", grandFrame != null && Markers(grandFrame).Count == 9);
+        c.Check("reload: the frame's lost marker is back, linked to it", grandFrame != null && Markers(grandFrame).Count == 1
+            && Markers(grandFrame)[0].OccupiedRect().Area == 9);
         var elevator = At(56, Surface).GetThingList(map).OfType<Blueprint>().FirstOrDefault();
         c.Check("reload: the elevator plan's markers are still linked to it", elevator != null
-            && Markers(elevator).Count == 8);
+            && Markers(elevator).Count == 2);
         var legacy = At(80, Surface).GetThingList(map).OfType<Blueprint>().FirstOrDefault();
         c.Check("reload: a plan saved without markers gets them on load", legacy != null && Markers(legacy).Count == 1
             && Markers(legacy)[0].Position == At(80, Basement));
@@ -2131,5 +2135,94 @@ public sealed class LandingMarkers : LandingCase
         ABBandView.SetBand(map, 0, false);
         KeepCamera = true;
         Find.CameraDriver.SetRootPosAndSize(new Vector3(48.5f, 0f, Z + .5f), 9f);
+    }
+}
+
+/// <summary>
+/// Playtest of #34: a planned landing must select like a blueprint - clicking any cell of a far end selects the
+/// whole landing as one thing, with the bracket around the full far footprint, and the selector holds one object
+/// per far end (an elevator: one per floor). Uses only API that exists in both the build before and after the
+/// change, so it also runs on the earlier build for "before" screenshots.
+/// </summary>
+public sealed class LandingMarkerSelect : LandingCase
+{
+    public override string Id => "landing.marker-select";
+
+    public override string Intent => "A planned landing is selected, bracketed and listed as one thing per far end";
+
+    private readonly Dictionary<string, string> _results = new Dictionary<string, string>();
+
+    private List<PlannedLanding> Markers(Thing source) =>
+        Map.listerThings.AllThings.OfType<PlannedLanding>().Where(m => m.Source == source).ToList();
+
+    private void ClickAt(Context c, string name, IntVec3 cell, Thing source, CellRect far)
+    {
+        Point(cell);
+        Find.Selector.ClearSelection();
+        AccessTools.Method(typeof(Selector), "SelectUnderMouse").Invoke(Find.Selector, null);
+        var selected = Find.Selector.SelectedObjects.ToList();
+        var one = selected.Count == 1 ? selected[0] as PlannedLanding : null;
+        _results[name] = one == null ? "selected " + selected.Count + " objects"
+            : one.Position + " rect " + one.OccupiedRect() + " size " + one.RotatedSize;
+        c.Check(name + ": clicking a non-anchor cell selects exactly one planned landing, of this link",
+            one != null && one.Source == source, new { got = _results[name] });
+        c.Check(name + ": one Cancel button - vanilla's Cancel designator accepts it; the marker adds none of its own",
+            one != null && new Designator_Cancel().CanDesignateThing(one).Accepted
+            && !one.GetGizmos().OfType<Command_Action>().Any(g => g.defaultLabel == "DesignatorCancel".Translate()));
+        c.Check(name + ": its bracket (the thing's rotated size and footprint) is the whole far end",
+            one != null && one.OccupiedRect() == far && one.RotatedSize.x == far.Width && one.RotatedSize.z == far.Height,
+            new { got = _results[name], far = far.ToString() });
+    }
+
+    protected override void Arrange(Context c)
+    {
+        var map = c.Map;
+        SurfacePlot(14, 64);
+        BasementRoom(14, 64);
+        ABBands.CompOf(map).Open(0);
+        ABBands.CompOf(map).Open(2);
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+        // A 1x2 landing below (stairs down), a 3x3 landing on the surface (grand stairs up from the basement)
+        // and an elevator (one landing on each other floor).
+        var stairsDef = c.Def<ThingDef>("AB2_StairsDown");
+        var stairs = GenConstruct.PlaceBlueprintForBuild(stairsDef, At(30, Surface), map, Rot4.North, Faction.OfPlayer,
+            GenStuff.DefaultStuffFor(stairsDef));
+        var grandDef = c.Def<ThingDef>("AB2_GrandStairsUp");
+        var grand = GenConstruct.PlaceBlueprintForBuild(grandDef, At(44, Basement), map, Rot4.North, Faction.OfPlayer,
+            GenStuff.DefaultStuffFor(grandDef));
+        var elevatorDef = c.Def<ThingDef>("AB2_Elevator");
+        var elevator = GenConstruct.PlaceBlueprintForBuild(elevatorDef, At(56, Surface), map, Rot4.North,
+            Faction.OfPlayer, GenStuff.DefaultStuffFor(elevatorDef));
+        var stairsFar = GenAdj.OccupiedRect(At(30, Basement), Rot4.North, c.Def<ThingDef>("AB2_StairsUp").Size);
+        var grandFar = GenAdj.OccupiedRect(At(44, Surface), Rot4.North, c.Def<ThingDef>("AB2_GrandStairsDown").Size);
+
+        int Distinct(Thing source, CellRect rect) => rect.Cells.SelectMany(cell => cell.GetThingList(map))
+            .OfType<PlannedLanding>().Where(m => m.Source == source).Distinct().Count();
+        // Checked in a step, not here, so a failure still lets the screenshots be taken.
+        Do(() =>
+        {
+            c.Check("one object per far end: the stairs' 1x2 landing", Distinct(stairs, stairsFar) == 1,
+                new { n = Distinct(stairs, stairsFar) });
+            c.Check("one object per far end: the grand stairs' 3x3 landing", Distinct(grand, grandFar) == 1,
+                new { n = Distinct(grand, grandFar) });
+            c.Check("one object per far end: an elevator has one landing per other floor", Markers(elevator).Count == 2,
+                new { n = Markers(elevator).Count });
+        });
+
+        // The non-anchor cell: the far end's Position is its south cell here, so click the north one.
+        Do(() => View(At(30, Basement, Z + 1), 4f));
+        Do(() => ClickAt(c, "stairs 1x2", At(30, Basement, Z + 1), stairs, stairsFar));
+        Do(() => Shot("50-select-1x2-landing"));
+        Do(() => View(At(44, Surface), 5f));
+        Do(() => ClickAt(c, "grand 3x3", At(45, Surface, Z + 1), grand, grandFar));
+        Do(() => Shot("51-select-3x3-landing"));
+        Do(() => { Find.Selector.ClearSelection(); ReleaseMouse(); });
+    }
+
+    protected override void Verify(Context c)
+    {
+        c.Event("selection", _results);
+        c.Check("screenshots taken", Shots.Count == 2, new { shots = Shots });
     }
 }
