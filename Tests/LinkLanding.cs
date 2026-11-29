@@ -2464,14 +2464,41 @@ public sealed class LandingPlans : LandingCase
         // was placed is refused at frame completion, which forbids the frame.
         Do(() =>
         {
-            // Forced spawn directly onto a wall frame on the link's own floor, far landing clear: vanilla's spawn
-            // wipe must not take the frame; the link stays unconnected, like any blocked forced spawn.
-            var keptFrame = WallFrame(At(98, Surface));
+            // Forced spawn directly onto a wall frame (holding its materials) on the link's own floor, far landing
+            // clear: the frame is cancelled first, its materials refunded, and the link spawns and connects as usual,
+            // the only edifice in its cells.
+            var granite = Ctx.Def<ThingDef>("BlocksGranite");
+            var keptFrame = (Frame)WallFrame(At(98, Surface));
+            var stock = ThingMaker.MakeThing(granite);
+            stock.stackCount = 5;
+            keptFrame.resourceContainer.TryAdd(stock);
+            var around = CellRect.CenteredOn(At(98, Surface), 3).ClipInsideMap(map).Cells.ToList();
+            var graniteBefore = CountOf("BlocksGranite", around);
+            var cancelledBefore = Patch_GenSpawn_ABLinkCancelsPlans.CancelledPlans;
             var onFrame = Link("AB2_StairsDown", At(98, Surface));
-            c.Check("forced spawn onto a frame on its own floor: the same frame is still there and the link is not "
-                + "connected", keptFrame.Spawned && !keptFrame.Destroyed && At(98, Surface).GetThingList(map).Contains(keptFrame)
-                && !Linked(onFrame) && onFrame.GetInspectString().Contains("planned here"),
-                new { inspect = onFrame.GetInspectString() });
+            c.Check("forced spawn onto a frame on its own floor: the frame is cancelled with its materials refunded, the "
+                + "link is the edifice in both its cells, and it connects",
+                keptFrame.Destroyed && Patch_GenSpawn_ABLinkCancelsPlans.CancelledPlans == cancelledBefore + 1
+                && CountOf("BlocksGranite", around) == graniteBefore + 5
+                && map.edificeGrid[At(98, Surface)] == onFrame && map.edificeGrid[At(98, Surface, Z + 1)] == onFrame
+                && Linked(onFrame),
+                new { destroyed = keptFrame.Destroyed, refunded = CountOf("BlocksGranite", around) - graniteBefore,
+                    edifice = map.edificeGrid[At(98, Surface)]?.ToString(), inspect = onFrame.GetInspectString() });
+            // The same for a wall blueprint in its own footprint (nothing to refund).
+            var ownPlan = WallPlan(At(104, Surface, Z + 1));
+            var onPlan = Link("AB2_StairsDown", At(104, Surface));
+            c.Check("forced spawn onto a blueprint on its own floor: the blueprint is cancelled and the link connects",
+                ownPlan.Destroyed && !At(104, Surface, Z + 1).GetThingList(map).Any(t => t is Blueprint) && Linked(onPlan)
+                && map.edificeGrid[At(104, Surface, Z + 1)] == onPlan);
+            // Construction blocking stays vanilla's: a wall frame blocks a link blueprint, as SpawningWipes says.
+            var linkPlan = GenConstruct.PlaceBlueprintForBuild(Ctx.Def<ThingDef>("AB2_StairsDown"), At(108, Surface), map,
+                Rot4.North, Faction.OfPlayer, null);
+            var besideFrame = WallFrame(At(107, Surface));
+            c.Check("a wall frame beside a link blueprint: vanilla BlocksConstruction (true) is unchanged",
+                GenConstruct.BlocksConstruction(linkPlan, besideFrame)
+                && GenSpawn.SpawningWipes(Ctx.Def<ThingDef>("AB2_StairsDown"), besideFrame.def));
+            linkPlan.Destroy(DestroyMode.Cancel);
+            besideFrame.Destroy(DestroyMode.Cancel);
             var spawned = Link("AB2_StairsDown", At(20, Surface));
             c.Check("spawned over the far wall blueprint: unconnected, and the plan is not cancelled",
                 !Linked(spawned) && At(20, Basement).GetThingList(map).Any(t => t is Blueprint));

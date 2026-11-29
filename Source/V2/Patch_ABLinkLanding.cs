@@ -102,30 +102,62 @@ namespace AsAboveSoBelow
 namespace AsAboveSoBelow
 {
     /// <summary>
-    /// A link spawned directly onto a frame of a building (dev tools, other mods) must not destroy it: vanilla's
-    /// spawn wipe removes the frame before the link's SpawnSetup, so the link's own check would no longer see it,
-    /// would connect, and the player would lose the frame. For a link building only, a frame of a building is not
-    /// wiped; it stays, the link's check sees it under its footprint and leaves the link "Not connected", as for
-    /// any other blocked forced spawn. (Blueprints already survive vanilla's spawn wipe.)
+    /// A link building spawned directly onto a plan of a building in its own footprint (dev tools, other mods;
+    /// placement already refuses this): vanilla's spawn wipe would vanish a frame with all its materials, and a
+    /// blueprint would survive under the live link. Instead the plan is cancelled first - <see cref="DestroyMode.Cancel"/>,
+    /// so vanilla refunds a frame's materials - with a short message, and the spawn then goes on exactly as vanilla's,
+    /// so the edifice grid only ever holds the link.
     ///
-    /// The link's own paths are unaffected: blueprint-to-frame wipes with the frame's def, frame completion
-    /// destroys its own frame before spawning the link, links are not minifiable (no reinstall), and on save load
-    /// or a gravship move a plan that was under the link before stays under it, which changes nothing.
-    /// One cached array lookup per call for any non-link def.
+    /// Not on save load (respawningAfterLoad), gravship placement (vanilla's placingGravship), or outside play (map
+    /// generation). A link's own frame completing is unaffected: completion destroys that frame before spawning the
+    /// link. For anything that is not a link building this is one type check per spawn.
     /// </summary>
-    [HarmonyLib.HarmonyPatch(typeof(Verse.GenSpawn), nameof(Verse.GenSpawn.SpawningWipes))]
-    public static class Patch_GenSpawn_ABLinkKeepsFrames
+    [HarmonyPatch(typeof(GenSpawn), nameof(GenSpawn.Spawn), new[] { typeof(Thing), typeof(IntVec3), typeof(Map),
+        typeof(Rot4), typeof(WipeMode), typeof(bool), typeof(bool) })]
+    public static class Patch_GenSpawn_ABLinkCancelsPlans
     {
-        public static bool Prefix(Verse.BuildableDef newEntDef, Verse.BuildableDef oldEntDef, ref bool __result)
+        private static readonly System.Collections.Generic.List<Thing> plans = new System.Collections.Generic.List<Thing>();
+
+        public static int CancelledPlans;
+
+        public static void Prefix(Thing newThing, IntVec3 loc, Map map, Rot4 rot, bool respawningAfterLoad)
         {
-            if (!(newEntDef is Verse.ThingDef link) || !ABLinkLanding.IsLinkDefFast(link)
-                || !(oldEntDef is Verse.ThingDef old) || !old.IsFrame
-                || !(old.entityDefToBuild is Verse.ThingDef planned) || !planned.IsEdifice())
+            if (!(newThing is Building_ABStairs2) || respawningAfterLoad || map == null || newThing.Spawned
+                || GravshipPlacementUtility.placingGravship || Current.ProgramState != ProgramState.Playing
+                || !ABLinkLanding.IsLinkDef(newThing.def))
             {
-                return true;
+                return;
             }
-            __result = false;
-            return false;
+            Rot4 r = newThing.def.randomizeRotationOnSpawn ? Rot4.North : rot;
+            CellRect rect = GenAdj.OccupiedRect(loc, r, newThing.def.Size);
+            if (!rect.InBounds(map))
+            {
+                return;
+            }
+            plans.Clear();
+            foreach (IntVec3 c in rect)
+            {
+                foreach (Thing t in c.GetThingList(map))
+                {
+                    if (t != newThing && ABLinkLanding.IsBuildingPlan(t) && !plans.Contains(t))
+                    {
+                        plans.Add(t);
+                    }
+                }
+            }
+            foreach (Thing plan in plans)
+            {
+                if (plan.Destroyed)
+                {
+                    continue;
+                }
+                string label = plan.LabelShort;
+                plan.Destroy(DestroyMode.Cancel);
+                CancelledPlans++;
+                Messages.Message("AB_LinkCancelledPlan".Translate(label, newThing.LabelShort),
+                    new TargetInfo(loc, map), MessageTypeDefOf.NeutralEvent, historical: false);
+            }
+            plans.Clear();
         }
     }
 }
