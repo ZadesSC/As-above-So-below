@@ -2466,10 +2466,10 @@ public sealed class LandingPlans : LandingCase
         {
             // Forced spawn directly onto a wall frame on the link's own floor, far landing clear: vanilla's spawn
             // wipe must not take the frame; the link stays unconnected, like any blocked forced spawn.
-            var nearFrame = WallFrame(At(98, Surface));
+            var keptFrame = WallFrame(At(98, Surface));
             var onFrame = Link("AB2_StairsDown", At(98, Surface));
             c.Check("forced spawn onto a frame on its own floor: the same frame is still there and the link is not "
-                + "connected", nearFrame.Spawned && !nearFrame.Destroyed && At(98, Surface).GetThingList(map).Contains(nearFrame)
+                + "connected", keptFrame.Spawned && !keptFrame.Destroyed && At(98, Surface).GetThingList(map).Contains(keptFrame)
                 && !Linked(onFrame) && onFrame.GetInspectString().Contains("planned here"),
                 new { inspect = onFrame.GetInspectString() });
             var spawned = Link("AB2_StairsDown", At(20, Surface));
