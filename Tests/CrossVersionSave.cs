@@ -168,9 +168,11 @@ public sealed class CrossVersionCase : Rwtf.Scenario, IFixturePersistence
         var markerDef = DefDatabase<ThingDef>.GetNamedSilentFail("AB_PlannedLanding");
         c.Check("PR build: the planned-landing def is loaded", markerDef != null);
         if (markerDef == null) return;
-        var markers = map.listerThings.ThingsOfDef(markerDef);
+        // Every planned-landing def (one per landing size), not only the 1x1 one.
+        var markers = map.listerThings.AllThings.Where(t => t.def.thingClass == markerDef.thingClass).ToList();
         var source = markerDef.thingClass.GetProperty("Source");
-        List<IntVec3> CellsOf(Thing src) => markers.Where(m => source.GetValue(m) == src).Select(m => m.Position).ToList();
+        List<Thing> Of(Thing src) => markers.Where(m => source.GetValue(m) == src).ToList();
+        List<IntVec3> CellsOf(Thing src) => Of(src).SelectMany(m => m.OccupiedRect().Cells).ToList();
         var blueprint = At(20, Surface).GetThingList(map).OfType<Blueprint>().FirstOrDefault();
         var frame = At(30, Surface).GetThingList(map).OfType<Frame>().FirstOrDefault();
         var bpCells = CellsOf(blueprint);
@@ -178,8 +180,8 @@ public sealed class CrossVersionCase : Rwtf.Scenario, IFixturePersistence
         var frameFar = GenAdj.OccupiedRect(At(30, Basement), Rot4.North, c.Def<ThingDef>("AB2_StairsUp").Size);
         c.Check("load: the dev blueprint got its marker on the right cell", blueprint != null && bpCells.Count == 1
             && bpCells[0] == At(20, Basement), new { cells = bpCells.Select(x => x.ToString()) });
-        c.Check("load: the dev frame got markers on both landing cells", frame != null && frameCells.Count == 2
-            && frameCells.All(frameFar.Contains), new { cells = frameCells.Select(x => x.ToString()) });
+        c.Check("load: the dev frame got one marker covering both landing cells", frame != null && Of(frame).Count == 1
+            && frameCells.Count == 2 && frameCells.All(frameFar.Contains), new { cells = frameCells.Select(x => x.ToString()) });
         c.Check("load: the frame kept its materials", frame != null && frame.resourceContainer.TotalStackCount > 0);
         c.Event("markers", new { total = markers.Count });
     }
