@@ -217,18 +217,25 @@ namespace AsAboveSoBelow
             }
             ABPlannedLandings comp = Of(plan.Map);
             comp?.RemoveFor(plan);
-            ABLinkTransit transit = ABLinkTransit.Instance;
             if (plan == Destroying)
             {
                 if (plan is Frame f)
                 {
                     comp?.Forget(f);
                 }
-                transit?.Arrived(plan.thingIDNumber);
                 return;
             }
-            bool refusedFrame = plan is Frame frame && comp != null && comp.refused.Remove(frame);
-            transit?.Departing(plan.thingIDNumber, refusedFrame);
+            // A move: the state goes with the plan itself (CompABLinkPlan, saved with it - also inside a
+            // gravship's deep save), so nothing global is left if the plan never comes back.
+            CompABLinkPlan state = plan.TryGetComp<CompABLinkPlan>();
+            if (state != null)
+            {
+                state.InTransit = true;
+            }
+            if (plan is Frame frame)
+            {
+                comp?.Forget(frame);
+            }
         }
 
         /// <summary>A link plan arrived: give it markers (not when loading, unless it is one that moved), and
@@ -239,16 +246,20 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            ABLinkTransit transit = ABLinkTransit.Instance;
-            bool moved = transit != null && transit.InTransit(plan.thingIDNumber);
+            CompABLinkPlan state = plan.TryGetComp<CompABLinkPlan>();
+            bool moved = state != null && state.InTransit;
             if (respawningAfterLoad && !moved)
             {
                 return;
             }
-            bool wasRefused = transit != null && transit.Arrived(plan.thingIDNumber);
+            if (state != null)
+            {
+                state.InTransit = false;
+            }
             ABPlannedLandings comp = Of(plan.Map);
             comp?.CreateFor(plan);
-            if (wasRefused && plan is Frame frame)
+            // Only a frame this mod refused goes back on the release check; one the player forbade stays theirs.
+            if (state != null && state.RefusedByMod && plan is Frame frame && frame.IsForbidden(Faction.OfPlayer))
             {
                 comp?.NoteRefused(frame);
             }
@@ -390,6 +401,20 @@ namespace AsAboveSoBelow
             {
                 refused.Add(f);
             }
+            CompABLinkPlan state = f.TryGetComp<CompABLinkPlan>();
+            if (state != null)
+            {
+                state.RefusedByMod = true;
+            }
+        }
+
+        private static void Released(Frame f)
+        {
+            CompABLinkPlan state = f?.TryGetComp<CompABLinkPlan>();
+            if (state != null)
+            {
+                state.RefusedByMod = false;
+            }
         }
 
         internal void Forget(Frame f) => refused.Remove(f);
@@ -419,6 +444,7 @@ namespace AsAboveSoBelow
                 // attempt refuses and forbids it again (and it comes back here).
                 if (!f.IsForbidden(Faction.OfPlayer))
                 {
+                    Released(f);
                     refused.RemoveAt(i);
                     continue;
                 }
@@ -430,6 +456,7 @@ namespace AsAboveSoBelow
                     if (scratch.Ok)
                     {
                         f.SetForbidden(false, warnOnFail: false);
+                        Released(f);
                         refused.RemoveAt(i);
                     }
                 }
@@ -495,54 +522,85 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// Link plans that left their cells without being destroyed (a gravship carrying them, another mod), keyed
-    /// by thingIDNumber and saved, so a save made while they are in transit - when a gravship deep-saves the
-    /// things it carries, which come back as new instances - still knows on arrival that the plan needs markers
-    /// and whether it is a frame this mod forbade (and must keep re-checking and release). The forbidden flag
-    /// alone is never taken as a refusal: the player may have forbidden the frame themselves. Entries are
-    /// consumed on arrival and dropped when the plan is destroyed.
+    /// Per-plan state that must travel with a link blueprint or frame, saved with it (so also inside a
+    /// gravship's deep save, and gone with it if it is destroyed, discarded or lost): whether it left its cells
+    /// without being destroyed (it needs fresh markers where it lands), and whether its completion was refused
+    /// and this mod forbade it (it goes back on the release check). The forbidden flag alone is never read as a
+    /// refusal: the player may have forbidden the frame themselves. Added at startup to the blueprint,
+    /// install-blueprint and frame defs of every link def (<see cref="ABLinkPlanCompInjector"/>).
+    /// </summary>
+    public class CompABLinkPlan : ThingComp
+    {
+        public bool InTransit;
+
+        public bool RefusedByMod;
+
+        public override void PostExposeData()
+        {
+            base.PostExposeData();
+            Scribe_Values.Look(ref InTransit, "AB_inTransit");
+            Scribe_Values.Look(ref RefusedByMod, "AB_refusedByMod");
+        }
+    }
+
+    [StaticConstructorOnStartup]
+    public static class ABLinkPlanCompInjector
+    {
+        static ABLinkPlanCompInjector()
+        {
+            foreach (ThingDef def in DefDatabase<ThingDef>.AllDefsListForReading)
+            {
+                if (!ABLinkLanding.IsLinkDef(def))
+                {
+                    continue;
+                }
+                Add(def.blueprintDef);
+                Add(def.installBlueprintDef);
+                Add(def.frameDef);
+            }
+        }
+
+        private static void Add(ThingDef plan)
+        {
+            if (plan == null)
+            {
+                return;
+            }
+            if (plan.comps == null)
+            {
+                plan.comps = new List<CompProperties>();
+            }
+            for (int i = 0; i < plan.comps.Count; i++)
+            {
+                if (plan.comps[i].compClass == typeof(CompABLinkPlan))
+                {
+                    return;
+                }
+            }
+            plan.comps.Add(new CompProperties(typeof(CompABLinkPlan)));
+        }
+    }
+
+    /// <summary>
+    /// Retired: an earlier build of this change kept plans in transit in two game-wide id sets, which leaked
+    /// ids for plans that never came back. Kept only so saves made with that build load without errors: its
+    /// old data is read and discarded, and nothing is written.
     /// </summary>
     public class ABLinkTransit : GameComponent
     {
-        private HashSet<int> moving = new HashSet<int>();
-
-        private HashSet<int> refused = new HashSet<int>();
-
         public ABLinkTransit(Game game)
         {
         }
 
-        public static ABLinkTransit Instance => Current.Game?.GetComponent<ABLinkTransit>();
-
-        internal void Departing(int id, bool refusedFrame)
-        {
-            moving.Add(id);
-            if (refusedFrame)
-            {
-                refused.Add(id);
-            }
-        }
-
-        internal bool InTransit(int id) => moving.Contains(id);
-
-        /// <summary>Consume the entry; true if it was a refused frame.</summary>
-        internal bool Arrived(int id)
-        {
-            moving.Remove(id);
-            return refused.Remove(id);
-        }
-
-        public bool IsRefusedInTransit(int id) => refused.Contains(id);
-
         public override void ExposeData()
         {
             base.ExposeData();
-            Scribe_Collections.Look(ref moving, "AB_linkPlansInTransit", LookMode.Value);
-            Scribe_Collections.Look(ref refused, "AB_refusedFramesInTransit", LookMode.Value);
-            if (Scribe.mode == LoadSaveMode.PostLoadInit)
+            if (Scribe.mode == LoadSaveMode.LoadingVars)
             {
-                moving = moving ?? new HashSet<int>();
-                refused = refused ?? new HashSet<int>();
+                HashSet<int> moving = null;
+                HashSet<int> refused = null;
+                Scribe_Collections.Look(ref moving, "AB_linkPlansInTransit", LookMode.Value);
+                Scribe_Collections.Look(ref refused, "AB_refusedFramesInTransit", LookMode.Value);
             }
         }
     }
