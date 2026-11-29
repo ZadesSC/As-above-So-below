@@ -286,6 +286,19 @@ namespace AsAboveSoBelow
                 return false;
             }
 
+            // The far end must land in the rotation its landing is validated for. That is pinned inside
+            // GenSpawn.Spawn (Patch_GenSpawn_ABLinkCancelsPlans); if another mod's patch kept the pin from
+            // applying, a far-end def that rolls its rotation on spawn could land on a footprint nobody checked
+            // and wipe what is there. Refused before anything is checked, cleared or carved.
+            if (!Patch_GenSpawn_ABLinkCancelsPlans.RotationPinned && FarEndMayRollOffFootprint())
+            {
+                lastBlock = "AB_LinkRotationUnpinned".Translate();
+                ABLog.Dev("V2: " + def.defName + " at " + Position + " not connected: " + lastBlock);
+                Messages.Message("AB_LinkNotConnectedPatch".Translate(LabelCap, lastBlock), this,
+                    MessageTypeDefOf.RejectInput, historical: false);
+                return false;
+            }
+
             // The shared preflight, through fog (ABLinkLanding.Check): the same rules placement, the
             // construction gate and frame completion enforce, for every destination, before any endpoint
             // is created. A refusal connects nothing - never part of a shaft.
@@ -328,6 +341,27 @@ namespace AsAboveSoBelow
                 }
             }
             return list2.Count > 0;
+        }
+
+        /// <summary>Whether the far end's def rolls a random rotation on spawn and some rotation would give it a
+        /// different footprint from the validated one. A 1x1 or odd square end covers the same cells in every
+        /// rotation; an even square (GenAdj shifts it by rotation) or a rectangle does not.</summary>
+        private bool FarEndMayRollOffFootprint()
+        {
+            ThingDef cp = CounterpartDef();
+            if (cp == null || !cp.randomizeRotationOnSpawn)
+            {
+                return false;
+            }
+            CellRect validated = GenAdj.OccupiedRect(Position, Rotation, cp.Size);
+            for (int r = 0; r < 4; r++)
+            {
+                if (GenAdj.OccupiedRect(Position, new Rot4(r), cp.Size) != validated)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>Why the last connection attempt was refused (runtime only, not saved).</summary>
