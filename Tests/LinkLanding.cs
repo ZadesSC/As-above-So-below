@@ -3033,33 +3033,52 @@ public sealed class LandingFallback : LandingCase
                 new { ends = _ends });
         });
 
-        // Phase 3: two pawns ordered onto the same sealed stairs at once.
+        // Phase 3: two arrivals at a sealed stairs far end with no free exit. A is sent to the mouth and held there
+        // (drafted) once it lands; then B crosses and must be set down on a different footprint cell.
         var pairFar = FarOf(_pair);
+        ABLinkApproach.TryGet(pairFar, out ABApproach pa);
+        var pairMouth = pa.mouth;
+        var pairOther = _pairFoot.Cells.First(x => x != pairMouth);
         Do(() =>
         {
             _phase = "pair";
-            _a.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, pairFar.Position));
-            _b.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, pairFar.Position));
+            _a.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, pairMouth));
             _t0 = Find.TickManager.TicksGame;
             Speed(TimeSpeed.Fast);
         });
-        Until("pair", () =>
+        Until("pair-a", () =>
         {
             Track();
-            bool both = new[] { _a, _b }.All(p => _landings.Any(l => l.phase == "pair" && l.pawn == p));
-            return (both && Find.TickManager.TicksGame - _t0 > 300 && _a.CurJobDef != JobDefOf.Goto && _b.CurJobDef != JobDefOf.Goto)
-                || Find.TickManager.TicksGame - _t0 > 4000;
+            return (_a.Position == pairMouth && _a.CurJobDef != JobDefOf.Goto) || Find.TickManager.TicksGame - _t0 > 3000;
+        }, 9000);
+        Do(() =>
+        {
+            _a.drafter.Drafted = true;
+            _b.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, pairOther));
+            _t0 = Find.TickManager.TicksGame;
+        });
+        Until("pair-b", () =>
+        {
+            Track();
+            return _landings.Any(l => l.phase == "pair" && l.pawn == _b) || Find.TickManager.TicksGame - _t0 > 3000;
         }, 9000);
         Do(() => { Speed(TimeSpeed.Paused); View(pairFar.Position, 4f); });
         Do(() => Shot("fallback-04-two-arrivals"));
         Do(() =>
         {
-            var landed = _landings.Where(l => l.phase == "pair" && (l.pawn == _a || l.pawn == _b)).ToList();
-            c.Check("two arrivals: both landed on the far footprint", new[] { _a, _b }.All(p => landed.Any(l => l.pawn == p))
-                && landed.Take(2).All(l => _pairFoot.Contains(l.at)), new { landings = LandingsOf("pair") });
-            c.Check("two arrivals: both Goto orders succeeded, none Incompletable",
-                Ends("pair", "Goto", JobCondition.Succeeded) >= 2 && Ends("pair", "Goto", JobCondition.Incompletable) == 0,
+            var firstA = _landings.FirstOrDefault(l => l.phase == "pair" && l.pawn == _a);
+            var firstB = _landings.FirstOrDefault(l => l.phase == "pair" && l.pawn == _b);
+            c.Check("two arrivals: A's first arrival was on the mouth", firstA.pawn == _a && firstA.at == pairMouth,
+                new { a = firstA.pawn == null ? "none" : firstA.at.ToString(), mouth = pairMouth.ToString() });
+            c.Check("two arrivals: A was held on the mouth while B crossed", _a.Position == pairMouth && _a.Drafted,
+                new { a = _a.Position.ToString() });
+            c.Check("two arrivals: B's first arrival was on another footprint cell, not A's",
+                firstB.pawn == _b && _pairFoot.Contains(firstB.at) && firstB.at != pairMouth,
+                new { b = firstB.pawn == null ? "none" : firstB.at.ToString(), mouth = pairMouth.ToString() });
+            c.Check("two arrivals: no job ended Incompletable",
+                _ends.Where(kv => kv.Key.StartsWith("pair|") && kv.Key.EndsWith("|Incompletable")).Sum(kv => kv.Value) == 0,
                 new { ends = _ends });
+            _a.drafter.Drafted = false;
             _phase = "home";
             _a.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, At(69, Surface, Z + 4)));
             _b.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, At(71, Surface, Z + 4)));
