@@ -7,8 +7,11 @@ using Verse;
 namespace AsAboveSoBelow
 {
     /// <summary>
-    /// The planned landing of a link that is still a blueprint or frame: one per cell of every far
-    /// footprint (def <c>AB_PlannedLanding</c>). While it stands, plans that would block the landing
+    /// The planned landing of a link that is still a blueprint or frame: one marker per far end, sized and
+    /// rotated like the far end itself (def <c>AB_PlannedLanding</c> for 1x1 ends, generated
+    /// <c>AB_PlannedLanding_WxH_Cells</c> defs for larger ones - see <see cref="ABPlannedLandingDefs"/>), so it is
+    /// selected, bracketed and inspected as one thing, like a blueprint. A multi-cell thing is registered on
+    /// every cell it covers, so every cell of the landing still reserves itself. While it stands, plans that would block the landing
     /// can't be placed there, so construction never has to look at the other floor again; frame
     /// completion checks once more for what a marker can't prevent (raiders, quests, other mods, dev
     /// spawns, things hidden in fog).
@@ -21,32 +24,45 @@ namespace AsAboveSoBelow
     public class PlannedLanding : Thing
     {
         private Thing source;
-        private bool anchor;
 
         private static readonly Color GhostColour = new Color(0.5f, 0.8f, 1f, 0.6f);
 
         private static readonly Color EdgeColour = new Color(0.55f, 0.85f, 1f);
 
-        /// <summary>The far footprint, for the outline (the anchor only; built on first draw).</summary>
+        /// <summary>The far footprint, for the outline (built on first draw).</summary>
         private List<IntVec3> outline;
 
         /// <summary>The link blueprint or frame this landing belongs to.</summary>
         public Thing Source => source;
 
-        /// <summary>The marker on the far end's own Position, which draws the ghost of the far end.</summary>
-        public bool Anchor => anchor;
-
         public ThingDef LinkDef => source?.def.entityDefToBuild as ThingDef;
 
         public ThingDef FarDef => ABLinkLanding.CounterpartDefFor(LinkDef);
 
-        /// <summary>False in fog: nothing about an unexplored floor is shown.</summary>
-        public bool VisibleToPlayer => Spawned && !Position.Fogged(Map);
+        /// <summary>Vanilla's rule for multi-cell things: shown (drawn, clickable, cancellable) while any of its
+        /// cells is explored; a landing wholly in fog shows nothing about the unexplored floor.</summary>
+        public bool VisibleToPlayer
+        {
+            get
+            {
+                if (!Spawned)
+                {
+                    return false;
+                }
+                foreach (IntVec3 c in this.OccupiedRect())
+                {
+                    if (c.InBounds(Map) && !c.Fogged(Map))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        }
 
-        internal void Bind(Thing s, bool isAnchor)
+        internal void Bind(Thing s)
         {
             source = s;
-            anchor = isAnchor;
         }
 
         /// <summary>Set only while this mod removes a marker (its plan went, was moved, or is being
@@ -107,7 +123,7 @@ namespace AsAboveSoBelow
 
         protected override void DrawAt(Vector3 drawLoc, bool flip = false)
         {
-            if (!anchor || !VisibleToPlayer || source == null || !source.Spawned)
+            if (!VisibleToPlayer || source == null || !source.Spawned)
             {
                 return;
             }
@@ -118,7 +134,7 @@ namespace AsAboveSoBelow
                     null, drawPlaceWorkers: false);
                 if (outline == null)
                 {
-                    outline = new List<IntVec3>(GenAdj.OccupiedRect(Position, source.Rotation, far.Size).Cells);
+                    outline = new List<IntVec3>(this.OccupiedRect().Cells);
                 }
                 GenDraw.DrawFieldEdges(outline, EdgeColour);
             }
@@ -145,29 +161,13 @@ namespace AsAboveSoBelow
             return string.IsNullOrEmpty(s) ? mine : s + "\n" + mine;
         }
 
-        public override IEnumerable<Gizmo> GetGizmos()
-        {
-            foreach (Gizmo g in base.GetGizmos())
-            {
-                yield return g;
-            }
-            if (Cancellable)
-            {
-                yield return new Command_Action
-                {
-                    defaultLabel = "DesignatorCancel".Translate(),
-                    defaultDesc = "AB_PlannedLandingCancelDesc".Translate(),
-                    icon = ContentFinder<Texture2D>.Get("UI/Designators/Cancel"),
-                    action = CancelPlan
-                };
-            }
-        }
+        // No Cancel command of its own: vanilla's Cancel designator button appears for it (the patches on
+        // Designator_Cancel below accept a visible marker of a live player plan), so there is exactly one.
 
         public override void ExposeData()
         {
             base.ExposeData();
             Scribe_References.Look(ref source, "AB_source");
-            Scribe_Values.Look(ref anchor, "AB_anchor");
         }
     }
 
@@ -265,9 +265,8 @@ namespace AsAboveSoBelow
             }
         }
 
-        private static ThingDef markerDef;
-
-        public static ThingDef MarkerDef => markerDef ?? (markerDef = DefDatabase<ThingDef>.GetNamedSilentFail("AB_PlannedLanding"));
+        /// <summary>The 1x1 marker def (larger landings use generated defs, <see cref="ABPlannedLandingDefs"/>).</summary>
+        public static ThingDef MarkerDef => ABPlannedLandingDefs.For(new IntVec2(1, 1));
 
         public IReadOnlyList<Frame> Refused => refused;
 
@@ -322,8 +321,8 @@ namespace AsAboveSoBelow
             ThingDef linkDef = source?.def.entityDefToBuild as ThingDef;
             ABBandMap bands = ABBands.CompOf(map);
             ThingDef cpDef = ABLinkLanding.CounterpartDefFor(linkDef);
-            if (MarkerDef == null || linkDef == null || cpDef == null || bands == null || !bands.Banded
-                || !source.Spawned)
+            ThingDef markerDef = cpDef == null ? null : ABPlannedLandingDefs.For(cpDef.size);
+            if (markerDef == null || linkDef == null || bands == null || !bands.Banded || !source.Spawned)
             {
                 return;
             }
@@ -350,16 +349,15 @@ namespace AsAboveSoBelow
                     continue;
                 }
                 IntVec3 farPos = bands.Translate(source.Position, band);
-                foreach (IntVec3 c in far)
+                if (have.Contains(farPos))
                 {
-                    if (have.Contains(c))
-                    {
-                        continue;
-                    }
-                    PlannedLanding m = (PlannedLanding)ThingMaker.MakeThing(MarkerDef);
-                    m.Bind(source, c == farPos);
-                    GenSpawn.Spawn(m, c, map, WipeMode.Vanish);
+                    continue;
                 }
+                // One marker for the whole far end, at its Position and rotation: its OccupiedRect is exactly
+                // the far footprint (the same GenAdj.OccupiedRect the link uses).
+                PlannedLanding m = (PlannedLanding)ThingMaker.MakeThing(markerDef);
+                m.Bind(source);
+                GenSpawn.Spawn(m, farPos, map, source.Rotation, WipeMode.Vanish);
             }
         }
 
@@ -483,11 +481,12 @@ namespace AsAboveSoBelow
         public override void FinalizeInit()
         {
             base.FinalizeInit();
-            if (MarkerDef == null)
+            List<Thing> markers = new List<Thing>();
+            foreach (ThingDef d in ABPlannedLandingDefs.All)
             {
-                return;
+                markers.AddRange(map.listerThings.ThingsOfDef(d));
             }
-            foreach (Thing t in map.listerThings.ThingsOfDef(MarkerDef).ToArray())
+            foreach (Thing t in markers)
             {
                 if (t is PlannedLanding m && (m.Source == null || !m.Source.Spawned || m.Source.Map != map
                     || !IsLinkPlan(m.Source)))
@@ -604,6 +603,126 @@ namespace AsAboveSoBelow
             if (frame.Spawned)
             {
                 ABPlannedLandings.Of(frame.Map)?.Forget(frame);
+            }
+        }
+    }
+
+    /// <summary>
+    /// One planned-landing def per far-end size the link defs use: <c>AB_PlannedLanding</c> (1x1, from XML) and,
+    /// generated from it with vanilla's implied defs, <c>AB_PlannedLanding_WxH_Cells</c> (a ThingDef name may not end in a digit) for every other counterpart
+    /// size (1x2 stairs, 2x2 elevator, 3x3 grand stairs, 5x5 ramp in this mod; modded link sizes are covered
+    /// the same way). A thing's size comes from its def, so this is what lets one marker cover a whole far end.
+    /// </summary>
+    public static class ABPlannedLandingDefs
+    {
+        /// <summary>Patched from the mod's constructor, because the implied defs are generated before
+        /// [StaticConstructorOnStartup] (HarmonyBoot) runs.</summary>
+        internal static void Register()
+        {
+            try
+            {
+                new Harmony("astryl.asabovesobelow.plannedlandingdefs").Patch(
+                    AccessTools.Method(typeof(DefGenerator), nameof(DefGenerator.GenerateImpliedDefs_PreResolve)),
+                    postfix: new HarmonyMethod(typeof(ABPlannedLandingDefs), nameof(Postfix)));
+            }
+            catch (System.Exception e)
+            {
+                Log.Error(ABLog.Tag + " Could not patch implied defs for planned landings: " + e);
+            }
+        }
+
+        private const string BaseName = "AB_PlannedLanding";
+
+        private static readonly Dictionary<IntVec2, ThingDef> bySize = new Dictionary<IntVec2, ThingDef>();
+
+        private static readonly List<ThingDef> all = new List<ThingDef>();
+
+        public static IReadOnlyList<ThingDef> All
+        {
+            get
+            {
+                Fill();
+                return all;
+            }
+        }
+
+        public static ThingDef For(IntVec2 size)
+        {
+            Fill();
+            return bySize.TryGetValue(size, out ThingDef d) ? d : null;
+        }
+
+        public static string NameFor(IntVec2 size) =>
+            size.x == 1 && size.z == 1 ? BaseName : BaseName + "_" + size.x + "x" + size.z + "_Cells";
+
+        private static void Fill()
+        {
+            if (all.Count > 0)
+            {
+                return;
+            }
+            foreach (ThingDef d in DefDatabase<ThingDef>.AllDefsListForReading)
+            {
+                if (d.thingClass == typeof(PlannedLanding))
+                {
+                    all.Add(d);
+                    bySize[d.size] = d;
+                }
+            }
+        }
+
+        public static void Postfix(bool hotReload)
+        {
+            ThingDef template = DefDatabase<ThingDef>.GetNamedSilentFail(BaseName);
+            if (template == null)
+            {
+                return;
+            }
+            HashSet<IntVec2> sizes = new HashSet<IntVec2>();
+            foreach (ThingDef d in DefDatabase<ThingDef>.AllDefsListForReading.ToArray())
+            {
+                if (!ABLinkLanding.IsLinkDef(d))
+                {
+                    continue;
+                }
+                ThingDef cp = ABLinkLanding.CounterpartDefFor(d);
+                if (cp != null && (cp.size.x != 1 || cp.size.z != 1))
+                {
+                    sizes.Add(cp.size);
+                }
+            }
+            foreach (IntVec2 size in sizes)
+            {
+                string name = NameFor(size);
+                if (DefDatabase<ThingDef>.GetNamedSilentFail(name) != null)
+                {
+                    continue;
+                }
+                ThingDef def = new ThingDef
+                {
+                    defName = name,
+                    label = template.label,
+                    description = template.description,
+                    thingClass = template.thingClass,
+                    category = template.category,
+                    altitudeLayer = template.altitudeLayer,
+                    drawerType = template.drawerType,
+                    selectable = template.selectable,
+                    useHitPoints = template.useHitPoints,
+                    destroyable = template.destroyable,
+                    rotatable = true,
+                    passability = template.passability,
+                    tickerType = template.tickerType,
+                    size = size,
+                    modContentPack = template.modContentPack,
+                    generated = true,
+                };
+                if (template.graphicData != null)
+                {
+                    def.graphicData = new GraphicData();
+                    def.graphicData.CopyFrom(template.graphicData);
+                }
+                DefGenerator.AddImpliedDef(def, hotReload);
             }
         }
     }
@@ -767,20 +886,21 @@ namespace AsAboveSoBelow
         public static void Postfix(BuildableDef entDef, IntVec3 center, Rot4 rot, Map map,
             ref AcceptanceReport __result)
         {
-            if (!__result.Accepted || map == null || !(entDef is ThingDef def) || ABPlannedLandings.MarkerDef == null)
+            if (!__result.Accepted || map == null || !(entDef is ThingDef def))
             {
                 return;
             }
             foreach (IntVec3 c in GenAdj.OccupiedRect(center, rot, def.Size))
             {
-                if (!c.InBounds(map))
+                // Explored cells only: an unexplored cell of a landing reveals nothing and refuses nothing.
+                if (!c.InBounds(map) || c.Fogged(map))
                 {
                     continue;
                 }
                 List<Thing> things = c.GetThingList(map);
                 for (int i = 0; i < things.Count; i++)
                 {
-                    if (things[i] is PlannedLanding m && m.VisibleToPlayer && m.FarDef != null
+                    if (things[i] is PlannedLanding m && m.FarDef != null
                         && (GenSpawn.SpawningWipes(m.FarDef, def) || (def.IsEdifice() && !def.destroyable)))
                     {
                         __result = new AcceptanceReport(m.Describe());

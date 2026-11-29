@@ -22,7 +22,7 @@
     <selectable>true</selectable>
     <useHitPoints>false</useHitPoints>
     <destroyable>true</destroyable>
-    <rotatable>false</rotatable>
+    <rotatable>true</rotatable>
     <passability>Standable</passability>
     <size>(1,1)</size>
     <tickerType>Never</tickerType>
