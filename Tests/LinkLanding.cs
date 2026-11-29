@@ -2717,20 +2717,45 @@ public sealed class LandingPlans : LandingCase
                     refunded = CountOf("BlocksGranite", nestedAround) - nestedGraniteBefore,
                     outerAtWipe = _outerWipeRot?.ToStringHuman(), outer = outerFar?.Rotation.ToStringHuman() });
             // Without the rotation pin (another mod's patch broke the match; forced off here), a far end whose def rolls
-            // and whose footprint depends on rotation is refused before anything is touched: the link stays Not
-            // connected with the reason, no far end is spawned, and the player's walls beside the landing stay.
+            // and whose footprint depends on rotation is refused before anything is cleared or carved: the link stays
+            // Not connected with the reason, no far end is spawned, and the player's walls beside the landing stay.
+            // With the pin still off and the def still rolling, a matching orphan on the far landing needs no spawn,
+            // so Retry adopts it. A second link, refused the same way, connects North on Retry once only the pin is back.
             var unpinnedNorth = GenAdj.OccupiedRect(At(47, Basement), Rot4.North, upDef.Size);
             var unpinnedWalls = new[] { Rot4.East, Rot4.West }.SelectMany(r => GenAdj.OccupiedRect(At(47, Basement), r,
                 upDef.Size).Cells).Where(x => !unpinnedNorth.Contains(x)).Distinct().Select(x => PlayerWall(x)).ToList();
+            var retry = AccessTools.Method(typeof(Building_ABStairs2), "TryEstablish");
             bool wasPinned = Patch_GenSpawn_ABLinkCancelsPlans.RotationPinned;
             upRolled = upDef.randomizeRotationOnSpawn;
             Patch_GenSpawn_ABLinkCancelsPlans.RotationPinned = false;
             upDef.randomizeRotationOnSpawn = true;
-            Building_ABStairs2 unpinned;
+            Building_ABStairs2 unpinned, orphan = null, second = null;
+            bool refusedClean, adopted = false, secondRefused = false, secondRetried = false;
             Rand.PushState(PinSeed);
             try
             {
                 unpinned = Link("AB2_StairsDown", At(47, Surface));
+                refusedClean = unpinned != null && !Linked(unpinned)
+                    && unpinned.GetInspectString().Contains("facing the wrong way")
+                    && !unpinnedNorth.Cells.Any(x => x.GetThingList(map).Any(t => t is Building_ABStairs2))
+                    && unpinnedWalls.All(w => w.Spawned && !w.Destroyed);
+                c.Check("without the rotation pin: a rolling far end is refused before anything is touched - not "
+                    + "connected with the reason, no far end, walls intact", refusedClean,
+                    new { inspect = unpinned?.GetInspectString(), walls = unpinnedWalls.Count(w => w.Spawned) });
+
+                orphan = LoneEnd("AB2_StairsUp", At(47, Basement));
+                adopted = (bool)retry.Invoke(unpinned, new object[] { map }) && Linked(unpinned) && Far(unpinned) == orphan;
+                c.Check("pin still off, def still rolling: Retry adopts a matching orphan on the far landing",
+                    adopted && unpinnedWalls.All(w => w.Spawned && !w.Destroyed),
+                    new { linked = Linked(unpinned), far = Far(unpinned)?.ToString(), inspect = unpinned.GetInspectString() });
+
+                second = Link("AB2_StairsDown", At(59, Surface));
+                secondRefused = second != null && !Linked(second);
+                Patch_GenSpawn_ABLinkCancelsPlans.RotationPinned = wasPinned;
+                secondRetried = (bool)retry.Invoke(second, new object[] { map }) && Linked(second)
+                    && Far(second).Rotation == Rot4.North && upDef.randomizeRotationOnSpawn;
+                c.Check("def still rolling: refused without the pin, then Retry with only the pin back connects North",
+                    secondRefused && secondRetried, new { secondRefused, far = Far(second)?.Rotation.ToStringHuman() });
             }
             finally
             {
@@ -2738,15 +2763,6 @@ public sealed class LandingPlans : LandingCase
                 upDef.randomizeRotationOnSpawn = upRolled;
                 Patch_GenSpawn_ABLinkCancelsPlans.RotationPinned = wasPinned;
             }
-            c.Check("without the rotation pin: a rolling far end is refused before anything is touched - not connected "
-                + "with the reason, no far end, walls intact",
-                unpinned != null && !Linked(unpinned) && unpinned.GetInspectString().Contains("facing the wrong way")
-                && !unpinnedNorth.Cells.Any(x => x.GetThingList(map).Any(t => t is Building_ABStairs2))
-                && unpinnedWalls.All(w => w.Spawned && !w.Destroyed),
-                new { inspect = unpinned?.GetInspectString(), walls = unpinnedWalls.Count(w => w.Spawned) });
-            // Once the pin is back, Retry connects it as usual.
-            c.Check("with the pin back, retrying connects it with the validated rotation",
-                (bool)AccessTools.Method(typeof(Building_ABStairs2), "TryEstablish").Invoke(unpinned, new object[] { map }) && Linked(unpinned) && Far(unpinned).Rotation == Rot4.North);
             var spawned = Link("AB2_StairsDown", At(20, Surface));
             c.Check("spawned over the far wall blueprint: unconnected, and the plan is not cancelled",
                 !Linked(spawned) && At(20, Basement).GetThingList(map).Any(t => t is Blueprint));

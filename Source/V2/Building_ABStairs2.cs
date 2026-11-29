@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using RimWorld;
 using Verse;
 
@@ -286,19 +287,6 @@ namespace AsAboveSoBelow
                 return false;
             }
 
-            // The far end must land in the rotation its landing is validated for. That is pinned inside
-            // GenSpawn.Spawn (Patch_GenSpawn_ABLinkCancelsPlans); if another mod's patch kept the pin from
-            // applying, a far-end def that rolls its rotation on spawn could land on a footprint nobody checked
-            // and wipe what is there. Refused before anything is checked, cleared or carved.
-            if (!Patch_GenSpawn_ABLinkCancelsPlans.RotationPinned && FarEndMayRollOffFootprint())
-            {
-                lastBlock = "AB_LinkRotationUnpinned".Translate();
-                ABLog.Dev("V2: " + def.defName + " at " + Position + " not connected: " + lastBlock);
-                Messages.Message("AB_LinkNotConnectedPatch".Translate(LabelCap, lastBlock), this,
-                    MessageTypeDefOf.RejectInput, historical: false);
-                return false;
-            }
-
             // The shared preflight, through fog (ABLinkLanding.Check): the same rules placement, the
             // construction gate and frame completion enforce, for every destination, before any endpoint
             // is created. A refusal connects nothing - never part of a shaft.
@@ -313,6 +301,22 @@ namespace AsAboveSoBelow
                 return false;
             }
             List<int> targets = report.Bands;
+
+            // The far end must land in the rotation its landing was validated for. That is pinned inside
+            // GenSpawn.Spawn (Patch_GenSpawn_ABLinkCancelsPlans); if another mod's patch kept the pin from
+            // applying, a far-end def that rolls its rotation on spawn could land on a footprint nobody checked
+            // and wipe what is there. Only a new end is spawned (an adopted one is not), so this applies only if
+            // some band needs one, and refuses the whole connection - every elevator stop - before anything is
+            // cleared, carved or spawned.
+            if (!Patch_GenSpawn_ABLinkCancelsPlans.RotationPinned && FarEndMayRollOffFootprint()
+                && targets.Any(band => !report.Adopt.TryGetValue(band, out Building_ABStairs2 a) || a == null))
+            {
+                lastBlock = "AB_LinkRotationUnpinned".Translate();
+                ABLog.Dev("V2: " + def.defName + " at " + Position + " not connected: " + lastBlock);
+                Messages.Message("AB_LinkNotConnectedPatch".Translate(LabelCap, lastBlock), this,
+                    MessageTypeDefOf.RejectInput, historical: false);
+                return false;
+            }
             lastBlock = null;
 
             List<Building_ABStairs2> list2 = new List<Building_ABStairs2>();
