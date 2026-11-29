@@ -2407,7 +2407,7 @@ public sealed class LandingPlans : LandingCase
 
     private readonly Dictionary<string, string> _reasons = new Dictionary<string, string>();
 
-    /// <summary>A seed that rolls West for the pinned far ends below when the pin is removed.</summary>
+    /// <summary>A seed that rolls East for the pinned far ends below when the pin is removed.</summary>
     private const int PinSeed = 17;
 
     private static System.Action _reentry;
@@ -2618,7 +2618,7 @@ public sealed class LandingPlans : LandingCase
                 Patch_GenSpawn_ABLinkCancelsPlans.Hooked && Patch_GenSpawn_ABLinkCancelsPlans.RotationPinned);
             // The far end keeps the rotation its landing was validated for, even when its def rolls one on spawn:
             // a player's wall (left alone in the apron) in a cell only a rolled footprint would cover survives. The
-            // seed is one that rolls West for the far end when the pin is removed (checked by hand).
+            // seed is one that rolls East for the far end when the pin is removed (checked by hand).
             var upDef = Ctx.Def<ThingDef>("AB2_StairsUp");
             var farNorth = GenAdj.OccupiedRect(At(16, Basement), Rot4.North, upDef.Size);
             var farRolledOnly = new[] { Rot4.East, Rot4.West }.SelectMany(r => GenAdj.OccupiedRect(At(16, Basement), r,
