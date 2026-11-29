@@ -1729,6 +1729,8 @@ public sealed class LandingMarkers : LandingCase
     private Thing _orphan;
     private Frame _blockedFrame;
     private Frame _manualFrame;
+    private Frame _moveFrame;
+    private Frame _dragFrame;
     private Thing _blockedWall;
     private Thing _manualWall;
     private Pawn _builder;
@@ -1785,6 +1787,26 @@ public sealed class LandingMarkers : LandingCase
             c.Check("markers: a vehicle ramp plan reserves all 25 landing cells", Markers(ramp).Count == 25);
             ramp.Destroy(DestroyMode.Cancel);
         }
+
+        // Review of the markers: a roof collapse on an anchor and a non-anchor cell of the elevator's planned
+        // landing below. The markers survive the collapse's Kill; with the debris mined away the cells still
+        // refuse a wall plan.
+        var below = elevatorMarkers.Where(m => ABBands.BandOf(map, m.Position) == 0).ToList();
+        var collapseCells = new List<IntVec3> { below.First(m => m.Anchor).Position, below.First(m => !m.Anchor).Position };
+        RoofCollapserImmediate.DropRoofInCells(collapseCells, map);
+        var debris = collapseCells.SelectMany(cell => cell.GetThingList(map)).Where(t => t.def.defName == "CollapsedRocks")
+            .ToList();
+        c.Check("collapse: the elevator's planned landing survives a roof collapse on anchor and non-anchor cells",
+            collapseCells.All(cell => cell.GetThingList(map).OfType<PlannedLanding>().Any(m => m.Source == _elevator))
+            && Markers(_elevator).Count == 8, new { debris = debris.Count });
+        foreach (var rock in debris)
+        {
+            rock.Destroy(DestroyMode.KillFinalize);
+        }
+
+        var afterCollapse = collapseCells.Select(cell => CanPlace("Wall", cell, Rot4.North)).ToList();
+        c.Check("collapse: with the debris mined, a wall plan there is still refused", afterCollapse.All(r => !r.Accepted
+            && r.Reason.Contains("Planned landing")), new { reasons = afterCollapse.Select(r => r.Reason) });
 
         var marker = Markers(ladder)[0];
         c.Check("markers: the marker names its link and level", marker.GetInspectString()
@@ -1850,6 +1872,13 @@ public sealed class LandingMarkers : LandingCase
         // Both held back through the runner's warm-up, so the refusal (and its message) happens on camera.
         _blockedFrame.SetForbidden(true, false);
         _manualFrame.SetForbidden(true, false);
+        // Review of the markers: a frame that will be refused and then moved, and a supplied grand-stairs frame to
+        // drag-cancel across its planned landing.
+        _moveFrame = SuppliedFrame(At(106, Surface));
+        _moveFrame.SetForbidden(true, false);
+        PlayerWall(At(106, Basement));
+        _dragFrame = SuppliedFrame(At(24, Surface), "AB2_GrandStairsDown");
+        _dragFrame.SetForbidden(true, false);
         _refusedBefore = ABLinkLanding.RefusedCompletions;
 
         Do(() => { View(At(43, Basement), 6f); Select(Markers(_grand).First(m => m.Anchor)); });
@@ -1868,6 +1897,10 @@ public sealed class LandingMarkers : LandingCase
             c.Check("relink: blueprint to frame keeps the same markers, now linked to the frame", frame != null
                 && frame.Spawned && after.Count == 9 && after.All(before.Contains) && Markers(_grand).Count == 0,
                 new { before = before.Count, after = after.Count });
+            // One marker lost before saving (as a reservation hole would be): the load must put it back.
+            var lost = after.First(m => !m.Anchor);
+            AccessTools.Method(typeof(PlannedLanding), "Remove").Invoke(lost, null);
+            c.Check("reconcile: the frame has one marker fewer before saving", Markers(frame).Count == 8);
         });
 
         Do(() =>
@@ -1913,6 +1946,42 @@ public sealed class LandingMarkers : LandingCase
             c.Check("no loop: un-forbidden by hand while blocked, it is refused at most once more and forbidden again",
                 extra <= 1 && _manualFrame.Spawned && _manualFrame.IsForbidden(Faction.OfPlayer),
                 new { extra });
+
+            // A refused frame despawned and respawned elsewhere (as a gravship or another mod moves things).
+            _moveFrame.CompleteConstruction(_builder);
+            var comp = ABPlannedLandings.Of(c.Map);
+            c.Check("move: the frame was refused, forbidden and tracked", _moveFrame.IsForbidden(Faction.OfPlayer)
+                && comp.Refused.Contains(_moveFrame) && Markers(_moveFrame).Count == 1);
+            _moveFrame.DeSpawn(DestroyMode.WillReplace);
+            c.Check("move: despawning it frees its old landing at once", Markers(_moveFrame).Count == 0
+                && !At(106, Basement).GetThingList(c.Map).Any(t => t is PlannedLanding));
+            GenSpawn.Spawn(_moveFrame, At(108, Surface), c.Map, Rot4.North);
+            var moved = Markers(_moveFrame);
+            c.Check("move: respawned elsewhere it reserves its new landing, still forbidden and tracked",
+                moved.Count == 1 && moved[0].Position == At(108, Basement) && _moveFrame.IsForbidden(Faction.OfPlayer)
+                && comp.Refused.Contains(_moveFrame), new { cells = Cells(moved) });
+
+            // Area Cancel dragged across every cell of a supplied frame's planned landing.
+            var delivered = _dragFrame.resourceContainer.TotalStackCount;
+            var dragCells = Markers(_dragFrame).Select(m => m.Position).ToList();
+            var itemsBefore = GenRadial.RadialCellsAround(At(24, Surface), 4f, true)
+                .SelectMany(cell => cell.GetThingList(c.Map)).Where(t => t.def.category == ThingCategory.Item)
+                .Sum(t => t.stackCount);
+            var cancelTool = new Designator_Cancel();
+            c.Check("area cancel: a fogged marker can't be cancelled", !cancelTool.CanDesignateThing(foggedMarker).Accepted);
+            c.Check("area cancel: a visible marker of a player plan can", cancelTool.CanDesignateThing(Markers(_dragFrame)[0])
+                .Accepted);
+            // Designators only act on the level being viewed (AASB's designator clamp), as for a player.
+            ABBandView.SetBand(c.Map, 0, false);
+            cancelTool.DesignateMultiCell(dragCells);
+            var itemsAfter = GenRadial.RadialCellsAround(At(24, Surface), 4f, true)
+                .SelectMany(cell => cell.GetThingList(c.Map)).Where(t => t.def.category == ThingCategory.Item)
+                .Sum(t => t.stackCount);
+            var refund = itemsAfter - itemsBefore;
+            c.Check("area cancel: dragging over all nine cells cancels the frame once: one refund, every marker gone",
+                _dragFrame.Destroyed && dragCells.All(cell => !cell.GetThingList(c.Map).Any(t => t is PlannedLanding))
+                && refund > 0 && refund <= delivered, new { delivered, refund, cells = dragCells.Count });
+            c.Check("area cancel: the fogged plan's marker is untouched", foggedMarker.Spawned);
         });
     }
 
