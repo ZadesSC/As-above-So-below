@@ -205,13 +205,16 @@ namespace AsAboveSoBelow
         /// <c>DrawGhost</c> and the cursor text all ask the same question for the same cell, so it is
         /// answered once per (map, def, cell, rotation, ignored thing, frame, tick, marker version). A
         /// different cell, a new frame, a game tick or any planned landing appearing or going is a fresh
-        /// check, so the click that places a plan is never answered from stale state.
+        /// check, and so is any check made while handling a mouse click: placing a plan (single click or
+        /// the end of a drag) always validates fresh, never from the cache.
         /// </summary>
         internal static LandingReport CheckForUI(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, Thing ignore)
         {
             int frame = Time.frameCount;
             int tick = Find.TickManager?.TicksGame ?? 0;
-            if (map == uiMap && linkDef == uiDef && origin == uiOrigin && rot == uiRot && ignore == uiIgnore
+            Event e = Event.current;
+            bool clicking = e != null && (e.type == EventType.MouseDown || e.type == EventType.MouseUp);
+            if (!clicking && map == uiMap && linkDef == uiDef && origin == uiOrigin && rot == uiRot && ignore == uiIgnore
                 && frame == uiFrame && tick == uiTick && ABPlannedLandings.Version == uiVersion)
             {
                 return uiScratch;
@@ -229,6 +232,10 @@ namespace AsAboveSoBelow
             uiVersion = ABPlannedLandings.Version;
             return uiScratch;
         }
+
+        /// <summary>Forget the cached placement check (for code that changes a map and re-checks within the
+        /// same frame, such as tests and dev tools).</summary>
+        public static void InvalidatePlacementCache() => uiFrame = -1;
 
         private static Map uiMap;
         private static ThingDef uiDef;
