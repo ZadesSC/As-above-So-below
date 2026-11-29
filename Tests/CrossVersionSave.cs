@@ -122,8 +122,12 @@ public sealed class CrossVersionCase : Rwtf.Scenario, IFixturePersistence
         }
         foreach (var cell in CellRect.FromLimits(46, Z - 3 + Surface, 56, Z + 3 + Surface).Cells)
             map.roofGrid.SetRoof(cell, RoofDefOf.RoofConstructed);
+        // The sky plot is cleared too: the sky band can generate rock, which would block the top ladder's approach.
         foreach (var cell in CellRect.FromLimits(46, Z - 3 + Sky, 56, Z + 3 + Sky).Cells)
+        {
+            Clear(map, cell);
             map.fogGrid.Unfog(cell);
+        }
         map.roofCollapseBuffer.Clear();
         ABBands.CompOf(map).Open(0);
         ABBands.CompOf(map).Open(2);
@@ -208,8 +212,18 @@ public sealed class CrossVersionCase : Rwtf.Scenario, IFixturePersistence
         bool Reach(IntVec3 a, IntVec3 b) => map.reachability.CanReach(a, b, PathEndMode.OnCell,
             TraverseParms.For(TraverseMode.PassDoors, Danger.Deadly));
         c.Check("routes: the dev ladder pair still routes", Reach(At(40, Surface, Z + 2), At(40, Basement, Z + 2)));
-        c.Check("routes: both routes of the dev shared ladder still work", Reach(At(50, Basement, Z + 2), At(50, Surface, Z + 2))
-            && Reach(At(50, Sky, Z + 2), At(50, Surface, Z + 2)));
+        bool lower = Reach(At(50, Basement, Z + 2), At(50, Surface, Z + 2));
+        bool upper = Reach(At(50, Sky, Z + 2), At(50, Surface, Z + 2));
+        string Things(IntVec3 x) => string.Join(",", x.GetThingList(map).Select(t => t.def.defName));
+        c.Check("routes: both routes of the dev shared ladder still work", lower && upper, new
+        {
+            lower, upper,
+            links = new[] { Basement, Surface, Sky }.Select(b => At(50, b).GetThingList(map).OfType<Building_ABStairs2>()
+                .Select(l => l.def.defName + "@" + l.Position + " -> " + string.Join(",", l.Counterparts.Where(x => x != null)
+                .Select(x => x.Position + (x.Spawned ? "" : "(despawned)"))) + " inspect: " + l.GetInspectString())).SelectMany(x => x),
+            cells = new[] { Basement, Surface, Sky }.SelectMany(b => new[] { 0, 1, 2 }.Select(dz => At(50, b, Z + dz)))
+                .Select(x => x + ": " + Things(x) + " walk=" + x.Walkable(map)),
+        });
         var top = At(50, Sky).GetThingList(map).OfType<Building_ABStairs2>().FirstOrDefault();
         top?.Destroy(DestroyMode.Deconstruct);
         var middle = At(50, Surface).GetThingList(map).OfType<Building_ABStairs2>().FirstOrDefault();
