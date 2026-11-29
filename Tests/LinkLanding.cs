@@ -1879,6 +1879,18 @@ public sealed class LandingMarkers : LandingCase
         c.Check("per-cell: the earlier build's nine 1x1 markers are set up", Markers(perCell).Count == 9
             && Markers(perCell).All(m => m.def.size == new IntVec2(1, 1)));
 
+        // ---- a 2x2 marker in the wrong rotation (same Position and def): it reserves other cells ----
+        var southElevator = Plan("AB2_Elevator", At(68, Surface, Z + 3), Rot4.South);
+        var southBelow = Markers(southElevator).First(m => ABBands.BandOf(map, m.Position) == 0);
+        var southExpected = southBelow.OccupiedRect();
+        var southPos = southBelow.Position;
+        AccessTools.Method(typeof(PlannedLanding), "Remove").Invoke(southBelow, null);
+        var wrong = (PlannedLanding)ThingMaker.MakeThing(southBelow.def);
+        bind.Invoke(wrong, new object[] { southElevator });
+        GenSpawn.Spawn(wrong, southPos, map, Rot4.North);
+        c.Check("rotation: a north-facing 2x2 marker at a south-facing elevator's landing covers other cells",
+            wrong.OccupiedRect() != southExpected, new { wrong = wrong.OccupiedRect().ToString(), expected = southExpected.ToString() });
+
         // ---- legacy saves: a plan with no markers, and an orphan marker ----
         _legacy = Plan("AB2_LadderDown", At(80, Surface));
         ABPlannedLandings.Of(map).RemoveFor(_legacy);
@@ -2111,6 +2123,12 @@ public sealed class LandingMarkers : LandingCase
         var elevator = At(56, Surface).GetThingList(map).OfType<Blueprint>().FirstOrDefault();
         c.Check("reload: the elevator plan's markers are still linked to it", elevator != null
             && Markers(elevator).Count == 2);
+        var southPlan = At(68, Surface, Z + 3).GetThingList(map).OfType<Blueprint>().FirstOrDefault();
+        var southMarkers = southPlan == null ? new List<PlannedLanding>() : Markers(southPlan);
+        var southFar = GenAdj.OccupiedRect(At(68, Basement, Z + 3), Rot4.South, new IntVec2(2, 2));
+        c.Check("reload: the wrongly rotated 2x2 marker is replaced by one covering the landing's real cells",
+            southMarkers.Count == 2 && southMarkers.Any(m => m.OccupiedRect() == southFar),
+            new { rects = southMarkers.Select(m => m.OccupiedRect().ToString()) });
         var perCellPlan = At(37, Surface).GetThingList(map).OfType<Blueprint>().FirstOrDefault();
         var perCellMarkers = perCellPlan == null ? new List<PlannedLanding>() : Markers(perCellPlan);
         c.Check("reload: nine per-cell markers are replaced by one 3x3 marker", perCellPlan != null
@@ -2300,13 +2318,51 @@ public sealed class LandingMarkerSelect : LandingCase
         {
             var tool = new Designator_Cancel();
             var fogged = partlyFar.Cells.First(cell => cell != explored);
-            tool.DesignateMultiCell(new List<IntVec3> { fogged });
-            c.Check("area cancel: a drag over only a fogged cell of a partly explored landing keeps the plan",
-                partly.Spawned && Markers(partly).Count == 1);
+            var hiddenCell = GenAdj.OccupiedRect(At(50, Surface), Rot4.North, grandDef.Size).CenterCell;
+            tool.DesignateMultiCell(new List<IntVec3> { fogged, hiddenCell });
+            c.Check("area cancel: a drag over only fogged cells (of the partly explored and the wholly fogged landing)"
+                + " keeps both plans", partly.Spawned && Markers(partly).Count == 1 && hidden.Spawned);
             tool.DesignateMultiCell(new List<IntVec3> { explored, fogged });
             c.Check("area cancel: a drag that touches its explored cell cancels the plan", partly.Destroyed
                 && Markers(partly).Count == 0);
             c.Check("area cancel: the wholly fogged plan is untouched", hidden.Spawned && Markers(hidden).Count == 1);
+        });
+
+        // No def for the far end's size (forced by the test hook): nine 1x1 reservations, and exactly one of them
+        // - the one on the far end's own Position - draws the ghost.
+        Thing fallbackPlan = null;
+        Do(() =>
+        {
+            ABPlannedLandingDefs.ForceMissingSizeForTests = new IntVec2(3, 3);
+            try
+            {
+                fallbackPlan = GenConstruct.PlaceBlueprintForBuild(grandDef, At(60, Basement), map, Rot4.North,
+                    Faction.OfPlayer, GenStuff.DefaultStuffFor(grandDef));
+            }
+            finally
+            {
+                ABPlannedLandingDefs.ForceMissingSizeForTests = null;
+            }
+
+            var fallbackFar = GenAdj.OccupiedRect(At(60, Surface), Rot4.North, grandDef.Size);
+            var fb = Markers(fallbackPlan);
+            c.Check("fallback: with no def of the far end's size, every cell is reserved by a 1x1 marker",
+                fb.Count == 9 && fb.All(m => m.def.size == new IntVec2(1, 1)) && fallbackFar.Cells.All(cell =>
+                    cell.GetThingList(map).OfType<PlannedLanding>().Any(m => m.Source == fallbackPlan)),
+                new { n = fb.Count });
+            c.Check("fallback: exactly one of them, on the far end's Position, draws the ghost",
+                fb.Count(m => m.DrawsGhost) == 1 && fb.Single(m => m.DrawsGhost).Position == At(60, Surface)
+                && fb.All(m => m.FarEndRect == fallbackFar));
+            c.Check("fallback: a wall plan on one of its cells is still refused", !CanPlace("Wall",
+                new IntVec3(fallbackFar.maxX, 0, fallbackFar.maxZ), Rot4.North).Accepted);
+        });
+        Do(() => View(At(60, Surface), 5f));
+        Hold(10);
+        Do(() =>
+        {
+            var drawn = Markers(fallbackPlan).Count(m => Time.frameCount - m.DrawnFrame < 10);
+            c.Check("fallback: only one ghost is drawn for the nine markers", drawn == 1, new { drawn });
+            fallbackPlan.Destroy(DestroyMode.Cancel);
         });
 
         // The def lookup finds a size missing from its cache (as after a hot reload) by looking again.
