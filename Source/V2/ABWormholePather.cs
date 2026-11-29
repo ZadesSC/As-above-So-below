@@ -885,7 +885,25 @@ namespace AsAboveSoBelow
             }
 
             if (!exit.IsValid)
-                return IntVec3.Invalid;
+            {
+                // No usable exit outside the footprint: a far end sealed in rock, or a front the player walled off.
+                // Refusing here (as the AASB Landing Safety rule this came from did) made the transit cancel the job
+                // as Incompletable, and region reachability, which counts the link's own cells, offered the same job
+                // again at once - a loop. Land ON this far link's own footprint instead: the mouth if free, then any
+                // free footprint cell, else the mouth. Never a cell outside the footprint, so an arrival is still
+                // never set down across a wall. Vanilla lets a pawn work adjacent tiles from a door cell, so it can
+                // dig or deconstruct its way out from here.
+                FootprintLandings++;
+                if (approach.mouth.GetFirstPawn(map) == null)
+                    return approach.mouth;
+                foreach (IntVec3 cell in footprint)
+                {
+                    if (cell != approach.mouth && cell.InBounds(map) && cell.Walkable(map)
+                        && cell.GetFirstPawn(map) == null)
+                        return cell;
+                }
+                return approach.mouth;
+            }
             bool CanLand(IntVec3 cell) => Reachable(exit, cell)
                 && (footprint.Contains(cell) || CanStandOutside(cell));
             if (CanLand(landing))
@@ -916,6 +934,10 @@ namespace AsAboveSoBelow
             // A crowded exit may temporarily share the mouth.
             return Reachable(exit, approach.mouth) ? approach.mouth : exit;
         }
+
+        /// <summary>Arrivals set down on the far footprint because it had no usable exit (runtime only, not
+        /// saved; counted only when a crossing lands, never per tick). Read by the scenario tests.</summary>
+        public static int FootprintLandings;
 
         private static void CancelBlockedLanding(Pawn pawn)
         {
