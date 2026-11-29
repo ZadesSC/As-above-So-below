@@ -2523,6 +2523,7 @@ public sealed class LandingPlans : LandingCase
             var rollGraniteBefore = CountOf("BlocksGranite", rollAround);
             cancelledBefore = Patch_GenSpawn_ABLinkCancelsPlans.CancelledPlans;
             Building_ABStairs2 rolled;
+            bool stairsRolled = stairsDef.randomizeRotationOnSpawn;
             stairsDef.randomizeRotationOnSpawn = true;
             Rand.PushState(seed);
             try
@@ -2532,7 +2533,7 @@ public sealed class LandingPlans : LandingCase
             finally
             {
                 Rand.PopState();
-                stairsDef.randomizeRotationOnSpawn = false;
+                stairsDef.randomizeRotationOnSpawn = stairsRolled;
             }
             c.Check("random rotation (rolled East, asked North): only the plan in the rolled footprint is cancelled, "
                 + "with its materials refunded; the plan in the asked-for footprint stays",
@@ -2564,6 +2565,7 @@ public sealed class LandingPlans : LandingCase
             // a plan of a building, so the landing is refused - placement and a forced spawn alike - and the far
             // floor is never cleared.
             var frameDef = ThingDefOf.Wall.frameDef;
+            bool frameDestroyable = frameDef.destroyable;
             frameDef.destroyable = false;
             Thing hardFrame = null;
             try
@@ -2581,9 +2583,74 @@ public sealed class LandingPlans : LandingCase
             }
             finally
             {
-                frameDef.destroyable = true;
+                frameDef.destroyable = frameDestroyable;
             }
             hardFrame?.Destroy(DestroyMode.Cancel);
+            // All or nothing: a near footprint holding a plan that cannot be cancelled (a non-destroyable wall frame)
+            // and one that could (a column frame with its materials) refuses the whole spawn - vanilla's rejected-spawn
+            // result, null and an error (muted here) - and both plans stay.
+            c.Check("the spawn hook is in place", Patch_GenSpawn_ABLinkCancelsPlans.Hooked);
+            var columnDef = Ctx.Def<ThingDef>("Column");
+            var refundable = (Frame)ThingMaker.MakeThing(columnDef.frameDef, granite);
+            refundable.SetFactionDirect(Faction.OfPlayer);
+            GenSpawn.Spawn(refundable, At(71, Surface, Z + 1), map, Rot4.North);
+            var refundStock = ThingMaker.MakeThing(granite);
+            refundStock.stackCount = 5;
+            refundable.resourceContainer.TryAdd(refundStock);
+            Thing guarded = null;
+            Thing mixedSpawn;
+            frameDestroyable = frameDef.destroyable;
+            frameDef.destroyable = false;
+            try
+            {
+                guarded = WallFrame(At(71, Surface));
+                cancelledBefore = Patch_GenSpawn_ABLinkCancelsPlans.CancelledPlans;
+                int refusedBefore = Patch_GenSpawn_ABLinkCancelsPlans.RefusedSpawns;
+                var mixed = ThingMaker.MakeThing(stairsDef, GenStuff.DefaultStuffFor(stairsDef));
+                mixed.SetFactionDirect(Faction.OfPlayer);
+                using (new Verse.Log.LogLock())
+                {
+                    mixedSpawn = GenSpawn.Spawn(mixed, At(71, Surface), map, Rot4.North);
+                }
+                c.Check("a protected and a refundable plan under a forced link: the spawn is refused and both plans stay",
+                    mixedSpawn == null && !mixed.Spawned && guarded.Spawned && refundable.Spawned
+                    && refundable.resourceContainer.TotalStackCount == 5
+                    && Patch_GenSpawn_ABLinkCancelsPlans.CancelledPlans == cancelledBefore
+                    && Patch_GenSpawn_ABLinkCancelsPlans.RefusedSpawns == refusedBefore + 1
+                    && map.edificeGrid[At(71, Surface)] == guarded && map.edificeGrid[At(71, Surface, Z + 1)] == refundable,
+                    new { spawned = mixedSpawn != null, guardedKept = guarded.Spawned, refundableKept = refundable.Spawned });
+            }
+            finally
+            {
+                frameDef.destroyable = frameDestroyable;
+            }
+            guarded?.Destroy(DestroyMode.Cancel);
+            refundable.Destroy(DestroyMode.Cancel);
+            // The far end keeps the rotation its landing was validated for, even when its def rolls one on spawn:
+            // a player's wall (left alone in the apron) in a cell only a rolled footprint would cover survives.
+            var upDef = Ctx.Def<ThingDef>("AB2_StairsUp");
+            var farNorth = GenAdj.OccupiedRect(At(16, Basement), Rot4.North, upDef.Size);
+            var farRolledOnly = new[] { Rot4.East, Rot4.West }.SelectMany(r => GenAdj.OccupiedRect(At(16, Basement), r,
+                upDef.Size).Cells).Where(x => !farNorth.Contains(x)).Distinct().ToList();
+            var apronWalls = farRolledOnly.Select(x => PlayerWall(x)).ToList();
+            bool upRolled = upDef.randomizeRotationOnSpawn;
+            upDef.randomizeRotationOnSpawn = true;
+            Building_ABStairs2 pinned;
+            try
+            {
+                pinned = Link("AB2_StairsDown", At(16, Surface));
+            }
+            finally
+            {
+                upDef.randomizeRotationOnSpawn = upRolled;
+            }
+            var pinnedFar = Far(pinned);
+            c.Check("a far-end def that rolls its rotation: the far end lands North as validated, and the player's walls "
+                + "next to the landing are untouched",
+                Linked(pinned) && pinnedFar.Rotation == Rot4.North && pinnedFar.Position == At(16, Basement)
+                && apronWalls.All(w => w.Spawned && !w.Destroyed) && upDef.randomizeRotationOnSpawn == upRolled,
+                new { rotation = pinnedFar?.Rotation.ToStringHuman(), walls = apronWalls.Count(w => w.Spawned),
+                    rolledCells = farRolledOnly.Select(x => x.ToString()), inspect = pinned.GetInspectString() });
             var spawned = Link("AB2_StairsDown", At(20, Surface));
             c.Check("spawned over the far wall blueprint: unconnected, and the plan is not cancelled",
                 !Linked(spawned) && At(20, Basement).GetThingList(map).Any(t => t is Blueprint));

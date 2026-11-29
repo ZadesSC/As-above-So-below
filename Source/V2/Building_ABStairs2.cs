@@ -360,6 +360,7 @@ namespace AsAboveSoBelow
             if (building_ABStairs == null)
             {
                 spawningCounterpart = true;
+                bool rolls = thingDef.randomizeRotationOnSpawn;
                 try
                 {
                     Thing thing = ThingMaker.MakeThing(thingDef, Stuff ?? GenStuff.DefaultStuffFor(thingDef));
@@ -371,10 +372,14 @@ namespace AsAboveSoBelow
                     // FullRefund, explicitly: the default overload is WipeMode.Vanish, which is how
                     // #28 deleted walls and benches. After validation only plants and filth are
                     // left to wipe; anything unexpected is refunded rather than deleted.
+                    // The far end takes the rotation its landing was validated for: a def that rolls a random
+                    // rotation on spawn would otherwise land on a footprint nobody checked.
+                    thingDef.randomizeRotationOnSpawn = false;
                     building_ABStairs = (Building_ABStairs2)GenSpawn.Spawn(thing, intVec, map, Rotation, WipeMode.FullRefund);
                 }
                 finally
                 {
+                    thingDef.randomizeRotationOnSpawn = rolls;
                     spawningCounterpart = false;
                 }
             }

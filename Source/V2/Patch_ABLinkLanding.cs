@@ -106,12 +106,15 @@ namespace AsAboveSoBelow
     /// placement already refuses this): vanilla's spawn wipe would vanish a frame with all its materials, and a
     /// blueprint would survive under the live link. Instead the plan is cancelled first - <see cref="DestroyMode.Cancel"/>,
     /// so vanilla refunds a frame's materials - with a short message, and the spawn then goes on exactly as vanilla's,
-    /// so the edifice grid only ever holds the link.
+    /// so the edifice grid only ever holds the link. If any plan there cannot be cancelled (its def is not
+    /// destroyable), the whole spawn is refused the way vanilla refuses one - an error and a null result - before
+    /// anything is cancelled.
     ///
     /// The hook is called from inside <see cref="GenSpawn.Spawn(Thing, IntVec3, Map, Rot4, WipeMode, bool, bool)"/>
     /// right before its wipe step: after vanilla has picked a random rotation (randomizeRotationOnSpawn), checked
     /// the footprint is in bounds and that the thing is not already spawned, so only the real footprint is touched
-    /// and a rejected spawn cancels nothing.
+    /// and a rejected spawn cancels nothing. The transpiler matches that exact spot (the wipeMode test feeding the
+    /// WipeExistingThings branch) once, or logs an error and leaves the method as it was.
     ///
     /// Not on save load (respawningAfterLoad), gravship placement (vanilla's placingGravship), outside play (map
     /// generation), or while this mod spawns a link's far end: the far floor is only ever refused, by the landing
@@ -124,50 +127,79 @@ namespace AsAboveSoBelow
     {
         public static int CancelledPlans;
 
+        public static int RefusedSpawns;
+
+        /// <summary>False until the transpiler found its spot; read by the tests.</summary>
+        public static bool Hooked;
+
         public static System.Collections.Generic.IEnumerable<CodeInstruction> Transpiler(
-            System.Collections.Generic.IEnumerable<CodeInstruction> instructions)
+            System.Collections.Generic.IEnumerable<CodeInstruction> instructions, System.Reflection.Emit.ILGenerator il)
         {
-            bool done = false;
-            foreach (CodeInstruction ci in instructions)
+            var codes = new System.Collections.Generic.List<CodeInstruction>(instructions);
+            System.Reflection.MethodInfo wipe = AccessTools.Method(typeof(GenSpawn), nameof(GenSpawn.WipeExistingThings));
+            // The wipe switch begins `ldarg wipeMode; brtrue <next case>`, and its first case (Vanish) calls
+            // WipeExistingThings within a few instructions.
+            int at = -1, matches = 0;
+            for (int i = 0; i + 1 < codes.Count; i++)
             {
-                // The first read of wipeMode (argument 4) is the switch that picks the wipe step.
-                if (!done && ci.IsLdarg(4))
+                if (!codes[i].IsLdarg(4) || (codes[i + 1].opcode != System.Reflection.Emit.OpCodes.Brtrue
+                    && codes[i + 1].opcode != System.Reflection.Emit.OpCodes.Brtrue_S))
                 {
-                    done = true;
-                    var first = new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_0);
-                    first.MoveLabelsFrom(ci);
-                    first.MoveBlocksFrom(ci);
-                    yield return first;
-                    yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_1);
-                    yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_2);
-                    yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_3);
-                    yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_S, (byte)5);
-                    yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Call,
-                        AccessTools.Method(typeof(Patch_GenSpawn_ABLinkCancelsPlans), nameof(BeforeWipe)));
+                    continue;
                 }
-                yield return ci;
+                for (int j = i + 2; j < codes.Count && j <= i + 9; j++)
+                {
+                    if (codes[j].Calls(wipe))
+                    {
+                        matches++;
+                        at = i;
+                        break;
+                    }
+                }
             }
-            if (!done)
+            if (matches != 1)
             {
-                Log.Error("[As above, So below] GenSpawn.Spawn has no wipeMode switch to hook; a link spawned onto a "
-                    + "plan will not cancel it.");
+                Log.Error("[As above, So below] GenSpawn.Spawn: expected one wipeMode switch to hook, found " + matches
+                    + "; left unpatched, so a link spawned onto a plan will not cancel it.");
+                return codes;
             }
+            System.Reflection.Emit.Label go = il.DefineLabel();
+            var first = new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_0);
+            first.MoveLabelsFrom(codes[at]);
+            first.MoveBlocksFrom(codes[at]);
+            codes[at].labels.Add(go);
+            codes.InsertRange(at, new[]
+            {
+                first,
+                new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_1),
+                new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_2),
+                new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_3),
+                new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_S, (byte)5),
+                new CodeInstruction(System.Reflection.Emit.OpCodes.Call,
+                    AccessTools.Method(typeof(Patch_GenSpawn_ABLinkCancelsPlans), nameof(BeforeWipe))),
+                new CodeInstruction(System.Reflection.Emit.OpCodes.Brtrue, go),
+                new CodeInstruction(System.Reflection.Emit.OpCodes.Ldnull),
+                new CodeInstruction(System.Reflection.Emit.OpCodes.Ret),
+            });
+            Hooked = true;
+            return codes;
         }
 
-        public static void BeforeWipe(Thing newThing, IntVec3 loc, Map map, Rot4 rot, bool respawningAfterLoad)
+        /// <summary>Returns false to refuse the spawn (vanilla then returns null, as for any rejected spawn).</summary>
+        public static bool BeforeWipe(Thing newThing, IntVec3 loc, Map map, Rot4 rot, bool respawningAfterLoad)
         {
             if (!(newThing is Building_ABStairs2) || respawningAfterLoad || Building_ABStairs2.SpawningCounterpart
                 || GravshipPlacementUtility.placingGravship || Current.ProgramState != ProgramState.Playing
                 || !ABLinkLanding.IsLinkDef(newThing.def))
             {
-                return;
+                return true;
             }
             System.Collections.Generic.List<Thing> plans = null;
             foreach (IntVec3 c in GenAdj.OccupiedRect(loc, rot, newThing.def.Size))
             {
                 foreach (Thing t in c.GetThingList(map))
                 {
-                    if (t != newThing && t.def.destroyable && ABLinkLanding.IsBuildingPlan(t))
+                    if (t != newThing && ABLinkLanding.IsBuildingPlan(t))
                     {
                         if (plans == null)
                         {
@@ -182,7 +214,18 @@ namespace AsAboveSoBelow
             }
             if (plans == null)
             {
-                return;
+                return true;
+            }
+            // All or nothing: a plan that cannot be cancelled refuses the spawn before any plan is touched.
+            foreach (Thing plan in plans)
+            {
+                if (!plan.def.destroyable)
+                {
+                    RefusedSpawns++;
+                    Log.Error("[As above, So below] Tried to spawn " + newThing.ToStringSafe() + " at " + loc
+                        + " over " + plan.ToStringSafe() + ", a plan that cannot be cancelled. The spawn was refused.");
+                    return false;
+                }
             }
             foreach (Thing plan in plans)
             {
@@ -196,6 +239,7 @@ namespace AsAboveSoBelow
                 Messages.Message("AB_LinkCancelledPlan".Translate(label, newThing.LabelShort),
                     new TargetInfo(loc, map), MessageTypeDefOf.NeutralEvent, historical: false);
             }
+            return true;
         }
     }
 }
