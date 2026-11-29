@@ -877,8 +877,9 @@ public sealed class LandingMatrix : LandingCase
             && nearGeyserReport.Reason.Contains("geyser"), new { reason = nearGeyserReport.Reason });
         c.Check("ruin: placing over an unowned ruin is allowed", CanPlace("AB2_LadderDown", At(52, Surface),
             Rot4.North).Accepted);
-        c.Check("blueprint: placing over a planned wall is allowed", CanPlace("AB2_LadderDown", At(102, Surface),
-            Rot4.North).Accepted);
+        var overPlan = CanPlace("AB2_LadderDown", At(102, Surface), Rot4.North);
+        c.Check("blueprint: placing over the player's own planned wall is refused (no longer cancelled)",
+            !overPlan.Accepted && overPlan.Reason.Contains("blueprint"), new { reason = overPlan.Reason });
         var unexplored = CanPlace("AB2_LadderDown", At(31, Surface, Z + 4), Rot4.North);
         c.Check("rock: placing into unexplored rock is allowed", unexplored.Accepted
             && At(31, Basement, Z + 4).Fogged(map), new { reason = unexplored.Reason });
@@ -1051,7 +1052,8 @@ public sealed class LandingMatrix : LandingCase
                 && !bench.Destroyed);
 
             var ladderH = Link("AB2_LadderDown", At(102, Surface));
-            c.Check("blueprint: ladder linked and the wall plan cancelled", Linked(ladderH) && wallPlan.Destroyed);
+            c.Check("blueprint: a ladder spawned over the player's wall plan stays unconnected and the plan stands",
+                !Linked(ladderH) && wallPlan.Spawned);
 
             var ladderI = Link("AB2_LadderDown", At(112, Surface));
             c.Check("geyser: spawned ladder stays unconnected and the geyser is untouched", !Linked(ladderI)
@@ -2383,5 +2385,106 @@ public sealed class LandingMarkerSelect : LandingCase
     {
         c.Event("selection", _results);
         c.Check("screenshots taken", Shots.Count == 3, new { shots = Shots });
+    }
+}
+
+/// <summary>
+/// Playtest of #34: placing a link where a plan (blueprint or frame) already stands - on the far landing, in the far
+/// apron, or under the link's own footprint - must be refused, and a plan appearing later must be refused at frame
+/// completion. Conduit and floor plans, which the link stands over, stay allowed.
+/// </summary>
+public sealed class LandingPlans : LandingCase
+{
+    public override string Id => "landing.plans";
+
+    public override string Intent => "Existing plans on a link's landing, apron or footprint refuse its placement";
+
+    private readonly Dictionary<string, string> _reasons = new Dictionary<string, string>();
+
+    private Thing WallPlan(IntVec3 at) => GenConstruct.PlaceBlueprintForBuild(ThingDefOf.Wall, at, Map, Rot4.North,
+        Faction.OfPlayer, Ctx.Def<ThingDef>("BlocksGranite"));
+
+    private Thing WallFrame(IntVec3 at)
+    {
+        var frame = ThingMaker.MakeThing(ThingDefOf.Wall.frameDef, Ctx.Def<ThingDef>("BlocksGranite"));
+        frame.SetFactionDirect(Faction.OfPlayer);
+        return GenSpawn.Spawn(frame, at, Map, Rot4.North);
+    }
+
+    private void Expect(Context c, string label, int x, bool allowed)
+    {
+        var report = CanPlace("AB2_StairsDown", At(x, Surface), Rot4.North);
+        _reasons[label] = report.Accepted ? "accepted" : report.Reason;
+        c.Check(label + (allowed ? ": placement allowed" : ": placement refused"), report.Accepted == allowed,
+            new { reason = report.Reason });
+    }
+
+    protected override void Arrange(Context c)
+    {
+        var map = c.Map;
+        SurfacePlot(14, 110);
+        BasementRoom(14, 110);
+        ABBands.CompOf(map).Open(0);
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+        // 1x2 stairs down facing north at x occupy (x, Z..Z+1); the far landing is (x, Z..Z+1) below; its apron
+        // the ring around it.
+        WallPlan(At(20, Basement));
+        GenConstruct.PlaceBlueprintForBuild(c.Def<ThingDef>("TableButcher"), At(26, Basement, Z + 1), map, Rot4.North,
+            Faction.OfPlayer, GenStuff.DefaultStuffFor(c.Def<ThingDef>("TableButcher")));
+        WallFrame(At(32, Basement));
+        WallPlan(At(39, Basement));
+        WallFrame(At(45, Basement, Z + 1));
+        WallPlan(At(50, Surface, Z + 1));
+        WallFrame(At(56, Surface, Z + 1));
+        GenConstruct.PlaceBlueprintForBuild(ThingDefOf.PowerConduit, At(62, Basement), map, Rot4.North, Faction.OfPlayer, null);
+        GenConstruct.PlaceBlueprintForBuild(c.Def<TerrainDef>("Concrete"), At(68, Basement), map, Rot4.North,
+            Faction.OfPlayer, null);
+        GenConstruct.PlaceBlueprintForBuild(ThingDefOf.PowerConduit, At(74, Surface), map, Rot4.North, Faction.OfPlayer, null);
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+        Expect(c, "far landing: the player's wall blueprint", 20, false);
+        Expect(c, "far landing: the player's bench blueprint", 26, false);
+        Expect(c, "far landing: the player's wall frame", 32, false);
+        Expect(c, "far apron: the player's wall blueprint", 38, false);
+        Expect(c, "far apron: the player's wall frame", 44, false);
+        Expect(c, "own footprint: the player's wall blueprint", 50, false);
+        Expect(c, "own footprint: the player's wall frame", 56, false);
+        Expect(c, "far landing: a conduit plan", 62, true);
+        Expect(c, "far landing: a floor plan", 68, true);
+        Expect(c, "own footprint: a conduit plan", 74, true);
+
+        Do(() => View(At(20, Surface), 5f));
+        Do(() => Ghost("AB2_StairsDown", At(20, Surface), Rot4.North));
+        Do(() => Shot("60-placement-refused-over-a-wall-blueprint"));
+        Do(EndGhost);
+
+        // Spawned anyway (dev tools, other mods): not connected, the plan stands. A plan appearing after the link
+        // was placed is refused at frame completion, which forbids the frame.
+        Do(() =>
+        {
+            var spawned = Link("AB2_StairsDown", At(20, Surface));
+            c.Check("spawned over the far wall blueprint: unconnected, and the plan is not cancelled",
+                !Linked(spawned) && At(20, Basement).GetThingList(map).Any(t => t is Blueprint));
+            var builder = SpawnBuilder(c, At(84, Surface, Z + 3));
+            var frame = SuppliedFrame(At(86, Surface), "AB2_StairsDown");
+            WallPlan(At(86, Basement, Z + 1));
+            var before = ABLinkLanding.RefusedCompletions;
+            frame.CompleteConstruction(builder);
+            c.Check("a wall plan put on the landing after placement: completion is refused and the frame forbidden",
+                ABLinkLanding.RefusedCompletions == before + 1 && frame.Spawned && frame.IsForbidden(Faction.OfPlayer));
+            var nearFrame = SuppliedFrame(At(92, Surface), "AB2_StairsDown");
+            WallPlan(At(91, Basement, Z));
+            before = ABLinkLanding.RefusedCompletions;
+            nearFrame.CompleteConstruction(builder);
+            c.Check("a wall plan put in the apron after placement: completion is refused and the frame forbidden",
+                ABLinkLanding.RefusedCompletions == before + 1 && nearFrame.IsForbidden(Faction.OfPlayer));
+        });
+    }
+
+    protected override void Verify(Context c)
+    {
+        c.Event("reasons", _reasons);
+        c.Check("screenshots taken", Shots.Count == 1, new { shots = Shots });
     }
 }
