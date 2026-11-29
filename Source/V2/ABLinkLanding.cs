@@ -518,8 +518,9 @@ namespace AsAboveSoBelow
             }
             if (t is Frame)
             {
-                // A frame of something the link can stand over (a conduit, a floor) is left alone.
-                if (!GenSpawn.SpawningWipes(cpDef, def))
+                // A frame of something the link can stand over (a conduit, a floor) is left alone. (Not via
+                // SpawningWipes: a link's spawn deliberately keeps building frames, see Patch_GenSpawn_ABLinkKeepsFrames.)
+                if (!IsBuildingPlan(t))
                 {
                     return LandingBlock.None;
                 }
@@ -599,13 +600,38 @@ namespace AsAboveSoBelow
         public static bool IsBuildingPlan(Thing t) =>
             (t is Blueprint || t is Frame) && t.def.entityDefToBuild is ThingDef planned && planned.IsEdifice();
 
-        /// <summary>A blueprint the link may cancel: its owner's own plan, with no quest tags.</summary>
-        public static bool IsCancellablePlan(Thing t, Faction owner) =>
-            t is Blueprint && owner != null && t.Faction == owner && t.questTags.NullOrEmpty();
+        private static bool[] linkDefByIndex;
 
-        /// <summary>Whether the link would do anything to <paramref name="t"/>: adopt it (a link), cancel it (a
-        /// plan of an edifice), or dig, clear or wipe it (a building or frame its spawn would wipe, or an
-        /// undestroyable edifice it cannot share a cell with). Pawns, items, plants and filth are never
+        /// <summary>Cheap per-def test for hot paths (one array lookup): is this the def of a link building.</summary>
+        public static bool IsLinkDefFast(ThingDef def)
+        {
+            if (def == null)
+            {
+                return false;
+            }
+            bool[] table = linkDefByIndex;
+            if (table == null || def.index >= table.Length)
+            {
+                List<ThingDef> defs = DefDatabase<ThingDef>.AllDefsListForReading;
+                int size = 0;
+                for (int i = 0; i < defs.Count; i++)
+                {
+                    size = Mathf.Max(size, defs[i].index + 1);
+                }
+                table = new bool[Mathf.Max(size, def.index + 1)];
+                for (int i = 0; i < defs.Count; i++)
+                {
+                    table[defs[i].index] = IsLinkDef(defs[i]);
+                }
+                linkDefByIndex = table;
+            }
+            return table[def.index];
+        }
+
+        /// <summary>Whether <paramref name="t"/> is something the link would have to act on to land: adopt it (a
+        /// link), or clear or wipe it (a building or frame its spawn would wipe, or an undestroyable edifice it
+        /// cannot share a cell with) - or a plan of a building, which is refused rather than cancelled. Used by the
+        /// ownership rule: such a thing owned by another faction blocks. Pawns, items, plants and filth are never
         /// owned-and-touched; conduits and floor plans are stood over.</summary>
         public static bool LinkWouldAct(Thing t, ThingDef cpDef)
         {
@@ -613,9 +639,9 @@ namespace AsAboveSoBelow
             {
                 return true;
             }
-            if (t is Blueprint)
+            if (t is Blueprint || t is Frame)
             {
-                return t.def.entityDefToBuild is ThingDef planned && planned.IsEdifice();
+                return IsBuildingPlan(t);
             }
             if (t.def.category != ThingCategory.Building)
             {

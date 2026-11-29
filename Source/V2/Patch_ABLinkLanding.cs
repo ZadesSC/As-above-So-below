@@ -98,3 +98,34 @@ namespace AsAboveSoBelow
         }
     }
 }
+
+namespace AsAboveSoBelow
+{
+    /// <summary>
+    /// A link spawned directly onto a frame of a building (dev tools, other mods) must not destroy it: vanilla's
+    /// spawn wipe removes the frame before the link's SpawnSetup, so the link's own check would no longer see it,
+    /// would connect, and the player would lose the frame. For a link building only, a frame of a building is not
+    /// wiped; it stays, the link's check sees it under its footprint and leaves the link "Not connected", as for
+    /// any other blocked forced spawn. (Blueprints already survive vanilla's spawn wipe.)
+    ///
+    /// The link's own paths are unaffected: blueprint-to-frame wipes with the frame's def, frame completion
+    /// destroys its own frame before spawning the link, links are not minifiable (no reinstall), and on save load
+    /// or a gravship move a plan that was under the link before stays under it, which changes nothing.
+    /// One cached array lookup per call for any non-link def.
+    /// </summary>
+    [HarmonyLib.HarmonyPatch(typeof(Verse.GenSpawn), nameof(Verse.GenSpawn.SpawningWipes))]
+    public static class Patch_GenSpawn_ABLinkKeepsFrames
+    {
+        public static bool Prefix(Verse.BuildableDef newEntDef, Verse.BuildableDef oldEntDef, ref bool __result)
+        {
+            if (!(newEntDef is Verse.ThingDef link) || !ABLinkLanding.IsLinkDefFast(link)
+                || !(oldEntDef is Verse.ThingDef old) || !old.IsFrame
+                || !(old.entityDefToBuild is Verse.ThingDef planned) || !planned.IsEdifice())
+            {
+                return true;
+            }
+            __result = false;
+            return false;
+        }
+    }
+}
