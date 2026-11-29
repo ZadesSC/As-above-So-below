@@ -432,20 +432,20 @@ namespace AsAboveSoBelow
         /// ticks while there are any.</summary>
         public void RecheckRefused()
         {
-            for (int i = refused.Count - 1; i >= 0; i--)
+            // A copy: releasing a frame un-forbids it, and the forbid hook (Patch_CompForbiddable_ABLinkPlanAllowed)
+            // then drops it from the live list itself.
+            foreach (Frame f in refused.ToArray())
             {
-                Frame f = refused[i];
                 if (f == null || !f.Spawned || f.Map != map)
                 {
-                    refused.RemoveAt(i);
+                    refused.Remove(f);
                     continue;
                 }
-                // The player un-forbade it: theirs to manage. If it is still blocked, the next completion
-                // attempt refuses and forbids it again (and it comes back here).
+                // Not forbidden any more: the player took it back (the hook normally saw that already).
                 if (!f.IsForbidden(Faction.OfPlayer))
                 {
                     Released(f);
-                    refused.RemoveAt(i);
+                    refused.Remove(f);
                     continue;
                 }
                 if (f.def.entityDefToBuild is ThingDef built)
@@ -457,7 +457,7 @@ namespace AsAboveSoBelow
                     {
                         f.SetForbidden(false, warnOnFail: false);
                         Released(f);
-                        refused.RemoveAt(i);
+                        refused.Remove(f);
                     }
                 }
             }
@@ -582,25 +582,28 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// Retired: an earlier build of this change kept plans in transit in two game-wide id sets, which leaked
-    /// ids for plans that never came back. Kept only so saves made with that build load without errors: its
-    /// old data is read and discarded, and nothing is written.
+    /// The moment anyone allows a frame this mod refused and forbade, it is the player's again: the refusal
+    /// mark is cleared and the frame leaves the release check at once. So a frame the player allows and then
+    /// forbids again - even within one tick, even moved in between - is never un-forbidden by this mod.
     /// </summary>
-    public class ABLinkTransit : GameComponent
+    [HarmonyPatch(typeof(CompForbiddable), nameof(CompForbiddable.Forbidden), MethodType.Setter)]
+    public static class Patch_CompForbiddable_ABLinkPlanAllowed
     {
-        public ABLinkTransit(Game game)
+        public static void Postfix(CompForbiddable __instance, bool value)
         {
-        }
-
-        public override void ExposeData()
-        {
-            base.ExposeData();
-            if (Scribe.mode == LoadSaveMode.LoadingVars)
+            if (value || !(__instance.parent is Frame frame))
             {
-                HashSet<int> moving = null;
-                HashSet<int> refused = null;
-                Scribe_Collections.Look(ref moving, "AB_linkPlansInTransit", LookMode.Value);
-                Scribe_Collections.Look(ref refused, "AB_refusedFramesInTransit", LookMode.Value);
+                return;
+            }
+            CompABLinkPlan state = frame.TryGetComp<CompABLinkPlan>();
+            if (state == null || !state.RefusedByMod)
+            {
+                return;
+            }
+            state.RefusedByMod = false;
+            if (frame.Spawned)
+            {
+                ABPlannedLandings.Of(frame.Map)?.Forget(frame);
             }
         }
     }
