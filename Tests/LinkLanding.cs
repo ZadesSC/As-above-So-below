@@ -560,6 +560,8 @@ public abstract class LandingCase : Rwtf.Scenario
 
     protected AcceptanceReport CanPlace(string defName, IntVec3 at, Rot4 rot)
     {
+        // Tests change the map and re-check within one frame; the mod caches placement checks per frame.
+        ABLinkLanding.InvalidatePlacementCache();
         var def = Ctx.Def<ThingDef>(defName);
         return GenConstruct.CanPlaceBlueprintAt(def, at, rot, Map, false, null, null, GenStuff.DefaultStuffFor(def));
     }
@@ -977,6 +979,7 @@ public sealed class LandingMatrix : LandingCase
                 map.terrainGrid.SetTerrain(riseHidden, hidden);
                 map.fogGrid.Refog(CellRect.SingleCell(riseHidden));
                 Vacuum = true;
+                ABLinkLanding.InvalidatePlacementCache();
                 try
                 {
                     return worker.AllowsPlacing(stairsUp, riseAnchor, Rot4.East, map);
@@ -1005,6 +1008,7 @@ public sealed class LandingMatrix : LandingCase
             Vacuum = true;
             try
             {
+                ABLinkLanding.InvalidatePlacementCache();
                 seenVacuum = worker.AllowsPlacing(stairsUp, riseAnchor, Rot4.East, map);
             }
             finally
@@ -1223,6 +1227,7 @@ public sealed class LandingMatrix : LandingCase
             c.Check("band edge: an elevator crossing the edge creates no shaft member", edgeElevator.Counterparts.Count == 0
                 && map.listerThings.ThingsOfDef(elevatorDef).Count == elevatorCount + 1,
                 new { rect = edgeElevator.OccupiedRect().ToString(), inspect = edgeElevator.GetInspectString() });
+            ABLinkLanding.InvalidatePlacementCache();
             var edgePlace = new PlaceWorker_ABLinkApproach().AllowsPlacing(c.Def<ThingDef>("AB2_StairsDown"),
                 new IntVec3(130, 0, 64), Rot4.South, map);
             c.Check("band edge: placement gives the same refusal (the shared preflight)", !edgePlace.Accepted
