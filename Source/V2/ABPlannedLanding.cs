@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using HarmonyLib;
 using RimWorld;
 using UnityEngine;
@@ -121,12 +122,18 @@ namespace AsAboveSoBelow
             base.DeSpawn(mode);
         }
 
+        /// <summary>The last frame the ghost was drawn (for tests).</summary>
+        public int DrawnFrame = -1;
+
+        // The defs set seeThroughFog, so vanilla's dynamic drawer does not cull a marker by its Position's fog
+        // alone; this decides instead, by vanilla's multi-cell rule (any explored cell).
         protected override void DrawAt(Vector3 drawLoc, bool flip = false)
         {
             if (!VisibleToPlayer || source == null || !source.Spawned)
             {
                 return;
             }
+            DrawnFrame = Time.frameCount;
             ThingDef far = FarDef;
             if (far != null)
             {
@@ -321,21 +328,21 @@ namespace AsAboveSoBelow
             ThingDef linkDef = source?.def.entityDefToBuild as ThingDef;
             ABBandMap bands = ABBands.CompOf(map);
             ThingDef cpDef = ABLinkLanding.CounterpartDefFor(linkDef);
-            ThingDef markerDef = cpDef == null ? null : ABPlannedLandingDefs.For(cpDef.size);
-            if (markerDef == null || linkDef == null || bands == null || !bands.Banded || !source.Spawned)
+            if (cpDef == null || linkDef == null || bands == null || !bands.Banded || !source.Spawned)
             {
                 return;
             }
-            // Fills in whatever is missing, so it also repairs a plan's partial set of markers on load.
-            HashSet<IntVec3> have = new HashSet<IntVec3>();
-            List<PlannedLanding> existing = MarkersOf(source);
-            if (existing != null)
+            // What this plan's markers must be: one marker of the far end's size at each far end's Position and
+            // rotation. If no def of that size exists (a size first seen after a hot reload, say), fall back to
+            // 1x1 markers on every cell: the landing is still reserved, never silently skipped.
+            ThingDef sized = ABPlannedLandingDefs.For(cpDef.size);
+            ThingDef single = ABPlannedLandingDefs.For(new IntVec2(1, 1));
+            if (sized == null)
             {
-                for (int i = 0; i < existing.Count; i++)
-                {
-                    have.Add(existing[i].Position);
-                }
+                Log.ErrorOnce(ABLog.Tag + " No planned-landing def for size " + cpDef.size + " (" + cpDef.defName
+                    + "); reserving its landings with 1x1 markers.", cpDef.shortHash ^ 0x5a17);
             }
+            List<(IntVec3 pos, ThingDef def)> expected = new List<(IntVec3, ThingDef)>();
             List<int> targets = new List<int>();
             ABLinkLanding.TargetBands(bands, linkDef, source.Position, targets);
             for (int b = 0; b < targets.Count; b++)
@@ -348,16 +355,44 @@ namespace AsAboveSoBelow
                 {
                     continue;
                 }
-                IntVec3 farPos = bands.Translate(source.Position, band);
-                if (have.Contains(farPos))
+                if (sized != null)
                 {
-                    continue;
+                    expected.Add((bands.Translate(source.Position, band), sized));
                 }
+                else if (single != null)
+                {
+                    foreach (IntVec3 c in far)
+                    {
+                        expected.Add((c, single));
+                    }
+                }
+            }
+            // Keep markers that are exactly right; replace any other (a marker of the wrong size or place - e.g.
+            // the per-cell 1x1 markers an earlier build of this change saved - or the wrong rotation).
+            List<PlannedLanding> existing = MarkersOf(source);
+            if (existing != null)
+            {
+                foreach (PlannedLanding m in existing.ToArray())
+                {
+                    bool right = expected.Any(e => e.pos == m.Position && e.def == m.def)
+                        && (m.def.size.x == m.def.size.z || m.Rotation == source.Rotation);
+                    if (right)
+                    {
+                        expected.RemoveAll(e => e.pos == m.Position && e.def == m.def);
+                    }
+                    else
+                    {
+                        m.Remove();
+                    }
+                }
+            }
+            for (int i = 0; i < expected.Count; i++)
+            {
                 // One marker for the whole far end, at its Position and rotation: its OccupiedRect is exactly
                 // the far footprint (the same GenAdj.OccupiedRect the link uses).
-                PlannedLanding m = (PlannedLanding)ThingMaker.MakeThing(markerDef);
+                PlannedLanding m = (PlannedLanding)ThingMaker.MakeThing(expected[i].def);
                 m.Bind(source);
-                GenSpawn.Spawn(m, farPos, map, source.Rotation, WipeMode.Vanish);
+                GenSpawn.Spawn(m, expected[i].pos, map, source.Rotation, WipeMode.Vanish);
             }
         }
 
@@ -649,7 +684,15 @@ namespace AsAboveSoBelow
         public static ThingDef For(IntVec2 size)
         {
             Fill();
-            return bySize.TryGetValue(size, out ThingDef d) ? d : null;
+            if (bySize.TryGetValue(size, out ThingDef d))
+            {
+                return d;
+            }
+            // A size not seen when the cache was filled (defs hot-reloaded since): look again.
+            all.Clear();
+            bySize.Clear();
+            Fill();
+            return bySize.TryGetValue(size, out d) ? d : null;
         }
 
         public static string NameFor(IntVec2 size) =>
@@ -713,6 +756,7 @@ namespace AsAboveSoBelow
                     rotatable = true,
                     passability = template.passability,
                     tickerType = template.tickerType,
+                    seeThroughFog = template.seeThroughFog,
                     size = size,
                     modContentPack = template.modContentPack,
                     generated = true,
@@ -853,10 +897,41 @@ namespace AsAboveSoBelow
     {
         public static void Postfix(Thing t, ref AcceptanceReport __result)
         {
-            if (!__result.Accepted && t is PlannedLanding m && m.Cancellable)
+            // Through a cell (an area drag), only that cell counts: a drag that touches only fogged cells of a
+            // partly explored landing must not cancel it. Through the selected marker's button, its visibility.
+            IntVec3 cell = Patch_DesignatorCancel_ABPlannedLandingCell.Current;
+            if (!__result.Accepted && t is PlannedLanding m && m.Cancellable
+                && (!cell.IsValid || !cell.Fogged(m.Map)))
             {
                 __result = true;
             }
+        }
+    }
+
+    /// <summary>The cell the Cancel designator is working on (CanDesignateCell / DesignateSingleCell), so the
+    /// marker patches can tell an area drag over a fogged cell from the selected marker's own button.</summary>
+    [HarmonyPatch]
+    public static class Patch_DesignatorCancel_ABPlannedLandingCell
+    {
+        private static IntVec3? current;
+
+        public static IntVec3 Current => current ?? IntVec3.Invalid;
+
+        static IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(Designator_Cancel), nameof(Designator_Cancel.CanDesignateCell));
+            yield return AccessTools.Method(typeof(Designator_Cancel), nameof(Designator_Cancel.DesignateSingleCell));
+        }
+
+        public static void Prefix(IntVec3 c, out IntVec3? __state)
+        {
+            __state = current;
+            current = c;
+        }
+
+        public static void Finalizer(IntVec3? __state)
+        {
+            current = __state;
         }
     }
 
@@ -869,7 +944,11 @@ namespace AsAboveSoBelow
             {
                 return true;
             }
-            m.CancelPlan();
+            IntVec3 cell = Patch_DesignatorCancel_ABPlannedLandingCell.Current;
+            if (!cell.IsValid || !cell.Fogged(m.Map))
+            {
+                m.CancelPlan();
+            }
             return false;
         }
     }

@@ -20,6 +20,8 @@
     <altitudeLayer>MetaOverlays</altitudeLayer>
     <drawerType>RealtimeOnly</drawerType>
     <selectable>true</selectable>
+    <!-- Drawn by its own fog rule (any explored cell), not culled by its Position's fog. -->
+    <seeThroughFog>true</seeThroughFog>
     <useHitPoints>false</useHitPoints>
     <destroyable>true</destroyable>
     <rotatable>true</rotatable>
