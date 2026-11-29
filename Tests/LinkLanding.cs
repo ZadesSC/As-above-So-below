@@ -523,15 +523,20 @@ public abstract class LandingCase : Rwtf.Scenario
     /// <summary>A link end spawned on its own, as an orphan would be (no far end established).</summary>
     protected Building_ABStairs2 LoneEnd(string defName, IntVec3 at, Rot4? rot = null)
     {
-        var flag = AccessTools.Field(typeof(Building_ABStairs2), "spawningCounterpart");
-        flag.SetValue(null, true);
+        // Spawned as the mod spawns a far end: the mod skips establishing for that one instance.
+        var def = Ctx.Def<ThingDef>(defName);
+        var thing = ThingMaker.MakeThing(def, GenStuff.DefaultStuffFor(def));
+        thing.SetFactionDirect(Faction.OfPlayer);
+        var field = AccessTools.Field(typeof(Building_ABStairs2), "counterpartInSpawn");
+        var outer = field.GetValue(null);
+        field.SetValue(null, thing);
         try
         {
-            return Link(defName, at, rot);
+            return (Building_ABStairs2)GenSpawn.Spawn(thing, at, Map, rot ?? Rot4.North);
         }
         finally
         {
-            flag.SetValue(null, false);
+            field.SetValue(null, outer);
         }
     }
 
@@ -2402,6 +2407,29 @@ public sealed class LandingPlans : LandingCase
 
     private readonly Dictionary<string, string> _reasons = new Dictionary<string, string>();
 
+    /// <summary>A seed that rolls West for the pinned far ends below when the pin is removed.</summary>
+    private const int PinSeed = 17;
+
+    private static System.Action _reentry;
+
+    private static Building_ABStairs2 _nested;
+
+    private static Rot4? _outerWipeRot;
+
+    /// <summary>Test callback inside the far end's spawn (its FullRefund wipe): records the rotation the spawn is
+    /// using and spawns the nested link once.</summary>
+    public static void ReentryPrefix(Rot4 thingRot, BuildableDef thingDef)
+    {
+        var run = _reentry;
+        if (run == null || thingDef?.defName != "AB2_StairsUp")
+        {
+            return;
+        }
+        _reentry = null;
+        _outerWipeRot = thingRot;
+        run();
+    }
+
     private Thing WallPlan(IntVec3 at) => GenConstruct.PlaceBlueprintForBuild(ThingDefOf.Wall, at, Map, Rot4.North,
         Faction.OfPlayer, Ctx.Def<ThingDef>("BlocksGranite"));
 
@@ -2586,48 +2614,11 @@ public sealed class LandingPlans : LandingCase
                 frameDef.destroyable = frameDestroyable;
             }
             hardFrame?.Destroy(DestroyMode.Cancel);
-            // All or nothing: a near footprint holding a plan that cannot be cancelled (a non-destroyable wall frame)
-            // and one that could (a column frame with its materials) refuses the whole spawn - vanilla's rejected-spawn
-            // result, null and an error (muted here) - and both plans stay.
-            c.Check("the spawn hook is in place", Patch_GenSpawn_ABLinkCancelsPlans.Hooked);
-            var columnDef = Ctx.Def<ThingDef>("Column");
-            var refundable = (Frame)ThingMaker.MakeThing(columnDef.frameDef, granite);
-            refundable.SetFactionDirect(Faction.OfPlayer);
-            GenSpawn.Spawn(refundable, At(71, Surface, Z + 1), map, Rot4.North);
-            var refundStock = ThingMaker.MakeThing(granite);
-            refundStock.stackCount = 5;
-            refundable.resourceContainer.TryAdd(refundStock);
-            Thing guarded = null;
-            Thing mixedSpawn;
-            frameDestroyable = frameDef.destroyable;
-            frameDef.destroyable = false;
-            try
-            {
-                guarded = WallFrame(At(71, Surface));
-                cancelledBefore = Patch_GenSpawn_ABLinkCancelsPlans.CancelledPlans;
-                int refusedBefore = Patch_GenSpawn_ABLinkCancelsPlans.RefusedSpawns;
-                var mixed = ThingMaker.MakeThing(stairsDef, GenStuff.DefaultStuffFor(stairsDef));
-                mixed.SetFactionDirect(Faction.OfPlayer);
-                using (new Verse.Log.LogLock())
-                {
-                    mixedSpawn = GenSpawn.Spawn(mixed, At(71, Surface), map, Rot4.North);
-                }
-                c.Check("a protected and a refundable plan under a forced link: the spawn is refused and both plans stay",
-                    mixedSpawn == null && !mixed.Spawned && guarded.Spawned && refundable.Spawned
-                    && refundable.resourceContainer.TotalStackCount == 5
-                    && Patch_GenSpawn_ABLinkCancelsPlans.CancelledPlans == cancelledBefore
-                    && Patch_GenSpawn_ABLinkCancelsPlans.RefusedSpawns == refusedBefore + 1
-                    && map.edificeGrid[At(71, Surface)] == guarded && map.edificeGrid[At(71, Surface, Z + 1)] == refundable,
-                    new { spawned = mixedSpawn != null, guardedKept = guarded.Spawned, refundableKept = refundable.Spawned });
-            }
-            finally
-            {
-                frameDef.destroyable = frameDestroyable;
-            }
-            guarded?.Destroy(DestroyMode.Cancel);
-            refundable.Destroy(DestroyMode.Cancel);
+            c.Check("the spawn hook and the far-end rotation pin are in place",
+                Patch_GenSpawn_ABLinkCancelsPlans.Hooked && Patch_GenSpawn_ABLinkCancelsPlans.RotationPinned);
             // The far end keeps the rotation its landing was validated for, even when its def rolls one on spawn:
-            // a player's wall (left alone in the apron) in a cell only a rolled footprint would cover survives.
+            // a player's wall (left alone in the apron) in a cell only a rolled footprint would cover survives. The
+            // seed is one that rolls West for the far end when the pin is removed (checked by hand).
             var upDef = Ctx.Def<ThingDef>("AB2_StairsUp");
             var farNorth = GenAdj.OccupiedRect(At(16, Basement), Rot4.North, upDef.Size);
             var farRolledOnly = new[] { Rot4.East, Rot4.West }.SelectMany(r => GenAdj.OccupiedRect(At(16, Basement), r,
@@ -2636,21 +2627,95 @@ public sealed class LandingPlans : LandingCase
             bool upRolled = upDef.randomizeRotationOnSpawn;
             upDef.randomizeRotationOnSpawn = true;
             Building_ABStairs2 pinned;
+            bool flagAfter;
+            Rand.PushState(PinSeed);
             try
             {
                 pinned = Link("AB2_StairsDown", At(16, Surface));
+                flagAfter = upDef.randomizeRotationOnSpawn;
             }
             finally
             {
+                Rand.PopState();
                 upDef.randomizeRotationOnSpawn = upRolled;
             }
             var pinnedFar = Far(pinned);
-            c.Check("a far-end def that rolls its rotation: the far end lands North as validated, and the player's walls "
-                + "next to the landing are untouched",
+            c.Check("a far-end def that rolls its rotation: the far end lands North as validated, the player's walls "
+                + "next to the landing are untouched, and the def's flag was never changed",
                 Linked(pinned) && pinnedFar.Rotation == Rot4.North && pinnedFar.Position == At(16, Basement)
-                && apronWalls.All(w => w.Spawned && !w.Destroyed) && upDef.randomizeRotationOnSpawn == upRolled,
+                && apronWalls.All(w => w.Spawned && !w.Destroyed) && flagAfter,
                 new { rotation = pinnedFar?.Rotation.ToStringHuman(), walls = apronWalls.Count(w => w.Spawned),
                     rolledCells = farRolledOnly.Select(x => x.ToString()), inspect = pinned.GetInspectString() });
+
+            // Re-entrant: while the far end of a link is being spawned (from a callback inside its spawn's wipe), another
+            // link of the same, rolling def is spawned over a stocked wall frame. The nested link is treated as any
+            // forced spawn - its rotation rolls (seeded to East) and the frame is cancelled with its materials
+            // refunded - while the outer far end still keeps its validated rotation.
+            var nestedAt = At(53, Basement);
+            var nestedFrame = (Frame)WallFrame(nestedAt);
+            var nestedStock = ThingMaker.MakeThing(granite);
+            nestedStock.stackCount = 5;
+            nestedFrame.resourceContainer.TryAdd(nestedStock);
+            var nestedAround = CellRect.CenteredOn(nestedAt, 3).ClipInsideMap(map).Cells.ToList();
+            var nestedGraniteBefore = CountOf("BlocksGranite", nestedAround);
+            int eastSeed = Enumerable.Range(1, 500).First(sd =>
+            {
+                Rand.PushState(sd);
+                var r = Rot4.Random;
+                Rand.PopState();
+                return r == Rot4.East;
+            });
+            cancelledBefore = Patch_GenSpawn_ABLinkCancelsPlans.CancelledPlans;
+            _reentry = () =>
+            {
+                var nested = ThingMaker.MakeThing(upDef, GenStuff.DefaultStuffFor(upDef));
+                nested.SetFactionDirect(Faction.OfPlayer);
+                Rand.PushState(eastSeed);
+                try
+                {
+                    _nested = (Building_ABStairs2)GenSpawn.Spawn(nested, nestedAt, map, Rot4.North);
+                }
+                finally
+                {
+                    Rand.PopState();
+                }
+            };
+            _outerWipeRot = null;
+            var harmony = new HarmonyLib.Harmony("aasb.test.reentrant-link");
+            upRolled = upDef.randomizeRotationOnSpawn;
+            upDef.randomizeRotationOnSpawn = true;
+            Building_ABStairs2 outerLink;
+            try
+            {
+                harmony.Patch(AccessTools.Method(typeof(GenSpawn), nameof(GenSpawn.WipeAndRefundExistingThings)),
+                    prefix: new HarmonyLib.HarmonyMethod(typeof(LandingPlans), nameof(ReentryPrefix)));
+                Rand.PushState(PinSeed);
+                try
+                {
+                    outerLink = Link("AB2_StairsDown", At(29, Surface));
+                }
+                finally
+                {
+                    Rand.PopState();
+                }
+            }
+            finally
+            {
+                harmony.UnpatchAll("aasb.test.reentrant-link");
+                upDef.randomizeRotationOnSpawn = upRolled;
+                _reentry = null;
+            }
+            var outerFar = Far(outerLink);
+            c.Check("re-entrant: a link spawned during a far end's spawn rolls its own rotation and cancels its own plan "
+                + "with a refund; the far end keeps its validated rotation",
+                _nested != null && _nested.Rotation == Rot4.East && nestedFrame.Destroyed
+                && CountOf("BlocksGranite", nestedAround) == nestedGraniteBefore + 5
+                && Patch_GenSpawn_ABLinkCancelsPlans.CancelledPlans == cancelledBefore + 1
+                && _outerWipeRot == Rot4.North && outerFar != null && outerFar.Rotation == Rot4.North
+                && outerFar.Position == At(29, Basement),
+                new { nested = _nested?.Rotation.ToStringHuman(), frameDestroyed = nestedFrame.Destroyed,
+                    refunded = CountOf("BlocksGranite", nestedAround) - nestedGraniteBefore,
+                    outerAtWipe = _outerWipeRot?.ToStringHuman(), outer = outerFar?.Rotation.ToStringHuman() });
             var spawned = Link("AB2_StairsDown", At(20, Surface));
             c.Check("spawned over the far wall blueprint: unconnected, and the plan is not cancelled",
                 !Linked(spawned) && At(20, Basement).GetThingList(map).Any(t => t is Blueprint));

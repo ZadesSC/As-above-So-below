@@ -107,10 +107,12 @@ namespace AsAboveSoBelow
 
         /// <summary>Guards the recursive spawn: the counterpart must not try to build its
         /// own counterpart back again.</summary>
-        private static bool spawningCounterpart;
+        /// <summary>The far end this mod is spawning right now (after its landing preflight passed), or null. Scoped
+        /// to that one instance: a link spawned re-entrantly from a callback during it is treated normally.</summary>
+        private static Thing counterpartInSpawn;
 
-        /// <summary>True while this mod spawns a link's far end (after its landing preflight passed).</summary>
-        internal static bool SpawningCounterpart => spawningCounterpart;
+        /// <summary>Whether <paramref name="t"/> is the far end this mod is spawning right now.</summary>
+        internal static bool IsCounterpartInSpawn(Thing t) => t != null && t == counterpartInSpawn;
 
         /// <summary>Guards shaft collapse: destroying one member destroys them all, and
         /// each of those DeSpawns must not re-enter the collapse.</summary>
@@ -244,7 +246,7 @@ namespace AsAboveSoBelow
                 }
                 return;
             }
-            if (spawningCounterpart)
+            if (counterpartInSpawn == this)
             {
                 return;
             }
@@ -359,8 +361,7 @@ namespace AsAboveSoBelow
             CarveLanding(map, bands, footprint, targetBand, building_ABStairs?.def ?? thingDef);
             if (building_ABStairs == null)
             {
-                spawningCounterpart = true;
-                bool rolls = thingDef.randomizeRotationOnSpawn;
+                Thing outer = counterpartInSpawn;
                 try
                 {
                     Thing thing = ThingMaker.MakeThing(thingDef, Stuff ?? GenStuff.DefaultStuffFor(thingDef));
@@ -368,19 +369,18 @@ namespace AsAboveSoBelow
                     {
                         thing.SetFactionDirect(Faction);
                     }
+                    counterpartInSpawn = thing;
 
                     // FullRefund, explicitly: the default overload is WipeMode.Vanish, which is how
                     // #28 deleted walls and benches. After validation only plants and filth are
                     // left to wipe; anything unexpected is refunded rather than deleted.
-                    // The far end takes the rotation its landing was validated for: a def that rolls a random
-                    // rotation on spawn would otherwise land on a footprint nobody checked.
-                    thingDef.randomizeRotationOnSpawn = false;
+                    // The far end takes the rotation its landing was validated for, even if its def rolls a random
+                    // rotation on spawn (Patch_GenSpawn_ABLinkCancelsPlans pins it for this instance).
                     building_ABStairs = (Building_ABStairs2)GenSpawn.Spawn(thing, intVec, map, Rotation, WipeMode.FullRefund);
                 }
                 finally
                 {
-                    thingDef.randomizeRotationOnSpawn = rolls;
-                    spawningCounterpart = false;
+                    counterpartInSpawn = outer;
                 }
             }
 
