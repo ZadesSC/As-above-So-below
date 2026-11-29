@@ -448,45 +448,6 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// The FIRST HOP of a route from one band to another, which may take several.
-        ///
-        /// It used to require a single pair whose two ends were exactly (fromBand, toBand).
-        /// That silently capped the mod at journeys of one flight: on a 4-level column a
-        /// pawn on the surface asking for level +2 matched nothing, TrySegment logged
-        /// "NONE (pawn will try to walk it and fail)", and the only way up was to order each
-        /// flight by hand. Reported as "pawns can't path through the first set of stairs to
-        /// proceed to the second one".
-        ///
-        /// §94: it now runs an EXACT planner - Dijkstra over the anchor graph, seeded at
-        /// the destination - and returns the first crossing of the cheapest FULL chain
-        /// (walks + flights), not the best-looking single hop. Chaining still comes for
-        /// free from machinery that already exists: after each transit,
-        /// ABWormholePather.Carry re-issues StartPath toward the true destination, which
-        /// re-enters TrySegment and asks for the next hop - and because every suffix of a
-        /// cheapest chain is itself a cheapest chain, the per-hop re-plans agree with each
-        /// other instead of needing the old strict-progress hop filter.
-        ///
-        /// ⚠⚠ §94 WHY THE PREDECESSOR (min-hop BFS + greedy two-term proxy) HAD TO GO. Its
-        /// proxy measured (far anchor -> FINAL destination) RAW across bands, and upper
-        /// bands sit NORTH in map space - so for any multi-hop UP trip, "north of the
-        /// destination" and "closer to it" were the same number, up to a full Slot of free
-        /// discount. Field report: every ground -> 3rd-floor trip detoured through
-        /// battlement ladders ~a hundred cells north while the pawn stood BESIDE the grand
-        /// staircase; the reverse trip, where the same term PENALIZES northness, chose
-        /// correctly; single-hop trips (same-band term) were always clean. The proxy also
-        /// let min-hop dominate (a full-meshed elevator pair spanning N bands is ONE hop
-        /// and would beat every staircase chain regardless of walking) and measured
-        /// progress against the destination COLUMN rather than the NEXT FLIGHT
-        /// (split-flight layouts mis-picked). Dijkstra answers all three with one piece of
-        /// arithmetic - see TryPlanFirstHop.
-        /// </summary>
-        public static bool TryGetTransit(Map map, IntVec3 from, IntVec3 to,
-            out Building_Door near, out Building_Door far)
-        {
-            return TryGetTransit(map, from, to, null, out near, out far);
-        }
-
-        /// <summary>
         /// §94: cost of one wormhole crossing, in walk-cell equivalents (a cell is ~13
         /// ticks at baseline speed; the §78 hold plus climb clip is on the order of 90
         /// ticks, so ~7 cells).
@@ -968,53 +929,6 @@ namespace AsAboveSoBelow
             return true;
         }
 
-        private static bool TryGetTransitToTouch(Map map, IntVec3 from, IntVec3 to, int compFrom, bool forbidAware, List<Pair> list, Pawn pawn, bool exact, LocalTargetInfo destTarget, out Building_Door near, out Building_Door far)
-        {
-            near = null;
-            far = null;
-            HashSet<int> hashSet = null;
-            for (int i = 0; i < 8; i++)
-            {
-                IntVec3 intVec = to + GenAdj.AdjacentCells[i];
-                if (!intVec.InBounds(map) || !ABBands.SameBand(map, intVec, to))
-                {
-                    continue;
-                }
-
-                int num = ABBandComponents.ComponentOf(map, intVec, forbidAware);
-                if (num >= 0)
-                {
-                    if (num == compFrom)
-                    {
-                        lastRefusal = TransitRefusal.TouchableFromPawnIsland;
-                        return false;
-                    }
-
-                    if (hashSet == null)
-                    {
-                        hashSet = new HashSet<int>();
-                    }
-
-                    hashSet.Add(num);
-                }
-            }
-
-            if (hashSet == null)
-            {
-                lastRefusal = TransitRefusal.TouchNoStandableNeighbour;
-                return false;
-            }
-
-            lastDestCompCount = hashSet.Count;
-            if (TryPlanFirstHop(map, list, from, to, compFrom, hashSet, forbidAware, pawn, exact, destTarget, out near, out far))
-            {
-                return true;
-            }
-
-            lastRefusal = TransitRefusal.NoLinkChain;
-            return false;
-        }
-
         public static void CollectPairs(Map map, List<KeyValuePair<Building_Door, Building_Door>> into)
         {
             if (map == null || into == null || !byMap.TryGetValue(map, out var value))
@@ -1128,88 +1042,15 @@ namespace AsAboveSoBelow
             return length < float.MaxValue;
         }
 
-        public static bool TryGetTransit(Map map, IntVec3 from, IntVec3 to, Pawn pawn, out Building_Door near, out Building_Door far, LocalTargetInfo destTarget = default(LocalTargetInfo))
-        {
-            near = null;
-            far = null;
-            lastRefusal = TransitRefusal.None;
-            lastDestCompCount = 0;
-            if (map == null || !byMap.TryGetValue(map, out var value) || value.Count == 0)
-            {
-                lastRefusal = TransitRefusal.NoPairsOnMap;
-                return false;
-            }
-
-            bool forbidAware = ABBandComponents.RespectsForbiddenDoors(pawn);
-            bool exact = pawn?.CurJob?.def != JobDefOf.GotoWander;
-            int num = ABBandComponents.ComponentOf(map, from, forbidAware);
-            if (num < 0)
-            {
-                lastRefusal = TransitRefusal.PawnHasNoIsland;
-                return false;
-            }
-
-            int num2 = ABBandComponents.ComponentOf(map, to, forbidAware);
-            if (num2 < 0)
-            {
-                return TryGetTransitToTouch(map, from, to, num, forbidAware, value, pawn, exact, destTarget, out near, out far);
-            }
-
-            if (num == num2)
-            {
-                lastRefusal = TransitRefusal.SameIsland;
-                return false;
-            }
-
-            HashSet<int> destComps = new HashSet<int>
-            {
-                num2
-            };
-            lastDestCompCount = 1;
-            if (TryPlanFirstHop(map, value, from, to, num, destComps, forbidAware, pawn, exact, destTarget, out near, out far))
-            {
-                return true;
-            }
-
-            lastRefusal = TransitRefusal.NoLinkChain;
-            return false;
-        }
-
-        internal static string LastRefusalText => lastRefusal switch
-        {
-            TransitRefusal.NoPairsOnMap => "no link pairs on this map",
-            TransitRefusal.PawnHasNoIsland => "pawn is not standing on a walkable island",
-            TransitRefusal.SameIsland => "same island, nothing to segment",
-            TransitRefusal.TouchableFromPawnIsland => "already touchable from the pawn's own island",
-            TransitRefusal.TouchNoStandableNeighbour => "target has no standable neighbour in its own band",
-            TransitRefusal.NoLinkChain => "no chain of links reaches the target island (" + lastDestCompCount + " approach island" + ((lastDestCompCount == 1) ? "" : "s") + " tried)" + ((lastDestCompsText != null) ? (" | sought " + lastDestCompsText) : string.Empty) + ((lastAnchorCompsText != null) ? (" | anchors " + lastAnchorCompsText) : string.Empty),
-            _ => "no reason recorded",
-        };
-
         private static float lastPlanSeedLeg;
 
         private static Building_Door lastPlanSeedAnchor;
-
-        private static int lastDestCompCount;
 
         private static string lastAnchorCompsText;
 
         private static string lastDestCompsText;
 
-        private static TransitRefusal lastRefusal;
-
         private static float lastPlanTotal = float.MaxValue;
-
-        private enum TransitRefusal
-        {
-            None,
-            NoPairsOnMap,
-            PawnHasNoIsland,
-            SameIsland,
-            TouchableFromPawnIsland,
-            TouchNoStandableNeighbour,
-            NoLinkChain
-        }
 
     }
 

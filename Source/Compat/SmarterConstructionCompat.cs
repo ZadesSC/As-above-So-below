@@ -355,7 +355,7 @@ internal static class SmarterConstructionCompat
     {
         try
         {
-            return ABWormholePather.HasPending(pawn);
+            return ABWormholePather.IsCrossing(pawn);
         }
         catch
         {

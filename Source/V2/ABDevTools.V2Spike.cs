@@ -218,12 +218,6 @@ namespace AsAboveSoBelow
                     + " (band " + ABBands.BandOf(map, found.Position) + ")"
                     : "found nothing");
 
-            // --- 4. movement segmentation resolves a transit --------------------
-            bool transit = ABWormhole.TryGetTransit(map, outerCell + IntVec3.North, innerCell,
-                out Building_Door near, out Building_Door far);
-            Check("4. StartPath segmentation resolves a transit pair", transit && near != null && far != null,
-                transit ? "near=" + near.Position + " far=" + far.Position : "no transit resolved");
-
             sb.AppendLine();
             sb.AppendLine("wormhole pairs on map: " + ABWormhole.PairCount(map));
             sb.AppendLine("band layout registered: " + ABBands.Banded(map));
