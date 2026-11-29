@@ -1957,6 +1957,7 @@ public sealed class LandingMarkers : LandingCase
                 new { extra });
 
             // A refused frame despawned and respawned elsewhere (as a gravship or another mod moves things).
+            _moveFrame.SetForbidden(false, false); // held back through warm-up; released as a player would
             _moveFrame.CompleteConstruction(_builder);
             var comp = ABPlannedLandings.Of(c.Map);
             c.Check("move: the frame was refused, forbidden and tracked", _moveFrame.IsForbidden(Faction.OfPlayer)
@@ -1972,6 +1973,7 @@ public sealed class LandingMarkers : LandingCase
 
             // In transit at save time: refused, then despawned and carried in a container that deep-saves it, as a
             // gravship carries what it lifts.
+            _transitFrame.SetForbidden(false, false); // held back through warm-up; released as a player would
             _transitFrame.CompleteConstruction(_builder);
             var state = _transitFrame.TryGetComp<CompABLinkPlan>();
             c.Check("transit: the frame was refused, tracked, and carries the refusal itself", comp.Refused.Contains(_transitFrame)
@@ -2002,6 +2004,22 @@ public sealed class LandingMarkers : LandingCase
             }
 
             c.Check("lost plans: none is left on the map's refused list", comp.Refused.All(f => !_lostIds.Contains(f.ThingID)));
+            // A frame the player had already forbidden, finished anyway over a blocked landing (a job that ignores
+            // forbidding, a direct caller): refused, but not taken on, so never un-forbidden by the mod.
+            var preForbidden = SuppliedFrame(At(94, Surface, Z + 3));
+            var preBlocker = PlayerWall(At(94, Basement, Z + 3));
+            preForbidden.SetForbidden(true, false);
+            var refusedBefore = ABLinkLanding.RefusedCompletions;
+            preForbidden.CompleteConstruction(_builder);
+            var preState = preForbidden.TryGetComp<CompABLinkPlan>();
+            var refusedIt = ABLinkLanding.RefusedCompletions == refusedBefore + 1 && preForbidden.Spawned;
+            var untracked = !comp.Refused.Contains(preForbidden) && !preState.RefusedByMod;
+            preBlocker.Destroy();
+            comp.RecheckRefused();
+            c.Check("player forbid first: refused, but not tracked, and still forbidden after its landing clears",
+                refusedIt && untracked && preForbidden.IsForbidden(Faction.OfPlayer) && !comp.Refused.Contains(preForbidden),
+                new { refusedIt, untracked });
+
             // A frame the player forbade (not refused) is never put on the release check, moved or not.
             var playerForbidden = SuppliedFrame(At(86, Surface));
             playerForbidden.SetForbidden(true, false);
