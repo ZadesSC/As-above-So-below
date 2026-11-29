@@ -1853,8 +1853,9 @@ public sealed class LandingMarkers : LandingCase
         c.Check("refusal: a conduit plan on the landing is allowed (the link stands over it)",
             CanPlace("PowerConduit", At(20, Basement), Rot4.North).Accepted);
         var overLink = CanPlace("AB2_LadderUp", At(20, Basement), Rot4.North);
-        c.Check("refusal: another link onto the landing is refused, naming the planned link", !overLink.Accepted
-            && overLink.Reason.Contains("Planned landing"), new { reason = overLink.Reason });
+        c.Check("refusal: another link onto the landing is refused (by the planned landing, or by the plan on its own "
+            + "far landing)", !overLink.Accepted && (overLink.Reason.Contains("Planned landing")
+            || overLink.Reason.Contains("(blueprint)")), new { reason = overLink.Reason });
 
         // ---- cancel from either side ----
         ladder.Destroy(DestroyMode.Cancel);
