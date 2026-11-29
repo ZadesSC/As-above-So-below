@@ -208,16 +208,6 @@ namespace AsAboveSoBelow
         /// is a move (a gravship, another mod), after which the plan gets fresh markers where it lands.</summary>
         internal static Thing Destroying;
 
-        // Weak, so a plan that is despawned and never comes back (its map removed, the game left) is not kept
-        // alive here.
-        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Thing, object> moving =
-            new System.Runtime.CompilerServices.ConditionalWeakTable<Thing, object>();
-
-        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Frame, object> movingRefused =
-            new System.Runtime.CompilerServices.ConditionalWeakTable<Frame, object>();
-
-        private static readonly object Mark = new object();
-
         /// <summary>A link plan is leaving its cells: free its reservations now, while its map is known.</summary>
         internal static void NotePlanDespawning(Thing plan)
         {
@@ -227,33 +217,38 @@ namespace AsAboveSoBelow
             }
             ABPlannedLandings comp = Of(plan.Map);
             comp?.RemoveFor(plan);
+            ABLinkTransit transit = ABLinkTransit.Instance;
             if (plan == Destroying)
             {
                 if (plan is Frame f)
                 {
                     comp?.Forget(f);
                 }
+                transit?.Arrived(plan.thingIDNumber);
                 return;
             }
-            moving.AddOrUpdate(plan, Mark);
-            if (plan is Frame frame && comp != null && comp.refused.Remove(frame))
-            {
-                movingRefused.AddOrUpdate(frame, Mark);
-            }
+            bool refusedFrame = plan is Frame frame && comp != null && comp.refused.Remove(frame);
+            transit?.Departing(plan.thingIDNumber, refusedFrame);
         }
 
         /// <summary>A link plan arrived: give it markers (not when loading, unless it is one that moved), and
         /// carry over a refused frame's tracking.</summary>
         internal static void NotePlanSpawned(Thing plan, bool respawningAfterLoad)
         {
-            bool moved = moving.Remove(plan);
-            if (TransferringFrom != null || (respawningAfterLoad && !moved))
+            if (TransferringFrom != null)
             {
                 return;
             }
+            ABLinkTransit transit = ABLinkTransit.Instance;
+            bool moved = transit != null && transit.InTransit(plan.thingIDNumber);
+            if (respawningAfterLoad && !moved)
+            {
+                return;
+            }
+            bool wasRefused = transit != null && transit.Arrived(plan.thingIDNumber);
             ABPlannedLandings comp = Of(plan.Map);
             comp?.CreateFor(plan);
-            if (plan is Frame frame && movingRefused.Remove(frame))
+            if (wasRefused && plan is Frame frame)
             {
                 comp?.NoteRefused(frame);
             }
@@ -405,6 +400,13 @@ namespace AsAboveSoBelow
             {
                 return;
             }
+            RecheckRefused();
+        }
+
+        /// <summary>Re-check the frames this mod forbade; release those whose landing is clear. Called every 250
+        /// ticks while there are any.</summary>
+        public void RecheckRefused()
+        {
             for (int i = refused.Count - 1; i >= 0; i--)
             {
                 Frame f = refused[i];
@@ -488,6 +490,59 @@ namespace AsAboveSoBelow
                 {
                     CreateFor(p);
                 }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Link plans that left their cells without being destroyed (a gravship carrying them, another mod), keyed
+    /// by thingIDNumber and saved, so a save made while they are in transit - when a gravship deep-saves the
+    /// things it carries, which come back as new instances - still knows on arrival that the plan needs markers
+    /// and whether it is a frame this mod forbade (and must keep re-checking and release). The forbidden flag
+    /// alone is never taken as a refusal: the player may have forbidden the frame themselves. Entries are
+    /// consumed on arrival and dropped when the plan is destroyed.
+    /// </summary>
+    public class ABLinkTransit : GameComponent
+    {
+        private HashSet<int> moving = new HashSet<int>();
+
+        private HashSet<int> refused = new HashSet<int>();
+
+        public ABLinkTransit(Game game)
+        {
+        }
+
+        public static ABLinkTransit Instance => Current.Game?.GetComponent<ABLinkTransit>();
+
+        internal void Departing(int id, bool refusedFrame)
+        {
+            moving.Add(id);
+            if (refusedFrame)
+            {
+                refused.Add(id);
+            }
+        }
+
+        internal bool InTransit(int id) => moving.Contains(id);
+
+        /// <summary>Consume the entry; true if it was a refused frame.</summary>
+        internal bool Arrived(int id)
+        {
+            moving.Remove(id);
+            return refused.Remove(id);
+        }
+
+        public bool IsRefusedInTransit(int id) => refused.Contains(id);
+
+        public override void ExposeData()
+        {
+            base.ExposeData();
+            Scribe_Collections.Look(ref moving, "AB_linkPlansInTransit", LookMode.Value);
+            Scribe_Collections.Look(ref refused, "AB_refusedFramesInTransit", LookMode.Value);
+            if (Scribe.mode == LoadSaveMode.PostLoadInit)
+            {
+                moving = moving ?? new HashSet<int>();
+                refused = refused ?? new HashSet<int>();
             }
         }
     }
