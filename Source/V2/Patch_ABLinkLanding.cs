@@ -78,15 +78,22 @@ namespace AsAboveSoBelow
             return false;
         }
 
-        /// <summary>Refused: the frame keeps its materials and work and is forbidden, so no pawn comes back
+        /// <summary>Refused: the frame keeps its materials and work and is forbidden (unless the player had
+        /// already forbidden it - see below), so no pawn comes back
         /// to it; <see cref="ABPlannedLandings"/> re-checks it every 250 ticks and releases it once the
         /// landing is clear. Un-forbidding it by hand while it is still blocked just refuses (and forbids)
         /// again on the next attempt - the attempt ends the job, and a forbidden frame is never offered.</summary>
         private static void Refuse(Frame frame, Map map, string text, Thing lookAt)
         {
             ABLinkLanding.RefusedCompletions++;
-            frame.SetForbidden(true, warnOnFail: false);
-            ABPlannedLandings.Of(map)?.NoteRefused(frame);
+            // A frame the player already forbade (completed anyway by a job that ignores forbidding, or a direct
+            // caller) is refused and revealed like any other, but stays the player's: the mod neither forbids
+            // it nor takes it on, so it never un-forbids it either.
+            if (!frame.IsForbidden(Faction.OfPlayer))
+            {
+                frame.SetForbidden(true, warnOnFail: false);
+                ABPlannedLandings.Of(map)?.NoteRefused(frame);
+            }
             Messages.Message(text, new LookTargets(lookAt ?? frame), MessageTypeDefOf.RejectInput, historical: false);
         }
     }
