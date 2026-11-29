@@ -50,6 +50,10 @@ namespace AsAboveSoBelow
                 {
                     return false;
                 }
+                if (!Position.Fogged(Map))
+                {
+                    return true;
+                }
                 foreach (IntVec3 c in this.OccupiedRect())
                 {
                     if (c.InBounds(Map) && !c.Fogged(Map))
@@ -58,6 +62,75 @@ namespace AsAboveSoBelow
                     }
                 }
                 return false;
+            }
+        }
+
+        /// <summary>The far end this marker belongs to: its own cells for a full-size marker, or - for the 1x1
+        /// fallback markers used when no def of the far end's size exists - the whole far footprint.</summary>
+        public CellRect FarEndRect
+        {
+            get
+            {
+                ThingDef far = FarDef;
+                if (!Spawned || source == null || far == null || def.size == far.size)
+                {
+                    return this.OccupiedRect();
+                }
+                ABBandMap bands = ABBands.CompOf(Map);
+                IntVec3 anchor = bands == null ? Position : bands.Translate(source.Position, bands.BandOf(Position));
+                return GenAdj.OccupiedRect(anchor, source.Rotation, far.size);
+            }
+        }
+
+        /// <summary>The one marker per far end that draws the ghost: a full-size marker, or the fallback marker on
+        /// the far end's own Position.</summary>
+        public bool DrawsGhost
+        {
+            get
+            {
+                ThingDef far = FarDef;
+                if (!Spawned || source == null || far == null)
+                {
+                    return false;
+                }
+                if (def.size == far.size)
+                {
+                    return true;
+                }
+                ABBandMap bands = ABBands.CompOf(Map);
+                return bands != null && Position == bands.Translate(source.Position, bands.BandOf(Position));
+            }
+        }
+
+        // Drawing only: whether any cell of the far end is explored, re-checked at most every 30 frames when the
+        // marker's own Position is fogged (a fully fogged landing in view would otherwise scan its cells every
+        // frame). Game logic (Cancel, placement) uses the exact checks.
+        private int visibleCheckedFrame = -1000;
+        private bool visibleCached;
+
+        private bool VisibleForDraw
+        {
+            get
+            {
+                if (!Position.Fogged(Map))
+                {
+                    return true;
+                }
+                int frame = Time.frameCount;
+                if (frame - visibleCheckedFrame >= 30)
+                {
+                    visibleCheckedFrame = frame;
+                    visibleCached = false;
+                    foreach (IntVec3 c in FarEndRect)
+                    {
+                        if (c.InBounds(Map) && !c.Fogged(Map))
+                        {
+                            visibleCached = true;
+                            break;
+                        }
+                    }
+                }
+                return visibleCached;
             }
         }
 
@@ -129,22 +202,19 @@ namespace AsAboveSoBelow
         // alone; this decides instead, by vanilla's multi-cell rule (any explored cell).
         protected override void DrawAt(Vector3 drawLoc, bool flip = false)
         {
-            if (!VisibleToPlayer || source == null || !source.Spawned)
+            if (source == null || !source.Spawned || !DrawsGhost || !VisibleForDraw)
             {
                 return;
             }
             DrawnFrame = Time.frameCount;
             ThingDef far = FarDef;
-            if (far != null)
+            GhostDrawer.DrawGhostThing(Position, source.Rotation, far, null, GhostColour, AltitudeLayer.Blueprint,
+                null, drawPlaceWorkers: false);
+            if (outline == null)
             {
-                GhostDrawer.DrawGhostThing(Position, source.Rotation, far, null, GhostColour, AltitudeLayer.Blueprint,
-                    null, drawPlaceWorkers: false);
-                if (outline == null)
-                {
-                    outline = new List<IntVec3>(this.OccupiedRect().Cells);
-                }
-                GenDraw.DrawFieldEdges(outline, EdgeColour);
+                outline = new List<IntVec3>(FarEndRect.Cells);
             }
+            GenDraw.DrawFieldEdges(outline, EdgeColour);
         }
 
         /// <summary>A visible marker of a live player plan.</summary>
@@ -339,8 +409,11 @@ namespace AsAboveSoBelow
             ThingDef single = ABPlannedLandingDefs.For(new IntVec2(1, 1));
             if (sized == null)
             {
-                Log.ErrorOnce(ABLog.Tag + " No planned-landing def for size " + cpDef.size + " (" + cpDef.defName
-                    + "); reserving its landings with 1x1 markers.", cpDef.shortHash ^ 0x5a17);
+                if (!ABPlannedLandingDefs.MissingSizeForced)
+                {
+                    Log.ErrorOnce(ABLog.Tag + " No planned-landing def for size " + cpDef.size + " (" + cpDef.defName
+                        + "); reserving its landings with 1x1 markers.", cpDef.shortHash ^ 0x5a17);
+                }
             }
             List<(IntVec3 pos, ThingDef def)> expected = new List<(IntVec3, ThingDef)>();
             List<int> targets = new List<int>();
@@ -374,8 +447,10 @@ namespace AsAboveSoBelow
             {
                 foreach (PlannedLanding m in existing.ToArray())
                 {
-                    bool right = expected.Any(e => e.pos == m.Position && e.def == m.def)
-                        && (m.def.size.x == m.def.size.z || m.Rotation == source.Rotation);
+                    // The cells it covers must be the expected ones: for even sizes GenAdj.OccupiedRect shifts with
+                    // rotation, so the same Position and def in another rotation reserve the wrong cells.
+                    bool right = expected.Any(e => e.pos == m.Position && e.def == m.def
+                        && m.OccupiedRect() == GenAdj.OccupiedRect(e.pos, source.Rotation, e.def.size));
                     if (right)
                     {
                         expected.RemoveAll(e => e.pos == m.Position && e.def == m.def);
@@ -681,8 +756,18 @@ namespace AsAboveSoBelow
             }
         }
 
+        /// <summary>Test hook: makes <see cref="For"/> report no def for this size, to exercise the 1x1
+        /// fallback (and keeps its error out of the log, which the test runner fails on).</summary>
+        public static IntVec2? ForceMissingSizeForTests;
+
+        internal static bool MissingSizeForced => ForceMissingSizeForTests.HasValue;
+
         public static ThingDef For(IntVec2 size)
         {
+            if (ForceMissingSizeForTests == size)
+            {
+                return null;
+            }
             Fill();
             if (bySize.TryGetValue(size, out ThingDef d))
             {
