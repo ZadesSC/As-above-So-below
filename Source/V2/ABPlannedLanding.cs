@@ -49,6 +49,36 @@ namespace AsAboveSoBelow
             anchor = isAnchor;
         }
 
+        /// <summary>Set only while this mod removes a marker (its plan went, was moved, or is being
+        /// reconciled). Anything else - a roof collapse's Kill, another mod's cleanup - leaves it standing: a
+        /// reservation only ends with its plan.</summary>
+        private bool removing;
+
+        internal void Remove()
+        {
+            if (Destroyed)
+            {
+                return;
+            }
+            removing = true;
+            Destroy(DestroyMode.Vanish);
+        }
+
+        public override void Kill(DamageInfo? dinfo = null, Hediff exactCulprit = null)
+        {
+            // Never killed (a collapsing roof Kills every destroyable thing in the cell).
+        }
+
+        public override void Destroy(DestroyMode mode = DestroyMode.Vanish)
+        {
+            // A marker whose plan is gone may go any way; a live plan's marker only through Remove().
+            if (!removing && source != null && !source.Destroyed)
+            {
+                return;
+            }
+            base.Destroy(mode);
+        }
+
         internal void Relink(Thing s)
         {
             source = s;
@@ -94,6 +124,20 @@ namespace AsAboveSoBelow
             }
         }
 
+        /// <summary>A visible marker of a live player plan.</summary>
+        public bool Cancellable => VisibleToPlayer && source != null && source.Spawned && !source.Destroyed
+            && source.Faction == Faction.OfPlayer;
+
+        /// <summary>Vanilla cancel of the plan: a blueprint just goes, a frame refunds what was delivered. Its
+        /// markers, this one included, go with it.</summary>
+        public void CancelPlan()
+        {
+            if (Cancellable)
+            {
+                source.Destroy(DestroyMode.Cancel);
+            }
+        }
+
         public override string GetInspectString()
         {
             string s = base.GetInspectString();
@@ -107,21 +151,14 @@ namespace AsAboveSoBelow
             {
                 yield return g;
             }
-            if (source != null && source.Spawned && source.Faction == Faction.OfPlayer)
+            if (Cancellable)
             {
                 yield return new Command_Action
                 {
                     defaultLabel = "DesignatorCancel".Translate(),
                     defaultDesc = "AB_PlannedLandingCancelDesc".Translate(),
                     icon = ContentFinder<Texture2D>.Get("UI/Designators/Cancel"),
-                    action = () =>
-                    {
-                        // Vanilla cancel: a blueprint just goes, a frame refunds what was delivered.
-                        if (source != null && !source.Destroyed)
-                        {
-                            source.Destroy(DestroyMode.Cancel);
-                        }
-                    }
+                    action = CancelPlan
                 };
             }
         }
@@ -148,12 +185,79 @@ namespace AsAboveSoBelow
 
         private readonly LandingReport scratch = new LandingReport();
 
+        // The placement check's per-frame cache (ABLinkLanding.CheckForUI) lives here, on the map, so nothing
+        // of it outlives the map or the game.
+        internal readonly LandingReport UiReport = new LandingReport();
+        internal ThingDef uiDef;
+        internal IntVec3 uiOrigin;
+        internal Rot4 uiRot;
+        internal Thing uiIgnore;
+        internal int uiFrame = -1;
+        internal int uiTick = -1;
+        internal int uiVersion = -1;
+        internal int uiGeneration = -1;
+
         /// <summary>Bumped whenever a marker appears or goes; part of the placement-check cache key.</summary>
         public static int Version;
 
         /// <summary>The link blueprint being replaced by its frame, while vanilla destroys one and spawns the
         /// other (<c>Blueprint.TryReplaceWithSolidThing</c>): its markers are kept and handed over.</summary>
         internal static Thing TransferringFrom;
+
+        /// <summary>The link blueprint or frame Thing.Destroy is currently destroying; a DeSpawn of anything else
+        /// is a move (a gravship, another mod), after which the plan gets fresh markers where it lands.</summary>
+        internal static Thing Destroying;
+
+        // Weak, so a plan that is despawned and never comes back (its map removed, the game left) is not kept
+        // alive here.
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Thing, object> moving =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<Thing, object>();
+
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Frame, object> movingRefused =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<Frame, object>();
+
+        private static readonly object Mark = new object();
+
+        /// <summary>A link plan is leaving its cells: free its reservations now, while its map is known.</summary>
+        internal static void NotePlanDespawning(Thing plan)
+        {
+            if (plan == TransferringFrom)
+            {
+                return;
+            }
+            ABPlannedLandings comp = Of(plan.Map);
+            comp?.RemoveFor(plan);
+            if (plan == Destroying)
+            {
+                if (plan is Frame f)
+                {
+                    comp?.Forget(f);
+                }
+                return;
+            }
+            moving.AddOrUpdate(plan, Mark);
+            if (plan is Frame frame && comp != null && comp.refused.Remove(frame))
+            {
+                movingRefused.AddOrUpdate(frame, Mark);
+            }
+        }
+
+        /// <summary>A link plan arrived: give it markers (not when loading, unless it is one that moved), and
+        /// carry over a refused frame's tracking.</summary>
+        internal static void NotePlanSpawned(Thing plan, bool respawningAfterLoad)
+        {
+            bool moved = moving.Remove(plan);
+            if (TransferringFrom != null || (respawningAfterLoad && !moved))
+            {
+                return;
+            }
+            ABPlannedLandings comp = Of(plan.Map);
+            comp?.CreateFor(plan);
+            if (plan is Frame frame && movingRefused.Remove(frame))
+            {
+                comp?.NoteRefused(frame);
+            }
+        }
 
         private static ThingDef markerDef;
 
@@ -213,9 +317,19 @@ namespace AsAboveSoBelow
             ABBandMap bands = ABBands.CompOf(map);
             ThingDef cpDef = ABLinkLanding.CounterpartDefFor(linkDef);
             if (MarkerDef == null || linkDef == null || cpDef == null || bands == null || !bands.Banded
-                || !source.Spawned || MarkersOf(source) != null)
+                || !source.Spawned)
             {
                 return;
+            }
+            // Fills in whatever is missing, so it also repairs a plan's partial set of markers on load.
+            HashSet<IntVec3> have = new HashSet<IntVec3>();
+            List<PlannedLanding> existing = MarkersOf(source);
+            if (existing != null)
+            {
+                for (int i = 0; i < existing.Count; i++)
+                {
+                    have.Add(existing[i].Position);
+                }
             }
             List<int> targets = new List<int>();
             ABLinkLanding.TargetBands(bands, linkDef, source.Position, targets);
@@ -232,6 +346,10 @@ namespace AsAboveSoBelow
                 IntVec3 farPos = bands.Translate(source.Position, band);
                 foreach (IntVec3 c in far)
                 {
+                    if (have.Contains(c))
+                    {
+                        continue;
+                    }
                     PlannedLanding m = (PlannedLanding)ThingMaker.MakeThing(MarkerDef);
                     m.Bind(source, c == farPos);
                     GenSpawn.Spawn(m, c, map, WipeMode.Vanish);
@@ -248,10 +366,7 @@ namespace AsAboveSoBelow
             }
             foreach (PlannedLanding m in list.ToArray())
             {
-                if (!m.Destroyed)
-                {
-                    m.Destroy(DestroyMode.Vanish);
-                }
+                m.Remove();
             }
             bySource.Remove(source);
         }
@@ -348,7 +463,7 @@ namespace AsAboveSoBelow
                 if (t is PlannedLanding m && (m.Source == null || !m.Source.Spawned || m.Source.Map != map
                     || !IsLinkPlan(m.Source)))
                 {
-                    m.Destroy(DestroyMode.Vanish);
+                    m.Remove();
                 }
             }
             List<Thing> plans = new List<Thing>(map.listerThings.ThingsInGroup(ThingRequestGroup.Blueprint));
@@ -356,8 +471,14 @@ namespace AsAboveSoBelow
             for (int i = 0; i < plans.Count; i++)
             {
                 Thing p = plans[i];
-                if (!IsLinkPlan(p) || MarkersOf(p) != null || !(p.def.entityDefToBuild is ThingDef built))
+                if (!IsLinkPlan(p) || !(p.def.entityDefToBuild is ThingDef built))
                 {
+                    continue;
+                }
+                if (MarkersOf(p) != null)
+                {
+                    // Reserved before: put back any cell that lost its marker.
+                    CreateFor(p);
                     continue;
                 }
                 scratch.Clear();
@@ -378,24 +499,43 @@ namespace AsAboveSoBelow
     {
         public static void Postfix(Blueprint __instance, bool respawningAfterLoad)
         {
-            if (!respawningAfterLoad && ABPlannedLandings.IsLinkPlan(__instance))
+            if (ABPlannedLandings.IsLinkPlan(__instance))
             {
-                ABPlannedLandings.Of(__instance.Map)?.CreateFor(__instance);
+                ABPlannedLandings.NotePlanSpawned(__instance, respawningAfterLoad);
             }
         }
     }
 
-    /// <summary>...and go with it (cancelled, replaced by something else, destroyed) - except while vanilla is
-    /// turning it into its frame, when they are handed over instead.</summary>
+    /// <summary>...and leave with it: destroyed (cancelled, replaced, completed) or just despawned (moved) -
+    /// except while vanilla is turning it into its frame, when they are handed over instead.</summary>
     [HarmonyPatch(typeof(Blueprint), nameof(Blueprint.DeSpawn))]
     public static class Patch_Blueprint_ABPlannedLandingDespawn
     {
         public static void Prefix(Blueprint __instance)
         {
-            if (__instance != ABPlannedLandings.TransferringFrom && ABPlannedLandings.IsLinkPlan(__instance))
+            if (ABPlannedLandings.IsLinkPlan(__instance))
             {
-                ABPlannedLandings.Of(__instance.Map)?.RemoveFor(__instance);
+                ABPlannedLandings.NotePlanDespawning(__instance);
             }
+        }
+    }
+
+    /// <summary>Tells a destroy (cancel, completion, ...) from a plain despawn (a move).</summary>
+    [HarmonyPatch(typeof(Thing), nameof(Thing.Destroy))]
+    public static class Patch_Thing_ABPlannedLandingDestroying
+    {
+        public static void Prefix(Thing __instance, out Thing __state)
+        {
+            __state = ABPlannedLandings.Destroying;
+            if ((__instance is Blueprint || __instance is Frame) && ABPlannedLandings.IsLinkPlan(__instance))
+            {
+                ABPlannedLandings.Destroying = __instance;
+            }
+        }
+
+        public static void Finalizer(Thing __state)
+        {
+            ABPlannedLandings.Destroying = __state;
         }
     }
 
@@ -442,33 +582,60 @@ namespace AsAboveSoBelow
         }
     }
 
-    /// <summary>A link frame spawned any other way (dev tools, other mods) gets its own markers.</summary>
+    /// <summary>A link frame spawned any other way (dev tools, other mods, a move) gets its own markers.</summary>
     [HarmonyPatch(typeof(Building), nameof(Building.SpawnSetup))]
     public static class Patch_Building_ABPlannedLandingFrameSpawn
     {
         public static void Postfix(Building __instance, bool respawningAfterLoad)
         {
-            if (__instance is Frame && !respawningAfterLoad && ABPlannedLandings.TransferringFrom == null
-                && ABPlannedLandings.IsLinkPlan(__instance))
+            if (__instance is Frame && ABPlannedLandings.IsLinkPlan(__instance))
             {
-                ABPlannedLandings.Of(__instance.Map)?.CreateFor(__instance);
+                ABPlannedLandings.NotePlanSpawned(__instance, respawningAfterLoad);
             }
         }
     }
 
-    /// <summary>A link frame's markers go with it: completed (the real far end replaces them), cancelled
-    /// (vanilla refunds), deconstructed or destroyed.</summary>
-    [HarmonyPatch(typeof(Frame), nameof(Frame.Destroy))]
-    public static class Patch_Frame_ABPlannedLandingDestroy
+    /// <summary>A link frame's markers leave with it: completed (the real far end replaces them), cancelled
+    /// (vanilla refunds), deconstructed, destroyed, or despawned to be moved (Frame has no DeSpawn of its
+    /// own, so this is Building's).</summary>
+    [HarmonyPatch(typeof(Building), nameof(Building.DeSpawn))]
+    public static class Patch_Building_ABPlannedLandingFrameDespawn
     {
-        public static void Prefix(Frame __instance)
+        public static void Prefix(Building __instance)
         {
-            if (__instance.Spawned && ABPlannedLandings.IsLinkPlan(__instance))
+            if (__instance is Frame && ABPlannedLandings.IsLinkPlan(__instance))
             {
-                ABPlannedLandings comp = ABPlannedLandings.Of(__instance.Map);
-                comp?.RemoveFor(__instance);
-                comp?.Forget(__instance);
+                ABPlannedLandings.NotePlanDespawning(__instance);
             }
+        }
+    }
+
+    /// <summary>The area Cancel tool: a visible planned landing of a live player plan counts as that plan, and
+    /// cancelling it cancels the plan (vanilla refund) - once, however many of its cells the drag covers,
+    /// because the plan's other markers go with it. Fogged ones stay untouchable.</summary>
+    [HarmonyPatch(typeof(Designator_Cancel), nameof(Designator_Cancel.CanDesignateThing))]
+    public static class Patch_DesignatorCancel_ABPlannedLandingCan
+    {
+        public static void Postfix(Thing t, ref AcceptanceReport __result)
+        {
+            if (!__result.Accepted && t is PlannedLanding m && m.Cancellable)
+            {
+                __result = true;
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(Designator_Cancel), nameof(Designator_Cancel.DesignateThing))]
+    public static class Patch_DesignatorCancel_ABPlannedLandingDo
+    {
+        public static bool Prefix(Thing t)
+        {
+            if (!(t is PlannedLanding m))
+            {
+                return true;
+            }
+            m.CancelPlan();
+            return false;
         }
     }
 

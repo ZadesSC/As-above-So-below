@@ -147,7 +147,6 @@ namespace AsAboveSoBelow
         /// pawns do not loop on a refused frame.</summary>
         public static int RefusedCompletions;
 
-        private static readonly LandingReport uiScratch = new LandingReport();
 
         private static readonly Dictionary<ThingDef, bool> geyserLike = new Dictionary<ThingDef, bool>();
 
@@ -210,41 +209,40 @@ namespace AsAboveSoBelow
         /// </summary>
         internal static LandingReport CheckForUI(Map map, ThingDef linkDef, IntVec3 origin, Rot4 rot, Thing ignore)
         {
+            ABPlannedLandings comp = ABPlannedLandings.Of(map);
+            LandingReport report = comp?.UiReport ?? new LandingReport();
             int frame = Time.frameCount;
             int tick = Find.TickManager?.TicksGame ?? 0;
             Event e = Event.current;
             bool clicking = e != null && (e.type == EventType.MouseDown || e.type == EventType.MouseUp);
-            if (!clicking && map == uiMap && linkDef == uiDef && origin == uiOrigin && rot == uiRot && ignore == uiIgnore
-                && frame == uiFrame && tick == uiTick && ABPlannedLandings.Version == uiVersion)
+            if (comp != null && !clicking && linkDef == comp.uiDef && origin == comp.uiOrigin && rot == comp.uiRot
+                && ignore == comp.uiIgnore && frame == comp.uiFrame && tick == comp.uiTick
+                && ABPlannedLandings.Version == comp.uiVersion && cacheGeneration == comp.uiGeneration)
             {
-                return uiScratch;
+                return report;
             }
-            uiScratch.Clear();
-            Check(map, linkDef, origin, rot, seeThroughFog: false, ignore, Faction.OfPlayer, uiScratch, collectAll: true,
+            report.Clear();
+            Check(map, linkDef, origin, rot, seeThroughFog: false, ignore, Faction.OfPlayer, report, collectAll: true,
                 wantFogHint: true);
-            uiMap = map;
-            uiDef = linkDef;
-            uiOrigin = origin;
-            uiRot = rot;
-            uiIgnore = ignore;
-            uiFrame = frame;
-            uiTick = tick;
-            uiVersion = ABPlannedLandings.Version;
-            return uiScratch;
+            if (comp != null)
+            {
+                comp.uiDef = linkDef;
+                comp.uiOrigin = origin;
+                comp.uiRot = rot;
+                comp.uiIgnore = ignore;
+                comp.uiFrame = frame;
+                comp.uiTick = tick;
+                comp.uiVersion = ABPlannedLandings.Version;
+                comp.uiGeneration = cacheGeneration;
+            }
+            return report;
         }
 
         /// <summary>Forget the cached placement check (for code that changes a map and re-checks within the
-        /// same frame, such as tests and dev tools).</summary>
-        public static void InvalidatePlacementCache() => uiFrame = -1;
+        /// same frame, such as tests and dev tools). The cache itself lives on each map's component.</summary>
+        public static void InvalidatePlacementCache() => cacheGeneration++;
 
-        private static Map uiMap;
-        private static ThingDef uiDef;
-        private static IntVec3 uiOrigin;
-        private static Rot4 uiRot;
-        private static Thing uiIgnore;
-        private static int uiFrame = -1;
-        private static int uiTick = -1;
-        private static int uiVersion = -1;
+        private static int cacheGeneration;
 
         /// <param name="owner">The faction the link belongs to (or will): the player when placing, the
         /// blueprint's or frame's faction, or the spawned link's own. Things owned by anyone else are
