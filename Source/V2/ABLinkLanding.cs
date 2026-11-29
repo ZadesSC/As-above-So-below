@@ -518,8 +518,10 @@ namespace AsAboveSoBelow
             }
             if (t is Frame)
             {
-                // A frame of something the link can stand over (a conduit, a floor) is left alone.
-                if (!GenSpawn.SpawningWipes(cpDef, def))
+                // A frame of something the link can stand over (a conduit, a floor) is left alone. A frame of a
+                // building is always refused, even one vanilla's spawn would not wipe (a non-destroyable def):
+                // the far end never spawns over a plan.
+                if (!IsBuildingPlan(t) && !GenSpawn.SpawningWipes(cpDef, def))
                 {
                     return LandingBlock.None;
                 }

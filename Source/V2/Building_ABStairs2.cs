@@ -109,6 +109,9 @@ namespace AsAboveSoBelow
         /// own counterpart back again.</summary>
         private static bool spawningCounterpart;
 
+        /// <summary>True while this mod spawns a link's far end (after its landing preflight passed).</summary>
+        internal static bool SpawningCounterpart => spawningCounterpart;
+
         /// <summary>Guards shaft collapse: destroying one member destroys them all, and
         /// each of those DeSpawns must not re-enter the collapse.</summary>
         private static bool collapsingShaft;

@@ -2499,6 +2499,91 @@ public sealed class LandingPlans : LandingCase
                 && GenSpawn.SpawningWipes(Ctx.Def<ThingDef>("AB2_StairsDown"), besideFrame.def));
             linkPlan.Destroy(DestroyMode.Cancel);
             besideFrame.Destroy(DestroyMode.Cancel);
+            // A link def with randomizeRotationOnSpawn: plans are cancelled in the footprint vanilla actually rolled,
+            // not the one the caller asked for. The roll is fixed with a seed found to give East.
+            var stairsDef = Ctx.Def<ThingDef>("AB2_StairsDown");
+            var rollAt = At(79, Surface);
+            int seed = Enumerable.Range(1, 500).First(sd =>
+            {
+                Rand.PushState(sd);
+                var r = Rot4.Random;
+                Rand.PopState();
+                return r == Rot4.East;
+            });
+            var northRect = GenAdj.OccupiedRect(rollAt, Rot4.North, stairsDef.Size);
+            var eastRect = GenAdj.OccupiedRect(rollAt, Rot4.East, stairsDef.Size);
+            var northOnly = northRect.Cells.First(x => !eastRect.Contains(x));
+            var eastOnly = eastRect.Cells.First(x => !northRect.Contains(x));
+            var outsidePlan = WallPlan(northOnly);
+            var insideFrame = (Frame)WallFrame(eastOnly);
+            var rolledStock = ThingMaker.MakeThing(granite);
+            rolledStock.stackCount = 5;
+            insideFrame.resourceContainer.TryAdd(rolledStock);
+            var rollAround = eastRect.ExpandedBy(2).ClipInsideMap(map).Cells.ToList();
+            var rollGraniteBefore = CountOf("BlocksGranite", rollAround);
+            cancelledBefore = Patch_GenSpawn_ABLinkCancelsPlans.CancelledPlans;
+            Building_ABStairs2 rolled;
+            stairsDef.randomizeRotationOnSpawn = true;
+            Rand.PushState(seed);
+            try
+            {
+                rolled = Link("AB2_StairsDown", rollAt, Rot4.North);
+            }
+            finally
+            {
+                Rand.PopState();
+                stairsDef.randomizeRotationOnSpawn = false;
+            }
+            c.Check("random rotation (rolled East, asked North): only the plan in the rolled footprint is cancelled, "
+                + "with its materials refunded; the plan in the asked-for footprint stays",
+                rolled != null && rolled.Rotation == Rot4.East && insideFrame.Destroyed
+                && outsidePlan.Spawned && !outsidePlan.Destroyed
+                && Patch_GenSpawn_ABLinkCancelsPlans.CancelledPlans == cancelledBefore + 1
+                && CountOf("BlocksGranite", rollAround) == rollGraniteBefore + 5
+                && eastRect.Cells.All(x => map.edificeGrid[x] == rolled),
+                new { rotation = rolled?.Rotation.ToStringHuman(), frameDestroyed = insideFrame.Destroyed,
+                    outsideKept = outsidePlan.Spawned, refunded = CountOf("BlocksGranite", rollAround) - rollGraniteBefore });
+            // Out of bounds: vanilla rejects the spawn (and logs its own error, muted here), and nothing is cancelled.
+            var edgeLoc = new[] { new IntVec3(0, 0, Z), new IntVec3(map.Size.x - 1, 0, Z) }
+                .First(x => !GenAdj.OccupiedRect(x, Rot4.East, stairsDef.Size).InBounds(map));
+            var edgePlan = WallPlan(edgeLoc);
+            cancelledBefore = Patch_GenSpawn_ABLinkCancelsPlans.CancelledPlans;
+            Thing edgeSpawn;
+            var edgeThing = ThingMaker.MakeThing(stairsDef, GenStuff.DefaultStuffFor(stairsDef));
+            edgeThing.SetFactionDirect(Faction.OfPlayer);
+            using (new Verse.Log.LogLock())
+            {
+                edgeSpawn = GenSpawn.Spawn(edgeThing, edgeLoc, map, Rot4.East);
+            }
+            c.Check("out of bounds: the spawn is rejected and the plan in bounds under it is not cancelled",
+                edgeSpawn == null && edgePlan.Spawned && !edgePlan.Destroyed
+                && Patch_GenSpawn_ABLinkCancelsPlans.CancelledPlans == cancelledBefore,
+                new { edge = edgeLoc.ToString(), spawned = edgeSpawn != null, planKept = edgePlan.Spawned });
+            edgePlan.Destroy(DestroyMode.Cancel);
+            // A frame whose def is not destroyable on the far landing: vanilla's spawn would not wipe it, but it is
+            // a plan of a building, so the landing is refused - placement and a forced spawn alike - and the far
+            // floor is never cleared.
+            var frameDef = ThingDefOf.Wall.frameDef;
+            frameDef.destroyable = false;
+            Thing hardFrame = null;
+            try
+            {
+                hardFrame = WallFrame(At(65, Basement));
+                var hardReport = CanPlace("AB2_StairsDown", At(65, Surface), Rot4.North);
+                cancelledBefore = Patch_GenSpawn_ABLinkCancelsPlans.CancelledPlans;
+                var overHard = Link("AB2_StairsDown", At(65, Surface));
+                c.Check("a non-destroyable building frame on the far landing: placement refused, a forced spawn stays "
+                    + "unconnected, and the frame is untouched",
+                    !hardReport.Accepted && !Linked(overHard) && hardFrame.Spawned && !hardFrame.Destroyed
+                    && Patch_GenSpawn_ABLinkCancelsPlans.CancelledPlans == cancelledBefore
+                    && map.edificeGrid[At(65, Basement)] == hardFrame,
+                    new { reason = hardReport.Reason, linked = Linked(overHard), inspect = overHard.GetInspectString() });
+            }
+            finally
+            {
+                frameDef.destroyable = true;
+            }
+            hardFrame?.Destroy(DestroyMode.Cancel);
             var spawned = Link("AB2_StairsDown", At(20, Surface));
             c.Check("spawned over the far wall blueprint: unconnected, and the plan is not cancelled",
                 !Linked(spawned) && At(20, Basement).GetThingList(map).Any(t => t is Blueprint));

@@ -108,42 +108,81 @@ namespace AsAboveSoBelow
     /// so vanilla refunds a frame's materials - with a short message, and the spawn then goes on exactly as vanilla's,
     /// so the edifice grid only ever holds the link.
     ///
-    /// Not on save load (respawningAfterLoad), gravship placement (vanilla's placingGravship), or outside play (map
-    /// generation). A link's own frame completing is unaffected: completion destroys that frame before spawning the
-    /// link. For anything that is not a link building this is one type check per spawn.
+    /// The hook is called from inside <see cref="GenSpawn.Spawn(Thing, IntVec3, Map, Rot4, WipeMode, bool, bool)"/>
+    /// right before its wipe step: after vanilla has picked a random rotation (randomizeRotationOnSpawn), checked
+    /// the footprint is in bounds and that the thing is not already spawned, so only the real footprint is touched
+    /// and a rejected spawn cancels nothing.
+    ///
+    /// Not on save load (respawningAfterLoad), gravship placement (vanilla's placingGravship), outside play (map
+    /// generation), or while this mod spawns a link's far end: the far floor is only ever refused, by the landing
+    /// preflight, never cleared. A link's own frame completing is unaffected: completion destroys that frame before
+    /// spawning the link. For anything that is not a link building this is one type check per spawn.
     /// </summary>
     [HarmonyPatch(typeof(GenSpawn), nameof(GenSpawn.Spawn), new[] { typeof(Thing), typeof(IntVec3), typeof(Map),
         typeof(Rot4), typeof(WipeMode), typeof(bool), typeof(bool) })]
     public static class Patch_GenSpawn_ABLinkCancelsPlans
     {
-        private static readonly System.Collections.Generic.List<Thing> plans = new System.Collections.Generic.List<Thing>();
-
         public static int CancelledPlans;
 
-        public static void Prefix(Thing newThing, IntVec3 loc, Map map, Rot4 rot, bool respawningAfterLoad)
+        public static System.Collections.Generic.IEnumerable<CodeInstruction> Transpiler(
+            System.Collections.Generic.IEnumerable<CodeInstruction> instructions)
         {
-            if (!(newThing is Building_ABStairs2) || respawningAfterLoad || map == null || newThing.Spawned
+            bool done = false;
+            foreach (CodeInstruction ci in instructions)
+            {
+                // The first read of wipeMode (argument 4) is the switch that picks the wipe step.
+                if (!done && ci.IsLdarg(4))
+                {
+                    done = true;
+                    var first = new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_0);
+                    first.MoveLabelsFrom(ci);
+                    first.MoveBlocksFrom(ci);
+                    yield return first;
+                    yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_1);
+                    yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_2);
+                    yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_3);
+                    yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Ldarg_S, (byte)5);
+                    yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Call,
+                        AccessTools.Method(typeof(Patch_GenSpawn_ABLinkCancelsPlans), nameof(BeforeWipe)));
+                }
+                yield return ci;
+            }
+            if (!done)
+            {
+                Log.Error("[As above, So below] GenSpawn.Spawn has no wipeMode switch to hook; a link spawned onto a "
+                    + "plan will not cancel it.");
+            }
+        }
+
+        public static void BeforeWipe(Thing newThing, IntVec3 loc, Map map, Rot4 rot, bool respawningAfterLoad)
+        {
+            if (!(newThing is Building_ABStairs2) || respawningAfterLoad || Building_ABStairs2.SpawningCounterpart
                 || GravshipPlacementUtility.placingGravship || Current.ProgramState != ProgramState.Playing
                 || !ABLinkLanding.IsLinkDef(newThing.def))
             {
                 return;
             }
-            Rot4 r = newThing.def.randomizeRotationOnSpawn ? Rot4.North : rot;
-            CellRect rect = GenAdj.OccupiedRect(loc, r, newThing.def.Size);
-            if (!rect.InBounds(map))
-            {
-                return;
-            }
-            plans.Clear();
-            foreach (IntVec3 c in rect)
+            System.Collections.Generic.List<Thing> plans = null;
+            foreach (IntVec3 c in GenAdj.OccupiedRect(loc, rot, newThing.def.Size))
             {
                 foreach (Thing t in c.GetThingList(map))
                 {
-                    if (t != newThing && ABLinkLanding.IsBuildingPlan(t) && !plans.Contains(t))
+                    if (t != newThing && t.def.destroyable && ABLinkLanding.IsBuildingPlan(t))
                     {
-                        plans.Add(t);
+                        if (plans == null)
+                        {
+                            plans = new System.Collections.Generic.List<Thing>();
+                        }
+                        if (!plans.Contains(t))
+                        {
+                            plans.Add(t);
+                        }
                     }
                 }
+            }
+            if (plans == null)
+            {
+                return;
             }
             foreach (Thing plan in plans)
             {
@@ -157,7 +196,6 @@ namespace AsAboveSoBelow
                 Messages.Message("AB_LinkCancelledPlan".Translate(label, newThing.LabelShort),
                     new TargetInfo(loc, map), MessageTypeDefOf.NeutralEvent, historical: false);
             }
-            plans.Clear();
         }
     }
 }
