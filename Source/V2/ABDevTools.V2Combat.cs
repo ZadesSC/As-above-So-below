@@ -38,6 +38,7 @@ namespace AsAboveSoBelow
             stringBuilder.AppendLine("  guard: combat=" + ABGuard.On(ABGuard.Combat) + " rendering=" + ABGuard.On(ABGuard.Rendering) + " clickThrough=" + ABBelowClickThrough.Enabled);
             stringBuilder.AppendLine("  geometry rule: ballistic storeyHeight=" + ABShaft.StoreyHeight + " bodyHeight=" + ABShaft.BodyHeight + " crossingSlack=" + ABShaft.CrossingSlack + "; arc driftPerLevel=" + ABShaft.MaxDriftPerLevel + " verticalCostPerLevel=" + ABShaft.VerticalCostPerLevel);
             stringBuilder.AppendLine("  shaft: " + ABShaft.CounterReport() + " leanSolves=" + ABCombatV2.leanSolves + " unsolvedLaunches=" + ABCombatV2.unsolvedLaunches);
+            stringBuilder.AppendLine("  " + ABVanillaFlight.CounterReport());
             stringBuilder.AppendLine("  " + ABCombatCover.CounterReport() + " largePawnsCrossSight=" + LargePawnsCompat.crossAnswered);
             stringBuilder.AppendLine("  " + Patch_ShotReport_ABBandLocalDistance.CounterReport());
             stringBuilder.AppendLine("  " + ABCombatAcquisition.CounterReport());
@@ -86,6 +87,7 @@ namespace AsAboveSoBelow
             ABBandArrivals.ResetCounters();
             ABCECompat.ResetCounters();
             ABCEFlight.ResetCounters();
+            ABVanillaFlight.ResetCounters();
             ABCEHuntCompat.huntDistancesLocalized = 0;
             ABShamblerCrossLevel.ResetCounters();
             Messages.Message("AB2: combat counters reset.", MessageTypeDefOf.TaskCompletion, historical: false);

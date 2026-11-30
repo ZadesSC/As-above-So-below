@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
@@ -46,6 +47,12 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
     private CrossLevelShot[] shots;
     private int shotIndex;
     private readonly CrossLevelFireRig rig = new CrossLevelFireRig();
+    private bool rigChecked, finalSave;
+    private readonly List<Func<Context, bool>> steps = new List<Func<Context, bool>>();
+    private int stepIndex;
+    private Pawn controlShooter, controlTarget, coverShooter, coverTarget, upShooter, upTarget;
+    private Pawn ceilingShooter, ceilingTarget, rocketShooter, rocketTarget, longShooter, longTarget, parapetShooter, parapetTarget;
+    private Thing mortar, parapet;
 
     public override string Id => "aasb.cross-level-fire";
     public override string Intent => "A shot between levels crosses the floor where its line does, is range-limited in 3D, and each round uses its own crossing";
@@ -58,6 +65,7 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
 
     public override void Setup(Context c)
     {
+        VRec.Install();
         // Clear the open ground south of the room on the lower level, so desert rock does not
         // decide the sight lines.
         foreach (var cell in new CellRect(52, 2, 24, 19))
@@ -117,6 +125,69 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
 
         // The review round's turret, cover and slack cases (Tests/CrossLevelFireShow.cs).
         rig.Setup(c, p => p.equipment.AddEquipment((ThingWithComps)ThingMaker.MakeThing(c.Def<ThingDef>("Gun_AssaultRifle"))));
+
+        // Phase 3 (real flight). Open ground in band 0 out to x 2..125, open air above it,
+        // and the rows beside the roof, so the long and off-column shots see clearly.
+        foreach (var cell in new CellRect(2, 2, 124, 20))
+        {
+            foreach (var thing in cell.GetThingList(c.Map).ToArray())
+            {
+                if (thing is Pawn || thing == rig.Sandbag || thing == rig.Wall) continue;
+                if (thing.def.destroyable) thing.Destroy(); else thing.DeSpawn();
+            }
+            c.Map.roofGrid.SetRoof(cell, null);
+            c.Map.fogGrid.Unfog(cell);
+        }
+        foreach (var cell in new CellRect(2, 64 + 2, 124, 20).Cells.Concat(new CellRect(2, 86, 124, 2).Cells.Where(cc => cc.x < 52 || cc.x > 75)))
+        {
+            foreach (var thing in cell.GetThingList(c.Map).ToArray())
+            {
+                if (thing is Pawn) continue;
+                if (thing.def.destroyable) thing.Destroy(); else thing.DeSpawn();
+            }
+            c.Map.roofGrid.SetRoof(cell, null);
+            c.Map.terrainGrid.SetTerrain(cell, openAir);
+            c.Map.fogGrid.Unfog(cell);
+        }
+        Pawn Armed(string name, IntVec3 at, string gun = "Gun_AssaultRifle")
+        {
+            var p = c.SpawnPawn(name, "Colonist", at, Faction.OfPlayer);
+            CrossLevelFireShow.MakeAbleToShoot(p);
+            p.equipment.AddEquipment((ThingWithComps)ThingMaker.MakeThing(c.Def<ThingDef>(gun)));
+            p.drafter.Drafted = true;
+            return p;
+        }
+        Pawn Plain(string name, IntVec3 at)
+        {
+            var p = c.SpawnPawn(name, "Colonist", at, Faction.OfPlayer);
+            p.drafter.Drafted = true;
+            return p;
+        }
+        controlShooter = Armed("control-shooter", new IntVec3(66, 0, 2));
+        controlTarget = Plain("control-target", new IntVec3(66, 0, 12));
+        coverShooter = Armed("cover-shooter", new IntVec3(71, 0, 86));
+        coverTarget = Plain("cover-target", new IntVec3(71, 0, 12));
+        upShooter = Armed("up-shooter", new IntVec3(60, 0, 12));
+        upTarget = Plain("up-target", new IntVec3(60, 0, 86));
+        ceilingShooter = Armed("ceiling-shooter", new IntVec3(72, 0, 32));
+        ceilingTarget = Plain("ceiling-target", new IntVec3(72, 0, 100));
+        rocketShooter = Armed("rocket-shooter", new IntVec3(62, 0, 92), "Gun_TripleRocket");
+        rocketTarget = Plain("rocket-target", new IntVec3(62, 0, 4));
+        rocketTarget2 = Plain("rocket-target-2", new IntVec3(62, 0, 20));
+        longShooter = Armed("long-shooter", new IntVec3(74, 0, 86));
+        longTarget = Plain("long-target", new IntVec3(120, 0, 10));
+        parapetShooter = Armed("parapet-shooter", new IntVec3(65, 0, 89));
+        parapetTarget = Plain("parapet-target", new IntVec3(65, 0, 8));
+        interleaveTarget = Plain("offcam-target", new IntVec3(57, 0, 12));
+        downTarget = Plain("down-target", new IntVec3(59, 0, 12));
+        // Sandbags on the roof 2 cells in front of the parapet shooter: inside vanilla's
+        // 5-cell no-intercept zone, as on one floor.
+        var sandbagDef = c.Def<ThingDef>("Sandbags");
+        parapet = GenSpawn.Spawn(ThingMaker.MakeThing(sandbagDef, sandbagDef.MadeFromStuff ? GenStuff.DefaultStuffFor(sandbagDef) : null), new IntVec3(65, 0, 87), c.Map);
+        var mortarDef = c.Def<ThingDef>("Turret_Mortar");
+        mortar = GenSpawn.Spawn(ThingMaker.MakeThing(mortarDef, mortarDef.MadeFromStuff ? GenStuff.DefaultStuffFor(mortarDef) : null), new IntVec3(73, 0, 104), c.Map, Rot4.North);
+        mortar.SetFaction(Faction.OfPlayer);
+        c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
     }
 
     public override bool AdvanceNative(Context c)
@@ -141,13 +212,26 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         }
         if (!rig.Advance(c))
             return false;
-        LogCombat(false);
-        ShotChecks(c);
-        rig.ShotChecks(c, r =>
+        if (!rigChecked)
         {
-            var v = (Vector3)OriginField.GetValue(r);
-            return new Vector2(v.x, v.z);
-        });
+            rigChecked = true;
+            ShotChecks(c);
+            rig.ShotChecks(c, r => VRec.Samples(r), r => CrossingOf(r));
+            BuildSteps(c);
+        }
+        while (stepIndex < steps.Count)
+        {
+            if (!steps[stepIndex](c))
+                return false;
+            stepIndex++;
+            if (finalSave)
+            {
+                LogCombat(false);
+                done = true;
+                return true;
+            }
+        }
+        LogCombat(false);
         done = true;
         return true;
     }
@@ -193,24 +277,28 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         var round = Launch(c, edgeShooter, farTarget);
         Vector3 origin = (Vector3)OriginField.GetValue(round);
         Vector3 destination = (Vector3)DestinationField.GetValue(round);
-        c.Check("the round starts at its own crossing, not the decoy's",
-            origin.ToIntVec3() == edge.entry, new { origin = origin.ToString(), expected = edge.entry.ToString(), decoy = decoy.entry.ToString() });
-        c.Check("the round flies on the target's level, about 5 cells",
-            destination.z < Slot && Math.Abs((destination - origin).Yto0().magnitude - 5f) <= 1.5f,
+        IntVec3 planned = PlannedCrossing(round, 0);
+        c.Check("the round leaves from its own shooter, on the roof, aimed at the target as seen from the roof",
+            origin.z >= Slot && Mathf.Abs(origin.x - (EdgeShooterCell.x + 0.5f)) < 1f && Mathf.Abs(origin.z - (EdgeShooterCell.z + 0.5f)) < 1f
+            && destination.z >= Slot && Mathf.Abs(destination.z - (FarTargetCell.z + Slot + 0.5f)) < 0.5f,
             new { origin = origin.ToString(), destination = destination.ToString() });
+        c.Check("it is planned to cross at its own crossing, not the decoy's (issue #11)",
+            Cheb(planned, edge.opening) <= 1 && Cheb(planned, decoy.opening) > 3,
+            new { planned = planned.ToString(), opening = edge.opening.ToString(), decoy = decoy.opening.ToString() });
         round.Destroy();
 
-        // 5. A round with no crossing stays on the shooter's level and never reaches the
-        //    target through the roof.
+        // 5. A round with no crossing (a mod's direct Launch, or a burst that kept firing)
+        //    stays on the shooter's level and lands where its line meets the roof.
         var blocked = Launch(c, backShooter, wallFootTarget);
         Vector3 bOrigin = (Vector3)OriginField.GetValue(blocked);
         Vector3 bDestination = (Vector3)DestinationField.GetValue(blocked);
-        c.Check("an unsolved round is launched on the shooter's level",
+        c.Check("an unsolved round flies on the shooter's level",
             bOrigin.z >= Slot && bDestination.z >= Slot,
             new { origin = bOrigin.ToString(), destination = bDestination.ToString() });
-        c.Check("it lands over the target, not on it",
-            bDestination.ToIntVec3() == WallFootTargetCell + new IntVec3(0, 0, Slot),
-            new { destination = bDestination.ToString() });
+        c.Check("and lands where its line meets the roof (halfway), not over the target",
+            Mathf.Abs(bDestination.z - 88.5f) < 0.6f && Mathf.Abs(bDestination.x - 58.5f) < 0.6f
+            && blocked.usedTarget.Cell == new IntVec3(58, 0, 88),
+            new { destination = bDestination.ToString(), usedTarget = blocked.usedTarget.Cell.ToString() });
         blocked.Destroy();
         edgeSolution = edge;
     }
@@ -253,27 +341,287 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         for (int i = 0; i < 2; i++)
         {
             var shot = shots[i];
-            Vector3 origin = shot.Round != null ? (Vector3)OriginField.GetValue(shot.Round) : Vector3.zero;
+            var path = VRec.Samples(shot.Round);
+            IntVec3 cross = CrossingOf(shot.Round);
             c.Check("real cast " + shot.Name + ": the rifle fired a round",
                 shot.Fired && shot.Round != null, new { fired = shot.Fired });
-            c.Check("real cast " + shot.Name + ": the round started at the solved entry, about 5 cells short of the target",
-                shot.Round != null && origin.ToIntVec3() == edgeSolution.entry,
-                new { origin = origin.ToString(), entry = edgeSolution.entry.ToString(), flight = shot.Flight.ToArray() });
+            c.Check("real cast " + shot.Name + ": the round left the shooter on the roof and crossed the floor once, at the solved crossing",
+                path.Count > 0 && path[0].z >= Slot && Mathf.Abs(path[0].x - (EdgeShooterCell.x + 0.5f)) < 1f
+                && VRec.Jumps(shot.Round) == 1 && Cheb(cross, edgeSolution.opening) <= 1,
+                new { crossing = cross.ToString(), opening = edgeSolution.opening.ToString(), path = VRec.Path(shot.Round) });
         }
         for (int i = 2; i < 4; i++)
         {
             var shot = shots[i];
-            bool stayed = true;
-            object detail = new { fired = shot.Fired };
-            if (shot.Round != null)
-            {
-                Vector3 origin = (Vector3)OriginField.GetValue(shot.Round);
-                Vector3 destination = (Vector3)DestinationField.GetValue(shot.Round);
-                stayed = origin.z >= Slot && destination.z >= Slot;
-                detail = new { fired = shot.Fired, origin = origin.ToString(), destination = destination.ToString() };
-            }
-            c.Check("real cast " + shot.Name + ": no round reaches the lower floor through the roof", stayed, detail);
+            c.Check("real cast " + shot.Name + ": refused, no round", !shot.Fired && shot.Round == null, new { fired = shot.Fired });
         }
+    }
+
+    private static int Cheb(IntVec3 a, IntVec3 b) => a.IsValid && b.IsValid ? Math.Max(Math.Abs(a.x - b.x), Math.Abs(a.z - b.z)) : 99;
+
+    /// <summary>The planned crossing cell k of a just-launched round (upper band), from the
+    /// mod's flight plan.</summary>
+    private static IntVec3 PlannedCrossing(Projectile p, int k)
+    {
+        var flight = AccessTools.TypeByName("AsAboveSoBelow.ABVanillaFlight");
+        var args = new object[] { p, null };
+        if (!(bool)AccessTools.Method(flight, "TryGetPlan").Invoke(null, args))
+            return IntVec3.Invalid;
+        var plan = args[1];
+        var fractions = (List<float>)AccessTools.Field(plan.GetType(), "fractions").GetValue(plan);
+        if (k >= fractions.Count)
+            return IntVec3.Invalid;
+        var pos = (Vector3)AccessTools.Method(flight, "PositionAt").Invoke(null, new object[] { p, fractions[k] });
+        return pos.ToIntVec3();
+    }
+
+    /// <summary>Where a flown round crossed the floor going down, in the upper band: halfway
+    /// along its line, which runs from where it left (first sample, upper band) to its final
+    /// destination (lower band, brought up one Slot).</summary>
+    private static IntVec3 CrossingOf(Thing r)
+    {
+        var path = VRec.Samples(r);
+        if (path.Count == 0 || VRec.Jumps(r) != 1 || !(r is Projectile p))
+            return IntVec3.Invalid;
+        Vector3 d = (Vector3)DestinationField.GetValue(p);
+        Vector3 start = path[0];
+        if (d.z < Slot) d.z += Slot;
+        if (start.z < Slot) start.z += Slot;
+        return ((start + d) / 2f).ToIntVec3();
+    }
+
+    private static Projectile Fire(Context c, Pawn shooter, LocalTargetInfo target, string def = "Bullet_AssaultRifle", IntVec3? from = null)
+    {
+        var proj = (Projectile)GenSpawn.Spawn(c.Def<ThingDef>(def), from ?? shooter.Position, c.Map);
+        Vector3 o = from.HasValue ? from.Value.ToVector3Shifted() : shooter.DrawPos;
+        proj.Launch(shooter, o, target, target, ProjectileHitFlags.All);
+        VRec.Track(proj);
+        return proj;
+    }
+
+    /// <summary>Step: fire, then wait (native frames) for the round to land.</summary>
+    private Func<Context, bool> Shot(string name, Func<Context, Thing> fire, Action<Context, Thing> check, int maxFrames = 600)
+    {
+        Thing round = null;
+        bool fired = false;
+        int frames = 0;
+        return c =>
+        {
+            if (!fired)
+            {
+                fired = true;
+                round = fire(c);
+                if (round == null)
+                {
+                    check(c, null);
+                    return true;
+                }
+                return false;
+            }
+            if (round.Spawned && ++frames < maxFrames)
+                return false;
+            check(c, round);
+            return true;
+        };
+    }
+
+    private void BuildSteps(Context c)
+    {
+        // 1 + 2. A round fired down one floor, sampled every step: it leaves the shooter, flies
+        //    on the roof, moves down one Slot at the solved crossing and hits; the flight time
+        //    is the 3D length. Control: the same on one floor.
+        int launchTicks = 0;
+        steps.Add(Shot("down", cc =>
+        {
+            var p = Fire(cc, edgeShooter, downTarget);
+            launchTicks = (int)AccessTools.Field(typeof(Projectile), "ticksToImpact").GetValue(p);
+            return p;
+        }, (cc, r) =>
+        {
+            var path = VRec.Samples(r);
+            var imp = VRec.ImpactOf(r);
+            IntVec3 cross = CrossingOf(r);
+            float length = 0f;
+            Vector3 Local(Vector3 v) => v.z < Slot ? v + new Vector3(0f, 0f, Slot) : v;
+            for (int i = 1; i < path.Count; i++)
+                length += (Local(path[i]) - Local(path[i - 1])).Yto0().magnitude;
+            float horizontal = (Local(path[path.Count - 1]) - Local(path[0])).Yto0().magnitude;
+            float expectTicks = Mathf.Sqrt(horizontal * horizontal + 4f) / c.Def<ThingDef>("Bullet_AssaultRifle").projectile.SpeedTilesPerTick;
+            cc.Check("flight: the round starts at the real shooter on the roof, flies there, moves down exactly one Slot at the solved crossing and hits the target",
+                path.Count > 2 && path[0].z >= Slot && Mathf.Abs(path[0].z - (EdgeShooterCell.z + 0.5f)) < 1f
+                && VRec.Jumps(r) == 1 && Cheb(cross, new IntVec3(58, 0, 81)) <= 1 && imp.hit == downTarget,
+                new { crossing = cross.ToString(), opening = edgeSolution.opening.ToString(), hit = imp.hit?.LabelShort, path = VRec.Path(r) });
+            cc.Check("flight: the path is the straight line (no detour) and the flight time is the 3D length over the round's speed",
+                Mathf.Abs(length - horizontal) < 0.3f && Mathf.Abs(launchTicks - expectTicks) <= 1.01f,
+                new { length, horizontal, launchTicks, expectTicks });
+        }));
+        steps.Add(Shot("control", cc => Fire(cc, controlShooter, controlTarget), (cc, r) =>
+        {
+            var imp = VRec.ImpactOf(r);
+            cc.Check("control: the same round on one floor hits", imp.hit == controlTarget && VRec.Jumps(r) == 0,
+                new { hit = imp.hit?.LabelShort, path = VRec.Path(r) });
+        }));
+
+        // 3. Cover. A wall on the lower leg, 2 cells past the crossing but 7 from the shooter:
+        //    under phase 1 the round started at the crossing and the wall sat inside vanilla's
+        //    5-cell no-intercept zone; now the zone counts from the real shooter.
+        Thing coverWall = null;
+        steps.Add(Shot("cover-wall", cc =>
+        {
+            coverWall = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), new IntVec3(71, 0, 15), cc.Map);
+            return Fire(cc, coverShooter, coverTarget);
+        }, (cc, r) =>
+        {
+            var imp = VRec.ImpactOf(r);
+            float fromShooter = (new Vector3(71.5f, 0f, 15.5f) - new Vector3(71.5f, 0f, 86.5f - Slot)).magnitude;
+            float fromCrossing = (new Vector3(71.5f, 0f, 15.5f) - new Vector3(71.5f, 0f, 17.5f)).magnitude;
+            cc.Check("cover: a wall on the lower leg, 7 cells from the shooter but 2 from where phase 1 started the round, stops it",
+                imp.hit == coverWall && fromShooter > 5f && fromCrossing < 5f,
+                new { hit = imp.hit?.LabelShort ?? imp.hit?.def.defName, fromShooter, fromCrossing, path = VRec.Path(r) });
+            coverWall?.Destroy();
+        }));
+        steps.Add(Shot("parapet", cc => Fire(cc, parapetShooter, parapetTarget), (cc, r) =>
+        {
+            var imp = VRec.ImpactOf(r);
+            cc.Check("cover: sandbags on the roof 2 cells in front of the shooter do not stop its own round (vanilla's 5-cell rule, from the muzzle)",
+                imp.hit != parapet && VRec.Jumps(r) == 1 && imp.hit == parapetTarget,
+                new { hit = imp.hit?.LabelShort ?? imp.hit?.def.defName, path = VRec.Path(r) });
+        }));
+
+        // 4. Firing up through the open air, and under the room's roof.
+        steps.Add(Shot("up", cc => Fire(cc, upShooter, upTarget), (cc, r) =>
+        {
+            var imp = VRec.ImpactOf(r);
+            var jumps = VRec.JumpList(r);
+            cc.Check("up: a round fired up through open air moves up one Slot and hits the target on the roof",
+                imp.hit == upTarget && jumps.Count == 1 && jumps[0] > 0, new { hit = imp.hit?.LabelShort, jumps, path = VRec.Path(r) });
+        }));
+        steps.Add(Shot("ceiling", cc => Fire(cc, ceilingShooter, ceilingTarget), (cc, r) =>
+        {
+            var imp = VRec.ImpactOf(r);
+            var path = VRec.Samples(r);
+            Vector3 end = path.Count > 0 ? path[path.Count - 1] : Vector3.zero;
+            cc.Check("up: a round fired up under the room's roof stays on its own floor and lands where its line meets the ceiling",
+                imp.recorded && imp.hit != ceilingTarget && VRec.Jumps(r) == 0 && end.z < Slot && Mathf.Abs(end.z - 34.5f) < 1.2f,
+                new { hit = imp.hit?.LabelShort, end = end.ToString("F2"), path = VRec.Path(r) });
+        }));
+
+        // 5. A burst that keeps firing after its target moved behind the roof edge.
+        steps.Add(Shot("burst-solved", cc => CastRound(cc, rocketShooter, rocketTarget), (cc, r) =>
+        {
+            cc.Check("burst: the triple rocket launcher's first rocket, solved, crosses the floor",
+                r != null && VRec.Jumps(r) == 1, new { path = VRec.Path(r) });
+        }));
+        steps.Add(Shot("burst-unsolved", cc =>
+        {
+            // The launcher is single-use (consumed by the first cast here); a fresh one, and a
+            // target 2 cells from the foot of the wall, where the line meets the roof. The cast
+            // still fires: the triple rocket launcher has stopBurstWithoutLos off, exactly the
+            // path a burst takes after its target steps out of the crossing.
+            if (rocketShooter.equipment.Primary == null)
+                rocketShooter.equipment.AddEquipment((ThingWithComps)ThingMaker.MakeThing(cc.Def<ThingDef>("Gun_TripleRocket")));
+            var verb = rocketShooter.equipment.PrimaryEq.PrimaryVerb;
+            bool line = verb.TryFindShootLineFromTo(rocketShooter.Position, rocketTarget2, out _);
+            cc.Event("burst-target-moved", new { shootLine = line, stopBurstWithoutLos = verb.verbProps.stopBurstWithoutLos });
+            return CastRound(cc, rocketShooter, rocketTarget2);
+        }, (cc, r) =>
+        {
+            var path = VRec.Samples(r);
+            var imp = VRec.ImpactOf(r);
+            Vector3 end = path.Count > 0 ? path[path.Count - 1] : Vector3.zero;
+            cc.Check("burst: with stopBurstWithoutLos off, a rocket fired after the target moved behind the roof edge lands on the roof where its line meets it",
+                r != null && VRec.Jumps(r) == 0 && end.z >= Slot && end.z > 86f && end.z < 92.5f,
+                new { end = end.ToString("F2"), hit = imp.hit?.LabelShort, path = VRec.Path(r) });
+        }));
+
+        // 7. The mortar keeps map coordinates.
+        steps.Add(Shot("mortar", cc =>
+        {
+            var gun = ((Building_TurretGun)mortar).gun;
+            var shells = gun.TryGetComp<CompChangeableProjectile>();
+            shells?.LoadShell(cc.Def<ThingDef>("Shell_HighExplosive"), 1);
+            return CastRound(cc, null, new LocalTargetInfo(new IntVec3(30, 0, 10)), ((Building_TurretGun)mortar).AttackVerb);
+        }, (cc, r) =>
+        {
+            var path = VRec.Samples(r);
+            var imp = VRec.ImpactOf(r);
+            Vector3 end = path.Count > 0 ? path[path.Count - 1] : Vector3.zero;
+            float miss = new Vector2(end.x - 30.5f, end.z - 10.5f).magnitude;
+            cc.Check("mortar: the shell starts on the aimed level at the mortar's column (map coordinates), never crosses, and comes down by the aimed cell (within its forced-miss radius)",
+                r != null && path.Count > 0 && path[0].z < Slot && Mathf.Abs(path[0].x - 73.5f) < 1.5f
+                && !r.Spawned && VRec.Jumps(r) == 0 && path.All(v => v.z < Slot) && miss < 12f,
+                new { start = path.Count > 0 ? path[0].ToString("F2") : "-", end = end.ToString("F2"), miss, path = VRec.Path(r) });
+        }, 1500));
+
+        // 9. Wild misses scatter in the target's band and stay out of the gutter.
+        steps.Add(Shot("wild", cc =>
+        {
+            var line = new ShootLine(EdgeShooterCell, FarTargetCell);
+            line.ChangeDestToMissWild(0f, false, cc.Map);
+            cc.Event("wild-dest", new { dest = line.Dest.ToString() });
+            var p = (Projectile)GenSpawn.Spawn(cc.Def<ThingDef>("Bullet_AssaultRifle"), EdgeShooterCell, cc.Map);
+            p.Launch(edgeShooter, edgeShooter.DrawPos, line.Dest, farTarget, ProjectileHitFlags.NonTargetWorld);
+            VRec.Track(p);
+            return p;
+        }, (cc, r) =>
+        {
+            var path = VRec.Samples(r);
+            Vector3 end = path.Count > 0 ? path[path.Count - 1] : Vector3.zero;
+            var bands = cc.Map.components.Single(AccessTools.TypeByName("AsAboveSoBelow.ABBandMap").IsInstanceOfType);
+            bool gutter = (bool)AccessTools.Method(bands.GetType(), "InGutter").Invoke(bands, new object[] { end.ToIntVec3() });
+            cc.Check("wild: a wild miss scattered around the target flies across the floor and lands in the target's band, not the gutter",
+                end.z < Slot && !gutter && (VRec.Jumps(r) == 1 || end.z >= 86f), new { end = end.ToString("F2"), gutter, path = VRec.Path(r) });
+        }));
+
+        // 10. Off camera, vanilla steps a projectile up to 15 ticks at a time.
+        steps.Add(Shot("off-camera", cc =>
+        {
+            CrossLevelFireShow.ViewLevel(cc.Map, 0);
+            Find.CameraDriver.SetRootPosAndSize(new Vector3(110f, 0f, 40f), 10f);
+            return Fire(cc, edgeShooter, interleaveTarget ?? farTarget);
+        }, (cc, r) =>
+        {
+            var imp = VRec.ImpactOf(r);
+            int maxDelta = VRec.MaxDelta(r);
+            cc.Check("off camera: a round stepped several ticks at a time still crosses once and hits",
+                maxDelta > 1 && VRec.Jumps(r) == 1 && imp.hit == (interleaveTarget ?? farTarget),
+                new { maxDelta, hit = imp.hit?.LabelShort, path = VRec.Path(r) });
+        }));
+
+        // 8. Save/reload: round A has crossed, B and C (C on one floor) were launched on the
+        //    very tick of the save. Last step.
+        Projectile roundA = null;
+        int waited = 0;
+        steps.Add(cc =>
+        {
+            if (roundA == null)
+            {
+                roundA = Fire(cc, longShooter, longTarget);
+                return false;
+            }
+            if (VRec.Jumps(roundA) == 0 && roundA.Spawned && ++waited < 400)
+                return false;
+            var roundB = Fire(cc, longShooter, longTarget);
+            var roundC = Fire(cc, controlShooter, controlTarget);
+            cc.Check("save: round A has crossed and is in flight; B and C were just launched",
+                roundA.Spawned && VRec.Jumps(roundA) == 1 && roundB.Spawned && roundC.Spawned, new { a = VRec.Path(roundA) });
+            finalSave = true;
+            return true;
+        });
+    }
+
+    private Pawn interleaveTarget, downTarget, rocketTarget2;
+
+    /// <summary>A real TryCastShot; returns the round it launched.</summary>
+    private static Thing CastRound(Context c, Pawn shooter, LocalTargetInfo target, Verb verb = null)
+    {
+        verb = verb ?? shooter.equipment.PrimaryEq.PrimaryVerb;
+        var before = CrossLevelFireShow.Projectiles(c.Map);
+        CrossLevelFireShow.CastShot(verb, target);
+        var r = CrossLevelFireShow.Projectiles(c.Map).FirstOrDefault(t => !before.Contains(t));
+        if (r != null)
+            VRec.Track(r);
+        return r;
     }
 
     // The mod's combat trace (origin, opening and entry of each round) for the log, and
@@ -287,14 +635,49 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         CrossLevelFireShow.Daylight(on);
     }
 
-    public override void Assert(Context c) => c.Check("the cross-level checks ran", done);
+    public override void Assert(Context c) => c.Check("the cross-level checks ran", done && finalSave);
 
     public override void AfterReload(Context c)
     {
         var edge = Solve(c.Map, EdgeShooterCell, FarTargetCell, 100f);
         c.Check("after reload the roof-edge shot still solves at the same crossing",
             edge.valid && Math.Abs(edge.opening.z - (EdgeShooterCell.z - 5)) <= 1, edge);
+
+        // 8. The three rounds in flight at the save.
+        var rounds = c.Map.listerThings.ThingsInGroup(ThingRequestGroup.Projectile).OfType<Projectile>().Where(p => p.Spawned).ToList();
+        var flight = AccessTools.TypeByName("AsAboveSoBelow.ABVanillaFlight");
+        int Next(Projectile p)
+        {
+            var args = new object[] { p, null };
+            if (!(bool)AccessTools.Method(flight, "TryGetPlan").Invoke(null, args)) return -1;
+            return (int)AccessTools.Field(args[1].GetType(), "next").GetValue(args[1]);
+        }
+        var a = rounds.FirstOrDefault(p => p.Position.z < Slot && p.Position.x > 74 && Next(p) == 1);
+        var b = rounds.FirstOrDefault(p => p.Position.z >= Slot && Next(p) == 0);
+        var ctl = rounds.FirstOrDefault(p => p.Position.x == 66 && p.Position.z < 12);
+        c.Event("reloaded-rounds", new { rounds = rounds.Select(p => p.ThingID + "@" + p.Position + " next " + Next(p)).ToArray() });
+        c.Check("save: all three rounds survive the reload with their flight plans (A crossed, B pending, C on one floor)",
+            a != null && b != null && ctl != null, new { rounds = rounds.Select(p => p.Position.ToString()).ToArray() });
+        if (a == null || b == null || ctl == null)
+            return;
+        var tick = AccessTools.Method(typeof(Projectile), "TickInterval");
+        foreach (var r in new[] { a, b, ctl })
+        {
+            // Things compare by ID, so the reloaded round is the same key as the saved one:
+            // start its record afresh.
+            VRec.Retrack(r);
+            for (int i = 0; i < 400 && r.Spawned; i++)
+                tick.Invoke(r, new object[] { 1 });
+        }
+        Vector3 End(Projectile p) { var l = VRec.Samples(p); return l.Count > 0 ? l[l.Count - 1] : Vector3.zero; }
+        float Near(Projectile p, IntVec3 cell) => new Vector2(End(p).x - cell.x - 0.5f, End(p).z - cell.z - 0.5f).magnitude;
+        c.Check("save: after the reload A flies on without crossing again, B crosses once, and both reach the target in the lower band; C reaches its own",
+            !a.Spawned && !b.Spawned && !ctl.Spawned && VRec.Jumps(a) == 0 && VRec.Jumps(b) == 1
+            && Near(a, LongTargetCell) < 1.5f && Near(b, LongTargetCell) < 1.5f && Near(ctl, new IntVec3(66, 0, 12)) < 1.5f,
+            new { a = VRec.Path(a), b = VRec.Path(b), c = VRec.Path(ctl) });
     }
+
+    private static readonly IntVec3 LongTargetCell = new IntVec3(120, 0, 10);
 
     private static Projectile Launch(Context c, Pawn shooter, Pawn target)
     {
@@ -338,4 +721,98 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
             distance = (float)t.GetField("distance").GetValue(boxed)
         };
     }
+}
+
+/// <summary>Test-side instrument on vanilla projectiles: position after every step (with the
+/// step's delta), and what Impact hit.</summary>
+public static class VRec
+{
+    private static bool installed;
+    private static readonly Dictionary<Thing, List<Vector3>> samples = new Dictionary<Thing, List<Vector3>>();
+    private static readonly Dictionary<Thing, int> maxDelta = new Dictionary<Thing, int>();
+    private static readonly Dictionary<Thing, Impact> impacts = new Dictionary<Thing, Impact>();
+
+    public struct Impact
+    {
+        public bool recorded;
+        public Thing hit;
+        public Vector3 at;
+    }
+
+    public static void Install()
+    {
+        if (installed)
+            return;
+        installed = true;
+        var h = new Harmony("aasb.test.vanilla-recorder");
+        h.Patch(AccessTools.Method(typeof(Projectile), "TickInterval"), postfix: new HarmonyMethod(typeof(VRec), nameof(StepPostfix)) { priority = Priority.Last });
+        h.Patch(AccessTools.Method(typeof(Projectile), "Impact"), prefix: new HarmonyMethod(typeof(VRec), nameof(ImpactPrefix)) { priority = Priority.First });
+        h.Patch(AccessTools.Method(typeof(Projectile), nameof(Projectile.Launch), new[] { typeof(Thing), typeof(Vector3), typeof(LocalTargetInfo), typeof(LocalTargetInfo), typeof(ProjectileHitFlags), typeof(bool), typeof(Thing), typeof(ThingDef) }),
+            postfix: new HarmonyMethod(typeof(VRec), nameof(LaunchPostfix)) { priority = Priority.Last });
+    }
+
+    /// <summary>Every vanilla round is tracked from its launch (after the mod has planned
+    /// it), so casts made by the shared shot helpers are sampled too.</summary>
+    private static void LaunchPostfix(Projectile __instance)
+    {
+        if (!samples.ContainsKey(__instance))
+            Track(__instance);
+    }
+
+    public static void Track(Thing r)
+    {
+        if (r is Projectile p && !samples.ContainsKey(p))
+        {
+            samples[p] = new List<Vector3> { p.ExactPosition };
+            maxDelta[p] = 0;
+        }
+    }
+
+    public static void Retrack(Thing r)
+    {
+        samples.Remove(r);
+        maxDelta.Remove(r);
+        impacts.Remove(r);
+        Track(r);
+    }
+
+    private static void StepPostfix(Projectile __instance, int delta)
+    {
+        if (samples.TryGetValue(__instance, out var l))
+        {
+            // Also after a step that destroyed it: an explosive's Impact override does not
+            // reach Projectile.Impact, so this is where its last position is caught.
+            l.Add(__instance.ExactPosition);
+            maxDelta[__instance] = Math.Max(maxDelta[__instance], delta);
+        }
+    }
+
+    private static void ImpactPrefix(Projectile __instance, Thing hitThing)
+    {
+        if (samples.TryGetValue(__instance, out var l) && !impacts.ContainsKey(__instance))
+        {
+            impacts[__instance] = new Impact { recorded = true, hit = hitThing, at = __instance.ExactPosition };
+            l.Add(__instance.ExactPosition);
+        }
+    }
+
+    public static List<Vector3> Samples(Thing r) => r != null && samples.TryGetValue(r, out var l) ? l : new List<Vector3>();
+
+    public static Impact ImpactOf(Thing r) => r != null && impacts.TryGetValue(r, out var i) ? i : default(Impact);
+
+    public static int MaxDelta(Thing r) => r != null && maxDelta.TryGetValue(r, out var d) ? d : 0;
+
+    public static List<float> JumpList(Thing r)
+    {
+        var l = Samples(r);
+        var j = new List<float>();
+        for (int i = 1; i < l.Count; i++)
+            if (Mathf.Abs(l[i].z - l[i - 1].z) > 32f)
+                j.Add(l[i].z - l[i - 1].z);
+        return j;
+    }
+
+    public static int Jumps(Thing r) => JumpList(r).Count;
+
+    public static string[] Path(Thing r) => Samples(r).Select(v => v.ToString("F2")).ToArray();
 }

@@ -761,18 +761,15 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// Projectile origin. Without this the bullet is launched from the shooter's real
-    /// position and has to physically cross a whole band - the gutter plus every
-    /// intervening level - which both looks absurd and takes seconds to arrive.
-    ///
-    /// Because bands are aligned 1:1, translating the ORIGIN into the target's band puts
-    /// the muzzle at the equivalent spot directly above or below, and the projectile then
-    /// travels the short real horizontal distance. V1 needed a whole file
-    /// (CrossGapProjectiles) to hand projectiles between two Maps; here it is one vector.
-    ///
-    /// ⚠ THE PROJECTILE THEREFORE LIVES ENTIRELY IN THE TARGET'S BAND, which is what makes
-    /// the render relay necessary rather than optional: from the SHOOTER's band there is
-    /// nothing to see. See ABCombatRelay.
+    /// The vanilla launch seam for cross-band rounds.
+    ///   * OVERHEAD FIRE (mortars and verbs that need no line of sight) keeps the map-coordinate
+    ///     rule: the origin moves to the shell's own column on the target's level.
+    ///   * EVERYTHING ELSE flies for real (cross-floor ballistics phase 3): the round keeps
+    ///     its real muzzle, and the postfix plans its flight - the destination brought into
+    ///     the shooter's band, and the crossings where its line meets each floor - which
+    ///     ABVanillaFlight then flies. Phases 1 and 2 launched these rounds at the solved
+    ///     crossing on the target's level instead.
+    /// The crossing is still solved here for THIS round (issue #11).
     /// </summary>
     [HarmonyPatch(typeof(Projectile), nameof(Projectile.Launch), new Type[]
     {
@@ -790,11 +787,23 @@ namespace AsAboveSoBelow
         private static readonly AccessTools.FieldRef<Projectile, int> TicksToImpactRef =
             AccessTools.FieldRefAccess<Projectile, int>("ticksToImpact");
 
+        /// <summary>Prefix-to-postfix carry for one launch.</summary>
+        public sealed class LaunchState
+        {
+            public string text = "vanilla";
+            public bool flight;
+            public int bandFrom;
+            public int bandTo;
+            public bool solved;
+            public ABShotSolution sol;
+            public Thing launcher;
+        }
+
         private static void Prefix(Projectile __instance, Thing launcher, ref Vector3 origin,
             ref LocalTargetInfo usedTarget, ref LocalTargetInfo intendedTarget, Thing equipment,
-            out string __state)
+            out LaunchState __state)
         {
-            __state = "vanilla";
+            __state = new LaunchState();
             try
             {
                 if (launcher == null || !launcher.Spawned || !usedTarget.IsValid)
@@ -820,7 +829,7 @@ namespace AsAboveSoBelow
                 int bandTo = bands.BandOf(usedTarget.Cell);
                 if (bandFrom == bandTo)
                 {
-                    __state = "same-band";
+                    __state.text = "same-band";
                     return;
                 }
                 Vector3 before = origin;
@@ -842,57 +851,42 @@ namespace AsAboveSoBelow
                     // so its own column on the target's level is the honest origin.
                     float within = origin.z - bandFrom * bands.Slot;
                     origin = new Vector3(origin.x, 0f, bandTo * bands.Slot + within);
-                    __state = "overhead (shooter's column)";
+                    __state.text = "overhead (shooter's column)";
                 }
                 else
                 {
-                    // ⚠ THE ROUND ENTERS THE TARGET'S BAND WHERE ITS OWN LINE CROSSES THE
-                    // FLOOR, solved here for THIS round (issue #11). The aim is the intended
-                    // target, not the used one: a wild miss scatters the destination but the
-                    // round still left along the aimed line.
+                    // ⚠ THE ROUND FLIES FROM THE REAL SHOOTER (cross-floor ballistics phase 3).
+                    // Phase 1 launched it at the solved crossing on the target's floor; it now
+                    // leaves the muzzle in the shooter's band and moves one band where its
+                    // line crosses each floor (ABVanillaFlight, planned in the postfix, once
+                    // vanilla has set the destination). The solve is still made here for THIS
+                    // round (issue #11), from the intended target: a wild miss scatters the
+                    // destination, but legality was decided on the aimed line.
                     LocalTargetInfo aim = intendedTarget.IsValid
                         && bands.BandOf(intendedTarget.Cell) == bandTo
                         ? intendedTarget : usedTarget;
-                    if (ABCombatV2.TrySolveForLaunch(map, bands, root, originCell, aim,
-                            verb?.verbProps != null && verb.verbProps.mustCastOnOpenGround,
-                            (verb?.caster ?? launcher) is Pawn, ABShaft.BodyHeight, ABShaft.BodyHeight,
-                            out sol))
+                    __state.solved = ABCombatV2.TrySolveForLaunch(map, bands, root, originCell, aim,
+                        verb?.verbProps != null && verb.verbProps.mustCastOnOpenGround,
+                        (verb?.caster ?? launcher) is Pawn, ABShaft.BodyHeight, ABShaft.BodyHeight,
+                        out sol);
+                    __state.sol = sol;
+                    __state.flight = true;
+                    __state.bandFrom = bandFrom;
+                    __state.bandTo = bandTo;
+                    __state.launcher = launcher;
+                    origin = new Vector3(origin.x, 0f, origin.z);
+                    __state.text = __state.solved ? "flight via " + sol.opening : "flight, no crossing solved";
+                    if (!__state.solved)
                     {
-                        origin = new Vector3(sol.entry.x + 0.5f, 0f, sol.entry.z + 0.5f);
-                        __state = "opening " + sol.opening + " entry " + sol.entry;
-                    }
-                    else
-                    {
-                        // ⚠ AN UNSOLVED ROUND NEVER REACHES THE OTHER LEVEL. A real cast can
-                        // launch one: TryCastShot only stops a burst without a shoot line when
-                        // verbProps.stopBurstWithoutLos is set, and the triple rocket launcher
-                        // (and modded weapons) clear it, so a target that steps out of the
-                        // crossing mid-burst gets the rest of the burst unsolved. So can a mod
-                        // calling Launch directly. ⚠ Where it lands (over the target, not where
-                        // the line meets the floor) is a known limit, left for phase 3. It used to be moved into the target's band at the shooter's
-                        // column, through whatever floor was there. It now flies in its own
-                        // band toward the spot over or under the target and lands there, on
-                        // the floor or whatever is in the way.
-                        IntVec3 here = ABCombatV2.ClampIntoBand(map, bands, usedTarget.Cell,
-                            bandFrom);
-                        usedTarget = new LocalTargetInfo(here);
-                        if (intendedTarget.IsValid
-                            && bands.BandOf(intendedTarget.Cell) != bandFrom)
-                        {
-                            intendedTarget = new LocalTargetInfo(here);
-                        }
                         ABCombatV2.unsolvedLaunches++;
-                        __state = "unsolved: stays in band " + bandFrom + ", lands at " + here;
-                        ABV2Debug.Combat("projectile " + __instance.def.defName
-                            + " has no crossing to " + aim.Cell + "; " + __state);
-                        return;
                     }
+                    return;
                 }
                 // Hand the round to the relay, which owns every cross-band projectile's draw.
                 ABCombatRelay.Register(__instance, launcher, bandFrom, bandTo, sol);
                 ABV2Debug.Combat("projectile origin " + before + " (band " + bandFrom + ") -> "
                     + origin + " (band " + bandTo + ") target " + usedTarget.Cell + " | "
-                    + __state);
+                    + __state.text);
             }
             catch (Exception e)
             {
@@ -910,13 +904,17 @@ namespace AsAboveSoBelow
         /// branch the prefix took, instead of costing another run of theorising. §10's rule:
         /// a diagnostic must print the intermediate values, not the verdict.
         /// </summary>
-        private static void Postfix(Projectile __instance, string __state)
+        private static void Postfix(Projectile __instance, LaunchState __state)
         {
             try
             {
                 if (__instance == null || !__instance.Spawned)
                 {
                     return;
+                }
+                if (__state != null && __state.flight)
+                {
+                    __state.text = ABVanillaFlight.Plan(__instance, __state) ?? __state.text;
                 }
                 Map map = __instance.Map;
                 ABBandMap bands = map != null ? ABBands.CompOf(map) : null;
@@ -935,8 +933,8 @@ namespace AsAboveSoBelow
                 // One line per cross-band launch, gated on the combat log toggle: the
                 // measured tiles/tick against the def's own speed convicts or acquits in a
                 // single reading. §10: print the intermediate values, not the verdict.
-                if (ABV2Debug.LogCombat && __state != null && __state != "vanilla"
-                    && __state != "same-band")
+                if (ABV2Debug.LogCombat && __state != null && __state.text != "vanilla"
+                    && __state.text != "same-band")
                 {
                     // ⚠ HORIZONTAL distance, not 3D magnitude. The first version printed the
                     // 3D value and thereby HID the very bug it was built to find: the dead
@@ -950,7 +948,7 @@ namespace AsAboveSoBelow
                         + " horiz " + dist.ToString("0.0") + " tti " + tti
                         + " => " + actual.ToString("0.000") + " tiles/tick vs def "
                         + __instance.def.projectile.SpeedTilesPerTick.ToString("0.000")
-                        + " | " + __state);
+                        + " | " + __state.text);
                 }
                 if (bandO == bandD)
                 {
@@ -958,7 +956,7 @@ namespace AsAboveSoBelow
                 }
                 Log.WarningOnce(ABLog.Tag + " SPANNING PROJECTILE: " + __instance.def.defName
                     + " origin " + o + " (band " + bandO + ") -> destination " + d + " (band "
-                    + bandD + "), originPath=" + (__state ?? "unknown")
+                    + bandD + "), originPath=" + (__state?.text ?? "unknown")
                     + ". A projectile should never fly between bands; report this line.",
                     __instance.def.shortHash ^ 0x2AB41);
             }

@@ -478,20 +478,32 @@ public sealed class CrossLevelFireRig
         }
     }
 
-    public void ShotChecks(Context c, Func<Thing, Vector2> originOf)
+    /// <summary>
+    /// Checks for real (non-remapped) flight: <paramref name="samplesOf"/> gives a round's
+    /// positions tick by tick (first = where it left), <paramref name="crossingOf"/> the cell
+    /// where it crossed the floor (upper band), or Invalid.
+    /// </summary>
+    public void ShotChecks(Context c, Func<Thing, List<Vector3>> samplesOf, Func<Thing, IntVec3> crossingOf)
     {
-        Vector2 o = TurretShot.Round != null ? originOf(TurretShot.Round) : Vector2.zero;
-        c.Check("turret: the 2x2 turret's real cast fired, and its round started at the solved entry",
-            TurretShot.Fired && TurretShot.Round != null
-            && Mathf.FloorToInt(o.x) == TurretSol.entry.x && Mathf.FloorToInt(o.y) == TurretSol.entry.z,
-            new { fired = TurretShot.Fired, origin = o.ToString("F2"), entry = TurretSol.entry.ToString(), round = TurretShot.Round?.def.defName });
+        var ts = TurretShot.Round != null ? samplesOf(TurretShot.Round) : new List<Vector3>();
+        Vector3 center = Turret.TrueCenter();
+        IntVec3 cross = TurretShot.Round != null ? crossingOf(TurretShot.Round) : IntVec3.Invalid;
+        // The cast's hit roll decides the line: on target it crosses at the hole (within a
+        // cell); a miss that drifts off the hole lands on the roof instead of passing through.
+        bool landedOnRoof = !cross.IsValid && ts.Count > 0 && ts[ts.Count - 1].z >= Slot;
+        c.Check("turret: the 2x2 turret's real cast fired from the turret, in its own band, and either crossed at the one-cell hole or (a miss off the hole) stopped on the roof",
+            TurretShot.Fired && ts.Count > 0 && ts[0].z >= Slot
+            && new Vector2(ts[0].x - center.x, ts[0].z - center.z).magnitude < 1.5f
+            && (cross.IsValid && Math.Max(Math.Abs(cross.x - TurretHole.x), Math.Abs(cross.z - TurretHole.z)) <= 1 || landedOnRoof),
+            new { fired = TurretShot.Fired, start = ts.Count > 0 ? ts[0].ToString("F2") : "-", crossing = cross.ToString(), hole = TurretHole.ToString(), round = TurretShot.Round?.def.defName });
         c.Check("wall: the cast at a target behind a wall on the lower leg is refused, no round",
             !WallShot.Fired && WallShot.Round == null, new { fired = WallShot.Fired });
 
-        var origins = SandbagVolley.Rounds.Select(r => originOf(r)).ToList();
-        c.Check("sandbags: every round fired past the sandbags started at the solved entry",
-            SandbagVolley.Rounds.Count > 0 && origins.All(v => Mathf.FloorToInt(v.x) == SandbagSol.entry.x && Mathf.FloorToInt(v.y) == SandbagSol.entry.z),
-            new { fired = SandbagVolley.Fired, rounds = SandbagVolley.Rounds.Count, entry = SandbagSol.entry.ToString(), origins = origins.Select(v => v.ToString("F2")).ToArray() });
+        var starts = SandbagVolley.Rounds.Select(r => samplesOf(r)).Where(l => l.Count > 0).Select(l => l[0]).ToList();
+        c.Check("sandbags: every round fired past the sandbags left from the shooter, on the roof",
+            SandbagVolley.Rounds.Count > 0 && starts.Count == SandbagVolley.Rounds.Count
+            && starts.All(v => v.z >= Slot && Mathf.Abs(v.x - (SandbagShooterCell.x + 0.5f)) < 1f && Mathf.Abs(v.z - (SandbagShooterCell.z + 0.5f)) < 1f),
+            new { fired = SandbagVolley.Fired, rounds = SandbagVolley.Rounds.Count, starts = starts.Select(v => v.ToString("F2")).ToArray() });
         // Observed, not asserted: what the sandbags actually did.
         c.Event("sandbag-outcome", new
         {
