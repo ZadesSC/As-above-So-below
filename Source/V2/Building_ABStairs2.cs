@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using RimWorld;
 using Verse;
 
@@ -69,6 +70,8 @@ namespace AsAboveSoBelow
 
         public IReadOnlyList<Building_ABStairs2> Counterparts => counterparts;
 
+        public bool AnyLiveCounterpart => ABLinkLanding.HasLiveCounterpart(this, null);
+
         /// <summary>The end a camera-jump or go-order should prefer: the one on the band the
         /// player is looking at (they are looking at where they want to go), else the first
         /// live one.</summary>
@@ -105,7 +108,12 @@ namespace AsAboveSoBelow
 
         /// <summary>Guards the recursive spawn: the counterpart must not try to build its
         /// own counterpart back again.</summary>
-        private static bool spawningCounterpart;
+        /// <summary>The far end this mod is spawning right now (after its landing preflight passed), or null. Scoped
+        /// to that one instance: a link spawned re-entrantly from a callback during it is treated normally.</summary>
+        private static Thing counterpartInSpawn;
+
+        /// <summary>Whether <paramref name="t"/> is the far end this mod is spawning right now.</summary>
+        internal static bool IsCounterpartInSpawn(Thing t) => t != null && t == counterpartInSpawn;
 
         /// <summary>Guards shaft collapse: destroying one member destroys them all, and
         /// each of those DeSpawns must not re-enter the collapse.</summary>
@@ -226,6 +234,7 @@ namespace AsAboveSoBelow
 
             if (respawningAfterLoad)
             {
+                NoteLegacySharedEnd(map);
                 // Links are runtime state; rebuild them from the saved counterpart refs.
                 // Each pair links when its SECOND end spawns (the first end sees the other
                 // still unspawned and skips); ABWormhole.Link dedupes, so both trying is fine.
@@ -238,60 +247,84 @@ namespace AsAboveSoBelow
                 }
                 return;
             }
-            if (spawningCounterpart)
+            if (counterpartInSpawn == this)
             {
                 return;
             }
             TryEstablish(map);
         }
 
-        private void TryEstablish(Map map)
+        /// <summary>Issue #31: builds before the fix let a second ladder adopt a middle end that was
+        /// already paired, so one end can have two non-shaft counterparts. Those are kept (splitting
+        /// would delete something the player built); the teardown rule in DeSpawn keeps both routes
+        /// safe. One dev log line per map.</summary>
+        private void NoteLegacySharedEnd(Map map)
+        {
+            if (LinksAllLevels || counterparts.Count < 2 || map == null || !legacyLogged.Add(map.uniqueID))
+            {
+                return;
+            }
+            ABLog.Dev("V2: " + def.defName + " at " + Position + " is a shared landing for "
+                + counterparts.Count + " links (saved before #31). Both routes are kept.");
+        }
+
+        private static readonly HashSet<int> legacyLogged = new HashSet<int>();
+
+        /// <summary>
+        /// Connects this link. Issue #28: every landing is validated (fog included) BEFORE
+        /// anything is carved or spawned. If any landing is blocked - only reachable through dev
+        /// spawns, map generation, tests or other mods, because placement, the construction gate
+        /// and frame completion all refuse it first - nothing is connected and nothing is carved:
+        /// the link stands "Not connected" with a message and a Retry connection button. For the
+        /// elevator this is all or nothing, never a partial shaft.
+        /// </summary>
+        internal bool TryEstablish(Map map)
         {
             ABBandMap aBBandMap = ABBands.CompOf(map);
             if (aBBandMap == null || !aBBandMap.Banded)
             {
                 Messages.Message("AB_StairsNoBands".Translate(), MessageTypeDefOf.RejectInput, historical: false);
-                return;
+                return false;
             }
 
-            int num = aBBandMap.BandOf(Position);
-            List<int> list = new List<int>();
-            if (LinksAllLevels)
+            // The shared preflight, through fog (ABLinkLanding.Check): the same rules placement, the
+            // construction gate and frame completion enforce, for every destination, before any endpoint
+            // is created. A refusal connects nothing - never part of a shaft.
+            LandingReport report = ABLinkLanding.Check(map, def, Position, Rotation, seeThroughFog: true, this, Faction);
+            if (!report.Ok)
             {
-                for (int i = 0; i < aBBandMap.bandCount; i++)
-                {
-                    if (i != num)
-                    {
-                        list.Add(i);
-                    }
-                }
+                lastBlock = report.Message(map);
+                ABLog.Dev("V2: " + def.defName + " at " + Position + " not connected: " + lastBlock);
+                Messages.Message("AB_LinkNotConnected".Translate(LabelCap, lastBlock),
+                    new LookTargets(new TargetInfo[] { this, report.Blocker ?? (Thing)this }),
+                    MessageTypeDefOf.RejectInput, historical: false);
+                return false;
             }
-            else
+            List<int> targets = report.Bands;
+
+            // The far end must land in the rotation its landing was validated for. That is pinned inside
+            // GenSpawn.Spawn (Patch_GenSpawn_ABLinkCancelsPlans); if another mod's patch kept the pin from
+            // applying, a far-end def that rolls its rotation on spawn could land on a footprint nobody checked
+            // and wipe what is there. Only a new end is spawned (an adopted one is not), so this applies only if
+            // some band needs one, and refuses the whole connection - every elevator stop - before anything is
+            // cleared, carved or spawned.
+            if (!Patch_GenSpawn_ABLinkCancelsPlans.RotationPinned && FarEndMayRollOffFootprint()
+                && targets.Any(band => !report.Adopt.TryGetValue(band, out Building_ABStairs2 a) || a == null))
             {
-                list.Add(num + LevelDelta);
+                lastBlock = "AB_LinkRotationUnpinned".Translate();
+                ABLog.Dev("V2: " + def.defName + " at " + Position + " not connected: " + lastBlock);
+                Messages.Message("AB_LinkNotConnectedPatch".Translate(LabelCap, lastBlock), this,
+                    MessageTypeDefOf.RejectInput, historical: false);
+                return false;
             }
+            lastBlock = null;
 
             List<Building_ABStairs2> list2 = new List<Building_ABStairs2>();
-            for (int j = 0; j < list.Count; j++)
+            for (int j = 0; j < targets.Count; j++)
             {
-                int num2 = list[j];
-                if (!aBBandMap.BandExists(num2))
-                {
-                    if (!LinksAllLevels)
-                    {
-                        Messages.Message("AB_StairsNoLevel".Translate(), MessageTypeDefOf.RejectInput, historical: false);
-                    }
-
-                    continue;
-                }
-
-                if (num2 > num && !ABOrbitRules.LinkMayRise(map, this.OccupiedRect()))
-                {
-                    Messages.Message("AB_OrbitLinkNeedsPlatform".Translate(), MessageTypeDefOf.RejectInput, historical: false);
-                    continue;
-                }
-
-                Building_ABStairs2 building_ABStairs = EstablishEnd(map, aBBandMap, num2);
+                int num2 = targets[j];
+                report.Adopt.TryGetValue(num2, out Building_ABStairs2 adopt);
+                Building_ABStairs2 building_ABStairs = EstablishEnd(map, aBBandMap, num2, adopt);
                 if (building_ABStairs != null)
                 {
                     AddCounterpart(building_ABStairs);
@@ -311,11 +344,38 @@ namespace AsAboveSoBelow
                     ABWormhole.Link(list2[k], list2[l]);
                 }
             }
+            return list2.Count > 0;
         }
 
-        /// <summary>Find-or-spawn the far end on one band: carve the landing (sized from the
-        /// real footprint), spawn with matching rotation, unfog. Returns null on failure.</summary>
-        private Building_ABStairs2 EstablishEnd(Map map, ABBandMap bands, int targetBand)
+        /// <summary>Whether the far end's def rolls a random rotation on spawn and some rotation would give it a
+        /// different footprint from the validated one. A 1x1 or odd square end covers the same cells in every
+        /// rotation; an even square (GenAdj shifts it by rotation) or a rectangle does not.</summary>
+        private bool FarEndMayRollOffFootprint()
+        {
+            ThingDef cp = CounterpartDef();
+            if (cp == null || !cp.randomizeRotationOnSpawn)
+            {
+                return false;
+            }
+            CellRect validated = GenAdj.OccupiedRect(Position, Rotation, cp.Size);
+            for (int r = 0; r < 4; r++)
+            {
+                if (GenAdj.OccupiedRect(Position, new Rot4(r), cp.Size) != validated)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Why the last connection attempt was refused (runtime only, not saved).</summary>
+        private string lastBlock;
+
+        /// <summary>Spawn (or adopt) the far end on one band of an already validated landing:
+        /// clear ruins on the footprint (building plans were already refused), carve the apron with mining yield,
+        /// spawn with matching rotation and an explicit FullRefund wipe, unfog. Returns null on
+        /// failure.</summary>
+        private Building_ABStairs2 EstablishEnd(Map map, ABBandMap bands, int targetBand, Building_ABStairs2 adopt)
         {
             IntVec3 intVec = bands.Translate(Position, targetBand);
             if (!intVec.InBounds(map))
@@ -330,12 +390,16 @@ namespace AsAboveSoBelow
                 return null;
             }
 
-            Building_ABStairs2 building_ABStairs = intVec.GetFirstThing<Building_ABStairs2>(map);
+            Building_ABStairs2 building_ABStairs = adopt;
             CellRect footprint = building_ABStairs?.OccupiedRect() ?? GenAdj.OccupiedRect(intVec, Rotation, thingDef.Size);
+            if (building_ABStairs == null)
+            {
+                ABLinkLanding.ClearFootprint(map, bands, footprint, targetBand, thingDef, Faction);
+            }
             CarveLanding(map, bands, footprint, targetBand, building_ABStairs?.def ?? thingDef);
             if (building_ABStairs == null)
             {
-                spawningCounterpart = true;
+                Thing outer = counterpartInSpawn;
                 try
                 {
                     Thing thing = ThingMaker.MakeThing(thingDef, Stuff ?? GenStuff.DefaultStuffFor(thingDef));
@@ -343,12 +407,18 @@ namespace AsAboveSoBelow
                     {
                         thing.SetFactionDirect(Faction);
                     }
+                    counterpartInSpawn = thing;
 
-                    building_ABStairs = (Building_ABStairs2)GenSpawn.Spawn(thing, intVec, map, Rotation);
+                    // FullRefund, explicitly: the default overload is WipeMode.Vanish, which is how
+                    // #28 deleted walls and benches. After validation only plants and filth are
+                    // left to wipe; anything unexpected is refunded rather than deleted.
+                    // The far end takes the rotation its landing was validated for, even if its def rolls a random
+                    // rotation on spawn (Patch_GenSpawn_ABLinkCancelsPlans pins it for this instance).
+                    building_ABStairs = (Building_ABStairs2)GenSpawn.Spawn(thing, intVec, map, Rotation, WipeMode.FullRefund);
                 }
                 finally
                 {
-                    spawningCounterpart = false;
+                    counterpartInSpawn = outer;
                 }
             }
 
@@ -366,16 +436,7 @@ namespace AsAboveSoBelow
             return building_ABStairs;
         }
 
-        private ThingDef CounterpartDef()
-        {
-            string name = Ext?.counterpartDef;
-            if (string.IsNullOrEmpty(name))
-            {
-                // The far end travels the opposite way.
-                name = LevelDelta < 0 ? "AB2_StairsUp" : "AB2_StairsDown";
-            }
-            return DefDatabase<ThingDef>.GetNamedSilentFail(name);
-        }
+        private ThingDef CounterpartDef() => ABLinkLanding.CounterpartDefFor(def);
 
         internal static CellRect LandingApron(Map map, CellRect footprint, ThingDef connector)
         {
@@ -416,9 +477,11 @@ namespace AsAboveSoBelow
                     continue;
                 }
                 Building edifice = c.GetEdifice(map);
-                if (edifice != null && edifice.def.building != null && edifice.def.building.isNaturalRock)
+                if (edifice != null && ABLinkLanding.IsDiggable(edifice))
                 {
-                    edifice.Destroy(DestroyMode.Vanish);
+                    // Dug out as vanilla mining would: ore drops its yield and plain rock its
+                    // chunks (maintainer decision on #28), all kept on this band.
+                    ABLinkLanding.Excavate(edifice, map, bands, bandRect, footprint);
                 }
                 if (sky)
                 {
@@ -472,9 +535,15 @@ namespace AsAboveSoBelow
             collapsingShaft = true;
             try
             {
+                // Issue #31: a counterpart goes only when this is a shaft (collapse, unchanged) or
+                // nothing else still uses it. An ordinary pair behaves exactly as before. A middle
+                // landing shared by two ladders (saved before the fix) stays while either ladder
+                // stands, so removing one ladder never cuts the other route.
+                bool shaft = LinksAllLevels;
                 for (int i = 0; i < cps.Count; i++)
                 {
-                    if (cps[i] != null && cps[i].Spawned)
+                    if (cps[i] != null && cps[i].Spawned
+                        && (shaft || !ABLinkLanding.HasLiveCounterpart(cps[i], this)))
                     {
                         cps[i].Destroy(DestroyMode.Vanish);
                     }
@@ -527,6 +596,10 @@ namespace AsAboveSoBelow
                         + string.Join(", ", levels);
                 }
             }
+            if (lastBlock != null && !AnyLiveCounterpart)
+            {
+                mine += ": " + lastBlock;
+            }
             return string.IsNullOrEmpty(s) ? mine : s + "\n" + mine;
         }
 
@@ -535,6 +608,22 @@ namespace AsAboveSoBelow
             foreach (Gizmo g in base.GetGizmos())
             {
                 yield return g;
+            }
+            if (!AnyLiveCounterpart && Faction == Faction.OfPlayer)
+            {
+                yield return new Command_Action
+                {
+                    defaultLabel = "AB_RetryConnection".Translate(),
+                    defaultDesc = "AB_RetryConnectionDesc".Translate(),
+                    icon = LevelDelta > 0 ? ABTex.ViewLevelUp : ABTex.ViewLevelDown,
+                    action = delegate
+                    {
+                        if (TryEstablish(Map))
+                        {
+                            Messages.Message("AB_LinkConnected".Translate(LabelCap), this, MessageTypeDefOf.PositiveEvent, historical: false);
+                        }
+                    }
+                };
             }
             int myLevel = ABBands.LevelOf(Map, Position);
             for (int i = 0; i < counterparts.Count; i++)

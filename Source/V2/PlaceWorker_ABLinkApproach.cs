@@ -30,6 +30,8 @@ namespace AsAboveSoBelow
     /// could stand in. Deliberately generous in two directions:
     ///  - Cells under a MINE designation count. Placing a ladder inside a mountain you are
     ///    about to hollow out is normal play, and rejecting it would be infuriating.
+    ///  - Unexplored cells count. Fog hides what is there, so the refusal must not depend on it;
+    ///    they are also left out of the white outline for the same reason.
     ///  - Only ONE approach is required. Two is better and the footprints are sized for it
     ///    (1x1 = 4, 2x2 = 8, 3x3 = 12 cardinal approaches), but demanding more would reject
     ///    legitimate corridor and doorway placements.
@@ -38,9 +40,14 @@ namespace AsAboveSoBelow
     /// PlaceWorker_Cooler: sealing a stairwell in with planned walls is precisely the
     /// mistake that produced the bug, and it should be caught while it is still a plan.
     ///
-    /// The FAR side is deliberately not validated. The counterpart lands in a band that is
-    /// usually still solid rock - opening it is the entire point of building the link - so
-    /// requiring clear approaches over there would reject the normal case.
+    /// THE FAR LANDING IS VALIDATED FOR BLOCKERS, NOT FOR APPROACHES (issues #28, #31). The
+    /// far footprint must not hold a player building or frame, a protected structure, another
+    /// paired link or a steam geyser (see <see cref="ABLinkLanding"/>); those cells are tinted
+    /// red on the ghost. Only cells the player can see are checked: an unexplored landing is
+    /// never refused, only hinted, and rock and ruins there are cleared when it is built.
+    /// Approaches on the far side stay unvalidated on purpose: the counterpart lands in a band
+    /// that is usually still solid rock - opening it is the entire point of building the link -
+    /// so requiring clear approaches over there would reject the normal case.
     /// </summary>
     public class PlaceWorker_ABLinkApproach : PlaceWorker
     {
@@ -57,28 +64,65 @@ namespace AsAboveSoBelow
                 return new AcceptanceReport("AB_NotBandedHere".Translate());
             }
 
-            ABBandStairsExt modExtension = def.GetModExtension<ABBandStairsExt>();
-            if (modExtension != null && !modExtension.linksAllLevels)
-            {
-                int band = aBBandMap.BandOf(center) + modExtension.levelDelta;
-                if (!aBBandMap.BandExists(band))
-                {
-                    return new AcceptanceReport(((modExtension.levelDelta > 0) ? "AB_NoLevelAbove" : "AB_NoLevelBelow").Translate());
-                }
-            }
-
             CellRect footprint = GenAdj.OccupiedRect(center, rot, def.Size);
-            if ((modExtension == null || modExtension.linksAllLevels || modExtension.levelDelta > 0) && !ABOrbitRules.LinkMayRise(map, footprint))
+            LandingReport landing = def is ThingDef linkDef && ABLinkLanding.IsLinkDef(linkDef)
+                ? ABLinkLanding.CheckForUI(map, linkDef, center, rot, thingToIgnore)
+                : null;
+            // The shared preflight (ABLinkLanding.Check), explored cells only - the same rules the
+            // construction gate, frame completion and the far-end spawn enforce. Refusals about the link
+            // itself (no level, platform, the landing leaving its level) come before the approach check,
+            // refusals about what stands on a landing after it, as before.
+            if (landing != null && landing.AboutTheLink)
             {
-                return new AcceptanceReport("AB_OrbitLinkNeedsPlatform".Translate());
+                return new AcceptanceReport(landing.Message(map));
             }
 
-            if (AnyApproach(footprint, map, thingToIgnore))
+            if (!AnyApproach(footprint, map, thingToIgnore))
             {
-                return true;
+                return new AcceptanceReport("AB_LinkNeedsApproach".Translate());
             }
 
-            return new AcceptanceReport("AB_LinkNeedsApproach".Translate());
+            if (landing != null && !landing.Ok)
+            {
+                return new AcceptanceReport(landing.Message(map));
+            }
+
+            return true;
+        }
+
+        /// <summary>Next to the cursor: why the landing is blocked (red), or that it leads into
+        /// unexplored ground.</summary>
+        public override void DrawPlaceMouseAttachments(float curX, ref float curY, BuildableDef def, IntVec3 center,
+            Rot4 rot)
+        {
+            Map map = Find.CurrentMap;
+            if (map == null || !(def is ThingDef linkDef) || !ABLinkLanding.IsLinkDef(def) || !center.InBounds(map))
+            {
+                return;
+            }
+            LandingReport landing = ABLinkLanding.CheckForUI(map, linkDef, center, rot, null);
+            string text;
+            Color colour;
+            if (!landing.Ok)
+            {
+                text = landing.Message(map);
+                colour = ColorLibrary.RedReadable;
+            }
+            else if (landing.AnyFogged)
+            {
+                text = "AB_LandingUnexplored".Translate();
+                colour = Color.white;
+            }
+            else
+            {
+                return;
+            }
+            Text.Font = GameFont.Small;
+            Rect rect = new Rect(curX, curY, 400f, Text.CalcHeight(text, 400f));
+            GUI.color = colour;
+            Widgets.Label(rect, text);
+            GUI.color = Color.white;
+            curY += rect.height;
         }
 
         /// <summary>Outlines the cells a pawn will be able to walk in from, so a bad spot is
@@ -96,19 +140,48 @@ namespace AsAboveSoBelow
             // cursor is up, and DrawFieldEdges only reads the list. One allocation per frame
             // of an at-most-perimeter-sized list is small but it is pure garbage, and this
             // is the one draw path in the mod that a player holds open for minutes.
-            ghostOpen.Clear();
-            foreach (IntVec3 c in ApproachCells(footprint))
-            {
-                if (IsUsableApproach(c, map, thing))
-                {
-                    ghostOpen.Add(c);
-                }
-            }
+            OutlineCells(footprint, map, thing, ghostOpen);
             if (ghostOpen.Count > 0)
             {
                 GenDraw.DrawFieldEdges(ghostOpen, Color.white);
             }
+
+            // Red where the far landing is blocked. The landing has the same x/z as the ghost,
+            // so the red cells are exactly the ones to move off; no view of the other floor needed.
+            ABBandMap bands = ABBands.CompOf(map);
+            if (bands == null || !bands.Banded || !ABLinkLanding.IsLinkDef(def) || !center.InBounds(map))
+            {
+                return;
+            }
+            LandingReport landing = ABLinkLanding.CheckForUI(map, def, center, rot, thing);
+            ghostBlocked.Clear();
+            ghostBlockedSet.Clear();
+            int here = bands.BandOf(center);
+            for (int i = 0; i < landing.BlockedCells.Count; i++)
+            {
+                // Projected onto this floor; an elevator's landings on several floors share cells.
+                IntVec3 projected = bands.Translate(landing.BlockedCells[i], here);
+                if (ghostBlockedSet.Add(projected))
+                {
+                    ghostBlocked.Add(projected);
+                }
+            }
+            if (ghostBlocked.Count == 0)
+            {
+                return;
+            }
+            Material fill = SolidColorMaterials.SimpleSolidColorMaterial(new Color(1f, 0.1f, 0.1f, 0.45f));
+            for (int i = 0; i < ghostBlocked.Count; i++)
+            {
+                Vector3 pos = ghostBlocked[i].ToVector3ShiftedWithAltitude(AltitudeLayer.MetaOverlays);
+                Graphics.DrawMesh(MeshPool.plane10, pos, Quaternion.identity, fill, 0);
+            }
+            GenDraw.DrawFieldEdges(ghostBlocked, Color.red);
         }
+
+        private static readonly List<IntVec3> ghostBlocked = new List<IntVec3>();
+
+        private static readonly HashSet<IntVec3> ghostBlockedSet = new HashSet<IntVec3>();
 
         /// <summary>Scratch for <see cref="DrawGhost"/>. Main thread only - PlaceWorkers are
         /// drawn from the UI pass and never off it.</summary>
@@ -144,11 +217,31 @@ namespace AsAboveSoBelow
             }
         }
 
+        /// <summary>The approach cells the ghost outlines in white: explored ones a pawn could step in
+        /// from. Fogged cells are never outlined, so the overlay says nothing about what fog hides.</summary>
+        public static void OutlineCells(CellRect footprint, Map map, Thing thingToIgnore, List<IntVec3> into)
+        {
+            into.Clear();
+            foreach (IntVec3 c in ApproachCells(footprint))
+            {
+                if (c.InBounds(map) && !c.Fogged(map) && IsUsableApproach(c, map, thingToIgnore))
+                {
+                    into.Add(c);
+                }
+            }
+        }
+
         private static bool IsUsableApproach(IntVec3 c, Map map, Thing thingToIgnore)
         {
             if (!c.InBounds(map))
             {
                 return false;
+            }
+            // An unexplored neighbour might be open: give the benefit of the doubt rather than
+            // refuse (or accept) on what the player cannot see. Vanilla's Impassable ignores fog.
+            if (c.Fogged(map))
+            {
+                return true;
             }
             // Rock the player has already marked for mining is about to become floor.
             if (map.designationManager.DesignationAt(c, DesignationDefOf.Mine) != null)

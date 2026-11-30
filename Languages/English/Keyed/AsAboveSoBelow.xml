@@ -28,6 +28,22 @@
   <AB_GoToLevel>{0} (level {1})</AB_GoToLevel>
 
   <AB_LinkNeedsApproach>Must have at least one open cell directly beside it (not diagonal) for pawns to step in from.</AB_LinkNeedsApproach>
+  <AB_LandingBlocked>The landing on level {0} is blocked by {1}.</AB_LandingBlocked>
+  <AB_LandingPairedLink>A link already lands here on level {0}. Place it one cell over.</AB_LandingPairedLink>
+  <AB_LinkRotationUnpinned>Its far end could land facing the wrong way, because another mod changed how things are spawned. The log has the patch error.</AB_LinkRotationUnpinned>
+  <AB_LinkNotConnectedPatch>{0} is not connected: {1}</AB_LinkNotConnectedPatch>
+  <AB_LinkCancelledPlan>Cancelled the {0} where the {1} was placed.</AB_LinkCancelledPlan>
+  <AB_LandingGeyser>The landing on level {0} would cover a {1}.</AB_LandingGeyser>
+  <AB_LandingOutOfBand>The landing on level {0} would not fit on that level. Move it away from the level's edge.</AB_LandingOutOfBand>
+  <AB_PlannedLandingFor>Planned landing for the {0} from level {1}.</AB_PlannedLandingFor>
+  <AB_LinkOverPlan>Something is already planned here: {0}.</AB_LinkOverPlan>
+  <AB_LinkOverGeyser>Can't build a link over a steam geyser.</AB_LinkOverGeyser>
+  <AB_LandingUnexplored>Leads into unexplored ground. Rock and ruins there will be cleared.</AB_LandingUnexplored>
+  <AB_LandingRevealed>The {0} reached level {1}, but {2} is in the way. Construction is paused; the materials stay in the frame.</AB_LandingRevealed>
+  <AB_LinkNotConnected>{0} is not connected: {1} Clear it, then use Retry connection.</AB_LinkNotConnected>
+  <AB_LinkConnected>{0} is connected.</AB_LinkConnected>
+  <AB_RetryConnection>Retry connection</AB_RetryConnection>
+  <AB_RetryConnectionDesc>Try again to connect this link to the other level. Its landing must be clear of buildings, protected structures, other links and steam geysers.</AB_RetryConnectionDesc>
   <AB_OrbitLinkNeedsPlatform>In orbit, only orbital platform ground carries a level above. Gravship decks and open space do not.</AB_OrbitLinkNeedsPlatform>
 
   <AB_GoDown>Go down the stairs</AB_GoDown>
