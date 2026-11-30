@@ -199,6 +199,21 @@ namespace AsAboveSoBelow
             }
         }
 
+        /// <summary>A Combat Extended round has just crossed a floor at
+        /// <paramref name="upperCell"/> (ABCEFlight): mark it the way a solved opening is
+        /// marked at launch.</summary>
+        public static void MarkCrossing(Map map, IntVec3 upperCell, int upperBand, int lowerBand,
+            Thing launcher)
+        {
+            if (map == null)
+            {
+                return;
+            }
+            bool incoming = launcher != null && Faction.OfPlayerSilentFail != null
+                && launcher.HostileTo(Faction.OfPlayer);
+            MarkOpening(map, upperCell, upperBand, lowerBand, incoming);
+        }
+
         private static void MarkOpening(Map map, IntVec3 opening, int upperBand, int lowerBand,
             bool incoming)
         {
@@ -262,6 +277,15 @@ namespace AsAboveSoBelow
                 {
                     list.RemoveAt(i);
                     continue;
+                }
+                // ⚠ THE BAND IS READ FROM WHERE THE ROUND IS NOW, not fixed at launch: a
+                // Combat Extended round starts in the shooter's band and moves one band each
+                // time it crosses a floor (ABCEFlight). A remapped round is already in its
+                // target's band, so for those this is the band they were registered with.
+                IntVec3 now = e.proj.Position;
+                if (now.InBounds(map) && !bands.InGutter(now))
+                {
+                    e.band = bands.BandOf(now);
                 }
                 if (e.band == viewBand)
                 {

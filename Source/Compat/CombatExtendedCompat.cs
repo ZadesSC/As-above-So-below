@@ -32,11 +32,13 @@ namespace AsAboveSoBelow
     ///      §41c rule; CE's own code would otherwise decide on raw range),
     ///   2. AIM SPACE localized (ShiftVecReportFor's distance cell + ShiftTarget's aim
     ///      vector - CE's bearing and ballistic angle both come from these),
-    ///   3. ORIGIN remapped into the target's band at ProjectileCE.Launch, so the round
-    ///      flies band-locally where the target actually is - collisions, suppression and
-    ///      impact all land on the right level. The relay draws it through ceiling holes
-    ///      like any other round (it is registered as a Thing; the relay was retyped for
-    ///      exactly this).
+    ///   3. FLIGHT across floors (ABCEFlight): the round leaves from the real shooter on
+    ///      CE's own arc, aimed at the target's real height, and moves one band where that
+    ///      arc crosses a floor over open air - collisions, suppression and impact happen on
+    ///      whichever level the round is on at the time. Overhead fire keeps the
+    ///      map-coordinate remap at ProjectileCE.Launch, and instant ray casts keep the
+    ///      launch-time remap to the solved crossing. The relay draws every cross-band round
+    ///      from whichever band is viewed.
     ///
     /// ⚠ EVERY PATCH HERE IS REFLECTION-ONLY AND SHAPE-VALIDATED. No CE type appears in any
     /// signature (project law; also what lets this compile and load without CE installed).
@@ -105,7 +107,6 @@ namespace AsAboveSoBelow
             ceOpeningEmergences = 0;
             ceLaunchUnsolved = 0;
             ceRayCastsRemapped = 0;
-            ceFusesAdjusted = 0;
             ceCeilingEntries = 0;
             ceCeilingPullbacks = 0;
         }
@@ -117,7 +118,7 @@ namespace AsAboveSoBelow
                 return "CE: not loaded";
             }
 
-            return "CE: solved=" + ceShotsSolved + " denied=" + ceShotsDenied + " originsRemapped=" + ceOriginsRemapped + " suppressionScaled=" + ceSuppressionScaled + " highGroundShots=" + ceHighGroundShots + " turretOrders=" + ceTurretOrdersLocalized + " fireArcs=" + ceFireArcsLocalized + " leanSolves=" + ceLeanSolves + " coverEyeReads=" + ceCoverEyeReads + " openingEmergences=" + ceOpeningEmergences + " unsolvedLaunches=" + ceLaunchUnsolved + " rayCasts=" + ceRayCastsRemapped + " fusesAdjusted=" + ceFusesAdjusted + " ceilingEntries=" + ceCeilingEntries + " ceilingPullbacks=" + ceCeilingPullbacks + (suppressionSeamFound ? "" : " | ⚠ suppression seam MISSING (CE renamed it)") + (coverSeamArmed ? "" : " | ⚠ cover walk NOT ARMED (cross-level cover stripped instead)") + (heightSeamArmed ? "" : " | ⚠ instant-shot height seam NOT ARMED") + ((tProjectilePropsCE == null || pGravityPerWidth != null) ? "" : " | ⚠ GravityPerWidth NOT FOUND (every remapped round treated as straight)") + ((mBoundsFor != null) ? "" : (boundsThrew ? " | ⚠ GetBoundsFor switched off after throwing (ceiling entries ignore the target's box)" : " | ⚠ GetBoundsFor NOT FOUND (ceiling entries ignore the target's box)")) + (launchSeamFound ? "" : " | ⚠ launch seam MISSING (rounds fly on the shooter's level)");
+            return "CE: solved=" + ceShotsSolved + " denied=" + ceShotsDenied + " originsRemapped=" + ceOriginsRemapped + " suppressionScaled=" + ceSuppressionScaled + " highGroundShots=" + ceHighGroundShots + " turretOrders=" + ceTurretOrdersLocalized + " fireArcs=" + ceFireArcsLocalized + " leanSolves=" + ceLeanSolves + " coverEyeReads=" + ceCoverEyeReads + " openingEmergences=" + ceOpeningEmergences + " unsolvedLaunches=" + ceLaunchUnsolved + " rayCasts=" + ceRayCastsRemapped + " ceilingEntries=" + ceCeilingEntries + " ceilingPullbacks=" + ceCeilingPullbacks + (suppressionSeamFound ? "" : " | ⚠ suppression seam MISSING (CE renamed it)") + (coverSeamArmed ? "" : " | ⚠ cover walk NOT ARMED (cross-level cover stripped instead)") + (heightSeamArmed ? "" : " | ⚠ instant-shot height seam NOT ARMED") + ((tProjectilePropsCE == null || pGravityPerWidth != null) ? "" : " | ⚠ GravityPerWidth NOT FOUND (every remapped round treated as straight)") + ((mBoundsFor != null) ? "" : (boundsThrew ? " | ⚠ GetBoundsFor switched off after throwing (ceiling entries ignore the target's box)" : " | ⚠ GetBoundsFor NOT FOUND (ceiling entries ignore the target's box)")) + (launchSeamFound ? "" : " | ⚠ launch seam MISSING (rounds fly on the shooter's level)") + " | " + ABCEFlight.CounterReport();
         }
 
         public static bool Active
@@ -182,7 +183,6 @@ namespace AsAboveSoBelow
 
             if (tProjectilePropsCE != null)
             {
-                fArmingDelay = Typed(AccessTools.Field(tProjectilePropsCE, "armingDelay"), typeof(int));
                 pGravityPerWidth = AccessTools.Property(tProjectilePropsCE, "GravityPerWidth");
                 if (pGravityPerWidth != null && pGravityPerWidth.PropertyType != typeof(float))
                 {
@@ -205,41 +205,6 @@ namespace AsAboveSoBelow
             }
             return 1f;
         }
-        internal static void AdjustFuse(Thing proj, Remap r, float shotSpeed, float angleBefore, float angleAfter)
-        {
-            Type type = proj.GetType();
-            if (!fuseFields.TryGetValue(type, out var value))
-            {
-                value = Typed(AccessTools.Field(type, "ticksToBurst"), typeof(int));
-                fuseFields[type] = value;
-            }
-
-            if (value == null)
-            {
-                return;
-            }
-
-            int num = (int)value.GetValue(proj);
-            float num2 = shotSpeed / 60f * Mathf.Cos(angleBefore);
-            float num3 = shotSpeed / 60f * Mathf.Cos(angleAfter);
-            if (num > 0 && !(num2 < 0.001f))
-            {
-                float num4 = ((num3 < 0.001f) ? 0f : (r.newDist / num3));
-                int a = 1;
-                if (fArmingDelay != null && proj.def?.projectile != null && fArmingDelay.DeclaringType.IsInstanceOfType(proj.def.projectile))
-                {
-                    a = Mathf.Max(1, (int)fArmingDelay.GetValue(proj.def.projectile));
-                }
-
-                int num5 = Mathf.Max(a, num + Mathf.RoundToInt(num4 - r.oldDist / num2));
-                if (num5 != num)
-                {
-                    value.SetValue(proj, num5);
-                    ceFusesAdjusted++;
-                }
-            }
-        }
-
         private static bool TryCeilingEntry(LocalTargetInfo intended, Map map, bool straight, float g, float shotSpeed, float angleIn, Vector2 dir, float targetHeight, ref Remap r, ref Vector2 aimThere, ref Vector2 newOrigin, out float angle)
         {
             angle = 0f;
@@ -376,12 +341,13 @@ namespace AsAboveSoBelow
             else
             {
                 r.solved = ABCombatV2.TrySolveForLaunch(map, bands, c, originCell, intended,
-                    props != null && props.mustCastOnOpenGround, out sol);
+                    props != null && props.mustCastOnOpenGround,
+                    (verb?.caster ?? fLauncher?.GetValue(proj) as Thing) is Pawn, out sol);
             }
             if (!r.solved)
             {
-                // ⚠ AN UNSOLVED ROUND IS NOT REMAPPED. A cast never launches one (CE re-checks
-                // the shoot line on every burst shot); this is for direct Launch callers. It
+                // ⚠ AN UNSOLVED ROUND IS NOT REMAPPED. Only overhead fire and instant ray
+                // casts come through here now; everything else flies for real (ABCEFlight). It
                 // used to be moved into the target's band at the shooter's column, through
                 // whatever floor was there. It now flies on its own level.
                 ceLaunchUnsolved++;
@@ -770,7 +736,6 @@ namespace AsAboveSoBelow
             }
         }
 
-        private static readonly Dictionary<Type, FieldInfo> fuseFields = new Dictionary<Type, FieldInfo>();
 
         internal const float MinCeilingRun = 0.5f;
 
@@ -802,7 +767,6 @@ namespace AsAboveSoBelow
 
         public static int ceCeilingEntries;
 
-        public static int ceFusesAdjusted;
 
         public static int ceRayCastsRemapped;
 
@@ -826,7 +790,6 @@ namespace AsAboveSoBelow
 
         private static Type tProjectilePropsCE;
 
-        internal static FieldInfo fArmingDelay;
 
         internal static PropertyInfo pGravityPerWidth;
 
@@ -1130,12 +1093,17 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// SEAM 3: the origin remap. TryRemap solves this round's own crossing from its origin
-    /// and intended target; when there is one, the 2D origin moves to where the shot line
-    /// enters the TARGET's band and the round flies the rest of the way band-locally -
-    /// collisions, suppression and impact all on the correct level. An unsolved round is
-    /// left alone on its own level. Also registers with the relay, which draws it through
-    /// ceiling holes like any round.
+    /// SEAM 3: the launch. A cross-band CE round is NOT moved: it leaves from the real
+    /// shooter, in the shooter's band, on CE's own arc, and ABCEFlight moves it a band at a
+    /// time where that arc crosses a floor over open air (phase 2 of cross-floor
+    /// ballistics; phase 1 remapped the origin to the solved crossing instead). Two things
+    /// are still fixed here:
+    ///   * minCollisionDistance - CE computed it from the raw cell distance, which across
+    ///     bands includes a whole Slot, so nearby bystanders could never be hit; it is
+    ///     recomputed from the band-local distance;
+    ///   * the relay registration, which draws the round from whichever band is viewed.
+    /// OVERHEAD FIRE keeps the map-coordinate rule: the shell's origin moves to its own
+    /// column on the target's level (TryRemap), exactly as before.
     /// </summary>
     [HarmonyPatch]
     public static class Patch_CE_ProjectileLaunch_ABCrossBand
@@ -1170,98 +1138,99 @@ namespace AsAboveSoBelow
         {
             try
             {
-                if (__instance == null || __0 == null || !__0.Spawned || !ABCombatV2.Enabled)
+                if (__instance == null || __0 == null || !__0.Spawned || !ABCombatV2.Enabled
+                    || ABCECompat.fIntendedTarget == null)
                 {
                     return;
                 }
 
                 Map map = __0.Map;
-                ABBandMap aBBandMap = ABBands.CompOf(map);
-                if (aBBandMap == null || !aBBandMap.Banded)
+                ABBandMap bands = ABBands.CompOf(map);
+                if (bands == null || !bands.Banded)
                 {
                     return;
                 }
 
-                Vector2 vector = __1;
-                float shotAngle = (float)ABCECompat.fShotAngle.GetValue(__instance);
-                float shotRotation = (float)ABCECompat.fShotRotation.GetValue(__instance);
-                float shotHeight = (float)ABCECompat.fShotHeight.GetValue(__instance);
-                float shotSpeed = (float)ABCECompat.fShotSpeed.GetValue(__instance);
+                LocalTargetInfo intended = (LocalTargetInfo)ABCECompat.fIntendedTarget.GetValue(__instance);
+                if (!intended.IsValid || !intended.Cell.InBounds(map) || bands.InGutter(intended.Cell))
+                {
+                    return;
+                }
+                IntVec3 originCell = new IntVec3(Mathf.FloorToInt(__1.x), 0, Mathf.FloorToInt(__1.y));
+                IntVec3 root = ABCombatV2.LaunchRoot(map, bands,
+                    __instance.Spawned ? __instance.Position : IntVec3.Invalid, originCell);
+                if (!root.IsValid)
+                {
+                    return;
+                }
+                int bandFrom = bands.BandOf(root);
+                int bandTo = bands.BandOf(intended.Cell);
+                if (bandFrom == bandTo)
+                {
+                    return;
+                }
+
                 Verb verb = ABCombatV2.LaunchVerb(__0, __2);
-                float num = shotAngle;
-                if (!ABCECompat.TryRemap(__instance, map, aBBandMap, ref __1, ref shotAngle, ref shotRotation, ref shotHeight, shotSpeed, instant: false, verb, verb?.verbProps, out var r))
+                if (ABCombatV2.LaunchIsOverhead(__instance.def, verb, verb?.verbProps) || !ABCEFlight.Armed)
                 {
+                    LaunchByMapCoordinates(__instance, __0, map, bands, ref __1, verb);
                     return;
                 }
 
-                ABCECompat.fShotAngle.SetValue(__instance, shotAngle);
-                ABCECompat.fShotRotation.SetValue(__instance, shotRotation);
-                ABCECompat.fShotHeight.SetValue(__instance, shotHeight);
-                ABCECompat.fMinCollision.SetValue(__instance, ABCECompat.MinCollisionFor(r.fromCeiling ? r.runToTarget : r.newDist));
-                if (r.viaOpening)
-                {
-                    ABCECompat.fIgnoreRoof?.SetValue(__instance, true);
-                    ABCECompat.AdjustFuse(__instance, r, shotSpeed, num, shotAngle);
-                    ABCECompat.ceOpeningEmergences++;
-                }
-
-                ABCECompat.ceOriginsRemapped++;
-                ABCombatRelay.Register(__instance, __0, r.bandFrom, r.bandTo, r.sol);
+                // THE REAL FLIGHT. Nothing about the round moves; only the collision gate is
+                // made band-local, measured to where the target stands as seen from the
+                // shooter's band.
+                Vector3 aim = (intended.HasThing && intended.Thing.Spawned && intended.Thing.Map == map)
+                    ? intended.Thing.TrueCenter() : intended.Cell.ToVector3Shifted();
+                Vector2 aimHere = new Vector2(aim.x, aim.z + (bandFrom - bandTo) * bands.Slot);
+                float dist = Mathf.Max(0.5f, (aimHere - __1).magnitude);
+                ABCECompat.fMinCollision.SetValue(__instance, ABCECompat.MinCollisionFor(dist));
+                ABCEFlight.launched++;
+                ABCombatRelay.Register(__instance, __0, bandFrom, bandTo, default(ABShotSolution));
                 if (ABV2Debug.LogCombat)
                 {
-                    string[] array = new string[17]
-                    {
-                        "CE projectile ",
-                        __instance.def.defName,
-                        " origin ",
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null
-                    };
-                    Vector2 vector2 = vector;
-                    array[3] = vector2.ToString();
-                    array[4] = " (band ";
-                    array[5] = r.bandFrom.ToString();
-                    array[6] = ") -> ";
-                    vector2 = __1;
-                    array[7] = vector2.ToString();
-                    array[8] = " (band ";
-                    array[9] = r.bandTo.ToString();
-                    array[10] = ") ";
-                    string text;
-                    if (!r.viaOpening)
-                    {
-                        text = "shooter's column (shell)";
-                    }
-                    else
-                    {
-                        IntVec3 opening = r.sol.opening;
-                        text = "out of opening " + opening.ToString();
-                    }
-
-                    array[11] = text;
-                    array[12] = ", aim dist ";
-                    array[13] = r.oldDist.ToString("0.0");
-                    array[14] = " -> ";
-                    array[15] = r.newDist.ToString("0.0");
-                    array[16] = (r.fromCeiling ? (", enters at the ceiling (height " + r.oldHeight.ToString("0.00") + " -> " + r.newHeight.ToString("0.00") + ", angle " + (num * 57.29578f).ToString("0.0") + " -> " + (shotAngle * 57.29578f).ToString("0.0") + " deg, vertical miss " + r.alongBearing.ToString("+0.00;-0.00;0.00") + " along the flight" + (r.pulledBack ? ", entry pulled back" : "") + ")") : "");
-                    ABV2Debug.Combat(string.Concat(array));
+                    ABV2Debug.Combat("CE projectile " + __instance.def.defName + " flies from "
+                        + __1.ToString("F2") + " (band " + bandFrom + ") at " + intended.Cell
+                        + " (band " + bandTo + "), band-local distance " + dist.ToString("0.0")
+                        + ", angle " + ((float)ABCECompat.fShotAngle.GetValue(__instance) * 57.29578f).ToString("0.0")
+                        + " deg");
                 }
             }
             catch (Exception e)
             {
                 ABGuard.Disable(ABGuard.Combat, e, "CE cross-band projectile origin");
+            }
+        }
+
+        /// <summary>Overhead fire: the phase 1 remap, which for a shell is its own column on
+        /// the target's level.</summary>
+        private static void LaunchByMapCoordinates(Thing proj, Thing launcher, Map map, ABBandMap bands,
+            ref Vector2 origin, Verb verb)
+        {
+            Vector2 before = origin;
+            float shotAngle = (float)ABCECompat.fShotAngle.GetValue(proj);
+            float shotRotation = (float)ABCECompat.fShotRotation.GetValue(proj);
+            float shotHeight = (float)ABCECompat.fShotHeight.GetValue(proj);
+            float shotSpeed = (float)ABCECompat.fShotSpeed.GetValue(proj);
+            if (!ABCECompat.TryRemap(proj, map, bands, ref origin, ref shotAngle, ref shotRotation, ref shotHeight, shotSpeed, instant: false, verb, verb?.verbProps, out var r))
+            {
+                return;
+            }
+            ABCECompat.fShotAngle.SetValue(proj, shotAngle);
+            ABCECompat.fShotRotation.SetValue(proj, shotRotation);
+            ABCECompat.fShotHeight.SetValue(proj, shotHeight);
+            ABCECompat.fMinCollision.SetValue(proj, ABCECompat.MinCollisionFor(r.newDist));
+            if (!(proj.def?.projectile?.flyOverhead ?? false))
+            {
+                ABCEFlight.MarkMapCoordinates(proj);
+            }
+            ABCECompat.ceOriginsRemapped++;
+            ABCombatRelay.Register(proj, launcher, r.bandFrom, r.bandTo, r.sol);
+            if (ABV2Debug.LogCombat)
+            {
+                ABV2Debug.Combat("CE projectile " + proj.def.defName + " origin " + before.ToString()
+                    + " (band " + r.bandFrom + ") -> " + origin.ToString() + " (band " + r.bandTo
+                    + ") by map coordinates" + (r.viaOpening ? " out of opening " + r.sol.opening : " (shell)"));
             }
         }
     }
