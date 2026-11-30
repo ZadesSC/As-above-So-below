@@ -244,9 +244,32 @@ namespace AsAboveSoBelow
             {
                 bool incoming = launcher != null && Faction.OfPlayerSilentFail != null
                     && launcher.HostileTo(Faction.OfPlayer);
-                MarkOpening(map, sol.opening, Mathf.Max(fromBand, toBand),
-                    Mathf.Min(fromBand, toBand), incoming);
+                if (sol.floors != null)
+                {
+                    // ⚠ One marker per floor, at that floor's own crossing, seen from the band
+                    // above and the band below it: across several levels the line does not
+                    // cross every floor at the opening's column (Fable #41 review, finding 4).
+                    for (int k = 0; k < sol.floors.Length; k++)
+                    {
+                        int floorBand = BandOfOrNone(map, sol.floors[k]);
+                        if (floorBand > 0)
+                        {
+                            MarkOpening(map, sol.floors[k], floorBand, floorBand - 1, incoming);
+                        }
+                    }
+                }
+                else
+                {
+                    MarkOpening(map, sol.opening, Mathf.Max(fromBand, toBand),
+                        Mathf.Min(fromBand, toBand), incoming);
+                }
             }
+        }
+
+        private static int BandOfOrNone(Map map, IntVec3 c)
+        {
+            ABBandMap bands = ABBands.CompOf(map);
+            return bands == null || !c.InBounds(map) || bands.InGutter(c) ? -1 : bands.BandOf(c);
         }
 
         /// <summary>A Combat Extended round has just crossed a floor at

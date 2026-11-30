@@ -263,7 +263,7 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
 
     private Verb MortarVerb => mortar == null ? null : (Verb)AccessTools.Property(mortar.GetType(), "AttackVerb").GetValue(mortar);
 
-    private static void Arm(Context c, Pawn pawn, string gun)
+    internal static void Arm(Context c, Pawn pawn, string gun)
     {
         CrossLevelFireShow.MakeAbleToShoot(pawn);
         var weapon = (ThingWithComps)ThingMaker.MakeThing(c.Def<ThingDef>(gun));
@@ -285,7 +285,7 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
     // ---------------------------------------------------------------- firing helpers
 
     /// <summary>A real TryCastShot. Returns the new round (null if none was fired).</summary>
-    private static Thing Cast(Map map, Verb verb, LocalTargetInfo target, bool zeroed)
+    internal static Thing Cast(Map map, Verb verb, LocalTargetInfo target, bool zeroed)
     {
         Reload(verb.EquipmentSource);
         AccessTools.Field(VerbCE, "numShotsFired")?.SetValue(verb, 0);
@@ -310,7 +310,7 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
     /// target's real height (one storey per band below or above), with no dispersion. Used
     /// where the mod refuses the cast (no line), to see what the round itself would do.
     /// </summary>
-    private static Thing DirectLaunch(Map map, Pawn launcher, Pawn target) =>
+    internal static Thing DirectLaunch(Map map, Pawn launcher, Pawn target) =>
         DirectLaunchFrom(map, launcher, launcher.Position, new LocalTargetInfo(target), null, null);
 
     /// <summary>
@@ -319,7 +319,7 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
     /// pawn's height; the ground for a cell), one storey lower or higher per band. Optional
     /// projectile def and elevation override for lobs.
     /// </summary>
-    private static Thing DirectLaunchFrom(Map map, Pawn launcher, IntVec3 from, LocalTargetInfo target, ThingDef projOverride, float? angleOverride)
+    internal static Thing DirectLaunchFrom(Map map, Pawn launcher, IntVec3 from, LocalTargetInfo target, ThingDef projOverride, float? angleOverride)
     {
         var bands = Bands(map);
         int fromBand = BandOf(bands, from);
@@ -352,7 +352,7 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
     /// <summary>Where CE aims on a target: 0.65 of a pawn's collision height (the average of
     /// its bottom and middle regions), the middle of a thing's height range, the ground for
     /// a cell.</summary>
-    private static float AimHeight(LocalTargetInfo target)
+    internal static float AimHeight(LocalTargetInfo target)
     {
         if (!target.HasThing)
             return 0f;
