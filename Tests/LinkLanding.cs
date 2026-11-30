@@ -4180,7 +4180,10 @@ public sealed class LandingYieldOverflow : LandingCase
                     // The dig cell must be the vein carrying the test yield, not whatever rock the map put there.
                     GenSpawn.Spawn(c.Def<ThingDef>("MineableSteel"), dig, map);
                     map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
-                    var logs = area.Cells.Where(q => q != dig && farRect.Contains(q) && q.x % 2 == 0)
+                    // A random-rotation yield needs a spot clear at all four rotations, which alternate log columns never
+                    // leave; so in that case a 3x3 block beside the dig is left free.
+                    var block = new CellRect(dig.x + 1, dig.z - 3, 3, 3);
+                    var logs = area.Cells.Where(q => q != dig && farRect.Contains(q) && q.x % 2 == 0 && !(randomize && block.Contains(q)))
                         .Select(q => GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.WoodLog), q, map)).ToList();
                     var logSnap = logs.Select(t => (t, t.Position, t.stackCount)).ToList();
                     int lost0 = ABLinkLanding.YieldNotPlaced;
