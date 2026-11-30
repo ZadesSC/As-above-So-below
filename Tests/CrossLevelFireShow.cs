@@ -221,3 +221,283 @@ public sealed class CrossLevelShot
         }
     }
 }
+
+/// <summary>A solver answer read back by reflection (the mod's struct is internal to it).</summary>
+public struct CrossLevelSol
+{
+    public bool valid;
+    public IntVec3 opening;
+    public IntVec3 entry;
+    public float distance;
+
+    public override string ToString() => "valid=" + valid + " opening=" + opening + " entry=" + entry + " distance=" + distance;
+
+    public static CrossLevelSol Solve(Map map, IntVec3 root, IntVec3 target, float range)
+    {
+        var args = new object[] { map, root, target, range, 0f, false, null };
+        AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABShaft"), "TrySolve").Invoke(null, args);
+        var boxed = args[6];
+        var t = boxed.GetType();
+        return new CrossLevelSol
+        {
+            valid = (bool)t.GetField("valid").GetValue(boxed),
+            opening = (IntVec3)t.GetField("opening").GetValue(boxed),
+            entry = (IntVec3)t.GetField("entry").GetValue(boxed),
+            distance = (float)t.GetField("distance").GetValue(boxed)
+        };
+    }
+}
+
+/// <summary>
+/// Fire several rounds through real casts in one frame, then wait (native frames) until every
+/// one of them has landed.
+/// </summary>
+public sealed class CrossLevelVolley
+{
+    public readonly string Name;
+    private readonly int count;
+    private readonly Func<bool> fire;
+    private int step;
+    private int wait;
+    public readonly List<Thing> Rounds = new List<Thing>();
+    public int Fired;
+
+    public CrossLevelVolley(string name, int count, Func<bool> fire)
+    {
+        Name = name;
+        this.count = count;
+        this.fire = fire;
+    }
+
+    public bool Advance(Context c)
+    {
+        if (step == 0)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                var before = CrossLevelFireShow.Projectiles(c.Map);
+                if (fire())
+                    Fired++;
+                Rounds.AddRange(CrossLevelFireShow.Projectiles(c.Map).Where(t => !before.Contains(t)));
+            }
+            step = 1;
+            wait = 600;
+            return false;
+        }
+        return Rounds.All(r => !r.Spawned) || --wait <= 0;
+    }
+}
+
+/// <summary>
+/// The review round's additions, shared by the vanilla and CE scenarios (same fixture):
+///   * a 2x2 autocannon turret on the roof firing east at a target 10 cells away below. Of its
+///     four cells, and of the cells next to its draw-position cell (the far corner, where a
+///     lean search from the draw position would look), ONLY the cell it is placed on has a
+///     crossing, through a one-cell hole at the near edge of its slack window;
+///   * sandbags on the lower leg of a roof-edge shot (cover the round flies past or into);
+///   * a wall on the lower leg of another (no line of sight, so no shot);
+///   * solver-only cases for where the slack window falls (odd distances that put the
+///     crossing on a cell boundary, diagonals through a cell corner), each fired both ways.
+/// All of it lives on the roof (band 1, z 86..105) and in the room under it (band 0, z 22..41)
+/// or the open ground south of it, away from the lines the original cases use.
+/// </summary>
+public sealed class CrossLevelFireRig
+{
+    public const int Slot = 64;
+    public static readonly IntVec3 TurretCell = new IntVec3(53, 0, 90);
+    public static readonly IntVec3 TurretDrawCell = new IntVec3(54, 0, 91);
+    public static readonly IntVec3 TurretHole = new IntVec3(57, 0, 90);
+    public static readonly IntVec3 TurretTargetCell = new IntVec3(63, 0, 26);
+    public static readonly IntVec3 SandbagShooterCell = new IntVec3(55, 0, 86);
+    public static readonly IntVec3 SandbagTargetCell = new IntVec3(55, 0, 12);
+    public static readonly IntVec3 SandbagCell = new IntVec3(55, 0, 14);
+    public static readonly IntVec3 WallShooterCell = new IntVec3(72, 0, 86);
+    public static readonly IntVec3 WallTargetCell = new IntVec3(72, 0, 12);
+    public static readonly IntVec3 WallCell = new IntVec3(72, 0, 14);
+
+    // Slack cases: (shooter on the roof, target cell in band 0, the one hole, expected).
+    private struct SlackCase
+    {
+        public string name;
+        public IntVec3 shooter, target, hole;
+        public bool expected;
+    }
+
+    private static SlackCase Case(string name, int sx, int sz, int tx, int tz, int hx, int hz, bool expected) =>
+        new SlackCase { name = name, shooter = new IntVec3(sx, 0, sz), target = new IntVec3(tx, 0, tz), hole = new IntVec3(hx, 0, hz), expected = expected };
+
+    // One level down, 5 cells along an axis: the line crosses the roof 2.5 cells out, exactly
+    // on the boundary between the 2nd and 3rd cells. The window (1.5, 3.5) holds those two
+    // cells and nothing else, whichever way the shot runs. Diagonals: 3+3 puts the crossing
+    // on a cell corner, 4+4 on a cell centre.
+    private static readonly SlackCase[] SlackCases =
+    {
+        Case("north 5, hole 2 out (boundary, shooter's side)", 56, 95, 56, 36, 56, 97, true),
+        Case("north 5, hole 3 out (boundary, target's side)", 57, 95, 57, 36, 57, 98, true),
+        Case("north 5, hole 1 out (outside the window)", 58, 95, 58, 36, 58, 96, false),
+        Case("north 5, hole 4 out (outside the window)", 59, 95, 59, 36, 59, 99, false),
+        Case("south 5, hole 2 out (boundary, shooter's side)", 66, 95, 66, 26, 66, 93, true),
+        Case("south 5, hole 3 out (boundary, target's side)", 67, 95, 67, 26, 67, 92, true),
+        Case("south 5, hole 1 out (outside the window)", 68, 95, 68, 26, 68, 94, false),
+        Case("south 5, hole 4 out (outside the window)", 69, 95, 69, 26, 69, 91, false),
+        Case("diagonal +3,+3 (corner), hole before the corner", 56, 88, 59, 27, 57, 89, true),
+        Case("diagonal -3,+3 (corner), hole before the corner", 69, 88, 66, 27, 68, 89, true),
+        Case("diagonal +4,+4 (centre), hole at the centre", 56, 100, 60, 40, 58, 102, true),
+        Case("diagonal -4,+4 (centre), hole at the centre", 66, 100, 62, 40, 64, 102, true),
+    };
+
+    public Thing Turret;
+    public Pawn TurretTarget, SandbagShooter, SandbagTarget, WallShooter, WallTarget;
+    public Thing Sandbag, Wall;
+    public CrossLevelSol TurretSol, SandbagSol;
+    public CrossLevelShot TurretShot, WallShot;
+    public CrossLevelVolley SandbagVolley;
+    private int stage;
+    private int sandbagHpBefore;
+    private int targetInjuriesBefore;
+
+    /// <param name="arm">Give a pawn its rifle (and ammo).</param>
+    public void Setup(Context c, Action<Pawn> arm)
+    {
+        var openAir = c.Def<TerrainDef>("AB_OpenAir");
+        foreach (var hole in SlackCases.Select(k => k.hole).Concat(new[] { TurretHole }))
+            c.Map.terrainGrid.SetTerrain(hole, openAir);
+
+        Turret = GenSpawn.Spawn(ThingMaker.MakeThing(c.Def<ThingDef>("Turret_Autocannon")), TurretCell, c.Map, Rot4.North);
+        Turret.SetFaction(Faction.OfPlayer);
+        TurretTarget = c.SpawnPawn("turret-target", "Colonist", TurretTargetCell, Faction.OfPlayer);
+
+        SandbagShooter = c.SpawnPawn("sandbag-shooter", "Colonist", SandbagShooterCell, Faction.OfPlayer);
+        SandbagTarget = c.SpawnPawn("sandbag-target", "Colonist", SandbagTargetCell, Faction.OfPlayer);
+        var sandbagDef = c.Def<ThingDef>("Sandbags");
+        Sandbag = GenSpawn.Spawn(ThingMaker.MakeThing(sandbagDef, sandbagDef.MadeFromStuff ? GenStuff.DefaultStuffFor(sandbagDef) : null), SandbagCell, c.Map);
+        Sandbag.SetFaction(Faction.OfPlayer);
+
+        WallShooter = c.SpawnPawn("wall-shooter", "Colonist", WallShooterCell, Faction.OfPlayer);
+        WallTarget = c.SpawnPawn("wall-target", "Colonist", WallTargetCell, Faction.OfPlayer);
+        Wall = GenSpawn.Spawn(ThingMaker.MakeThing(c.Def<ThingDef>("Wall"), ThingDefOf.Steel), WallCell, c.Map);
+        Wall.SetFaction(Faction.OfPlayer);
+
+        foreach (var p in new[] { TurretTarget, SandbagShooter, SandbagTarget, WallShooter, WallTarget })
+            p.drafter.Drafted = true;
+        foreach (var p in new[] { SandbagShooter, WallShooter })
+        {
+            CrossLevelFireShow.MakeAbleToShoot(p);
+            arm(p);
+        }
+        c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        c.Check("rig: the turret is 2x2 and its draw position is the far corner cell",
+            Turret.def.size == new IntVec2(2, 2) && Turret.DrawPos.ToIntVec3() == TurretDrawCell
+            && Turret.OccupiedRect().Contains(TurretCell) && Turret.OccupiedRect().Contains(TurretDrawCell),
+            new { size = Turret.def.size.ToString(), draw = Turret.DrawPos.ToString(), rect = Turret.OccupiedRect().ToString() });
+    }
+
+    public Verb TurretVerb => (Verb)AccessTools.Property(Turret.GetType(), "AttackVerb").GetValue(Turret);
+
+    /// <summary>Solver-only checks; run once before any shot.</summary>
+    public void SolverChecks(Context c, bool slack)
+    {
+        Map map = c.Map;
+        TurretSol = CrossLevelSol.Solve(map, TurretCell, TurretTargetCell, 100f);
+        var fromDraw = CrossLevelSol.Solve(map, TurretDrawCell, TurretTargetCell, 100f);
+        c.Check("rig: the turret's placed cell crosses through the one-cell hole",
+            TurretSol.valid && TurretSol.opening == TurretHole, TurretSol);
+        c.Check("rig: the turret's draw-position cell has no crossing (the hole is not on its line)",
+            !fromDraw.valid, fromDraw);
+        var others = new[] { new IntVec3(54, 0, 90), new IntVec3(53, 0, 91), new IntVec3(55, 0, 91), new IntVec3(54, 0, 92) }
+            .Select(cell => new { cell = cell.ToString(), sol = CrossLevelSol.Solve(map, cell, TurretTargetCell, 100f) }).ToList();
+        c.Check("rig: no other turret cell, nor a cell beside the draw-position cell, has a crossing either",
+            others.All(o => !o.sol.valid), others.Select(o => o.cell + ": " + o.sol).ToArray());
+
+        SandbagSol = CrossLevelSol.Solve(map, SandbagShooterCell, SandbagTargetCell, 100f);
+        c.Check("rig: sandbags on the lower leg do not block the shot (they don't block sight)",
+            SandbagSol.valid && SandbagSol.entry.z > SandbagCell.z, SandbagSol);
+        var wallSol = CrossLevelSol.Solve(map, WallShooterCell, WallTargetCell, 100f);
+        c.Check("rig: a wall on the lower leg refuses the shot (no sight from the crossing to the target)",
+            !wallSol.valid, wallSol);
+
+        if (!slack)
+            return;
+        foreach (var k in SlackCases)
+        {
+            var down = CrossLevelSol.Solve(map, k.shooter, k.target, 100f);
+            var up = CrossLevelSol.Solve(map, k.target, k.shooter, 100f);
+            bool ok = down.valid == k.expected && up.valid == k.expected
+                && (!k.expected || (down.opening == k.hole && up.opening == k.hole));
+            c.Check("slack: " + k.name + (k.expected ? " is accepted" : " is refused") + ", firing down and up",
+                ok, new { down = down.ToString(), up = up.ToString(), hole = k.hole.ToString() });
+        }
+    }
+
+    public void BuildShots(Func<Verb, Thing, bool> cast, string prefix)
+    {
+        Func<object[]> turretMarks = () => new object[]
+        {
+            "shooter (upper floor)", Turret.DrawPos,
+            "line crosses the floor", TurretSol.opening.ToVector3Shifted(),
+            "entry (lower floor)", TurretSol.entry.ToVector3Shifted(),
+            "target seen from above", TurretTarget.DrawPos + new Vector3(0f, 0f, Slot),
+            "target (lower floor)", TurretTarget.DrawPos
+        };
+        Func<object[]> wallMarks = () => new object[]
+        {
+            "shooter (upper floor)", WallShooter.DrawPos,
+            "target (lower floor)", WallTarget.DrawPos,
+            "target seen from above", WallTarget.DrawPos + new Vector3(0f, 0f, Slot)
+        };
+        TurretShot = new CrossLevelShot(prefix + "-turret-upper", 1, new Vector3(58f, 0f, 92f), 12f,
+            () => cast(TurretVerb, TurretTarget), turretMarks);
+        WallShot = new CrossLevelShot(prefix + "-wall-lower", 0, new Vector3(72f, 0f, 15f), 10f,
+            () => cast(WallShooter.equipment.PrimaryEq.PrimaryVerb, WallTarget), wallMarks);
+        SandbagVolley = new CrossLevelVolley(prefix + "-sandbag", 8,
+            () => cast(SandbagShooter.equipment.PrimaryEq.PrimaryVerb, SandbagTarget));
+    }
+
+    /// <summary>Run the shots over native frames. True when all are done.</summary>
+    public bool Advance(Context c)
+    {
+        switch (stage)
+        {
+            case 0:
+                if (!TurretShot.Advance(c)) return false;
+                stage = 1;
+                return false;
+            case 1:
+                if (!WallShot.Advance(c)) return false;
+                sandbagHpBefore = Sandbag.HitPoints;
+                targetInjuriesBefore = SandbagTarget.health.hediffSet.hediffs.Count;
+                stage = 2;
+                return false;
+            default:
+                return SandbagVolley.Advance(c);
+        }
+    }
+
+    public void ShotChecks(Context c, Func<Thing, Vector2> originOf)
+    {
+        Vector2 o = TurretShot.Round != null ? originOf(TurretShot.Round) : Vector2.zero;
+        c.Check("turret: the 2x2 turret's real cast fired, and its round started at the solved entry",
+            TurretShot.Fired && TurretShot.Round != null
+            && Mathf.FloorToInt(o.x) == TurretSol.entry.x && Mathf.FloorToInt(o.y) == TurretSol.entry.z,
+            new { fired = TurretShot.Fired, origin = o.ToString("F2"), entry = TurretSol.entry.ToString(), round = TurretShot.Round?.def.defName });
+        c.Check("wall: the cast at a target behind a wall on the lower leg is refused, no round",
+            !WallShot.Fired && WallShot.Round == null, new { fired = WallShot.Fired });
+
+        var origins = SandbagVolley.Rounds.Select(r => originOf(r)).ToList();
+        c.Check("sandbags: every round fired past the sandbags started at the solved entry",
+            SandbagVolley.Rounds.Count > 0 && origins.All(v => Mathf.FloorToInt(v.x) == SandbagSol.entry.x && Mathf.FloorToInt(v.y) == SandbagSol.entry.z),
+            new { fired = SandbagVolley.Fired, rounds = SandbagVolley.Rounds.Count, entry = SandbagSol.entry.ToString(), origins = origins.Select(v => v.ToString("F2")).ToArray() });
+        // Observed, not asserted: what the sandbags actually did.
+        c.Event("sandbag-outcome", new
+        {
+            rounds = SandbagVolley.Rounds.Count,
+            sandbagHpBefore,
+            sandbagHpAfter = Sandbag.Destroyed ? 0 : Sandbag.HitPoints,
+            sandbagDestroyed = Sandbag.Destroyed,
+            targetHediffsBefore = targetInjuriesBefore,
+            targetHediffsAfter = SandbagTarget.health.hediffSet.hediffs.Count,
+            entryToSandbag = (SandbagSol.entry - SandbagCell).LengthHorizontal,
+            entryToTarget = (SandbagSol.entry - SandbagTargetCell).LengthHorizontal
+        });
+    }
+}

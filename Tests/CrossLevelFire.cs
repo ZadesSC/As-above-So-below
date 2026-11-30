@@ -45,6 +45,7 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
     private Sol edgeSolution;
     private CrossLevelShot[] shots;
     private int shotIndex;
+    private readonly CrossLevelFireRig rig = new CrossLevelFireRig();
 
     public override string Id => "aasb.cross-level-fire";
     public override string Intent => "A shot between levels crosses the floor where its line does, is range-limited in 3D, and each round uses its own crossing";
@@ -113,6 +114,9 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         c.Check("the upper level south of the roof is open air",
             Enumerable.Range(66, 20).All(z => c.Map.terrainGrid.TerrainAt(new IntVec3(58, 0, z)).defName == "AB_OpenAir"
                 && c.Map.terrainGrid.TerrainAt(new IntVec3(68, 0, z)).defName == "AB_OpenAir"));
+
+        // The review round's turret, cover and slack cases (Tests/CrossLevelFireShow.cs).
+        rig.Setup(c, p => p.equipment.AddEquipment((ThingWithComps)ThingMaker.MakeThing(c.Def<ThingDef>("Gun_AssaultRifle"))));
     }
 
     public override bool AdvanceNative(Context c)
@@ -123,7 +127,9 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         {
             LogCombat(true);
             Checks(c);
+            rig.SolverChecks(c, slack: true);
             shots = Shots();
+            rig.BuildShots((verb, target) => CrossLevelFireShow.CastShot(verb, target), "vanilla");
             phase = 1;
             return false;
         }
@@ -133,8 +139,15 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
                 shotIndex++;
             return false;
         }
+        if (!rig.Advance(c))
+            return false;
         LogCombat(false);
         ShotChecks(c);
+        rig.ShotChecks(c, r =>
+        {
+            var v = (Vector3)OriginField.GetValue(r);
+            return new Vector2(v.x, v.z);
+        });
         done = true;
         return true;
     }

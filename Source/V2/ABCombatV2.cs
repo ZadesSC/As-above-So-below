@@ -364,19 +364,35 @@ namespace AsAboveSoBelow
         private static List<IntVec3> tmpLaunchDests;
 
         /// <summary>
-        /// THE LAUNCH-TIME SOLVE (issue #11). Re-derives the crossing for THIS round from its
-        /// own origin cell and aim, instead of collecting a solution parked by whichever
-        /// shoot-line query ran last. Same search order as the cast's
-        /// <see cref="SolveWithLeaning"/> (the shooter's cell, then its lean cells, against
-        /// every cell of the target), so for a normal cast it reaches the same pair and hits
-        /// ABShaft's same-tick memo. Range is not re-checked: the cast already did.
+        /// THE LAUNCH-TIME SOLVE (issue #11). Re-derives the crossing for THIS round instead of
+        /// collecting a solution parked by whichever shoot-line query ran last.
+        ///
+        /// ⚠ THE FIRST SOURCE IS THE ROUND'S SPAWN CELL, NOT ITS ORIGIN VECTOR. Vanilla and CE
+        /// both spawn the projectile at <c>resultingLine.Source</c> - the exact cell the cast
+        /// solved from - before calling Launch, while the origin vector is the caster's draw
+        /// position. For a pawn those agree; for a 2x2 turret the draw position is the far
+        /// corner, and a shot the cast approved through another occupied cell failed here and
+        /// fell onto the turret's own floor. The origin cell and its lean cells are only a
+        /// fallback, for callers that launch without spawning at a shoot line's source.
+        ///
+        /// Target cells are visited exactly as <see cref="SolveWithLeaning"/> visits them
+        /// (<see cref="FillShootableCells"/> from the same source, the same
+        /// mustCastOnOpenGround filter, leaning toward the closest cell of the target), so for
+        /// a normal cast the first pair tried is the cast's own pair and ABShaft's same-tick
+        /// memo answers it. Range is not re-checked: the cast already did.
         /// </summary>
-        internal static bool TrySolveForLaunch(Map map, ABBandMap bands, IntVec3 root,
-            LocalTargetInfo aim, out ABShotSolution sol)
+        internal static bool TrySolveForLaunch(Map map, ABBandMap bands, IntVec3 spawn,
+            IntVec3 originCell, LocalTargetInfo aim, bool mustCastOnOpenGround,
+            out ABShotSolution sol)
         {
             sol = default;
-            if (map == null || bands == null || !aim.IsValid || !root.InBounds(map)
-                || !aim.Cell.InBounds(map) || bands.InGutter(root) || bands.InGutter(aim.Cell))
+            if (map == null || bands == null || !aim.IsValid || !aim.Cell.InBounds(map)
+                || bands.InGutter(aim.Cell))
+            {
+                return false;
+            }
+            IntVec3 root = LaunchRoot(map, bands, spawn, originCell);
+            if (!root.IsValid)
             {
                 return false;
             }
@@ -399,11 +415,18 @@ namespace AsAboveSoBelow
             List<IntVec3> sources = tmpLaunchSources;
             sources.Clear();
             sources.Add(root);
-            LeanCells(root, bands.Translate(aim.Cell, rootBand), map, tmpLaunchLean);
+            if (originCell != root && OnBand(map, bands, originCell, rootBand))
+            {
+                sources.Add(originCell);
+            }
+            IntVec3 leanFrom = sources[sources.Count - 1];
+            IntVec3 closest = (aim.HasThing ? aim.Thing.OccupiedRect() : CellRect.SingleCell(aim.Cell))
+                .ClosestCellTo(bands.Translate(leanFrom, targBand));
+            LeanCells(leanFrom, bands.Translate(closest, rootBand), map, tmpLaunchLean);
             for (int i = 0; i < tmpLaunchLean.Count; i++)
             {
                 IntVec3 c = tmpLaunchLean[i];
-                if (c != root && OnBand(map, bands, c, rootBand) && !sources.Contains(c))
+                if (OnBand(map, bands, c, rootBand) && !sources.Contains(c))
                 {
                     sources.Add(c);
                 }
@@ -415,7 +438,13 @@ namespace AsAboveSoBelow
                     tmpLaunchDests);
                 for (int k = 0; k < tmpLaunchDests.Count; k++)
                 {
-                    if (ABShaft.TrySolve(map, source, tmpLaunchDests[k], float.MaxValue, 0f,
+                    IntVec3 dest = tmpLaunchDests[k];
+                    if (mustCastOnOpenGround && (!dest.Standable(map)
+                            || map.thingGrid.CellContains(dest, ThingCategory.Pawn)))
+                    {
+                        continue;
+                    }
+                    if (ABShaft.TrySolve(map, source, dest, float.MaxValue, 0f,
                             overheadFire: false, out sol))
                     {
                         return true;
@@ -424,6 +453,63 @@ namespace AsAboveSoBelow
             }
             sol = default;
             return false;
+        }
+
+        /// <summary>The cell a launch is solved from: the round's spawn cell when it has one,
+        /// else the cell under its origin vector. Invalid when neither is a real place.</summary>
+        internal static IntVec3 LaunchRoot(Map map, ABBandMap bands, IntVec3 spawn, IntVec3 originCell)
+        {
+            if (spawn.IsValid && spawn.InBounds(map) && !bands.InGutter(spawn))
+            {
+                return spawn;
+            }
+            if (originCell.InBounds(map) && !bands.InGutter(originCell))
+            {
+                return originCell;
+            }
+            return IntVec3.Invalid;
+        }
+
+        /// <summary>
+        /// The verb that fired a round, from what Launch is handed: the equipment's primary
+        /// verb (a turret's gun is equipment too, which also covers a MANNED turret, whose
+        /// launcher is the manning pawn), else the launcher's own current verb. Null when
+        /// neither is known (a mod calling Launch with nothing).
+        /// </summary>
+        internal static Verb LaunchVerb(Thing launcher, Thing equipment)
+        {
+            Verb verb = equipment?.TryGetComp<CompEquippable>()?.PrimaryVerb;
+            if (verb != null)
+            {
+                return verb;
+            }
+            if (launcher is Building_Turret turret)
+            {
+                return turret.AttackVerb;
+            }
+            return (launcher as Pawn)?.CurrentEffectiveVerb;
+        }
+
+        /// <summary>
+        /// ⚠ OVERHEAD IS DECIDED THE WAY THE CAST DECIDED IT. The cast uses
+        /// <see cref="ABShaft.IsOverheadFire"/> on the verb (<c>!requireLineOfSight ||
+        /// ProjectileFliesOverhead</c>); deciding at launch from the projectile's
+        /// <c>flyOverhead</c> alone sent a direct-fire round from a no-line-of-sight verb (modded
+        /// artillery) through the ballistic solve, which the cast never asked for, and dropped
+        /// it on its own floor. The projectile's own flag still counts, for launches whose
+        /// verb is unknown.
+        /// </summary>
+        internal static bool LaunchIsOverhead(ThingDef projectile, Verb verb, VerbProperties props)
+        {
+            if (projectile?.projectile != null && projectile.projectile.flyOverhead)
+            {
+                return true;
+            }
+            if (verb != null)
+            {
+                return ABShaft.IsOverheadFire(verb);
+            }
+            return props != null && !props.requireLineOfSight;
         }
 
     }
@@ -638,7 +724,7 @@ namespace AsAboveSoBelow
             AccessTools.FieldRefAccess<Projectile, int>("ticksToImpact");
 
         private static void Prefix(Projectile __instance, Thing launcher, ref Vector3 origin,
-            ref LocalTargetInfo usedTarget, ref LocalTargetInfo intendedTarget,
+            ref LocalTargetInfo usedTarget, ref LocalTargetInfo intendedTarget, Thing equipment,
             out string __state)
         {
             __state = "vanilla";
@@ -655,7 +741,15 @@ namespace AsAboveSoBelow
                     return;
                 }
                 IntVec3 originCell = origin.ToIntVec3();
-                int bandFrom = bands.BandOf(originCell);
+                // The round's spawn cell is the cast's own source (see TrySolveForLaunch);
+                // its band is the band the shot leaves from.
+                IntVec3 root = ABCombatV2.LaunchRoot(map, bands,
+                    __instance.Spawned ? __instance.Position : IntVec3.Invalid, originCell);
+                if (!root.IsValid)
+                {
+                    return;
+                }
+                int bandFrom = bands.BandOf(root);
                 int bandTo = bands.BandOf(usedTarget.Cell);
                 if (bandFrom == bandTo)
                 {
@@ -664,8 +758,8 @@ namespace AsAboveSoBelow
                 }
                 Vector3 before = origin;
                 ABShotSolution sol = default;
-                bool overhead = __instance.def?.projectile != null
-                    && __instance.def.projectile.flyOverhead;
+                Verb verb = ABCombatV2.LaunchVerb(launcher, equipment);
+                bool overhead = ABCombatV2.LaunchIsOverhead(__instance.def, verb, verb?.verbProps);
                 // ⚠⚠ y IS ZEROED, NOT PRESERVED, AND THE ZERO IS A MEASURED FIX (§41l).
                 // StartingTicksToImpact divides the FULL 3D magnitude of (origin -
                 // destination) by the def speed, and a caster's DrawPos.y is ~8.45 (its
@@ -692,20 +786,23 @@ namespace AsAboveSoBelow
                     LocalTargetInfo aim = intendedTarget.IsValid
                         && bands.BandOf(intendedTarget.Cell) == bandTo
                         ? intendedTarget : usedTarget;
-                    if (ABCombatV2.TrySolveForLaunch(map, bands, originCell, aim, out sol))
+                    if (ABCombatV2.TrySolveForLaunch(map, bands, root, originCell, aim,
+                            verb?.verbProps != null && verb.verbProps.mustCastOnOpenGround, out sol))
                     {
                         origin = new Vector3(sol.entry.x + 0.5f, 0f, sol.entry.z + 0.5f);
                         __state = "opening " + sol.opening + " entry " + sol.entry;
                     }
                     else
                     {
-                        // ⚠ AN UNSOLVED ROUND NEVER REACHES THE OTHER LEVEL. It used to be
-                        // moved into the target's band at the shooter's column, which let a
-                        // weapon that keeps bursting without line of sight hit through solid
-                        // floor. It now flies in its own band toward the spot over or under
-                        // the target and lands there, on the floor or whatever is in the way.
-                        IntVec3 here = ABCombatV2.ClampIntoBand(map, bands,
-                            bands.Translate(usedTarget.Cell, bandFrom), bandFrom);
+                        // ⚠ AN UNSOLVED ROUND NEVER REACHES THE OTHER LEVEL. A cast never
+                        // launches one (vanilla re-checks the shoot line on every burst shot);
+                        // this is for mods that call Launch directly at a target on another
+                        // level. It used to be moved into the target's band at the shooter's
+                        // column, through whatever floor was there. It now flies in its own
+                        // band toward the spot over or under the target and lands there, on
+                        // the floor or whatever is in the way.
+                        IntVec3 here = ABCombatV2.ClampIntoBand(map, bands, usedTarget.Cell,
+                            bandFrom);
                         usedTarget = new LocalTargetInfo(here);
                         if (intendedTarget.IsValid
                             && bands.BandOf(intendedTarget.Cell) != bandFrom)

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using RimWorld;
 using UnityEngine;
 using Verse;
@@ -312,7 +313,9 @@ namespace AsAboveSoBelow
             {
                 cache = new CacheEntry[CacheSize];
             }
-            int slotIdx = (int)((key ^ (key >> 21)) & (CacheSize - 1));
+            // The root occupies bits 34 and up; fold them in too, or every query for one target
+            // shares a slot and a launch's first attempt evicts the cast's own answer.
+            int slotIdx = (int)((key ^ (key >> 21) ^ (key >> 34) ^ (key >> 47)) & (CacheSize - 1));
             if (cache[slotIdx].key == key && cache[slotIdx].tick == now
                 && cache[slotIdx].range == range && cache[slotIdx].minRange == minRange)
             {
@@ -412,8 +415,7 @@ namespace AsAboveSoBelow
 
             if (!arc)
             {
-                SolveBallistic(map, bands, root, target, targetHere, horizontal, range,
-                    minRange, ref sol);
+                SolveBallistic(map, bands, root, target, horizontal, range, minRange, ref sol);
                 return;
             }
 
@@ -524,7 +526,7 @@ namespace AsAboveSoBelow
         /// (BodyHeight + k * StoreyHeight) / (levels * StoreyHeight).
         /// </summary>
         private static void SolveBallistic(Map map, ABBandMap bands, IntVec3 root,
-            IntVec3 target, IntVec3 targetHere, float horizontal, float range, float minRange,
+            IntVec3 target, float horizontal, float range, float minRange,
             ref ABShotSolution sol)
         {
             int levels = Mathf.Abs(sol.bandDelta);
@@ -582,17 +584,18 @@ namespace AsAboveSoBelow
                     + " (band " + lowerBand + "); line crosses the first floor "
                     + along0.ToString("0.0") + " of " + length.ToString("0.0") + " cells along");
             }
-            IntVec3 last = IntVec3.Invalid;
-            for (int i = 0; i <= 8; i++)
+            if (firstFloor == null)
             {
-                float offset = (i + 1) / 2 * (CrossingSlack / 4f) * (i % 2 == 0 ? 1f : -1f);
-                IntVec3 c0 = CellAt(a + dir * (along0 + offset));
-                if (c0 == last)
-                {
-                    continue;
-                }
-                last = c0;
-                if (!FloorOpen(map, bands, c0, upperBand, upperBand))
+                firstFloor = new List<IntVec3>();
+                laterFloor = new List<IntVec3>();
+                candidateDist = new List<float>();
+                candidateCenter = new List<float>();
+            }
+            CrossingCandidates(a, dir, length, along0, firstFloor);
+            for (int i = 0; i < firstFloor.Count; i++)
+            {
+                IntVec3 c0 = firstFloor[i];
+                if (!FloorOpen(map, bands, c0, upperBand))
                 {
                     continue;
                 }
@@ -641,18 +644,12 @@ namespace AsAboveSoBelow
                 float along = length * ((BodyHeight + k * StoreyHeight) / span);
                 IntVec3 prev = bands.Translate(chain[k - 1], band);
                 bool found = false;
-                IntVec3 last = IntVec3.Invalid;
-                for (int i = 0; i <= 8 && !found; i++)
+                CrossingCandidates(a, dir, length, along, laterFloor);
+                for (int i = 0; i < laterFloor.Count && !found; i++)
                 {
-                    float offset = (i + 1) / 2 * (CrossingSlack / 4f) * (i % 2 == 0 ? 1f : -1f);
-                    IntVec3 ck = CellAt(a + dir * (along + offset));
-                    if (ck == last)
-                    {
-                        continue;
-                    }
-                    last = ck;
+                    IntVec3 ck = laterFloor[i];
                     IntVec3 here = bands.Translate(ck, band);
-                    if (!FloorOpen(map, bands, here, band, upperBand))
+                    if (!FloorOpen(map, bands, here, band))
                     {
                         continue;
                     }
@@ -695,10 +692,94 @@ namespace AsAboveSoBelow
             return new IntVec3(Mathf.FloorToInt(p.x), 0, Mathf.FloorToInt(p.y));
         }
 
+        [System.ThreadStatic]
+        private static List<IntVec3> firstFloor;
+
+        [System.ThreadStatic]
+        private static List<IntVec3> laterFloor;
+
+        [System.ThreadStatic]
+        private static List<float> candidateDist;
+
+        [System.ThreadStatic]
+        private static List<float> candidateCenter;
+
+        private const int SlackSamples = 64;
+
+        /// <summary>
+        /// The distinct cells the line passes through within <see cref="CrossingSlack"/> of
+        /// the geometric crossing at <paramref name="along"/>, clamped to the line itself and
+        /// nearest the crossing first. ⚠ THE WINDOW IS OPEN AT BOTH ENDS AND SAMPLED AT
+        /// MIDPOINTS, so a crossing that falls exactly on a cell boundary gets the same cells
+        /// on each side whichever way the shot runs (a closed window plus FloorToInt took two
+        /// cells on one side and one on the other, so a mirrored base accepted different
+        /// shots). Ties (a crossing on a boundary) go to the cell whose centre is nearer the
+        /// crossing, then to the one nearer the upper participant: both are properties of the
+        /// shot, not of the grid's orientation.
+        /// </summary>
+        private static void CrossingCandidates(Vector2 a, Vector2 dir, float length, float along,
+            List<IntVec3> cells)
+        {
+            cells.Clear();
+            candidateDist.Clear();
+            candidateCenter.Clear();
+            float lo = Mathf.Max(0f, along - CrossingSlack);
+            float hi = Mathf.Min(length, along + CrossingSlack);
+            for (int i = 0; i < SlackSamples; i++)
+            {
+                float t = lo + (hi - lo) * ((i + 0.5f) / SlackSamples);
+                IntVec3 c = CellAt(a + dir * t);
+                float d = Mathf.Abs(t - along);
+                int idx = cells.IndexOf(c);
+                if (idx < 0)
+                {
+                    cells.Add(c);
+                    candidateDist.Add(d);
+                    candidateCenter.Add(Vector2.Dot(new Vector2(c.x + 0.5f, c.z + 0.5f) - a, dir));
+                }
+                else if (d < candidateDist[idx])
+                {
+                    candidateDist[idx] = d;
+                }
+            }
+            // Insertion sort: a handful of cells.
+            for (int i = 1; i < cells.Count; i++)
+            {
+                for (int j = i; j > 0 && Before(j, j - 1, along); j--)
+                {
+                    Swap(cells, j, j - 1);
+                    Swap(candidateDist, j, j - 1);
+                    Swap(candidateCenter, j, j - 1);
+                }
+            }
+        }
+
+        private static bool Before(int x, int y, float along)
+        {
+            const float eps = 1e-4f;
+            if (Mathf.Abs(candidateDist[x] - candidateDist[y]) > eps)
+            {
+                return candidateDist[x] < candidateDist[y];
+            }
+            float cx = Mathf.Abs(candidateCenter[x] - along);
+            float cy = Mathf.Abs(candidateCenter[y] - along);
+            if (Mathf.Abs(cx - cy) > eps)
+            {
+                return cx < cy;
+            }
+            return candidateCenter[x] < candidateCenter[y];
+        }
+
+        private static void Swap<T>(List<T> list, int x, int y)
+        {
+            T tmp = list[x];
+            list[x] = list[y];
+            list[y] = tmp;
+        }
+
         /// <summary>Is <paramref name="cell"/> (already in <paramref name="band"/>'s
         /// coordinates) an open-air floor tile a round can pass through?</summary>
-        private static bool FloorOpen(Map map, ABBandMap bands, IntVec3 cell, int band,
-            int upperBand)
+        private static bool FloorOpen(Map map, ABBandMap bands, IntVec3 cell, int band)
         {
             if (!cell.InBounds(map) || bands.BandOf(cell) != band || bands.InGutter(cell))
             {

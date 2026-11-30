@@ -322,7 +322,7 @@ namespace AsAboveSoBelow
             return true;
         }
 
-        internal static bool TryRemap(Thing proj, Map map, ABBandMap bands, ref Vector2 origin, ref float shotAngle, ref float shotRotation, ref float shotHeight, float shotSpeed, bool instant, out Remap r)
+        internal static bool TryRemap(Thing proj, Map map, ABBandMap bands, ref Vector2 origin, ref float shotAngle, ref float shotRotation, ref float shotHeight, float shotSpeed, bool instant, Verb verb, VerbProperties props, out Remap r)
         {
             r = default;
             if (fIntendedTarget == null)
@@ -330,8 +330,12 @@ namespace AsAboveSoBelow
                 return false;
             }
 
-            IntVec3 c = new IntVec3(Mathf.FloorToInt(origin.x), 0, Mathf.FloorToInt(origin.y));
-            if (!c.InBounds(map))
+            // The round's spawn cell is the cell the cast solved from (CE spawns at
+            // resultingLine.Source before Launch/RayCast); the origin vector is the caster's
+            // centre plus barrel offset, which for a 2x2 turret is another cell.
+            IntVec3 originCell = new IntVec3(Mathf.FloorToInt(origin.x), 0, Mathf.FloorToInt(origin.y));
+            IntVec3 c = ABCombatV2.LaunchRoot(map, bands, proj.Spawned ? proj.Position : IntVec3.Invalid, originCell);
+            if (!c.IsValid)
             {
                 return false;
             }
@@ -355,9 +359,10 @@ namespace AsAboveSoBelow
             // ⚠ SOLVED HERE, FOR THIS ROUND (issue #11). The crossing used to be read from
             // a shared slot that any same-tick probe could overwrite.
             ABShotSolution sol;
-            if (proj.def?.projectile != null && proj.def.projectile.flyOverhead)
+            if (ABCombatV2.LaunchIsOverhead(proj.def, verb, props))
             {
-                // Shells use map coordinates: their own column on the target's level.
+                // Shells, and any verb the cast judged overhead fire, use map coordinates:
+                // their own column on the target's level.
                 sol = default(ABShotSolution);
                 sol.valid = true;
                 sol.overhead = true;
@@ -370,13 +375,15 @@ namespace AsAboveSoBelow
             }
             else
             {
-                r.solved = ABCombatV2.TrySolveForLaunch(map, bands, c, intended, out sol);
+                r.solved = ABCombatV2.TrySolveForLaunch(map, bands, c, originCell, intended,
+                    props != null && props.mustCastOnOpenGround, out sol);
             }
             if (!r.solved)
             {
-                // ⚠ AN UNSOLVED ROUND IS NOT REMAPPED. It used to be moved into the target's
-                // band at the shooter's column, which let a burst kept alive without line of
-                // sight hit through solid floor. It now flies on its own level.
+                // ⚠ AN UNSOLVED ROUND IS NOT REMAPPED. A cast never launches one (CE re-checks
+                // the shoot line on every burst shot); this is for direct Launch callers. It
+                // used to be moved into the target's band at the shooter's column, through
+                // whatever floor was there. It now flies on its own level.
                 ceLaunchUnsolved++;
                 if (ABV2Debug.LogCombat)
                 {
@@ -1159,7 +1166,7 @@ namespace AsAboveSoBelow
             return ABCECompat.launchSeamFound;
         }
 
-        private static void Prefix(Thing __instance, Thing __0, ref Vector2 __1)
+        private static void Prefix(Thing __instance, Thing __0, ref Vector2 __1, Thing __2)
         {
             try
             {
@@ -1180,8 +1187,9 @@ namespace AsAboveSoBelow
                 float shotRotation = (float)ABCECompat.fShotRotation.GetValue(__instance);
                 float shotHeight = (float)ABCECompat.fShotHeight.GetValue(__instance);
                 float shotSpeed = (float)ABCECompat.fShotSpeed.GetValue(__instance);
+                Verb verb = ABCombatV2.LaunchVerb(__0, __2);
                 float num = shotAngle;
-                if (!ABCECompat.TryRemap(__instance, map, aBBandMap, ref __1, ref shotAngle, ref shotRotation, ref shotHeight, shotSpeed, instant: false, out var r))
+                if (!ABCECompat.TryRemap(__instance, map, aBBandMap, ref __1, ref shotAngle, ref shotRotation, ref shotHeight, shotSpeed, instant: false, verb, verb?.verbProps, out var r))
                 {
                     return;
                 }

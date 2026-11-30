@@ -41,6 +41,7 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
     private Sol edgeSolution;
     private CrossLevelShot[] shots;
     private int shotIndex;
+    private readonly CrossLevelFireRig rig = new CrossLevelFireRig();
 
     // The issue #11 interleave: run another shooter's shoot-line probe INSIDE a real
     // TryCastShot, after the cast has solved its shot and before the round is launched.
@@ -122,6 +123,13 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
         c.Check("the mod armed its CE launch seam", (bool)AccessTools.Field(Compat, "launchSeamFound").GetValue(null));
         c.Check("the edge shooter stands on the roof surface",
             c.Map.terrainGrid.TerrainAt(EdgeShooterCell).defName == "AB_RoofSurface");
+
+        // The review round's turret and cover cases (Tests/CrossLevelFireShow.cs); the slack
+        // cases are solver-only and run in the vanilla scenario.
+        rig.Setup(c, p => Arm(c, p, "Gun_AssaultRifle"));
+        Reload(rig.TurretVerb.EquipmentSource);
+        c.Check("rig: the turret uses a CE verb", VerbCE != null && VerbCE.IsInstanceOfType(rig.TurretVerb),
+            new { verb = rig.TurretVerb?.GetType().FullName, turret = rig.Turret.GetType().FullName });
     }
 
     private static void Arm(Context c, Pawn pawn, string gun)
@@ -132,9 +140,12 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
         Reload(pawn);
     }
 
-    private static void Reload(Pawn pawn)
+    private static void Reload(Pawn pawn) => Reload(pawn.equipment.PrimaryEq.parent);
+
+    private static void Reload(ThingWithComps weapon)
     {
-        var weapon = pawn.equipment.PrimaryEq.parent;
+        if (weapon == null)
+            return;
         var ammo = weapon.AllComps.FirstOrDefault(x => x.GetType().FullName == "CombatExtended.CompAmmoUser");
         if (ammo != null)
             AccessTools.Method(ammo.GetType(), "ResetAmmoCount").Invoke(ammo, new object[] { null });
@@ -148,7 +159,13 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
         {
             SetLogCombat(true);
             Checks(c);
+            rig.SolverChecks(c, slack: false);
             shots = Shots();
+            rig.BuildShots((verb, target) =>
+            {
+                Reload(verb.EquipmentSource);
+                return CrossLevelFireShow.CastShot(verb, target);
+            }, "ce");
             phase = 1;
             return false;
         }
@@ -158,8 +175,12 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
                 shotIndex++;
             return false;
         }
+        if (!rig.Advance(c))
+            return false;
         SetLogCombat(false);
         ShotChecks(c);
+        var originField = AccessTools.Field(ProjectileCE, "origin");
+        rig.ShotChecks(c, r => (Vector2)originField.GetValue(r));
         done = true;
         return true;
     }
