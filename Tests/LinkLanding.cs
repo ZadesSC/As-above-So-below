@@ -3475,6 +3475,20 @@ public sealed class RoutingPortalDelay : LandingCase
         return ok ? (int)args[1] : -1;
     }
 
+    /// <summary>The delay stored on the native graph's DIRECTED edge near -> far (-1 when there is no such edge).</summary>
+    private static int EdgeDelay(Map map, Building_Door near, Building_Door far)
+    {
+        var portals = AccessTools.TypeByName("AsAboveSoBelow.ABNativePortals");
+        var graph = AccessTools.Method(portals, "GraphFor").Invoke(null, new object[] { map });
+        foreach (var link in (System.Collections.IEnumerable)AccessTools.Field(graph.GetType(), "Links").GetValue(graph))
+        {
+            var t = link.GetType();
+            if (AccessTools.Field(t, "Near").GetValue(link) == near && AccessTools.Field(t, "Far").GetValue(link) == far)
+                return (int)AccessTools.Field(t, "Delay").GetValue(link);
+        }
+        return -1;
+    }
+
     private Building_ABStairs2 Spawn(ThingDef def, IntVec3 at)
     {
         var thing = ThingMaker.MakeThing(def, GenStuff.DefaultStuffFor(def));
@@ -3503,6 +3517,15 @@ public sealed class RoutingPortalDelay : LandingCase
         c.Check("setup: every link linked, and each prices the delay expected for it",
             cases.All(x => Linked(x.Item2) && PricedDelay(x.Item2) == x.Item3),
             new { priced = cases.Select(x => x.Item1 + " " + PricedDelay(x.Item2) + " linked " + Linked(x.Item2)).ToList() });
+        // The delay on each DIRECTED edge (review): near -> far carries the near end's delay. The 10-tick override's far
+        // end is this mod's stairs (90), so a bug that stored the far end's delay on the near end's edge reads 90 here.
+        c.Check("setup: the native graph's near -> far edge of each link stores that link's delay",
+            cases.All(x => EdgeDelay(map, x.Item2, Far(x.Item2)) == x.Item3),
+            new { edges = cases.Select(x => x.Item1 + " near->far " + EdgeDelay(map, x.Item2, Far(x.Item2))
+                + " far->near " + EdgeDelay(map, Far(x.Item2), x.Item2)).ToList() });
+        c.Check("setup: the override's reverse edge (far -> near) stores the far end's own delay, not the override",
+            EdgeDelay(map, Far(quick), quick) == PricedDelay(Far(quick)) && PricedDelay(Far(quick)) != 10,
+            new { reverse = EdgeDelay(map, Far(quick), quick), farPriced = PricedDelay(Far(quick)) });
 
         _pawn = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
             forceGenerateNewPawn: true, canGeneratePawnRelations: false));
@@ -3539,8 +3562,9 @@ public sealed class RoutingPortalDelay : LandingCase
                 int held = _begun >= 0 && _carried >= 0 ? _carried - _begun : -1;
                 c.Event("portal-delay", new { link = name, priced = PricedDelay(near), held, begun = _begun, carried = _carried });
                 c.Check(name + ": the colonist crossed and arrived", _pawn.Position == goal, new { at = _pawn.Position.ToString(), goal = goal.ToString() });
-                c.Check(name + ": the elapsed hold equals the priced delay (" + expected + " ticks)",
-                    held >= expected && held <= expected + 1, new { held, priced = PricedDelay(near), expected });
+                int edge = EdgeDelay(map, near, far);
+                c.Check(name + ": the elapsed hold equals the delay on the near -> far edge (" + expected + " ticks)",
+                    edge == expected && held >= edge && held <= edge + 1, new { held, edge, priced = PricedDelay(near), expected });
             });
         }
         Do(() =>
