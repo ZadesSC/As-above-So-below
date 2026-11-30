@@ -179,6 +179,7 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         parapetShooter = Armed("parapet-shooter", new IntVec3(65, 0, 89));
         parapetTarget = Plain("parapet-target", new IntVec3(65, 0, 8));
         interleaveTarget = Plain("offcam-target", new IntVec3(57, 0, 12));
+        watchTarget = Plain("watch-target", new IntVec3(55, 0, 12));
         downTarget = Plain("down-target", new IntVec3(59, 0, 12));
         // Sandbags on the roof 2 cells in front of the parapet shooter: inside vanilla's
         // 5-cell no-intercept zone, as on one floor.
@@ -201,18 +202,28 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
             var sol = CrossLevelSol.Solve(c.Map, upTurret.Position, cand, 100f);
             if (!sol.valid || sol.opening != upHole)
                 continue;
-            Vector3 tgt = cand.ToVector3Shifted() - new Vector3(0f, 0f, Slot);
-            Vector3 mid = (new Vector3(draw.x, 0f, draw.z) + tgt) / 2f;
-            Vector3 dirv = (tgt - new Vector3(draw.x, 0f, draw.z)).Yto0().normalized;
-            var near = new[] { 0f, -1f, 1f }.Select(s => (mid + dirv * s).ToIntVec3() + new IntVec3(0, 0, Slot)).ToList();
-            IntVec3 midCell = near[0];
-            if (near.Contains(upHole) || Math.Max(Math.Abs(midCell.x - upHole.x), Math.Abs(midCell.z - upHole.z)) > 1)
+            // Vanilla puts the destination up to 0.3 cells off the cell centre, so the case
+            // must hold for every such offset (the corners of that square bound the circle).
+            bool everyOffset = true;
+            IntVec3 midCell = IntVec3.Invalid;
+            foreach (var off in new[] { Vector2.zero, new Vector2(-0.3f, -0.3f), new Vector2(-0.3f, 0.3f), new Vector2(0.3f, -0.3f), new Vector2(0.3f, 0.3f) })
+            {
+                Vector3 tgt = cand.ToVector3Shifted() - new Vector3(-off.x, 0f, Slot - off.y);
+                Vector3 mid = (new Vector3(draw.x, 0f, draw.z) + tgt) / 2f;
+                Vector3 dirv = (tgt - new Vector3(draw.x, 0f, draw.z)).Yto0().normalized;
+                var near = new[] { 0f, -1f, 1f }.Select(s => (mid + dirv * s).ToIntVec3() + new IntVec3(0, 0, Slot)).ToList();
+                if (!midCell.IsValid)
+                    midCell = near[0];
+                if (near.Contains(upHole) || Math.Max(Math.Abs(near[0].x - upHole.x), Math.Abs(near[0].z - upHole.z)) > 1)
+                    everyOffset = false;
+            }
+            if (!everyOffset)
                 continue;
             upTurretTarget = Plain("up-turret-target", cand);
             upTurretInfo = "target " + cand + ", hole " + upHole + ", draw-line crossing " + midCell;
             break;
         }
-        c.Check("the upward turret case found a target whose draw-position line misses the hole by one cell",
+        c.Check("the upward turret case found a target whose draw-position line misses the hole by one cell, for every destination offset",
             upTurretTarget != null, new { upTurretInfo });
         var mortarDef = c.Def<ThingDef>("Turret_Mortar");
         mortar = GenSpawn.Spawn(ThingMaker.MakeThing(mortarDef, mortarDef.MadeFromStuff ? GenStuff.DefaultStuffFor(mortarDef) : null), new IntVec3(73, 0, 104), c.Map, Rot4.North);
@@ -461,10 +472,13 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         //    on the roof, moves down one Slot at the solved crossing and hits; the flight time
         //    is the 3D length. Control: the same on one floor.
         int launchTicks = 0;
+        Vector3 launchO = Vector3.zero, launchD = Vector3.zero;
         steps.Add(Shot("down", cc =>
         {
             var p = Fire(cc, edgeShooter, downTarget);
             launchTicks = (int)AccessTools.Field(typeof(Projectile), "ticksToImpact").GetValue(p);
+            launchO = (Vector3)OriginField.GetValue(p);
+            launchD = (Vector3)DestinationField.GetValue(p);
             return p;
         }, (cc, r) =>
         {
@@ -476,14 +490,18 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
             for (int i = 1; i < path.Count; i++)
                 length += (Local(path[i]) - Local(path[i - 1])).Yto0().magnitude;
             float horizontal = (Local(path[path.Count - 1]) - Local(path[0])).Yto0().magnitude;
-            float expectTicks = Mathf.Sqrt(horizontal * horizontal + 4f) / c.Def<ThingDef>("Bullet_AssaultRifle").projectile.SpeedTilesPerTick;
+            // Vanilla's 3D length: the muzzle keeps its altitude (origin.y, ~8.45) and the
+            // destination is one storey (2) below the ground.
+            float dy = launchO.y - launchD.y;
+            float expectTicks = Mathf.Sqrt(horizontal * horizontal + dy * dy) / c.Def<ThingDef>("Bullet_AssaultRifle").projectile.SpeedTilesPerTick;
             cc.Check("flight: the round starts at the real shooter on the roof, flies there, moves down exactly one Slot at the solved crossing and hits the target",
                 path.Count > 2 && path[0].z >= Slot && Mathf.Abs(path[0].z - (EdgeShooterCell.z + 0.5f)) < 1f
                 && VRec.Jumps(r) == 1 && Cheb(cross, new IntVec3(58, 0, 81)) <= 1 && imp.hit == downTarget,
                 new { crossing = cross.ToString(), opening = edgeSolution.opening.ToString(), hit = imp.hit?.LabelShort, path = VRec.Path(r) });
             cc.Check("flight: the path is the straight line (no detour) and the flight time is the 3D length over the round's speed",
-                Mathf.Abs(length - horizontal) < 0.3f && Mathf.Abs(launchTicks - expectTicks) <= 1.01f,
-                new { length, horizontal, launchTicks, expectTicks });
+                Mathf.Abs(length - horizontal) < 0.3f && Mathf.Abs(launchTicks - expectTicks) <= 1.01f
+                && launchO.y > 5f && Mathf.Abs(launchD.y + 2f) < 0.01f,
+                new { length, horizontal, launchTicks, expectTicks, originY = launchO.y, destinationY = launchD.y });
         }));
         steps.Add(Shot("control", cc => Fire(cc, controlShooter, controlTarget), (cc, r) =>
         {
@@ -624,6 +642,24 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
                 new { maxDelta, hit = imp.hit?.LabelShort, path = VRec.Path(r) });
         }));
 
+        // 10b. On screen from the other floor: the lower floor is viewed with the camera on
+        //      the shot, so the whole flight is drawn (the upper leg by the relay). Vanilla
+        //      tests only the round's map cell, which is in the band above, and would step it
+        //      15 ticks at a time; the tick-rate patch makes it tick every tick.
+        steps.Add(Shot("watched-from-below", cc =>
+        {
+            CrossLevelFireShow.ViewLevel(cc.Map, 0);
+            Find.CameraDriver.SetRootPosAndSize(new Vector3(57f, 0f, 17f), 14f);
+            return Fire(cc, edgeShooter, watchTarget);
+        }, (cc, r) =>
+        {
+            var imp = VRec.ImpactOf(r);
+            int maxDelta = VRec.MaxDelta(r);
+            cc.Check("on screen: a round watched from the lower floor ticks every tick on both legs, crosses once and hits",
+                maxDelta == 1 && VRec.Jumps(r) == 1 && imp.hit == watchTarget && VRec.Samples(r).Count > 8,
+                new { maxDelta, hit = imp.hit?.LabelShort, path = VRec.Path(r) });
+        }));
+
         // 11. A crossing taken inside one multi-tick step (off camera, vanilla steps up to 15
         //     ticks at once): the intercept check is split at the crossing. A wall just past
         //     the crossing (lower floor) and one just before it (upper floor) are each hit in
@@ -660,12 +696,27 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         // 12. The 2x2 turret, firing down through its one-cell hole and up through another,
         //     launched exactly as its cast launches (spawned on its placed cell, origin at its
         //     draw position), at a target it hits.
-        steps.Add(Shot("turret-down", cc => TurretLaunch(cc, rig.Turret, rig.TurretTarget), (cc, r) =>
+        Pawn turretDownTarget = null;
+        steps.Add(Shot("turret-down", cc =>
+        {
+            // The rig's real cast may have downed its target, and vanilla lets a round miss a
+            // pawn that is not standing half the time: use a fresh standing one in its place.
+            turretDownTarget = rig.TurretTarget;
+            if (turretDownTarget.Dead || turretDownTarget.Downed || turretDownTarget.GetPosture() != PawnPosture.Standing)
+            {
+                IntVec3 at = turretDownTarget.Position;
+                if (turretDownTarget.Spawned)
+                    turretDownTarget.DeSpawn();
+                turretDownTarget = cc.SpawnPawn("turret-target-fresh", "Colonist", at, Faction.OfPlayer);
+                turretDownTarget.drafter.Drafted = true;
+            }
+            return TurretLaunch(cc, rig.Turret, turretDownTarget);
+        }, (cc, r) =>
         {
             var imp = VRec.ImpactOf(r);
             var jumps = VRec.JumpList(r);
             cc.Check("turret: firing down from its draw position, it crosses through the one-cell hole and hits",
-                jumps.Count == 1 && jumps[0] < 0 && imp.hit == rig.TurretTarget, new { jumps, hit = imp.hit?.LabelShort, path = VRec.Path(r) });
+                jumps.Count == 1 && jumps[0] < 0 && imp.hit == turretDownTarget, new { jumps, hit = imp.hit?.LabelShort, fresh = turretDownTarget != rig.TurretTarget, path = VRec.Path(r) });
         }));
         int slackBefore = 0;
         steps.Add(Shot("turret-up", cc =>
@@ -681,20 +732,34 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
                 new { upTurretInfo, jumps, hit = imp.hit?.LabelShort, slackUsed = SlackUsed() - slackBefore, path = VRec.Path(r) });
         }));
 
-        // 13. Flight time is the 3D length: a steep shot, 2 cells out and one floor down, where
-        //     3D and horizontal times differ.
+        // 13. Flight time against the same shot on one floor, at 10 cells and at 2: vanilla's
+        //     time (the muzzle keeps its altitude) plus one storey, never less. Under the old
+        //     zeroed origin.y the cross-floor shot was faster: about 16 against 20 ticks at 10
+        //     cells and about 5 against 13 at 2.
         steps.Add(cc =>
         {
-            var p = Fire(cc, edgeShooter, new LocalTargetInfo(new IntVec3(61, 0, 20)), from: new IntVec3(61, 0, 86));
-            Vector3 o = (Vector3)OriginField.GetValue(p);
-            Vector3 d = (Vector3)DestinationField.GetValue(p);
-            float h = (d - o).Yto0().magnitude;
-            float speed = p.def.projectile.SpeedTilesPerTick;
-            int ticks = (int)AccessTools.Field(typeof(Projectile), "ticksToImpact").GetValue(p);
-            int t3 = Mathf.CeilToInt(Mathf.Sqrt(h * h + 4f) / speed), t2 = Mathf.CeilToInt(h / speed);
-            cc.Check("flight time: a steep shot one floor down takes the 3D length over the speed, not the horizontal",
-                ticks == t3 && t3 > t2, new { horizontal = h, ticks, threeD = t3, horizontalOnly = t2 });
-            p.Destroy();
+            var tti = AccessTools.Field(typeof(Projectile), "ticksToImpact");
+            foreach (int dist in new[] { 10, 2 })
+            {
+                // From the shooter's own draw position, as a cast does: the muzzle altitude
+                // (origin.y) is part of vanilla's flight time.
+                IntVec3 e = EdgeShooterCell;
+                var cross = Fire(cc, edgeShooter, new LocalTargetInfo(new IntVec3(e.x, 0, e.z - Slot - dist)));
+                var same = Fire(cc, edgeShooter, new LocalTargetInfo(new IntVec3(e.x, 0, e.z - dist)));
+                int tc = (int)tti.GetValue(cross), ts = (int)tti.GetValue(same);
+                Vector3 oc = (Vector3)OriginField.GetValue(cross), dc = (Vector3)DestinationField.GetValue(cross);
+                Vector3 os = (Vector3)OriginField.GetValue(same), ds = (Vector3)DestinationField.GetValue(same);
+                float speed = cross.def.projectile.SpeedTilesPerTick;
+                int expect = Mathf.CeilToInt((oc - dc).magnitude / speed);
+                int storey = Mathf.CeilToInt(2f / speed) + 1;
+                cc.Event("timing", new { dist, cross = tc, same = ts, crossOriginY = oc.y, sameOriginY = os.y, crossDestY = dc.y, sameDestY = ds.y,
+                    horizCross = (dc - oc).Yto0().magnitude, horizSame = (ds - os).Yto0().magnitude });
+                cc.Check("flight time at " + dist + " cells: one floor down takes the same shot's time on one floor plus at most a storey, never less",
+                    Math.Abs(tc - expect) <= 1 && tc >= ts - 1 && tc <= ts + storey + 1 && Mathf.Abs(oc.y - os.y) < 0.01f && oc.y > 5f,
+                    new { dist, crossTicks = tc, sameFloorTicks = ts, expect, storeyTicks = storey, originY = oc.y, destinationY = dc.y });
+                cross.Destroy();
+                same.Destroy();
+            }
             return true;
         });
 
@@ -720,7 +785,7 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         });
     }
 
-    private Pawn interleaveTarget, downTarget, rocketTarget2, upTurretTarget;
+    private Pawn interleaveTarget, downTarget, rocketTarget2, upTurretTarget, watchTarget;
     private Thing stepWall, upTurret;
     private IntVec3 stepWallCell;
     private string upTurretInfo = "";

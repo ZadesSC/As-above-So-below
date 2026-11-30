@@ -225,6 +225,12 @@ namespace AsAboveSoBelow
                 return;
             }
             List<Live> list = live.GetValue(map, _ => new List<Live>());
+            // The draw pass prunes only the viewed map, and ABVanillaFlight scans this list
+            // every tick for each planned round, so keep it short here as well.
+            if (list.Count >= 16)
+            {
+                list.RemoveAll(l => l.proj == null || l.proj.Destroyed || !l.proj.Spawned);
+            }
             list.Add(new Live
             {
                 proj = proj,

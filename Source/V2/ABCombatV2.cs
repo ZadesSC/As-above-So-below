@@ -806,6 +806,9 @@ namespace AsAboveSoBelow
             __state = new LaunchState();
             try
             {
+                // A second Launch of the same round (a mod re-launching it) starts a new
+                // flight: the old plan's crossings must not apply to it.
+                ABVanillaFlight.ClearPlan(__instance);
                 if (launcher == null || !launcher.Spawned || !usedTarget.IsValid)
                 {
                     return;
@@ -836,15 +839,15 @@ namespace AsAboveSoBelow
                 ABShotSolution sol = default;
                 Verb verb = ABCombatV2.LaunchVerb(launcher, equipment);
                 bool overhead = ABCombatV2.LaunchIsOverhead(__instance.def, verb, verb?.verbProps);
-                // ⚠⚠ y IS ZEROED, NOT PRESERVED, AND THE ZERO IS A MEASURED FIX (§41l).
-                // StartingTicksToImpact divides the FULL 3D magnitude of (origin -
+                // ⚠ origin.y. StartingTicksToImpact divides the FULL 3D magnitude of (origin -
                 // destination) by the def speed, and a caster's DrawPos.y is ~8.45 (its
-                // altitude layer) while the destination's y is 0. For a short cross-band
-                // flight that dead vertical weight dominated: run #404 measured a charge rifle
-                // crossing 0.9 horizontal cells in 13 ticks, a round visibly HOVERING. The y
-                // component is dead weight everywhere else (ExactPosition Yto0()s both ends
-                // and re-adds def.Altitude), so zeroing it makes flight time equal the
-                // horizontal distance the eye actually measures.
+                // altitude layer) while the destination's y is 0, so vanilla's own flights
+                // carry that dead height. §41l zeroed it here because phase 1 started the
+                // round AT THE CROSSING, where 0.9 horizontal cells took 13 ticks (a hovering
+                // round). The overhead branch still starts away from its caster and keeps the
+                // zero. A flown round leaves from the real muzzle (phase 3), so it now keeps
+                // vanilla's y and gets vanilla's time for the same shot, plus one storey per
+                // level (ABVanillaFlight.Plan puts the storeys in the destination's y).
                 if (overhead)
                 {
                     // MAP COORDINATES: a shell goes up and comes down wherever it was aimed,
@@ -886,6 +889,11 @@ namespace AsAboveSoBelow
                         {
                             IntVec3 here = ABCombatV2.ClampIntoBand(map, bands, usedTarget.Cell, bandFrom);
                             usedTarget = new LocalTargetInfo(here);
+                            if (intendedTarget.IsValid && bands.BandOf(intendedTarget.Cell) != bandFrom)
+                            {
+                                intendedTarget = new LocalTargetInfo(here);
+                            }
+                            ABCombatV2.unsolvedLaunches++;
                             __state.text = "beam unsolved, stays in band " + bandFrom;
                         }
                         return;
@@ -894,7 +902,6 @@ namespace AsAboveSoBelow
                     __state.bandFrom = bandFrom;
                     __state.bandTo = bandTo;
                     __state.launcher = launcher;
-                    origin = new Vector3(origin.x, 0f, origin.z);
                     __state.text = __state.solved ? "flight via " + sol.opening : "flight, no crossing solved";
                     if (!__state.solved)
                     {
@@ -934,7 +941,18 @@ namespace AsAboveSoBelow
                 }
                 if (__state != null && __state.flight)
                 {
-                    __state.text = ABVanillaFlight.Plan(__instance, __state) ?? __state.text;
+                    try
+                    {
+                        __state.text = ABVanillaFlight.Plan(__instance, __state) ?? __state.text;
+                    }
+                    catch (Exception e)
+                    {
+                        // A throw part-way can leave a moved destination and no plan; say so.
+                        ABVanillaFlight.ClearPlan(__instance);
+                        Log.ErrorOnce(ABLog.Tag + " planning a cross-floor flight for "
+                            + __instance.def?.defName + " threw: " + e,
+                            (__instance.def?.shortHash ?? 0) ^ 0x3A11F);
+                    }
                 }
                 Map map = __instance.Map;
                 ABBandMap bands = map != null ? ABBands.CompOf(map) : null;
