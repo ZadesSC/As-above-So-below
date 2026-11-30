@@ -3750,6 +3750,9 @@ public abstract class DigOut : LandingCase
     private readonly Dictionary<string, int> _ends = new Dictionary<string, int>();
     private readonly Dictionary<Pawn, (IntVec3 pos, int since)> _still = new Dictionary<Pawn, (IntVec3, int)>();
     private readonly HashSet<string> _minedFromFoot = new HashSet<string>();
+    /// <summary>The miners actually seen on the far (basement) level: only these crossed, so only these must come back.</summary>
+    private readonly HashSet<Pawn> _crossed = new HashSet<Pawn>();
+    private int _farBand = -1;
     private readonly HashSet<string> _shot = new HashSet<string>();
     private int _maxStill, _t0;
     private string _phase = "dig";
@@ -3791,6 +3794,7 @@ public abstract class DigOut : LandingCase
         int now = Find.TickManager.TicksGame;
         foreach (var p in _pawns)
         {
+            if (_phase == "dig" && p.Spawned && ABBands.BandOf(Map, p.Position) == _farBand) _crossed.Add(p);
             if (!_still.TryGetValue(p, out var st) || st.pos != p.Position) _still[p] = (p.Position, now);
             else if (p.CurJobDef == JobDefOf.Mine || p.CurJobDef == JobDefOf.Goto) _maxStill = Math.Max(_maxStill, now - st.since);
             if (p.CurJobDef == JobDefOf.Mine)
@@ -3825,6 +3829,7 @@ public abstract class DigOut : LandingCase
             _sites.All(s => s.Far != null && s.Ring.All(cell => cell.GetEdifice(map) is Mineable)),
             new { sites = _sites.Select(s => s.Name + " " + s.Foot + " rock " + s.Ring.Count(cell => cell.GetEdifice(map) is Mineable) + "/" + s.Ring.Count) });
         for (var i = 0; i < 3 * Sites.Length; i++) _pawns.Add(Miner(c, Home(i)));
+        _farBand = ABBands.BandOf(map, _sites[0].Far.Position);
 
         var mine = new Designator_Mine();
         ABBandView.SetBand(map, 0, false);
@@ -3885,8 +3890,16 @@ public abstract class DigOut : LandingCase
         Do(() =>
         {
             Speed(TimeSpeed.Paused);
-            c.Check("dig-out: everyone came back up", _pawns.Select((p, i) => p.Position == Home(i)).All(x => x),
-                new { pawns = _pawns.Select(p => p.LabelShort + " at " + p.Position).ToList() });
+            // Explicitly per pawn that crossed (review): a miner that never left the surface proves nothing about the return.
+            var crossed = _pawns.Select((p, i) => (p, i)).Where(x => _crossed.Contains(x.p)).ToList();
+            c.Check("dig-out: miners reached the far level, at least one per sealed far end",
+                crossed.Count >= _sites.Count, new { crossed = crossed.Select(x => x.p.LabelShort).ToList(), sites = _sites.Count });
+            foreach (var (p, i) in crossed)
+            {
+                c.Check("dig-out: " + p.LabelShort + ", who crossed to the far level, came back up to their home cell",
+                    p.Spawned && ABBands.BandOf(map, p.Position) != _farBand && p.Position == Home(i),
+                    new { at = p.Position.ToString(), home = Home(i).ToString() });
+            }
         });
         foreach (var s in _sites)
         {
@@ -3911,4 +3924,96 @@ public sealed class DigOutPockets : DigOut
 {
     public override string Id => "landing.dig-out.pockets";
     protected override (string, string, int)[] Sites => new[] { ("ladder", "AB2_LadderDown", 30), ("stairs", "AB2_StairsDown", 55), ("grand stairs", "AB2_GrandStairsDown", 80) };
+}
+
+/// <summary>
+/// #40 review: excavation never loses yield. A ladder digs its 1x1 far end in a solid steel vein with steel's yield
+/// forced to several stacks; the far floor around it is rock and every cell within 6 of the near link holds an item, so
+/// neither bounded spot has room. Every unit must survive, off both link tiles (the search widens along the floors), and
+/// the link-tile last resort must not be used. Then the last resort itself: Excavate called with no free cell on either
+/// floor puts every stack on the link tile - and still loses nothing.
+/// </summary>
+public sealed class LandingYieldOverflow : LandingCase
+{
+    public override string Id => "landing.yield-overflow";
+
+    public override string Intent => "A multi-stack excavation yield with no room nearby: nothing lost, link tile only as the last resort";
+
+    private static int SteelOn(Map map, IEnumerable<IntVec3> cells) =>
+        cells.Where(x => x.InBounds(map)).SelectMany(x => x.GetThingList(map)).Where(t => t.def == ThingDefOf.Steel).Sum(t => t.stackCount);
+
+    private static int SteelTotal(Map map) => map.listerThings.ThingsOfDef(ThingDefOf.Steel).Sum(t => t.stackCount);
+
+    protected override void Arrange(Context c)
+    {
+        var map = c.Map;
+        SurfacePlot(14, 110);
+        BasementRock(14, 110, "MineableSteel");
+        ABBands.CompOf(map).Open(0);
+        var vein = c.Def<ThingDef>("MineableSteel").building;
+        int yield0 = vein.mineableYield;
+        float chance0 = vein.mineableDropChance;
+        int onTile0 = ABLinkLanding.YieldOnLinkTile;
+        try
+        {
+            vein.mineableYield = 4 * ThingDefOf.Steel.stackLimit - 10;
+            vein.mineableDropChance = 1f;
+            int expected = vein.EffectiveMineableYield;
+            int stacks = (expected + ThingDefOf.Steel.stackLimit - 1) / ThingDefOf.Steel.stackLimit;
+
+            // The near side: every standable cell within 6 of the ladder holds an item (a full stockpile).
+            var nearAt = At(60, Surface);
+            int filled = 0;
+            foreach (var cell in GenRadial.RadialCellsAround(nearAt, 6f, true))
+            {
+                if (cell.InBounds(map) && cell != nearAt && cell.Standable(map) && cell.GetFirstItem(map) == null)
+                {
+                    var log = ThingMaker.MakeThing(ThingDefOf.WoodLog);
+                    log.stackCount = 1;
+                    GenSpawn.Spawn(log, cell, map);
+                    filled++;
+                }
+            }
+            int before = SteelTotal(map);
+            var ladder = Link("AB2_LadderDown", nearAt);
+            var far = Far(ladder);
+            int after = SteelTotal(map);
+            var newStacks = map.listerThings.ThingsOfDef(ThingDefOf.Steel).ToList();
+            c.Event("overflow", new { expected, stacks, filled, gained = after - before, placed = newStacks.Select(t => t.Position + " x" + t.stackCount).ToList() });
+            c.Check("overflow: linked, far end dug in the vein (footprint only)", Linked(ladder) && far != null
+                && CellRect.CenteredOn(far.Position, 1).Cells.Where(x => x != far.Position).All(x => x.GetEdifice(map) is Mineable));
+            c.Check("overflow: every unit of the multi-stack yield survives", after - before == expected && stacks > 1,
+                new { expected, gained = after - before, stacks });
+            c.Check("overflow: no stack on either link tile, and the link-tile last resort was not used",
+                SteelOn(map, ladder.OccupiedRect().Cells.Concat(far.OccupiedRect().Cells)) == 0
+                && ABLinkLanding.YieldOnLinkTile == onTile0, new { onTile = ABLinkLanding.YieldOnLinkTile - onTile0 });
+            c.Check("overflow: the search widened past both full bounded spots",
+                newStacks.All(t => ABBands.BandOf(map, t.Position) == ABBands.BandOf(map, far.Position)
+                    ? (t.Position - far.Position).LengthHorizontal > 2.9f
+                    : (t.Position - ladder.OccupiedRect().CenterCell).LengthHorizontal > 4.9f),
+                new { placed = newStacks.Select(t => t.Position.ToString()).ToList() });
+
+            // The last resort, directly: no free cell on either floor (the far floor is just the dug cell, no near side).
+            var rockAt = At(90, Basement);
+            var rock = rockAt.GetEdifice(map);
+            int lastBefore = SteelTotal(map), tileBefore = ABLinkLanding.YieldOnLinkTile;
+            AccessTools.Method(typeof(ABLinkLanding), "Excavate").Invoke(null, new object[]
+            {
+                rock, map, ABBands.CompOf(map), CellRect.SingleCell(rockAt), CellRect.SingleCell(rockAt), CellRect.Empty
+            });
+            c.Check("last resort: with no free cell anywhere, every stack survives on the link tile",
+                SteelTotal(map) - lastBefore == expected && SteelOn(map, new[] { rockAt }) == expected
+                && ABLinkLanding.YieldOnLinkTile - tileBefore == stacks,
+                new { gained = SteelTotal(map) - lastBefore, onTile = SteelOn(map, new[] { rockAt }), uses = ABLinkLanding.YieldOnLinkTile - tileBefore });
+        }
+        finally
+        {
+            vein.mineableYield = yield0;
+            vein.mineableDropChance = chance0;
+        }
+        Do(() => View(At(60, Surface), 9f));
+        Do(() => Shot("yield-overflow-near-floor"));
+    }
+
+    protected override void Verify(Context c) => c.Check("screenshot taken", Shots.Count == 1, new { shots = Shots });
 }

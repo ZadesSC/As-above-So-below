@@ -77,6 +77,11 @@ public sealed class GrandStairRoutingScenario : Rwtf.Scenario
         ladder = c.Map.listerThings.ThingsOfDef(c.Def<ThingDef>("AB2_LadderUp")).Cast<Building_Door>().Single();
         elevator = c.Def<ThingDef>("AB2_Elevator");
         walker = c.SpawnPawn("grand-stair-walker", "Colonist", Home, Faction.OfPlayer);
+        // The walker is a random colonist, and AdvanceNative gives each trip 600 ticks. A frail 92-year-old with a bad
+        // back and cataracts (seen once: 137 ticks per diagonal cell) cannot finish a trip in that, so the run ended
+        // with the first trip still walking. Routing was fine; the walker was too slow. Remove its bad conditions.
+        foreach (var hediff in walker.health.hediffSet.hediffs.Where(h => h.def.isBad).ToList())
+            walker.health.RemoveHediff(hediff);
         walker.drafter.Drafted = true;
         settings = AccessTools.Property(AccessTools.TypeByName("AsAboveSoBelow.ABMod"), "Settings").GetValue(null);
         animation = AccessTools.Field(settings.GetType(), "transitAnim");

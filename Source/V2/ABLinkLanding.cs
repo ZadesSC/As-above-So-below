@@ -1,3 +1,5 @@
+using System;
+using System.Linq;
 using System.Collections.Generic;
 using RimWorld;
 using UnityEngine;
@@ -742,18 +744,28 @@ namespace AsAboveSoBelow
             }
         }
 
+        /// <summary>How far from the dug cell a yield prefers to land on the far floor, and from the near link's centre
+        /// on its own floor, before the search widens to the whole floor.</summary>
+        private const float YieldRadius = 2.9f;
+        private const float NearYieldRadius = 4.9f;
+
+        /// <summary>Yield stacks that found no free cell on either floor and were set down on a link tile (runtime
+        /// only; read by the scenario tests).</summary>
+        public static int YieldOnLinkTile;
+
         /// <summary>
         /// Digs out one natural rock with the yield vanilla mining gives: its
         /// <c>mineableThing</c> (ore, or a rock chunk), rolled against <c>mineableDropChance</c>,
         /// with <c>EffectiveMineableYield</c> as a full-yield miner would get it. Vanilla's own path
         /// (<c>Mineable.Destroy(KillFinalize)</c>) needs a pawn's accumulated mining damage, gives a
         /// single unit without one, and can drop it on another band, so this mirrors it instead.
+        ///
+        /// ⚠ NO YIELD IS EVER LOST (#40 review). The yield is split into stack-limit stacks and each is spawned
+        /// directly on a free cell that it owns (no merging, so nothing is half-placed): off both link footprints,
+        /// first beside the dig on the far floor, then beside the near link on its floor, then the nearest free cell
+        /// anywhere on the far floor, then on the near floor. Only when neither floor has a free cell does a stack go
+        /// on a link tile. GenPlace's Near search could stop short (12.9 cells) and leave a remainder unspawned.
         /// </summary>
-        /// <summary>How far from the dug cell a yield may land on the far floor, and from the near link's centre on its
-        /// own floor, before falling back to anywhere on the far floor.</summary>
-        private const float YieldRadius = 2.9f;
-        private const float NearYieldRadius = 4.9f;
-
         internal static void Excavate(Building rock, Map map, ABBandMap bands, CellRect bandRect, CellRect footprint,
             CellRect nearFootprint)
         {
@@ -765,34 +777,82 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            Thing yield = ThingMaker.MakeThing(b.mineableThing);
-            yield.stackCount = Mathf.Max(1, b.EffectiveMineableYield);
-            // Off the link's own footprint when there is room, so the landing stays clear; chunks are
-            // passable items, so one beside the link never blocks its approach.
-            // ⚠ BOUNDED. GenPlace's Near search widens until it finds a free cell, so in solid rock it would drop the
-            // yield somewhere far off across the floor; keep it beside the dig or fall through to the near link.
-            if (GenPlace.TryPlaceThing(yield, at, map, ThingPlaceMode.Near, null,
-                    c => bandRect.Contains(c) && !bands.InGutter(c) && !footprint.Contains(c)
-                        && (c - at).LengthHorizontalSquared <= YieldRadius * YieldRadius))
+            int remaining = Mathf.Max(1, b.EffectiveMineableYield);
+            int limit = Mathf.Max(1, b.mineableThing.stackLimit);
+            while (remaining > 0)
+            {
+                Thing stack = ThingMaker.MakeThing(b.mineableThing);
+                stack.stackCount = Mathf.Min(remaining, limit);
+                remaining -= stack.stackCount;
+                PlaceYield(stack, map, bands, bandRect, at, footprint, nearFootprint);
+            }
+        }
+
+        private static void PlaceYield(Thing stack, Map map, ABBandMap bands, CellRect farRect, IntVec3 at,
+            CellRect footprint, CellRect nearFootprint)
+        {
+            IntVec3 nearCentre = nearFootprint.Area > 0 ? nearFootprint.CenterCell : IntVec3.Invalid;
+            int nearBand = nearCentre.IsValid && nearCentre.InBounds(map) ? bands.BandOf(nearCentre) : -1;
+            CellRect nearRect = nearBand >= 0 ? bands.RectOfBand(nearBand) : CellRect.Empty;
+            bool Free(IntVec3 c, CellRect rect) => c.InBounds(map) && rect.Contains(c) && !bands.InGutter(c)
+                && !footprint.Contains(c) && !nearFootprint.Contains(c) && c.Standable(map) && !c.Fogged(map)
+                && c.GetFirstItem(map) == null;
+            if (SpawnOnFirst(stack, map, at, YieldRadius, c => Free(c, farRect))
+                || (nearBand >= 0 && SpawnOnFirst(stack, map, nearCentre, NearYieldRadius, c => Free(c, nearRect)))
+                || SpawnOnNearest(stack, map, at, farRect, c => Free(c, farRect))
+                || (nearBand >= 0 && SpawnOnNearest(stack, map, nearCentre, nearRect, c => Free(c, nearRect))))
             {
                 return;
             }
-            // #37: a far end carved into solid rock has no free cell but its own footprint. Drop the chunk
-            // beside the NEAR link instead, on its own floor, so the far link tile stays clear for arrivals.
-            if (nearFootprint.Area > 0 && nearFootprint.CenterCell.InBounds(map))
+            // Last resort: a link tile - the far footprint, then the near one, an empty cell first. Never destroyed.
+            YieldOnLinkTile++;
+            IntVec3 tile = IntVec3.Invalid;
+            foreach (IntVec3 c in footprint.Cells.Concat(nearFootprint.Cells))
             {
-                int nearBand = bands.BandOf(nearFootprint.CenterCell);
-                CellRect nearBandRect = nearBand >= 0 ? bands.RectOfBand(nearBand) : CellRect.Empty;
-                IntVec3 nearCentre = nearFootprint.CenterCell;
-                if (nearBand >= 0 && GenPlace.TryPlaceThing(yield, nearCentre, map, ThingPlaceMode.Near,
-                        null, c => nearBandRect.Contains(c) && !bands.InGutter(c) && !nearFootprint.Contains(c)
-                            && (c - nearCentre).LengthHorizontalSquared <= NearYieldRadius * NearYieldRadius))
+                if (c.InBounds(map) && !bands.InGutter(c) && c.GetFirstItem(map) == null)
                 {
-                    return;
+                    tile = c;
+                    break;
                 }
             }
-            GenPlace.TryPlaceThing(yield, at, map, ThingPlaceMode.Near, null,
-                c => bandRect.Contains(c) && !bands.InGutter(c));
+            GenSpawn.Spawn(stack, tile.IsValid ? tile : at, map);
+        }
+
+        private static bool SpawnOnFirst(Thing stack, Map map, IntVec3 centre, float radius, Predicate<IntVec3> ok)
+        {
+            int n = GenRadial.NumCellsInRadius(radius);
+            for (int i = 0; i < n; i++)
+            {
+                IntVec3 c = centre + GenRadial.RadialPattern[i];
+                if (ok(c))
+                {
+                    GenSpawn.Spawn(stack, c, map);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>The nearest free cell anywhere in the floor's rect: the widened search, exhaustive.</summary>
+        private static bool SpawnOnNearest(Thing stack, Map map, IntVec3 centre, CellRect rect, Predicate<IntVec3> ok)
+        {
+            IntVec3 best = IntVec3.Invalid;
+            int bestDist = int.MaxValue;
+            foreach (IntVec3 c in rect.ClipInsideMap(map))
+            {
+                int d = (c - centre).LengthHorizontalSquared;
+                if (d < bestDist && ok(c))
+                {
+                    best = c;
+                    bestDist = d;
+                }
+            }
+            if (!best.IsValid)
+            {
+                return false;
+            }
+            GenSpawn.Spawn(stack, best, map);
+            return true;
         }
     }
 }
