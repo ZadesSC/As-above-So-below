@@ -225,8 +225,9 @@ public sealed class VehicleRampIntegrationScenario : Rwtf.Scenario, IFixturePers
 /// it must fail cleanly (no path, no crossing, no job or movement churn). Then the case measures what clearance Vehicle
 /// Framework needs: it digs, in turn, A) just the exit lane VehicleRamps computes for this vehicle (2x7 for the 2x6
 /// Navistar), B) that lane plus a 4-wide passage to the open floor, B2) the lane extended sideways to the open floor at
-/// its full depth (turning room of the vehicle's length), recording VF's reachability after each - A and B are not
-/// enough, B2 is. Through B2, the vehicle drives down through the ramp and back up.
+/// its full depth, C) the lane with 3 cells of turning room beside it and past its far end, out to the open floor -
+/// recording VF's reachability after each. A and B do not reach; B2 reaches down but not back up (no room to turn into
+/// the lane); C reaches both ways. Through C, the vehicle drives down through the ramp and back up.
 /// </summary>
 public sealed class RampEnclosedFarEnd : RampCase
 {
@@ -358,11 +359,29 @@ public sealed class RampEnclosedFarEnd : RampCase
         {
             // VF's own reachability through the ramp crossing is the verdict (its synchronous path search, recorded for
             // diagnosis, did not see the dug cells in this fixture); the drive below proves it.
+            // B2 is one-way: the vehicle can leave the lane and turn east, but coming back it cannot turn from the strip
+            // into the lane towards the mouth - the strip ends at the lane's edge and nothing lies beyond the lane's end.
+            ctx.Event("dig-B2", new { pathToParking = SyncPath(_vehicle, Parking), reachDown = Reach(_vehicle, _vehicle.Position, Parking),
+                reachBackUp = Reach(_vehicle, Parking, UpperGoal) });
+            // C: the lane with turning room on every side the vehicle turns toward - 3 cells beside it away from the
+            // passage and 3 past its far end, out to the open floor.
+            var clearing = _outward.z > 0
+                ? CellRect.FromLimits(_lane.minX - 3, _lane.minZ, _block.maxX, _lane.maxZ + 3)
+                : CellRect.FromLimits(_lane.minX - 3, _lane.minZ - 3, _block.maxX, _lane.maxZ);
+            Dig(clearing);
+            ctx.Event("dig-C-area", new { dug = clearing.ToString(), size = clearing.Width + "x" + clearing.Height });
+            return true;
+        });
+        Step(Wait(250));
+        Step(ctx =>
+        {
+            // VF's own reachability through the ramp crossing is the verdict (its synchronous path search, recorded for
+            // diagnosis, did not see the dug cells in this fixture); the drives below prove it.
             var path = SyncPath(_vehicle, Parking);
-            var reach = Reach(_vehicle, _vehicle.Position, Parking);
-            ctx.Event("dig-B2", new { pathToParking = path, reach });
-            ctx.Check("dug: the exit lane plus turning room of the lane's full depth makes the parking area reachable through the ramp",
-                reach, new { path, reach });
+            bool down = Reach(_vehicle, _vehicle.Position, Parking), up = Reach(_vehicle, Parking, UpperGoal);
+            ctx.Event("dig-C", new { pathToParking = path, reachDown = down, reachBackUp = up });
+            ctx.Check("dug: with the clearing in front of the mouth the parking area is reachable through the ramp, and back up",
+                down && up, new { path, down, up });
             Shot("enclosed-far-end-dug.png", LowerA + new IntVec3(0, 0, 4));
             return true;
         });
