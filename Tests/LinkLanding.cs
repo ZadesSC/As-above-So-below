@@ -2834,6 +2834,9 @@ public sealed class LandingFallback : LandingCase
         self._ends[key] = (self._ends.TryGetValue(key, out var n) ? n : 0) + 1;
     }
 
+    private bool GotoSucceeded(string phase, Pawn pawn) =>
+        _ends.TryGetValue(phase + "|" + pawn.LabelShort + "|" + JobDefOf.Goto.defName + "|" + JobCondition.Succeeded, out var n) && n > 0;
+
     private int Ends(string phase, string jobDef, JobCondition condition) =>
         _ends.Where(kv => kv.Key.StartsWith(phase + "|") && kv.Key.EndsWith("|" + jobDef + "|" + condition)).Sum(kv => kv.Value);
 
@@ -3057,10 +3060,11 @@ public sealed class LandingFallback : LandingCase
             _b.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, pairOther));
             _t0 = Find.TickManager.TicksGame;
         });
+        // Both Goto orders must have finished (succeeded) before the return orders replace them (review).
         Until("pair-b", () =>
         {
             Track();
-            return _landings.Any(l => l.phase == "pair" && l.pawn == _b) || Find.TickManager.TicksGame - _t0 > 3000;
+            return (GotoSucceeded("pair", _a) && GotoSucceeded("pair", _b)) || Find.TickManager.TicksGame - _t0 > 3000;
         }, 9000);
         Do(() => { Speed(TimeSpeed.Paused); View(pairFar.Position, 4f); });
         Do(() => Shot("fallback-04-two-arrivals"));
@@ -3075,6 +3079,9 @@ public sealed class LandingFallback : LandingCase
             c.Check("two arrivals: B's first arrival was on another footprint cell, not A's",
                 firstB.pawn == _b && _pairFoot.Contains(firstB.at) && firstB.at != pairMouth,
                 new { b = firstB.pawn == null ? "none" : firstB.at.ToString(), mouth = pairMouth.ToString() });
+            c.Check("two arrivals: both Goto orders succeeded before the return orders",
+                GotoSucceeded("pair", _a) && GotoSucceeded("pair", _b) && _b.Position == pairOther,
+                new { b = _b.Position.ToString(), target = pairOther.ToString(), ends = _ends });
             c.Check("two arrivals: no job ended Incompletable",
                 _ends.Where(kv => kv.Key.StartsWith("pair|") && kv.Key.EndsWith("|Incompletable")).Sum(kv => kv.Value) == 0,
                 new { ends = _ends });
