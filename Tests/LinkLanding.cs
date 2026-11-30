@@ -3733,8 +3733,7 @@ public abstract class DigOut : LandingCase
     private readonly List<Pawn> _pawns = new List<Pawn>();
     private readonly Dictionary<string, int> _ends = new Dictionary<string, int>();
     private readonly Dictionary<Pawn, (IntVec3 pos, int since)> _still = new Dictionary<Pawn, (IntVec3, int)>();
-    private readonly Dictionary<Pawn, int> _band = new Dictionary<Pawn, int>();
-    private readonly List<string> _landings = new List<string>();
+    private readonly HashSet<string> _minedFromFoot = new HashSet<string>();
     private readonly HashSet<string> _shot = new HashSet<string>();
     private int _maxStill, _t0;
     private string _phase = "dig";
@@ -3776,18 +3775,12 @@ public abstract class DigOut : LandingCase
         int now = Find.TickManager.TicksGame;
         foreach (var p in _pawns)
         {
-            int band = ABBands.BandOf(Map, p.Position);
-            if (_band.TryGetValue(p, out var was) && was != band)
-            {
-                var site = _sites.FirstOrDefault(s => s.Foot.Contains(p.Position));
-                _landings.Add(_phase + ": " + p.LabelShort + " landed " + p.Position + (site != null ? " on the " + site.Name + " footprint" : ""));
-            }
-            _band[p] = band;
             if (!_still.TryGetValue(p, out var st) || st.pos != p.Position) _still[p] = (p.Position, now);
             else if (p.CurJobDef == JobDefOf.Mine || p.CurJobDef == JobDefOf.Goto) _maxStill = Math.Max(_maxStill, now - st.since);
             if (p.CurJobDef == JobDefOf.Mine)
             {
                 var on = _sites.FirstOrDefault(s => s.Foot.Contains(p.Position));
+                if (on != null && _phase == "dig") _minedFromFoot.Add(on.Name);
                 if (on != null && _shot.Add(on.Name))
                 {
                     View(p.Position, 5f, false);
@@ -3850,19 +3843,23 @@ public abstract class DigOut : LandingCase
         {
             Speed(TimeSpeed.Paused);
             int left = _sites.Sum(s => s.Ring.Count(cell => cell.GetEdifice(map) is Mineable));
-            c.Event("dig", new { ticks = Find.TickManager.TicksGame - _t0, left, ends = _ends, maxStillTicks = _maxStill, landings = _landings });
+            c.Event("dig", new { ticks = Find.TickManager.TicksGame - _t0, left, ends = _ends, maxStillTicks = _maxStill, minedFrom = _minedFromFoot.ToList() });
             c.Check("dig-out: every ring rock around every far end is mined", left == 0, new { left });
             c.Check("dig-out: no Mine job ended Incompletable or ErroredPather (no loop)",
                 Ends("dig", "Mine", JobCondition.Incompletable) == 0 && Ends("dig", "Mine", JobCondition.ErroredPather) == 0,
                 new { ends = _ends });
-            c.Check("dig-out: the first arrival at each sealed far end landed on its footprint",
-                _sites.All(s => _landings.Any(l => l.Contains("on the " + s.Name + " footprint"))), new { landings = _landings });
+            // Sealed in rock, the footprint is the only cell a miner can stand on, so a Mine job worked from it means
+            // the arrival landed there and dug its way out from it.
+            c.Check("dig-out: a miner landed on each sealed far end's footprint and mined from it",
+                _sites.All(s => _minedFromFoot.Contains(s.Name)), new { minedFrom = _minedFromFoot.ToList() });
             c.Check("dig-out: nobody stood still on a Mine or Goto job for more than 6000 ticks", _maxStill <= 6000,
                 new { maxStill = _maxStill });
             _phase = "home";
             for (var i = 0; i < _pawns.Count; i++)
             {
                 _pawns[i].workSettings.SetPriority(WorkTypeDefOf.Mining, 0);
+                // Drafted, so a miner home first does not wander off while the others are still on their way.
+                _pawns[i].drafter.Drafted = true;
                 _pawns[i].jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, Home(i)));
             }
             _t0 = Find.TickManager.TicksGame;
