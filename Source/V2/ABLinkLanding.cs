@@ -804,18 +804,48 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            // Last resort: a link tile - the far footprint, then the near one, an empty cell first. Never destroyed.
+            // Last resort: a link tile - the far footprint, then the near one. Never destroyed, and never spawned onto
+            // another item: vanilla's GenSpawn moves an item already on the cell aside and DESTROYS it when there is no
+            // room, so a later stack is merged into a same-kind stack instead (oversized if it must be; haulers split it).
             YieldOnLinkTile++;
-            IntVec3 tile = IntVec3.Invalid;
-            foreach (IntVec3 c in footprint.Cells.Concat(nearFootprint.Cells))
+            IEnumerable<IntVec3> tiles = footprint.Cells.Concat(nearFootprint.Cells).Where(c => c.InBounds(map) && !bands.InGutter(c));
+            foreach (IntVec3 c in tiles)
             {
-                if (c.InBounds(map) && !bands.InGutter(c) && c.GetFirstItem(map) == null)
+                if (c.GetFirstItem(map) == null)
                 {
-                    tile = c;
-                    break;
+                    GenSpawn.Spawn(stack, c, map);
+                    return;
                 }
             }
-            GenSpawn.Spawn(stack, tile.IsValid ? tile : at, map);
+            Thing same = tiles.SelectMany(c => c.GetThingList(map)).FirstOrDefault(t => t.def == stack.def)
+                ?? NearestSame(map, stack.def, at, farRect) ?? NearestSame(map, stack.def, nearCentre, nearRect);
+            if (same != null)
+            {
+                same.stackCount += stack.stackCount;
+                return;
+            }
+            // Both floors without a single free cell AND without a stack of this kind anywhere: the only path left.
+            GenSpawn.Spawn(stack, at, map);
+        }
+
+        private static Thing NearestSame(Map map, ThingDef def, IntVec3 centre, CellRect rect)
+        {
+            if (!centre.IsValid)
+            {
+                return null;
+            }
+            Thing best = null;
+            int bestDist = int.MaxValue;
+            foreach (Thing t in map.listerThings.ThingsOfDef(def))
+            {
+                int d = (t.Position - centre).LengthHorizontalSquared;
+                if (t.Spawned && rect.Contains(t.Position) && d < bestDist)
+                {
+                    best = t;
+                    bestDist = d;
+                }
+            }
+            return best;
         }
 
         private static bool SpawnOnFirst(Thing stack, Map map, IntVec3 centre, float radius, Predicate<IntVec3> ok)
