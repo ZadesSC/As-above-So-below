@@ -168,6 +168,50 @@ namespace AsAboveSoBelow
         /// <summary>The launcher is passed in rather than read off the projectile:
         /// <c>Projectile.launcher</c> is protected, and the Launch prefix has it to hand
         /// anyway.</summary>
+        /// <summary>Is a registered cross-band round on screen? It is when its starting or final
+        /// band is the one being viewed (it is drawn there for its whole flight, natively, then
+        /// by the relay) and where it is, seen in that band, is inside the camera's view. Such a
+        /// round must tick every tick rather than in vanilla's off-camera steps, which only test
+        /// its map cell against the view.</summary>
+        public static bool WatchedFrom(Thing t)
+        {
+            Map map = t?.Map;
+            if (map == null || Find.CurrentMap != map)
+            {
+                return false;
+            }
+            if (!live.TryGetValue(map, out List<Live> list) || list.Count == 0)
+            {
+                return false;
+            }
+            int view = ABBandView.CurrentBand(map);
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].proj == t)
+                {
+                    if (list[i].fromBand != view && list[i].band != view)
+                    {
+                        return false;
+                    }
+                    // On screen: where it is, seen in the viewed band, is inside the camera's
+                    // view (vanilla's own test, made band-aware).
+                    ABBandMap bands = ABBands.CompOf(map);
+                    if (bands == null || !bands.Banded)
+                    {
+                        return false;
+                    }
+                    IntVec3 cell = t.Position;
+                    if (!cell.InBounds(map) || bands.InGutter(cell))
+                    {
+                        return true;
+                    }
+                    IntVec3 seen = bands.Translate(cell, view);
+                    return Find.CameraDriver.CurrentViewRect.ExpandedBy(3).Contains(seen);
+                }
+            }
+            return false;
+        }
+
         public static void Register(Thing proj, Thing launcher, int fromBand, int toBand,
             ABShotSolution sol)
         {
