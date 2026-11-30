@@ -77,6 +77,18 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
+        /// The range ring's question (Fable #42 re-review M2): could this verb hit a pawn
+        /// standing in <paramref name="cell"/>? A bare cell is a ground target, which under
+        /// Combat Extended is aimed at height 0 and crosses elsewhere than a shot at a pawn
+        /// there; the ring must agree with clicking the pawn, so it asks for a nominal standing
+        /// target. A real ground-target cast keeps the ground.
+        /// </summary>
+        internal static bool TrySolveForStandingTarget(Verb verb, IntVec3 root, IntVec3 cell)
+        {
+            return TrySolve(verb, root, cell, out ABShotSolution _, out IntVec3 _, out IntVec3 _, false, nominalStandingTarget: true);
+        }
+
+        /// <summary>
         /// Is this (verb, root, target) triple a cross-band shot that THIS MOD is responsible
         /// for adjudicating? True means vanilla's answer must not be consulted at all -
         /// neither to permit nor to deny.
@@ -206,7 +218,8 @@ namespace AsAboveSoBelow
             }
         }
 
-        private static bool SolveWithLeaning(Verb verb, IntVec3 root, LocalTargetInfo targ, float range, float minRange, out ABShotSolution sol, out IntVec3 source, out IntVec3 dest)
+        private static bool SolveWithLeaning(Verb verb, IntVec3 root, LocalTargetInfo targ, float range, float minRange, out ABShotSolution sol, out IntVec3 source, out IntVec3 dest,
+            bool nominalStandingTarget = false)
         {
             sol = default;
             source = root;
@@ -272,7 +285,7 @@ namespace AsAboveSoBelow
             }
 
             bool mustCastOnOpenGround = verb.verbProps.mustCastOnOpenGround;
-            ShotHeights(verb, targ, out float rootHeight, out float targetHeight);
+            ShotHeights(verb, targ, out float rootHeight, out float targetHeight, nominalStandingTarget);
             for (int j = 0; j < list.Count; j++)
             {
                 IntVec3 intVec3 = list[j];
@@ -316,6 +329,12 @@ namespace AsAboveSoBelow
 
         public static bool TrySolve(Verb verb, IntVec3 root, LocalTargetInfo targ, out ABShotSolution sol, out IntVec3 source, out IntVec3 dest, bool ignoreRange = false)
         {
+            return TrySolve(verb, root, targ, out sol, out source, out dest, ignoreRange, nominalStandingTarget: false);
+        }
+
+        private static bool TrySolve(Verb verb, IntVec3 root, LocalTargetInfo targ, out ABShotSolution sol, out IntVec3 source, out IntVec3 dest, bool ignoreRange,
+            bool nominalStandingTarget)
+        {
             sol = default;
             source = root;
             dest = targ.Cell;
@@ -327,7 +346,7 @@ namespace AsAboveSoBelow
             Thing caster = verb.caster;
             float range = (ignoreRange ? float.MaxValue : verb.EffectiveRange);
             float minRange = (ignoreRange ? 0f : verb.verbProps.EffectiveMinRange(targ, caster));
-            return SolveWithLeaning(verb, root, targ, range, minRange, out sol, out source, out dest);
+            return SolveWithLeaning(verb, root, targ, range, minRange, out sol, out source, out dest, nominalStandingTarget);
         }
 
         private static readonly IntVec3[] Quadrants = new IntVec3[4]
@@ -470,13 +489,13 @@ namespace AsAboveSoBelow
         /// ABShaft.BodyHeight for both ends (vanilla is phase 3).
         /// </summary>
         internal static void ShotHeights(Verb verb, LocalTargetInfo targ, out float rootHeight,
-            out float targetHeight)
+            out float targetHeight, bool nominalStandingTarget = false)
         {
             rootHeight = ABShaft.BodyHeight;
             targetHeight = ABShaft.BodyHeight;
             if (verb != null && ABCECompat.Active && ABCECompat.VerbCE.IsInstanceOfType(verb))
             {
-                ABCECompat.TryShotHeights(verb, targ, ref rootHeight, ref targetHeight);
+                ABCECompat.TryShotHeights(verb, targ, ref rootHeight, ref targetHeight, nominalStandingTarget);
             }
         }
 

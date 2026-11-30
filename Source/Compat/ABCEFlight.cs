@@ -94,11 +94,15 @@ namespace AsAboveSoBelow
         public static int ceilingHits;
         public static int launched;
         public static int destinationsRepaired;
+        public static int destinationRepairsFailed;
         public static int swept;
+        public static int sweepErrors;
 
         public static void ResetCounters()
         {
             destinationsRepaired = 0;
+            destinationRepairsFailed = 0;
+            sweepErrors = 0;
             swept = 0;
             crossedDown = 0;
             crossedUp = 0;
@@ -110,7 +114,8 @@ namespace AsAboveSoBelow
         {
             return "CE flight: launched=" + launched + " crossedDown=" + crossedDown
                 + " crossedUp=" + crossedUp + " ceilingHits=" + ceilingHits
-                + " destinationsRepaired=" + destinationsRepaired + " sweptAfterCrossing=" + swept
+                + " destinationsRepaired=" + destinationsRepaired + " destinationRepairsFailed=" + destinationRepairsFailed
+                + " sweptAfterCrossing=" + swept + " sweepErrors=" + sweepErrors
                 + (Armed ? "" : " | ⚠ flight seams NOT ARMED (rounds stop at the floor)");
         }
 
@@ -170,6 +175,43 @@ namespace AsAboveSoBelow
             }
             object w = pTrajectoryWorker?.GetValue(proj);
             return w != null && pGuided != null && (bool)pGuided.GetValue(w);
+        }
+
+        /// <summary>
+        /// A homing weapon trait (Fable #42 re-review M3): Verb_LaunchProjectileCE gives the
+        /// round homingAcceleration and the homing worker from the weapon's unique-weapon
+        /// traits just before Launch, so the def says nothing. Such a round is guided, takes
+        /// the map-coordinate remap, and must not be aimed one storey off.
+        /// </summary>
+        internal static bool HasHomingTrait(Verb verb)
+        {
+            ThingWithComps eq = verb?.EquipmentSource;
+            if (eq == null)
+            {
+                return false;
+            }
+            List<ThingComp> comps = eq.AllComps;
+            for (int i = 0; i < comps.Count; i++)
+            {
+                ThingComp comp = comps[i];
+                if (comp == null || comp.GetType().Name != "CompUniqueWeapon")
+                {
+                    continue;
+                }
+                if (!(AccessTools.Property(comp.GetType(), "TraitsListForReading")?.GetValue(comp) is System.Collections.IEnumerable traits))
+                {
+                    return false;
+                }
+                foreach (object trait in traits)
+                {
+                    FieldInfo f = trait == null ? null : AccessTools.Field(trait.GetType(), "homingAcceleration");
+                    if (f != null && f.FieldType == typeof(float) && (float)f.GetValue(trait) > 0f)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         /// <summary>Same, from a projectile def, for the aim (before the round exists).</summary>
@@ -276,8 +318,11 @@ namespace AsAboveSoBelow
             }
             if ((bool)fLanded.GetValue(proj)
                 || ((RimWorld.Planet.GlobalTargetInfo)fGlobalTarget.GetValue(proj)).IsValid
-                || mapCoordinateRounds.TryGetValue(proj, out _))
+                || mapCoordinateRounds.TryGetValue(proj, out _)
+                || IsGuided(proj))
             {
+                // A guided round steers at map coordinates (the phase 1 remap): it never
+                // crosses a floor, whether it was remapped or not.
                 return false;
             }
             return true;
@@ -446,6 +491,17 @@ namespace AsAboveSoBelow
                 fDestination.SetValue(proj, rebuilt);
                 destinationsRepaired++;
             }
+            else
+            {
+                // The round keeps a non-finite Destination and CE destroys it as out of bounds
+                // on its next tick, with no impact: say so (the reload-loss investigation).
+                destinationRepairsFailed++;
+                Log.Warning(ABLog.Tag + " CE reload: could not rebuild the Destination of "
+                    + proj.def?.defName + " " + proj.ThingID + " (origin " + origin
+                    + ", shotHeight " + fShotHeight.GetValue(proj) + ", speed " + fShotSpeed.GetValue(proj)
+                    + ", angle " + fShotAngle.GetValue(proj) + ", gravity " + fGravityPerWidth.GetValue(proj)
+                    + "); it will be lost on its next tick");
+            }
         }
 
         /// <summary>
@@ -532,7 +588,19 @@ namespace AsAboveSoBelow
             if (mCheckForCollisionBetween != null && (entered - moved).sqrMagnitude > 0.0001f)
             {
                 swept++;
-                mCheckForCollisionBetween.Invoke(proj, null);
+                try
+                {
+                    mCheckForCollisionBetween.Invoke(proj, null);
+                }
+                catch (Exception e)
+                {
+                    // CE's own collision code (or a mod's patch on it) threw: not the
+                    // crossing's fault, so combat stays on.
+                    sweepErrors++;
+                    Exception inner = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+                    Log.ErrorOnce(ABLog.Tag + " CE collision sweep after a crossing threw for "
+                        + proj.def?.defName + ": " + inner, 0x5EE9 ^ (proj.def?.shortHash ?? 0));
+                }
             }
         }
     }
@@ -700,7 +768,7 @@ namespace AsAboveSoBelow
                 ThingDef proj = pProjectile.GetValue(__instance) as ThingDef;
                 if (proj?.projectile == null || (bool)fIsInstant.GetValue(proj.projectile)
                     || ABCombatV2.LaunchIsOverhead(proj, __instance, __instance.verbProps)
-                    || ABCEFlight.IsGuidedDef(proj))
+                    || ABCEFlight.IsGuidedDef(proj) || ABCEFlight.HasHomingTrait(__instance))
                 {
                     return;
                 }

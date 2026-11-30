@@ -605,6 +605,16 @@ namespace AsAboveSoBelow
             float hUpper = Mathf.Clamp(firingUp ? targetHeight : rootHeight, 0f, StoreyHeight);
             float hLower = Mathf.Clamp(firingUp ? rootHeight : targetHeight, 0f, StoreyHeight);
             float span = hUpper + levels * StoreyHeight - hLower;
+            if (span < 0.01f)
+            {
+                // One level, the upper end on its floor and the lower one a full storey up:
+                // the line lies in the floor plane and has no crossing point.
+                if (trace != null)
+                {
+                    Trace("REJECT: the line runs along the floor plane (span " + span.ToString("0.000") + ")");
+                }
+                return;
+            }
             if (chain == null || chain.Length < levels)
             {
                 chain = new IntVec3[Mathf.Max(levels, 4)];

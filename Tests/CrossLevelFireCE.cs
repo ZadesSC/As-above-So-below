@@ -59,6 +59,45 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
     private Pawn refuseShooter, refuseTarget, acceptShooter, acceptTarget, upTarget2, upTarget3, interleaveTarget;
     private readonly List<Pawn> agreeTargets = new List<Pawn>();
     private Thing mortar;
+    private Pawn stanceShooter, stanceTarget, ringProbe, homingShooter, homingTarget;
+    private readonly Pawn[] lipTargets = new Pawn[4];
+    private const int StanceX = 55, RingX = 63;
+    private static readonly IntVec3 RingProbePark = new IntVec3(100, 0, 20);
+    private static readonly int[] LipColumns = { 22, 24, 26, 28 };
+    private static readonly int[] LipShooterZ = { 1, 2, 3, 4 };
+    private static readonly int[] LipTargetZ = { 82, 82, 81, 81 };
+
+    private static bool IsCrouching(Pawn p) => (bool)AccessTools.Method(AccessTools.TypeByName("CombatExtended.CE_Utility"), "IsCrouching").Invoke(null, new object[] { p });
+
+    private static float ShotHeightOf(Verb verb) => (float)AccessTools.Property(VerbCE, "ShotHeight").GetValue(verb);
+
+    /// <summary>Move a pawn to a cell, standing (a non-crouch wait) or drafted (crouched).</summary>
+    private static void Teleport(Pawn p, IntVec3 cell, bool drafted)
+    {
+        Map map = p.MapHeld ?? Find.CurrentMap;
+        if (p.Spawned)
+        {
+            map = p.Map;
+            p.DeSpawn();
+        }
+        GenSpawn.Spawn(p, cell, map);
+        p.drafter.Drafted = drafted;
+        p.jobs.StartJob(JobMaker.MakeJob(drafted ? JobDefOf.Wait_Combat : JobDefOf.Wait, 60000), Verse.AI.JobCondition.InterruptForced);
+    }
+
+    /// <summary>Give a weapon CE's homing weapon trait (as Odyssey's Vector Compensator has
+    /// under CE): a CustomWeaponTraitDef with homingAcceleration, on a CompUniqueWeapon.</summary>
+    private static void GiveHomingTrait(ThingWithComps weapon)
+    {
+        var traitType = AccessTools.TypeByName("CombatExtended.CustomWeaponTraitDef");
+        var trait = (Def)Activator.CreateInstance(traitType);
+        trait.defName = "AB_TestHomingTrait";
+        trait.label = "test homing";
+        AccessTools.Field(traitType, "homingAcceleration").SetValue(trait, 0.15f);
+        var comp = new CompUniqueWeapon { parent = weapon, props = new CompProperties_UniqueWeapon() };
+        ((List<WeaponTraitDef>)AccessTools.Field(typeof(CompUniqueWeapon), "traits").GetValue(comp)).Add((WeaponTraitDef)trait);
+        ((List<ThingComp>)AccessTools.Field(typeof(ThingWithComps), "comps").GetValue(weapon)).Add(comp);
+    }
     private int nearH, farH;
     private float pistolRange;
     private bool done;
@@ -150,8 +189,27 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
         ceilingTarget = c.SpawnPawn("ceiling-target", "Colonist", CeilingTargetCell, Faction.OfPlayer);
         longShooter = c.SpawnPawn("long-shooter", "Colonist", LongShooterCell, Faction.OfPlayer);
         longTarget = c.SpawnPawn("long-target", "Colonist", LongTargetCell, Faction.OfPlayer);
-        foreach (var shooter in new[] { edgeShooter, backShooter, decoyShooter, controlShooter, blockShooter, blockControlShooter, upShooter, ceilingShooter, longShooter, refuseShooter, acceptShooter })
+        stanceShooter = c.SpawnPawn("stance-shooter", "Colonist", new IntVec3(StanceX, 0, 86), Faction.OfPlayer);
+        stanceTarget = c.SpawnPawn("stance-target", "Colonist", new IntVec3(StanceX, 0, 4), Faction.OfPlayer);
+        ringProbe = c.SpawnPawn("ring-probe", "Colonist", RingProbePark, Faction.OfPlayer);
+        homingShooter = c.SpawnPawn("homing-shooter", "Colonist", new IntVec3(54, 0, 86), Faction.OfPlayer);
+        homingTarget = c.SpawnPawn("homing-target", "Colonist", new IntVec3(54, 0, 10), Faction.OfPlayer);
+        // The roof lip: a ledge of floor in the band above (x 21..29, z 78..85) over a natural
+        // thin rock roof in the band below, open air before it; one standing target 3 to 4
+        // cells onto it per column, placed so that the round meets the ceiling plane within
+        // the last cell before the lip.
+        var ledgeFloor = c.Def<TerrainDef>("AB_RoofSurface");
+        foreach (var cell in new CellRect(21, 78, 9, 8))
+        {
+            c.Map.terrainGrid.SetTerrain(cell, ledgeFloor);
+            c.Map.roofGrid.SetRoof(new IntVec3(cell.x, 0, cell.z - Slot), RoofDefOf.RoofRockThin);
+        }
+        for (int i = 0; i < LipColumns.Length; i++)
+            lipTargets[i] = c.SpawnPawn("lip-target-" + i, "Colonist", new IntVec3(LipColumns[i], 0, LipTargetZ[i]), Faction.OfPlayer);
+        c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        foreach (var shooter in new[] { edgeShooter, backShooter, decoyShooter, controlShooter, blockShooter, blockControlShooter, upShooter, ceilingShooter, longShooter, refuseShooter, acceptShooter, stanceShooter, homingShooter })
             Arm(c, shooter, "Gun_AssaultRifle");
+        GiveHomingTrait(homingShooter.equipment.Primary);
         Arm(c, pistolShooter, "Gun_Autopistol");
 
         // Range targets: the furthest horizontal distance whose 3D distance (one level, 2 cells
@@ -180,7 +238,8 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
             p.drafter.Drafted = true;
         // The two blockers STAND: a drafted CE pawn crouches (its combat wait is a crouch job,
         // 0.61 high), and a round from the floor above passes over a crouching pawn.
-        foreach (var p in new[] { blocker, blockControlBlocker })
+        // The stance shooter and the ring probe STAND too (see M1, M2 below).
+        foreach (var p in new[] { blocker, blockControlBlocker, stanceShooter, ringProbe }.Concat(lipTargets))
         {
             p.drafter.Drafted = false;
             var wait = JobMaker.MakeJob(JobDefOf.Wait, 60000);
@@ -597,6 +656,201 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
                 cc.Check("legality: at " + range.ToString("0") + " cells the solved crossing is where the CE round actually crossed (within a cell)",
                     legal.valid && cross.IsValid && Cheb(cross, legal.opening) <= 1,
                     new { range, legal = legal.ToString(), crossing = cross.ToString(), samples = CeRecorder.Path(round) });
+            }));
+        }
+
+        // 13. M1 (#42 re-review): legality uses the height the shooter FIRES from. On each
+        //     cell of a column on the roof, legality asked while the pawn stands there
+        //     undrafted (not in a crouch job) equals legality asked once it is drafted and
+        //     crouched on that cell; CE's crouched height depends on the cover beside the cell,
+        //     so the pawn is really moved to each one, one cell per tick (a job each). Its
+        //     standing height would have answered differently somewhere: the target is 18 to
+        //     28 cells out, one floor down.
+        int stanceZ = -1, stanceStep = 0;
+        var stanceRows = new List<object>();
+        bool stanceAgree = true, stanceCrouchOk = true;
+        int stanceTick = -1;
+        steps.Add(cc =>
+        {
+            if (Find.TickManager.TicksGame == stanceTick)
+                return false; // one move (one job) per tick
+            stanceTick = Find.TickManager.TicksGame;
+            var verb = stanceShooter.equipment.PrimaryEq.PrimaryVerb;
+            int z = 86 + stanceStep / 2;
+            var cell = new IntVec3(StanceX, 0, z);
+            if (z <= 96)
+            {
+                if (stanceStep % 2 == 0)
+                {
+                    Teleport(stanceShooter, cell, drafted: false);
+                    float standH = ShotHeightOf(verb);
+                    bool undrafted = LegalSolve(verb, cell, stanceTarget, ignoreRange: true).valid;
+                    var shaftSolve = AccessTools.GetDeclaredMethods(AccessTools.TypeByName("AsAboveSoBelow.ABShaft"))
+                        .First(m => m.Name == "TrySolve" && m.GetParameters().Length == 9);
+                    var args = new object[] { cc.Map, cell, stanceTarget.Position, 1000f, 0f, false, standH, AimHeight(stanceTarget), null };
+                    bool standing = (bool)shaftSolve.Invoke(null, args);
+                    stanceCrouchOk &= !IsCrouching(stanceShooter);
+                    stanceRows.Add(new object[] { z, standH, undrafted, standing });
+                }
+                else
+                {
+                    Teleport(stanceShooter, cell, drafted: true);
+                    float crouchH = ShotHeightOf(verb);
+                    bool drafted = LegalSolve(verb, cell, stanceTarget, ignoreRange: true).valid;
+                    stanceCrouchOk &= IsCrouching(stanceShooter);
+                    var row = (object[])stanceRows[stanceRows.Count - 1];
+                    bool undrafted = (bool)row[2], standing = (bool)row[3];
+                    stanceAgree &= drafted == undrafted;
+                    if (stanceZ < 0 && standing && !drafted)
+                        stanceZ = z;
+                    stanceRows[stanceRows.Count - 1] = new { z, standH = row[1], crouchH, undrafted, drafted, standingHeight = standing };
+                }
+                stanceStep++;
+                return false;
+            }
+            Teleport(stanceShooter, new IntVec3(StanceX, 0, 86), drafted: false);
+            cc.Check("stance: on every cell of the column, legality asked while undrafted and standing equals legality asked drafted and crouched (the height it fires from)",
+                stanceCrouchOk && stanceAgree, stanceRows);
+            cc.Check("stance: the standing height gives a different answer somewhere on the column (a cell judged legal standing is refused when firing)",
+                stanceZ > 0, new { stanceZ });
+            return true;
+        });
+        // The AI's choice: CastPositionFinder, asked by the undrafted pawn standing on the cell
+        // its standing height judged legal, picks a cell from which the real cast is fired
+        // (with the standing height it would keep that cell, and the cast would be refused).
+        IntVec3 aiCell = IntVec3.Invalid;
+        int deniedBeforeAi = 0, aiPhase = 0;
+        steps.Add(cc =>
+        {
+            if (aiPhase == 0 && Find.TickManager.TicksGame == stanceTick)
+                return false;
+            if (aiPhase == 0)
+            {
+                if (stanceZ > 0)
+                    Teleport(stanceShooter, new IntVec3(StanceX, 0, stanceZ), drafted: false);
+                aiPhase = 1;
+                stanceTick = Find.TickManager.TicksGame;
+                return false;
+            }
+            return Find.TickManager.TicksGame != stanceTick;
+        });
+        steps.Add(Shot("stance-ai", cc =>
+        {
+            if (stanceZ < 0)
+                return null;
+            var verb = stanceShooter.equipment.PrimaryEq.PrimaryVerb;
+            var req = new CastPositionRequest { caster = stanceShooter, target = stanceTarget, verb = verb, maxRangeFromTarget = verb.EffectiveRange, wantCoverFromTarget = false };
+            if (!CastPositionFinder.TryFindCastPosition(req, out aiCell))
+                return null;
+            Teleport(stanceShooter, aiCell, drafted: true);
+            deniedBeforeAi = (int)AccessTools.Field(Compat, "ceShotsDenied").GetValue(null);
+            return Cast(cc.Map, verb, stanceTarget, true);
+        }, (cc, name, round) =>
+        {
+            int denied = (int)AccessTools.Field(Compat, "ceShotsDenied").GetValue(null) - deniedBeforeAi;
+            cc.Check("stance: the cell the AI picks while undrafted, standing on a cell only its standing height accepts, is one the real (crouched) cast fires from",
+                stanceZ > 0 && aiCell.IsValid && round != null && denied == 0 && aiCell != new IntVec3(StanceX, 0, stanceZ),
+                new { stanceZ, aiCell = aiCell.ToString(), fired = round != null, denied, samples = CeRecorder.Path(round) });
+        }));
+
+        // 14. M2: the range ring asks for a nominal standing pawn in the cell, so it agrees with
+        //     clicking a pawn standing there; the bare-ground answer does not everywhere. From
+        //     roof cells 0 to 7 back from the edge, firing down at cells 4 to 23 cells out (a
+        //     standing probe pawn is moved to each target cell, one per tick). A real
+        //     ground-target cast still aims at 0.
+        int ringZ = 2;
+        var ringRows = new List<object>();
+        bool ringAgree = true;
+        int groundDiffers = 0;
+        int ringTick = -1;
+        steps.Add(cc =>
+        {
+            if (Find.TickManager.TicksGame == ringTick)
+                return false; // one move (one job) per tick
+            ringTick = Find.TickManager.TicksGame;
+            var verb = refuseShooter.equipment.PrimaryEq.PrimaryVerb;
+            var combat = AccessTools.TypeByName("AsAboveSoBelow.ABCombatV2");
+            if (ringZ <= 21)
+            {
+                var cell = new IntVec3(RingX, 0, ringZ);
+                Teleport(ringProbe, cell, drafted: false);
+                var ring = AccessTools.Method(combat, "TrySolveForStandingTarget");
+                var bare = AccessTools.GetDeclaredMethods(combat).First(x => x.Name == "TrySolve" && x.GetParameters().Length == 5);
+                for (int rz = 86; rz <= 93; rz++)
+                {
+                    var root = new IntVec3(RingX, 0, rz);
+                    bool click = LegalSolve(verb, root, ringProbe, ignoreRange: true).valid;
+                    bool ringSays = (bool)ring.Invoke(null, new object[] { verb, root, cell });
+                    bool ground = (bool)bare.Invoke(null, new object[] { verb, root, new LocalTargetInfo(cell), null, true });
+                    ringAgree &= ringSays == click;
+                    if (ground != click)
+                    {
+                        groundDiffers++;
+                        ringRows.Add(new { root = rz, target = ringZ, range = rz - Slot - ringZ, click, ring = ringSays, ground });
+                    }
+                    else if (ringSays != click)
+                        ringRows.Add(new { root = rz, target = ringZ, range = rz - Slot - ringZ, click, ring = ringSays, ground });
+                }
+                ringZ++;
+                return false;
+            }
+            Teleport(ringProbe, RingProbePark, drafted: false);
+            var heights = AccessTools.Method(combat, "ShotHeights");
+            var hargs = new object[] { verb, new LocalTargetInfo(new IntVec3(RingX, 0, 6)), 0f, 0f, false };
+            heights.Invoke(null, hargs);
+            cc.Check("ring: the range ring agrees with clicking a standing pawn for every roof cell and target cell tried, firing down",
+                ringAgree, ringRows);
+            cc.Check("ring: the bare-ground answer disagrees with the click somewhere (the old ring), and a real ground-target cast still aims at the ground",
+                groundDiffers > 0 && Mathf.Abs((float)hargs[3]) < 0.001f, new { groundDiffers, groundAim = hargs[3] });
+            return true;
+        });
+
+        // 15. M3: a homing weapon trait (CE's CustomWeaponTraitDef.homingAcceleration, set on
+        //     the round's instance at the cast, not on its def) is not aimed one storey off.
+        steps.Add(Shot("homing", cc => Cast(cc.Map, homingShooter.equipment.PrimaryEq.PrimaryVerb, homingTarget, true), (cc, name, round) =>
+        {
+            var imp = CeRecorder.ImpactOf(round);
+            var path = CeRecorder.Samples(round);
+            Vector3 end = path.Count > 0 ? path[path.Count - 1] : Vector3.zero;
+            float miss = (new Vector3(end.x, 0f, end.z) - homingTarget.DrawPos.Yto0()).MagnitudeHorizontal();
+            bool guided = (bool)AccessTools.Method(Flight, "IsGuided").Invoke(null, new object[] { round });
+            bool trait = (bool)AccessTools.Method(Flight, "HasHomingTrait").Invoke(null, new object[] { homingShooter.equipment.PrimaryEq.PrimaryVerb });
+            cc.Check("homing: a rifle with a homing trait fires a guided round at a target one floor down, which reaches the target",
+                round != null && guided && trait && (imp.hit == homingTarget || miss < 1.5f),
+                new { guided, trait, hit = imp.hit?.LabelShort, end = end.ToString("F2"), miss, samples = CeRecorder.Path(round) });
+        }));
+
+        // 16. The rock-roof lip on an upward crossing (#42 re-review, low): a round that passes
+        //     the ceiling plane over open air in the last cell before a ledge, and ends the tick
+        //     over the natural thin rock roof under it (CE's box for that roof is 2 to 4 high),
+        //     is not stopped by that roof; it crosses up and reaches the target on the ledge.
+        //     Four shooters at different distances, so the crossing falls at four tick phases.
+        //     (Checked with a guard on CE's TryCollideWithRoof: CE never asked about those
+        //     roof cells in the crossing tick, so the guard was not kept.)
+        for (int i = 0; i < LipColumns.Length; i++)
+        {
+            int k = i;
+            steps.Add(Shot("lip-" + k, cc =>
+            {
+                return DirectLaunchFrom(cc.Map, upShooter, new IntVec3(LipColumns[k], 0, LipShooterZ[k]), new LocalTargetInfo(lipTargets[k]), null, null);
+            }, (cc, name, round) =>
+            {
+                var imp = CeRecorder.ImpactOf(round);
+                var jumps = CeRecorder.JumpList(round);
+                var path = CeRecorder.Samples(round);
+                Vector3 end = path.Count > 0 ? path[path.Count - 1] : Vector3.zero;
+                cc.Check("roof lip: firing up past a thin rock roof's lip (shooter " + LipShooterZ[k] + " cells out), the round crosses up and reaches the ledge target, not the roof",
+                    round != null && jumps.Count == 1 && jumps[0] > 0 && (imp.hit == lipTargets[k] || (end.z >= Slot && (new Vector3(end.x, 0f, end.z) - lipTargets[k].DrawPos.Yto0()).MagnitudeHorizontal() < 1.5f)),
+                    new { jumps, hit = imp.hit?.LabelShort ?? imp.hit?.def.defName, end = end.ToString("F2"), samples = CeRecorder.Path(round) });
+                if (k == LipColumns.Length - 1)
+                {
+                    var roofMethod = AccessTools.DeclaredMethod(ProjectileCE, "TryCollideWithRoof", new[] { typeof(IntVec3) });
+                    var info = roofMethod == null ? null : Harmony.GetPatchInfo(roofMethod);
+                    cc.Event("roof-lip", new
+                    {
+                        roofs = Enumerable.Range(12, 6).Select(z => z + ":" + (new IntVec3(LipColumns[0], 0, z).GetRoof(cc.Map)?.defName ?? "none")).ToArray()
+                    });
+                }
             }));
         }
 
