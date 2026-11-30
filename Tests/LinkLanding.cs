@@ -709,6 +709,10 @@ public sealed class LandingMatrix : LandingCase
         var graniteRock = c.Def<ThingDef>("Granite").building;
         float graniteChance = graniteRock.mineableDropChance;
         graniteRock.mineableDropChance = 1f;
+        // Counted by identity, not by area: vanilla's Near placement may put a yield up to 12.9 cells away.
+        var chunkDef = c.Def<ThingDef>("ChunkGranite");
+        var chunksBefore = map.listerThings.ThingsOfDef(chunkDef).Select(t => t.thingIDNumber).ToHashSet();
+        int notPlaced0 = ABLinkLanding.YieldNotPlaced;
         Building_ABStairs2 ladderB, stairsB;
         Rand.PushState(2803);
         try
@@ -734,14 +738,17 @@ public sealed class LandingMatrix : LandingCase
             .All(cell => cell.GetEdifice(map) == null || cell.GetEdifice(map) is Building_ABStairs2));
         c.Check("rock: the rock around the far ladder is left standing (no apron)",
             ladderApron.ExpandedBy(1).Cells.Where(x => !ladderApron.Contains(x)).All(x => x.GetEdifice(map) is Mineable));
-        // With solid rock all round, a chunk has no free cell on the far floor but the link tile itself, so it drops
-        // beside the near link instead.
-        var chunks = CountOf("ChunkGranite", ladderApron.ExpandedBy(2).Cells.Concat(stairsApron.ExpandedBy(2).Cells)
-            .Concat(ladderB.OccupiedRect().ExpandedBy(5).Cells).Concat(stairsB.OccupiedRect().ExpandedBy(5).Cells)
-            .Distinct());
+        var newChunks = map.listerThings.ThingsOfDef(chunkDef).Where(t => !chunksBefore.Contains(t.thingIDNumber)).ToList();
+        int chunks = newChunks.Count;
         int dug = (Far(ladderB)?.OccupiedRect().Area ?? 0) + (stairsFar?.OccupiedRect().Area ?? 0);
-        c.Check("rock: carving drops one granite chunk per dug cell as mining would (drop chance forced to 1)",
-            dug > 0 && chunks == dug, new { chunks, dug });
+        c.Check("rock: carving drops one granite chunk per dug cell as mining would (drop chance forced to 1), all placed",
+            dug > 0 && chunks == dug && ABLinkLanding.YieldNotPlaced == notPlaced0,
+            new { chunks, dug, notPlaced = ABLinkLanding.YieldNotPlaced - notPlaced0 });
+        var linkTiles = new[] { ladderB, Far(ladderB), stairsB, stairsFar }.Where(x => x != null).SelectMany(x => x.OccupiedRect().Cells).ToHashSet();
+        c.Check("rock: every chunk is on one of the two link levels and off the link tiles",
+            newChunks.All(t => !linkTiles.Contains(t.Position) && (ABBands.BandOf(map, t.Position) == ABBands.BandOf(map, At(23, Basement))
+                || ABBands.BandOf(map, t.Position) == ABBands.BandOf(map, At(23, Surface)))),
+            new { chunks = newChunks.Select(t => t.Position.ToString()).ToList() });
         c.Check("rock: no chunk lands on a link footprint",
             !Far(ladderB).OccupiedRect().Cells.Concat(stairsFar?.OccupiedRect().Cells ?? Enumerable.Empty<IntVec3>())
                 .Any(cell => cell.GetThingList(map).Any(t => t.def.defName == "ChunkGranite")));
@@ -750,19 +757,23 @@ public sealed class LandingMatrix : LandingCase
         // C x 36..44: a ladder into a steel vein.
         SurfacePlot(36, 44);
         BasementRock(36, 44, "MineableSteel");
+        var steelBefore = map.listerThings.ThingsOfDef(ThingDefOf.Steel).Select(t => t.thingIDNumber).ToHashSet();
+        int oreNotPlaced0 = ABLinkLanding.YieldNotPlaced;
         var ladderC = Link("AB2_LadderDown", At(40, Surface));
-        // #37: only the 1x1 footprint is carved; with ore all round, its steel drops beside the near ladder.
-        var oreArea = CellRect.CenteredOn(At(40, Basement), 4).Cells.Concat(CellRect.CenteredOn(At(40, Surface), 5).Cells).ToList();
-        var steel = CountOf("Steel", oreArea);
+        // #37: only the 1x1 footprint is carved; its steel is placed as vanilla mining places it.
+        var newSteel = map.listerThings.ThingsOfDef(ThingDefOf.Steel).Where(t => !steelBefore.Contains(t.thingIDNumber)).ToList();
+        var steel = newSteel.Sum(t => t.stackCount);
         var perRock = c.Def<ThingDef>("MineableSteel").building.EffectiveMineableYield;
         c.Check("ore: linked into the vein", Linked(ladderC));
         c.Check("ore: carving the 1x1 landing yields full-yield steel for its vein cell",
-            steel >= perRock * c.Def<ThingDef>("MineableSteel").building.mineableDropChance * 0.99f && steel > 0,
-            new { steel, perRock });
+            steel >= perRock * c.Def<ThingDef>("MineableSteel").building.mineableDropChance * 0.99f && steel > 0
+            && ABLinkLanding.YieldNotPlaced == oreNotPlaced0, new { steel, perRock, notPlaced = ABLinkLanding.YieldNotPlaced - oreNotPlaced0 });
         c.Check("ore: the vein around the landing is left standing (no apron)",
             CellRect.CenteredOn(At(40, Basement), 1).Cells.Where(x => x != At(40, Basement)).All(x => x.GetEdifice(map) is Mineable));
-        c.Check("ore: dropped steel is not forbidden", oreArea
-            .SelectMany(x => x.GetThingList(map)).Where(t => t.def.defName == "Steel").All(t => !t.IsForbidden(Faction.OfPlayer)));
+        c.Check("ore: dropped steel is not forbidden, on a link level and off the link tiles", newSteel.All(t => !t.IsForbidden(Faction.OfPlayer)
+            && !ladderC.OccupiedRect().Contains(t.Position) && !Far(ladderC).OccupiedRect().Contains(t.Position)
+            && (ABBands.BandOf(map, t.Position) == ABBands.BandOf(map, At(40, Basement)) || ABBands.BandOf(map, t.Position) == ABBands.BandOf(map, At(40, Surface)))),
+            new { steel = newSteel.Select(t => t.Position + " x" + t.stackCount).ToList() });
 
         // D x 48..56: an unowned granite ruin wall where the ladder lands.
         SurfacePlot(48, 56);
@@ -1632,8 +1643,8 @@ public sealed class LandingConstruction : LandingCase
         var first = LinkAt(At(30, Surface));
         c.Check("first ladder: built and linked into the unexplored basement", Linked(first));
         c.Check("first ladder: its landing was dug out (footprint only)", At(30, Basement).GetEdifice(map) is Building_ABStairs2);
-        // The yield drops beside the far landing when there is room, else beside the near ladder (#37).
-        var near = CellRect.CenteredOn(At(30, Basement), 4).Cells.Concat(CellRect.CenteredOn(At(30, Surface), 5).Cells).ToList();
+        // The yield is placed as vanilla mining places it: within its Near reach (12.9) of the dig, else of the near ladder.
+        var near = CellRect.CenteredOn(At(30, Basement), 13).Cells.Concat(CellRect.CenteredOn(At(30, Surface), 13).Cells).Distinct().ToList();
         var steel = CountOf("Steel", near);
         var chunks = CountOf("ChunkGranite", near);
         c.Check("first ladder: the steel vein dropped steel", steel > 0, new { steel, chunks });
