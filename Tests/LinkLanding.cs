@@ -708,17 +708,23 @@ public sealed class LandingMatrix : LandingCase
         var ladderB = Link("AB2_LadderDown", At(23, Surface));
         var stairsB = Link("AB2_StairsDown", At(29, Surface), Rot4.East);
         Rand.PopState();
-        var ladderApron = CellRect.CenteredOn(At(23, Basement), 1);
+        // #37: a far end carves only its own footprint; the rock around it stays for the player to dig.
+        var ladderApron = Far(ladderB)?.OccupiedRect() ?? CellRect.SingleCell(At(23, Basement));
         var stairsFar = Far(stairsB);
-        var stairsApron = stairsFar == null ? CellRect.Empty : stairsFar.OccupiedRect().ExpandedBy(1);
+        var stairsApron = stairsFar == null ? CellRect.Empty : stairsFar.OccupiedRect();
         c.Check("rock: ladder and east-facing stairs linked", Linked(ladderB) && Linked(stairsB),
             new { stairsFar = stairsFar?.OccupiedRect().ToString(), near = stairsB.OccupiedRect().ToString() });
         c.Check("rock: the far stairs footprint matches the near one, rotated east",
             stairsFar != null && stairsFar.Rotation == Rot4.East && stairsFar.OccupiedRect().Width == 2
             && stairsFar.OccupiedRect().minX == stairsB.OccupiedRect().minX);
-        c.Check("rock: both landings and their aprons are dug out", ladderApron.Cells.Concat(stairsApron.Cells)
+        c.Check("rock: both landings are dug out, footprint only", ladderApron.Cells.Concat(stairsApron.Cells)
             .All(cell => cell.GetEdifice(map) == null || cell.GetEdifice(map) is Building_ABStairs2));
+        c.Check("rock: the rock around the far ladder is left standing (no apron)",
+            ladderApron.ExpandedBy(1).Cells.Where(x => !ladderApron.Contains(x)).All(x => x.GetEdifice(map) is Mineable));
+        // With solid rock all round, a chunk has no free cell on the far floor but the link tile itself, so it drops
+        // beside the near link instead.
         var chunks = CountOf("ChunkGranite", ladderApron.ExpandedBy(2).Cells.Concat(stairsApron.ExpandedBy(2).Cells)
+            .Concat(ladderB.OccupiedRect().ExpandedBy(3).Cells).Concat(stairsB.OccupiedRect().ExpandedBy(3).Cells)
             .Distinct());
         c.Check("rock: carving drops granite chunks as mining would", chunks > 0, new { chunks });
         c.Check("rock: no chunk lands on a link footprint",
@@ -730,14 +736,18 @@ public sealed class LandingMatrix : LandingCase
         SurfacePlot(36, 44);
         BasementRock(36, 44, "MineableSteel");
         var ladderC = Link("AB2_LadderDown", At(40, Surface));
-        var steel = CountOf("Steel", CellRect.CenteredOn(At(40, Basement), 4).Cells);
+        // #37: only the 1x1 footprint is carved; with ore all round, its steel drops beside the near ladder.
+        var oreArea = CellRect.CenteredOn(At(40, Basement), 4).Cells.Concat(CellRect.CenteredOn(At(40, Surface), 4).Cells).ToList();
+        var steel = CountOf("Steel", oreArea);
         var perRock = c.Def<ThingDef>("MineableSteel").building.EffectiveMineableYield;
         c.Check("ore: linked into the vein", Linked(ladderC));
-        c.Check("ore: carving the 3x3 landing yields full-yield steel for every vein cell",
-            steel >= perRock * 9 * c.Def<ThingDef>("MineableSteel").building.mineableDropChance * 0.99f && steel > 0,
+        c.Check("ore: carving the 1x1 landing yields full-yield steel for its vein cell",
+            steel >= perRock * c.Def<ThingDef>("MineableSteel").building.mineableDropChance * 0.99f && steel > 0,
             new { steel, perRock });
-        c.Check("ore: dropped steel is not forbidden", CellRect.CenteredOn(At(40, Basement), 4).Cells
-            .SelectMany(cell => cell.GetThingList(map)).Where(t => t.def == ThingDefOf.Steel).All(t => !t.IsForbidden(Faction.OfPlayer)));
+        c.Check("ore: the vein around the landing is left standing (no apron)",
+            CellRect.CenteredOn(At(40, Basement), 1).Cells.Where(x => x != At(40, Basement)).All(x => x.GetEdifice(map) is Mineable));
+        c.Check("ore: dropped steel is not forbidden", oreArea
+            .SelectMany(x => x.GetThingList(map)).Where(t => t.def.defName == "Steel").All(t => !t.IsForbidden(Faction.OfPlayer)));
 
         // D x 48..56: an unowned granite ruin wall where the ladder lands.
         SurfacePlot(48, 56);
@@ -1107,7 +1117,8 @@ public sealed class LandingMatrix : LandingCase
             var apronLadder = Link("AB2_LadderDown", At(172, Surface));
             c.Check("quest: with the vein only in the apron, the ladder links and the vein is left standing",
                 Linked(apronLadder) && questApron.Spawned && At(173, Basement).GetEdifice(map) == questApron);
-            c.Check("quest: the ordinary boulder in the same apron is still dug out", apronBoulder.Destroyed);
+            c.Check("quest: the ordinary boulder beside it is left standing too (only the footprint is carved)",
+                apronBoulder.Spawned);
 
             var before = ABLinkLanding.RefusedCompletions;
             var questFrame = SuppliedFrame(At(180, Surface));
@@ -1314,9 +1325,9 @@ public sealed class LandingMatrix : LandingCase
             c.Check("owned rock: a spawned ladder over it stays unconnected and the rock stands",
                 !Linked(ownedLadder) && ownedFoot.Spawned);
             var apronOwnedLadder = Link("AB2_LadderDown", At(132, Surface, Z + 3));
-            c.Check("owned rock: with owned rock only in the apron the ladder links, the owned rock stands and the "
-                + "ordinary boulder beside it is dug out", Linked(apronOwnedLadder) && ownedApron.Spawned
-                && plainApron.Destroyed);
+            c.Check("owned rock: with owned rock only beside the landing the ladder links, and the owned rock and the "
+                + "ordinary boulder beside it both stand (only the footprint is carved)", Linked(apronOwnedLadder)
+                && ownedApron.Spawned && plainApron.Spawned);
 
             // Seventh review: a foreign orphan is not adopted, so removing the player ladder cannot take it along.
             var foreignOrphanReport = CanPlace("AB2_LadderDown", At(154, Surface), Rot4.North);
@@ -1604,10 +1615,9 @@ public sealed class LandingConstruction : LandingCase
         var map = c.Map;
         var first = LinkAt(At(30, Surface));
         c.Check("first ladder: built and linked into the unexplored basement", Linked(first));
-        var apron = CellRect.CenteredOn(At(30, Basement), 1);
-        c.Check("first ladder: its landing and apron were dug out", apron.Cells.All(cell =>
-            cell.GetEdifice(map) == null || cell.GetEdifice(map) is Building_ABStairs2));
-        var near = CellRect.CenteredOn(At(30, Basement), 4).Cells.ToList();
+        c.Check("first ladder: its landing was dug out (footprint only)", At(30, Basement).GetEdifice(map) is Building_ABStairs2);
+        // The yield drops beside the far landing when there is room, else beside the near ladder (#37).
+        var near = CellRect.CenteredOn(At(30, Basement), 4).Cells.Concat(CellRect.CenteredOn(At(30, Surface), 4).Cells).ToList();
         var steel = CountOf("Steel", near);
         var chunks = CountOf("ChunkGranite", near);
         c.Check("first ladder: the steel vein dropped steel", steel > 0, new { steel, chunks });
@@ -2404,15 +2414,16 @@ public sealed class LandingMarkerSelect : LandingCase
 }
 
 /// <summary>
-/// Playtest of #34: placing a link where a plan (blueprint or frame) already stands - on the far landing, in the far
-/// apron, or under the link's own footprint - must be refused, and a plan appearing later must be refused at frame
-/// completion. Conduit and floor plans, which the link stands over, stay allowed.
+/// Playtest of #34: placing a link where a plan (blueprint or frame) already stands - on the far landing or under the
+/// link's own footprint - must be refused, and a plan appearing on the landing later must be refused at frame
+/// completion. Beside the far landing is allowed (no apron, #37). Conduit and floor plans, which the link stands over,
+/// stay allowed.
 /// </summary>
 public sealed class LandingPlans : LandingCase
 {
     public override string Id => "landing.plans";
 
-    public override string Intent => "Existing plans on a link's landing, apron or footprint refuse its placement";
+    public override string Intent => "Existing plans on a link's landing or footprint refuse its placement; beside the landing they do not";
 
     private readonly Dictionary<string, string> _reasons = new Dictionary<string, string>();
 
@@ -2465,8 +2476,7 @@ public sealed class LandingPlans : LandingCase
         ABBands.CompOf(map).Open(0);
         map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
 
-        // 1x2 stairs down facing north at x occupy (x, Z..Z+1); the far landing is (x, Z..Z+1) below; its apron
-        // the ring around it.
+        // 1x2 stairs down facing north at x occupy (x, Z..Z+1); the far landing is (x, Z..Z+1) below.
         WallPlan(At(20, Basement));
         GenConstruct.PlaceBlueprintForBuild(c.Def<ThingDef>("TableButcher"), At(26, Basement, Z + 1), map, Rot4.North,
             Faction.OfPlayer, GenStuff.DefaultStuffFor(c.Def<ThingDef>("TableButcher")));
@@ -2484,8 +2494,9 @@ public sealed class LandingPlans : LandingCase
         Expect(c, "far landing: the player's wall blueprint", 20, false);
         Expect(c, "far landing: the player's bench blueprint", 26, false);
         Expect(c, "far landing: the player's wall frame", 32, false);
-        Expect(c, "far apron: the player's wall blueprint", 38, false);
-        Expect(c, "far apron: the player's wall frame", 44, false);
+        // #37: no apron - a plan beside the far landing is the player's business, not the link's.
+        Expect(c, "beside the far landing: the player's wall blueprint", 38, true);
+        Expect(c, "beside the far landing: the player's wall frame", 44, true);
         Expect(c, "own footprint: the player's wall blueprint", 50, false);
         Expect(c, "own footprint: the player's wall frame", 56, false);
         Expect(c, "far landing: a conduit plan", 62, true);
@@ -2786,8 +2797,8 @@ public sealed class LandingPlans : LandingCase
             WallPlan(At(91, Basement, Z));
             before = ABLinkLanding.RefusedCompletions;
             nearFrame.CompleteConstruction(builder);
-            c.Check("a wall plan put in the apron after placement: completion is refused and the frame forbidden",
-                ABLinkLanding.RefusedCompletions == before + 1 && nearFrame.IsForbidden(Faction.OfPlayer));
+            c.Check("a wall plan put beside the landing after placement: completion is not refused (no apron)",
+                ABLinkLanding.RefusedCompletions == before && Linked(LinkAt(At(92, Surface))));
         });
     }
 
@@ -3161,8 +3172,17 @@ public sealed class RoutingPockets : LandingCase
     private int Ends(string phase, string jobDef, JobCondition condition) =>
         _ends.TryGetValue(phase + "|" + jobDef + "|" + condition, out var n) ? n : 0;
 
-    private static CellRect Carved(Map map, Building_ABStairs2 far) =>
-        (CellRect)AccessTools.Method(typeof(Building_ABStairs2), "LandingApron").Invoke(null, new object[] { map, far.OccupiedRect(), far.def });
+    /// <summary>A small dug pocket around a far end: its footprint plus one ring, cleared to ground (the player dug it).</summary>
+    private CellRect Pocket(Map map, Building_ABStairs2 far)
+    {
+        var pocket = far.OccupiedRect().ExpandedBy(1);
+        foreach (var cell in pocket.Cells.Where(x => !far.OccupiedRect().Contains(x)))
+        {
+            ClearCell(cell);
+            map.fogGrid.Unfog(cell);
+        }
+        return pocket;
+    }
 
     protected override void Arrange(Context c)
     {
@@ -3176,8 +3196,9 @@ public sealed class RoutingPockets : LandingCase
         map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
         var far1 = l1.Counterparts.First(x => x != null && x.Spawned);
         var far2 = l2.Counterparts.First(x => x != null && x.Spawned);
-        var pocket1 = Carved(map, far1);
-        var pocket2 = Carved(map, far2);
+        var pocket1 = Pocket(map, far1);
+        var pocket2 = Pocket(map, far2);
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
         var start = pocket1.Cells.First(x => !far1.OccupiedRect().Contains(x) && x.Standable(map));
         var inside2 = pocket2.Cells.First(x => !far2.OccupiedRect().Contains(x) && x.Standable(map));
         var rock = new IntVec3(pocket2.maxX + 1, 0, pocket2.CenterCell.z);
@@ -3684,4 +3705,197 @@ public sealed class ShamblerForbiddenLink : LandingCase
         s_denied = null;
         s_link = null;
     }
+}
+
+/// <summary>
+/// #37 footprint-only landings, in game: each far end lands sealed in solid rock (only its own footprint is carved),
+/// the ring of rock around it is designated through the real Mine designator, and three unattended miners per far end dig it out
+/// - landing on the link's own footprint (no exit yet), mining from there, then from the dug cells - and are finally
+/// ordered back up. Several sealed pockets on the same floor and no elevator in the combined case.
+/// </summary>
+public abstract class DigOut : LandingCase
+{
+    protected abstract (string name, string def, int x)[] Sites { get; }
+
+    public override string Intent => "Footprint-only far ends dug out by unattended miners: " + string.Join(", ", Sites.Select(s => s.name));
+
+    private sealed class DigSite
+    {
+        public string Name;
+        public Building_ABStairs2 Near, Far;
+        public CellRect Foot;
+        public List<IntVec3> Ring;
+    }
+
+    private static DigOut s_active;
+    private Harmony _h;
+    private readonly List<DigSite> _sites = new List<DigSite>();
+    private readonly List<Pawn> _pawns = new List<Pawn>();
+    private readonly Dictionary<string, int> _ends = new Dictionary<string, int>();
+    private readonly Dictionary<Pawn, (IntVec3 pos, int since)> _still = new Dictionary<Pawn, (IntVec3, int)>();
+    private readonly Dictionary<Pawn, int> _band = new Dictionary<Pawn, int>();
+    private readonly List<string> _landings = new List<string>();
+    private readonly HashSet<string> _shot = new HashSet<string>();
+    private int _maxStill, _t0;
+    private string _phase = "dig";
+
+    public static void EndPrefix(Pawn_JobTracker __instance, JobCondition condition)
+    {
+        var self = s_active;
+        var job = __instance.curJob;
+        if (self == null || job == null) return;
+        var pawn = self._pawns.FirstOrDefault(p => p.jobs == __instance);
+        if (pawn == null) return;
+        var key = self._phase + "|" + job.def.defName + "|" + condition;
+        self._ends[key] = (self._ends.TryGetValue(key, out var n) ? n : 0) + 1;
+    }
+
+    private int Ends(string phase, string jobDef, JobCondition condition) =>
+        _ends.TryGetValue(phase + "|" + jobDef + "|" + condition, out var n) ? n : 0;
+
+    private Pawn Miner(Context c, IntVec3 at)
+    {
+        for (var i = 0; i < 40; i++)
+        {
+            var p = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+                forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+            if (p.WorkTypeIsDisabled(WorkTypeDefOf.Mining)) { Find.WorldPawns.PassToWorld(p, PawnDiscardDecideMode.Discard); continue; }
+            GenSpawn.Spawn(p, at, c.Map);
+            p.workSettings.EnableAndInitialize();
+            foreach (var w in DefDatabase<WorkTypeDef>.AllDefs) if (!p.WorkTypeIsDisabled(w)) p.workSettings.SetPriority(w, w == WorkTypeDefOf.Mining ? 1 : 0);
+            p.skills.GetSkill(SkillDefOf.Mining).Level = 12;
+            return p;
+        }
+        throw new Unsupported("no colonist able to mine");
+    }
+
+    private IntVec3 Home(int i) => At(46 + 2 * i, Surface, Z + 4);
+
+    private void Sample()
+    {
+        int now = Find.TickManager.TicksGame;
+        foreach (var p in _pawns)
+        {
+            int band = ABBands.BandOf(Map, p.Position);
+            if (_band.TryGetValue(p, out var was) && was != band)
+            {
+                var site = _sites.FirstOrDefault(s => s.Foot.Contains(p.Position));
+                _landings.Add(_phase + ": " + p.LabelShort + " landed " + p.Position + (site != null ? " on the " + site.Name + " footprint" : ""));
+            }
+            _band[p] = band;
+            if (!_still.TryGetValue(p, out var st) || st.pos != p.Position) _still[p] = (p.Position, now);
+            else if (p.CurJobDef == JobDefOf.Mine || p.CurJobDef == JobDefOf.Goto) _maxStill = Math.Max(_maxStill, now - st.since);
+            if (p.CurJobDef == JobDefOf.Mine)
+            {
+                var on = _sites.FirstOrDefault(s => s.Foot.Contains(p.Position));
+                if (on != null && _shot.Add(on.Name))
+                {
+                    View(p.Position, 5f, false);
+                    Shot("dig-out-" + on.Name.Replace(' ', '-') + "-miner-on-the-link");
+                }
+            }
+        }
+    }
+
+    protected override void Arrange(Context c)
+    {
+        var map = c.Map;
+        SurfacePlot(14, 110);
+        BasementRock(14, 110);
+        ABBands.CompOf(map).Open(0);
+        foreach (var (name, def, x) in Sites)
+        {
+            var near = Link(def, At(x, Surface));
+            var far = Far(near);
+            var site = new DigSite { Name = name, Near = near, Far = far, Foot = far?.OccupiedRect() ?? CellRect.Empty };
+            site.Ring = site.Foot.ExpandedBy(1).ClipInsideMap(map).Cells.Where(cell => !site.Foot.Contains(cell)).ToList();
+            _sites.Add(site);
+        }
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        c.Check("every far end linked, footprint only, sealed in rock",
+            _sites.All(s => s.Far != null && s.Ring.All(cell => cell.GetEdifice(map) is Mineable)),
+            new { sites = _sites.Select(s => s.Name + " " + s.Foot + " rock " + s.Ring.Count(cell => cell.GetEdifice(map) is Mineable) + "/" + s.Ring.Count) });
+        for (var i = 0; i < 3 * Sites.Length; i++) _pawns.Add(Miner(c, Home(i)));
+
+        var mine = new Designator_Mine();
+        ABBandView.SetBand(map, 0, false);
+        int designated = 0;
+        foreach (var s in _sites)
+        {
+            foreach (var cell in s.Ring)
+            {
+                if (mine.CanDesignateCell(cell).Accepted)
+                {
+                    mine.DesignateSingleCell(cell);
+                    designated++;
+                }
+            }
+        }
+        ABBandView.SetBand(map, 1, false);
+        c.Check("the whole ring around every far end can be designated", designated == _sites.Sum(s => s.Ring.Count),
+            new { designated, ring = _sites.Sum(s => s.Ring.Count) });
+
+        s_active = this;
+        _h = new Harmony("aasb.test.dig-out");
+        _h.Patch(AccessTools.Method(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.EndCurrentJob)),
+            prefix: new HarmonyMethod(typeof(DigOut), nameof(EndPrefix)));
+        Do(() => { _t0 = Find.TickManager.TicksGame; Speed(TimeSpeed.Ultrafast); });
+        Until("dig", () =>
+        {
+            Sample();
+            bool done = map.designationManager.AllDesignations.All(d => d.def != DesignationDefOf.Mine);
+            return done || Find.TickManager.TicksGame - _t0 > 9500;
+        }, 90000);
+        Do(() =>
+        {
+            Speed(TimeSpeed.Paused);
+            int left = _sites.Sum(s => s.Ring.Count(cell => cell.GetEdifice(map) is Mineable));
+            c.Event("dig", new { ticks = Find.TickManager.TicksGame - _t0, left, ends = _ends, maxStillTicks = _maxStill, landings = _landings });
+            c.Check("dig-out: every ring rock around every far end is mined", left == 0, new { left });
+            c.Check("dig-out: no Mine job ended Incompletable or ErroredPather (no loop)",
+                Ends("dig", "Mine", JobCondition.Incompletable) == 0 && Ends("dig", "Mine", JobCondition.ErroredPather) == 0,
+                new { ends = _ends });
+            c.Check("dig-out: the first arrival at each sealed far end landed on its footprint",
+                _sites.All(s => _landings.Any(l => l.Contains("on the " + s.Name + " footprint"))), new { landings = _landings });
+            c.Check("dig-out: nobody stood still on a Mine or Goto job for more than 6000 ticks", _maxStill <= 6000,
+                new { maxStill = _maxStill });
+            _phase = "home";
+            for (var i = 0; i < _pawns.Count; i++)
+            {
+                _pawns[i].workSettings.SetPriority(WorkTypeDefOf.Mining, 0);
+                _pawns[i].jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, Home(i)));
+            }
+            _t0 = Find.TickManager.TicksGame;
+            Speed(TimeSpeed.Ultrafast);
+        });
+        Until("home", () => _pawns.Select((p, i) => p.Position == Home(i)).All(x => x) || Find.TickManager.TicksGame - _t0 > 3000, 40000);
+        Do(() =>
+        {
+            Speed(TimeSpeed.Paused);
+            c.Check("dig-out: everyone came back up", _pawns.Select((p, i) => p.Position == Home(i)).All(x => x),
+                new { pawns = _pawns.Select(p => p.LabelShort + " at " + p.Position).ToList() });
+        });
+        foreach (var s in _sites)
+        {
+            var site = s;
+            Do(() => View(site.Far.Position, 5f));
+            Do(() => Shot("dig-out-" + site.Name.Replace(' ', '-') + "-dug"));
+        }
+    }
+
+    protected override void Verify(Context c)
+    {
+        _h?.UnpatchAll("aasb.test.dig-out");
+        s_active = null;
+        c.Check("screenshots taken", Shots.Count >= _sites.Count, new { shots = Shots });
+    }
+}
+
+public sealed class DigOutLadder : DigOut { public override string Id => "landing.dig-out.ladder"; protected override (string, string, int)[] Sites => new[] { ("ladder", "AB2_LadderDown", 30) }; }
+public sealed class DigOutStairs : DigOut { public override string Id => "landing.dig-out.stairs"; protected override (string, string, int)[] Sites => new[] { ("stairs", "AB2_StairsDown", 30) }; }
+public sealed class DigOutGrand : DigOut { public override string Id => "landing.dig-out.grand"; protected override (string, string, int)[] Sites => new[] { ("grand stairs", "AB2_GrandStairsDown", 30) }; }
+public sealed class DigOutPockets : DigOut
+{
+    public override string Id => "landing.dig-out.pockets";
+    protected override (string, string, int)[] Sites => new[] { ("ladder", "AB2_LadderDown", 30), ("stairs", "AB2_StairsDown", 55), ("grand stairs", "AB2_GrandStairsDown", 80) };
 }

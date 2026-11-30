@@ -277,14 +277,15 @@ public sealed class RoofCase : Rwtf.Scenario
             var rotation = new Rot4(index % 4);
             var def = c.Def<ThingDef>(index < 4 ? "AB2_LadderUp" : "AB2_StairsUp");
             var footprint = ConnectorFootprint(c, index, upperAnchor);
-            var landing = footprint.ExpandedBy(1);
+            // #37: a far end carves and platforms only its own footprint.
+            var landing = footprint;
             var probe = footprint.ExpandedBy(2);
             PrepareLandingSite(map, probe, gravel, openAir);
             PlaceConnector(def, anchor, map, rotation);
             var far = upperAnchor.GetFirstThing<Building_Door>(map);
             c.Check($"native paired connector {def.defName} rotation {rotation.AsInt}",
                 far != null && far.Rotation == rotation && far.OccupiedRect().Equals(footprint));
-            c.Check($"exact one-tile platform and support roofs {def.defName} rotation {rotation.AsInt}",
+            c.Check($"exact footprint platform and support roofs {def.defName} rotation {rotation.AsInt}",
                 probe.All(cell => landing.Contains(cell)
                     ? map.roofGrid.RoofAt(cell - LevelOffset) == RoofDefOf.RoofConstructed &&
                       map.terrainGrid.TerrainAt(cell) == roofSurface
@@ -298,7 +299,7 @@ public sealed class RoofCase : Rwtf.Scenario
             // A rocky landing starts on natural ground, separate from the open-air platform.
             var rockAnchor = anchor - new IntVec3(0, 0, 42);
             var rockFootprint = ConnectorFootprint(c, index, rockAnchor + LevelOffset);
-            var rockLanding = rockFootprint.ExpandedBy(1);
+            var rockLanding = rockFootprint;
             var rockProbe = rockFootprint.ExpandedBy(2);
             PrepareLandingSite(map, rockProbe, gravel, gravel);
             foreach (var upper in rockProbe)
@@ -308,7 +309,7 @@ public sealed class RoofCase : Rwtf.Scenario
             c.Check($"fixture rock is present throughout second ring {index}",
                 rockProbe.All(cell => cell.GetEdifice(map)?.def == granite));
             PlaceConnector(def, rockAnchor, map, rotation);
-            c.Check($"exact one-tile rock excavation {def.defName} rotation {rotation.AsInt}",
+            c.Check($"exact footprint rock excavation {def.defName} rotation {rotation.AsInt}",
                 rockProbe.All(cell => rockLanding.Contains(cell) == (cell.GetEdifice(map)?.def != granite)),
                 new { remainingRock = rockProbe.Where(cell => cell.GetEdifice(map)?.def == granite)
                     .Select(cell => cell.ToString()).ToArray(), landing = rockLanding.ToString() });
@@ -323,6 +324,11 @@ public sealed class RoofCase : Rwtf.Scenario
             var anchor = ConnectorCell(index);
             var source = ConnectorFootprint(c, index, anchor);
             var upper = ConnectorFootprint(c, index, anchor + LevelOffset);
+            // The player roofs a ring on the floor below; the sky floor derives a platform from it to walk out onto.
+            foreach (var cell in upper.ExpandedBy(1).Cells.Where(cell => !upper.Contains(cell)))
+            {
+                map.roofGrid.SetRoof(cell - LevelOffset, RoofDefOf.RoofConstructed);
+            }
             var origin = source.ExpandedBy(1).First(cell => !source.Contains(cell) && cell.Standable(map));
             var destination = upper.ExpandedBy(1).First(cell => !upper.Contains(cell) && cell.Standable(map));
             traveler.Position = origin;
@@ -332,10 +338,10 @@ public sealed class RoofCase : Rwtf.Scenario
         }
         CheckOccupiedExit(c, traveler);
 
-        // A trimmed apron stays open. A legacy rooftop on the second ring keeps its terrain.
+        // The player's roofed ring can be trimmed again. A legacy rooftop on the second ring keeps its terrain.
         var trimmed = TrimmedApronProbe(c);
         map.roofGrid.SetRoof(trimmed - LevelOffset, null);
-        c.Check("first-ring apron can be trimmed", map.terrainGrid.TerrainAt(trimmed) == openAir);
+        c.Check("the player's roofed ring can be trimmed", map.terrainGrid.TerrainAt(trimmed) == openAir);
         var outer = LandingBackfillProbe(c);
         map.terrainGrid.SetTerrain(outer, roofSurface);
         c.Check("excluded second ring remains unroofed before checkpoint",
@@ -473,13 +479,12 @@ public sealed class RoofCase : Rwtf.Scenario
                 var upper = ConnectorCell(i) + LevelOffset;
                 var footprint = ConnectorFootprint(c, i, upper);
                 var trimmed = TrimmedApronProbe(c);
-                c.Check($"connector and one-tile landing persist after reload {i}",
-                    upper.GetFirstThing<Building_Door>(map) != null && footprint.ExpandedBy(1).All(cell =>
-                        cell == trimmed
-                            ? map.terrainGrid.TerrainAt(cell) == c.Def<TerrainDef>("AB_OpenAir") &&
-                              map.roofGrid.RoofAt(cell - LevelOffset) == null
-                            : map.terrainGrid.TerrainAt(cell) == rooftop &&
-                              map.roofGrid.RoofAt(cell - LevelOffset) == RoofDefOf.RoofConstructed));
+                c.Check($"connector and footprint landing persist after reload {i}",
+                    upper.GetFirstThing<Building_Door>(map) != null && footprint.All(cell =>
+                        map.terrainGrid.TerrainAt(cell) == rooftop &&
+                        map.roofGrid.RoofAt(cell - LevelOffset) == RoofDefOf.RoofConstructed)
+                    && map.terrainGrid.TerrainAt(trimmed) == c.Def<TerrainDef>("AB_OpenAir")
+                    && map.roofGrid.RoofAt(trimmed - LevelOffset) == null);
             }
             var outside = LandingBackfillProbe(c);
             c.Check("reload backfill does not restore a roof on the second ring",

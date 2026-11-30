@@ -749,7 +749,8 @@ namespace AsAboveSoBelow
         /// (<c>Mineable.Destroy(KillFinalize)</c>) needs a pawn's accumulated mining damage, gives a
         /// single unit without one, and can drop it on another band, so this mirrors it instead.
         /// </summary>
-        internal static void Excavate(Building rock, Map map, ABBandMap bands, CellRect bandRect, CellRect footprint)
+        internal static void Excavate(Building rock, Map map, ABBandMap bands, CellRect bandRect, CellRect footprint,
+            CellRect nearFootprint)
         {
             ThingDef def = rock.def;
             IntVec3 at = rock.Position;
@@ -763,12 +764,25 @@ namespace AsAboveSoBelow
             yield.stackCount = Mathf.Max(1, b.EffectiveMineableYield);
             // Off the link's own footprint when there is room, so the landing stays clear; chunks are
             // passable items, so one beside the link never blocks its approach.
-            if (!GenPlace.TryPlaceThing(yield, at, map, ThingPlaceMode.Near, null,
+            if (GenPlace.TryPlaceThing(yield, at, map, ThingPlaceMode.Near, null,
                     c => bandRect.Contains(c) && !bands.InGutter(c) && !footprint.Contains(c)))
             {
-                GenPlace.TryPlaceThing(yield, at, map, ThingPlaceMode.Near, null,
-                    c => bandRect.Contains(c) && !bands.InGutter(c));
+                return;
             }
+            // #37: a far end carved into solid rock has no free cell but its own footprint. Drop the chunk
+            // beside the NEAR link instead, on its own floor, so the far link tile stays clear for arrivals.
+            if (nearFootprint.Area > 0 && nearFootprint.CenterCell.InBounds(map))
+            {
+                int nearBand = bands.BandOf(nearFootprint.CenterCell);
+                CellRect nearBandRect = nearBand >= 0 ? bands.RectOfBand(nearBand) : CellRect.Empty;
+                if (nearBand >= 0 && GenPlace.TryPlaceThing(yield, nearFootprint.CenterCell, map, ThingPlaceMode.Near,
+                        null, c => nearBandRect.Contains(c) && !bands.InGutter(c) && !nearFootprint.Contains(c)))
+                {
+                    return;
+                }
+            }
+            GenPlace.TryPlaceThing(yield, at, map, ThingPlaceMode.Near, null,
+                c => bandRect.Contains(c) && !bands.InGutter(c));
         }
     }
 }
