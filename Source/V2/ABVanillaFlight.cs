@@ -33,10 +33,10 @@ namespace AsAboveSoBelow
     ///   * FLOOR IN THE WAY: if the cell where the line crosses a floor is not open air (an
     ///     unsolved round: a burst that keeps firing after its target moved, a wild miss that
     ///     drifts off the opening), the round's destination becomes that point and it lands
-    ///     there, on the floor it could not pass. A solved round's first crossing is also
-    ///     accepted within a cell of the opening legality chose (vanilla's muzzle is the
-    ///     caster's draw position, which for a 2x2 turret is not the cell legality solved
-    ///     from); a round whose roll sent it off the aimed line gets no such allowance.
+    ///     there, on the floor it could not pass. A solved round's crossing at the opening
+    ///     legality chose is also accepted within one cell of that opening (vanilla's muzzle
+    ///     is the caster's draw position, which for a 2x2 turret is not the cell legality
+    ///     solved from); a round whose line misses both lands on the floor.
     ///
     /// ⚠ VANILLA'S FIRST-5-CELLS RULE NOW COUNTS FROM THE REAL SHOOTER. InterceptChanceFactor
     /// FromDistance measures from <c>origin</c>, and origin moves by whole Slots, so its
@@ -85,13 +85,25 @@ namespace AsAboveSoBelow
         internal static readonly MethodInfo mImpactSomething =
             AccessTools.Method(typeof(Projectile), "ImpactSomething");
 
+        private static readonly Func<Projectile, Vector3, Vector3, bool> InterceptBetween =
+            mInterceptBetween == null ? null
+                : AccessTools.MethodDelegate<Func<Projectile, Vector3, Vector3, bool>>(mInterceptBetween);
+
+        private static readonly Action<Projectile> ImpactSomething =
+            mImpactSomething == null ? null
+                : AccessTools.MethodDelegate<Action<Projectile>>(mImpactSomething, virtualCall: true);
+
         // Observe-only counters for `AB2: combat report`.
         public static int planned;
         public static int crossed;
         public static int landedOnFloor;
+        public static int slackUsed;
+        public static int stepErrors;
 
         public static void ResetCounters()
         {
+            slackUsed = 0;
+            stepErrors = 0;
             planned = 0;
             crossed = 0;
             landedOnFloor = 0;
@@ -100,7 +112,7 @@ namespace AsAboveSoBelow
         public static string CounterReport()
         {
             return "vanilla flight: planned=" + planned + " crossed=" + crossed
-                + " landedOnFloor=" + landedOnFloor;
+                + " landedOnFloor=" + landedOnFloor + " slackUsed=" + slackUsed + " stepErrors=" + stepErrors;
         }
 
         public static bool TryGetPlan(Projectile p, out FlightPlan plan)
@@ -164,13 +176,24 @@ namespace AsAboveSoBelow
                 // The floor being crossed: going down, the floor of the band the round is in
                 // at that moment; going up, the floor of the band it enters.
                 int floorBand = dir < 0 ? st.bandFrom - k : st.bandFrom + k + 1;
-                // A solved round's first crossing is accepted within a cell of the opening
-                // legality chose (its own slack); every other crossing, and every round that
-                // was not solved or has drifted off the aimed line (a wild or forced miss),
-                // must find open air where its own line crosses.
-                bool open = OpenNear(map, bands, cellHere, floorBand, destHere - origin)
-                    || st.solved && k == 0 && st.sol.opening.IsValid
-                       && Mathf.Max(Mathf.Abs(cellHere.x - st.sol.opening.x), Mathf.Abs(cellHere.z - st.sol.opening.z)) <= 1;
+                // A solved round is also accepted within one cell of the opening legality
+                // chose: vanilla's muzzle is the caster's draw position, which for a 2x2 turret
+                // is not the cell legality solved from, so its line can pass beside a one-cell
+                // hole. ⚠ `opening` is a cell in the UPPER band and it is the floor crossed
+                // nearest the upper participant: crossing k == 0 firing down, k == levels - 1
+                // firing up. The comparison is made in that band. Any round whose own line
+                // does not reach open air or that opening (an unsolved round, or a wild or
+                // forced miss far enough off the aimed line) lands on the floor.
+                bool open = OpenNear(map, bands, cellHere, floorBand, destHere - origin);
+                if (!open && st.solved && st.sol.opening.IsValid && k == (dir < 0 ? 0 : levels - 1))
+                {
+                    IntVec3 inUpper = bands.Translate(cellHere, bands.BandOf(st.sol.opening));
+                    if (Mathf.Max(Mathf.Abs(inUpper.x - st.sol.opening.x), Mathf.Abs(inUpper.z - st.sol.opening.z)) <= 1)
+                    {
+                        open = true;
+                        slackUsed++;
+                    }
+                }
                 if (!open)
                 {
                     // FLOOR IN THE WAY: land where the line meets it.
@@ -224,8 +247,29 @@ namespace AsAboveSoBelow
         /// </summary>
         internal static bool Step(Projectile p, int delta)
         {
-            if (!plans.TryGetValue(p, out FlightPlan plan) || plan.next >= plan.fractions.Count
-                || LandedRef(p))
+            if (!plans.TryGetValue(p, out FlightPlan plan) || LandedRef(p))
+            {
+                return true;
+            }
+            Map map = p.Map;
+            ABBandMap bands = map == null ? null : ABBands.CompOf(map);
+            if (bands == null || !bands.Banded)
+            {
+                return true;
+            }
+            if (!ABCombatRelay.Handles(p))
+            {
+                // The relay does not survive a reload; register again from the plan.
+                IntVec3 now = OriginRef(p).ToIntVec3();
+                if (now.InBounds(map) && !bands.InGutter(now))
+                {
+                    int bandNow = bands.BandOf(now);
+                    int from = bandNow - plan.dir * plan.next;
+                    ABCombatRelay.Register(p, LauncherRef(p), from,
+                        from + plan.dir * plan.fractions.Count, default(ABShotSolution));
+                }
+            }
+            if (plan.next >= plan.fractions.Count)
             {
                 return true;
             }
@@ -236,73 +280,80 @@ namespace AsAboveSoBelow
             {
                 return true;
             }
-            Map map = p.Map;
-            ABBandMap bands = ABBands.CompOf(map);
-            if (bands == null || !bands.Banded)
-            {
-                return true;
-            }
-            if (!ABCombatRelay.Handles(p))
-            {
-                // Re-registered after a reload, which the relay does not survive.
-                int from = bands.BandOf(OriginRef(p).ToIntVec3());
-                ABCombatRelay.Register(p, LauncherRef(p), from,
-                    from + plan.dir * (plan.fractions.Count - plan.next), default(ABShotSolution));
-            }
 
             // The whole step, as vanilla's TickInterval does it, split at each crossing.
-            List<ThingComp> comps = CompsRef(p);
-            if (comps != null)
+            // ⚠ FROM HERE ON THE ROUND'S STATE HAS CHANGED, so vanilla must not run this step
+            // again whatever happens: the method returns false on every path.
+            try
             {
-                for (int i = 0; i < comps.Count; i++)
+                List<ThingComp> comps = CompsRef(p);
+                if (comps != null)
                 {
-                    comps[i].CompTickInterval(delta);
+                    for (int i = 0; i < comps.Count; i++)
+                    {
+                        comps[i].CompTickInterval(delta);
+                    }
+                }
+                LifetimeRef(p) -= delta;
+                Vector3 from3 = p.ExactPosition;
+                TicksRef(p) = ticks - delta;
+                float dz = plan.dir * bands.Slot;
+                while (plan.next < plan.fractions.Count && fEnd >= plan.fractions[plan.next])
+                {
+                    Vector3 meet = PositionAt(p, plan.fractions[plan.next]);
+                    if (InterceptBetween(p, from3, meet))
+                    {
+                        return false; // stopped before the floor
+                    }
+                    OriginRef(p) += new Vector3(0f, 0f, dz);
+                    DestinationRef(p) += new Vector3(0f, 0f, dz);
+                    plan.next++;
+                    crossed++;
+                    from3 = meet + new Vector3(0f, 0f, dz);
+                    // ⚠ POSITION FOLLOWS THE CROSSING before anything can hit the round: an
+                    // intercept on the next leg impacts at Position, and an explosive explodes
+                    // there - on the floor it is now flying over, not the one it left.
+                    IntVec3 at = from3.ToIntVec3();
+                    if (at.InBounds(map))
+                    {
+                        p.Position = at;
+                    }
+                    if (ABV2Debug.LogCombat)
+                    {
+                        ABV2Debug.Combat("projectile " + p.def.defName + " crosses "
+                            + (plan.dir < 0 ? "down" : "up") + " at " + meet.ToIntVec3() + " -> " + at);
+                    }
+                }
+                Vector3 to3 = p.ExactPosition;
+                if (!to3.InBounds(map))
+                {
+                    TicksRef(p) += delta;
+                    p.Position = p.ExactPosition.ToIntVec3();
+                    p.Destroy();
+                    return false;
+                }
+                if (InterceptBetween(p, from3, to3))
+                {
+                    return false;
+                }
+                p.Position = to3.ToIntVec3();
+                if (TicksRef(p) <= 0)
+                {
+                    IntVec3 destCell = new IntVec3(DestinationRef(p));
+                    if (destCell.InBounds(map))
+                    {
+                        p.Position = destCell;
+                    }
+                    ImpactSomething(p);
                 }
             }
-            LifetimeRef(p) -= delta;
-            Vector3 from3 = p.ExactPosition;
-            TicksRef(p) = ticks - delta;
-            float dz = plan.dir * bands.Slot;
-            while (plan.next < plan.fractions.Count && fEnd >= plan.fractions[plan.next])
+            catch (Exception e)
             {
-                Vector3 meet = PositionAt(p, plan.fractions[plan.next]);
-                if ((bool)mInterceptBetween.Invoke(p, new object[] { from3, meet }))
-                {
-                    return false; // stopped before the floor
-                }
-                OriginRef(p) += new Vector3(0f, 0f, dz);
-                DestinationRef(p) += new Vector3(0f, 0f, dz);
-                plan.next++;
-                crossed++;
-                from3 = meet + new Vector3(0f, 0f, dz);
-                if (ABV2Debug.LogCombat)
-                {
-                    ABV2Debug.Combat("projectile " + p.def.defName + " crosses "
-                        + (plan.dir < 0 ? "down" : "up") + " at " + meet.ToIntVec3() + " -> "
-                        + from3.ToIntVec3());
-                }
-            }
-            Vector3 to3 = p.ExactPosition;
-            if (!to3.InBounds(map))
-            {
-                TicksRef(p) += delta;
-                p.Position = p.ExactPosition.ToIntVec3();
-                p.Destroy();
-                return false;
-            }
-            if ((bool)mInterceptBetween.Invoke(p, new object[] { from3, to3 }))
-            {
-                return false;
-            }
-            p.Position = to3.ToIntVec3();
-            if (TicksRef(p) <= 0)
-            {
-                IntVec3 destCell = new IntVec3(DestinationRef(p));
-                if (destCell.InBounds(map))
-                {
-                    p.Position = destCell;
-                }
-                mImpactSomething.Invoke(p, null);
+                // An exception from vanilla's own intercept or impact (or another mod's patch on
+                // them) is not the crossing's fault: log it, and do not switch combat off.
+                stepErrors++;
+                Log.ErrorOnce(ABLog.Tag + " exception in a projectile's crossing tick ("
+                    + p.def?.defName + "): " + e, 762195935);
             }
             return false;
         }
@@ -310,6 +361,10 @@ namespace AsAboveSoBelow
         internal static void Scribe(Projectile p)
         {
             plans.TryGetValue(p, out FlightPlan plan);
+            if (Verse.Scribe.mode == LoadSaveMode.Saving && plan == null)
+            {
+                return; // nothing written for a round without a crossing plan
+            }
             List<float> fractions = plan?.fractions;
             int dir = plan?.dir ?? 0;
             int next = plan?.next ?? 0;
@@ -342,6 +397,24 @@ namespace AsAboveSoBelow
             {
                 ABGuard.Disable(ABGuard.Combat, e, "vanilla floor crossing");
                 return true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// A relayed round whose starting or final band is the viewed one ticks every tick. Vanilla
+    /// steps a projectile the camera does not see up to 15 ticks at a time, and the view rect
+    /// is clipped to the viewed band, so a round on the other floor would otherwise jump along
+    /// its leg there while the relay draws it.
+    /// </summary>
+    [HarmonyPatch(typeof(Projectile), nameof(Projectile.UpdateRateTicks), MethodType.Getter)]
+    public static class Patch_Projectile_ABRelayedTickRate
+    {
+        private static void Postfix(Projectile __instance, ref int __result)
+        {
+            if (__result > 1 && ABCombatV2.Enabled && ABCombatRelay.WatchedFrom(__instance))
+            {
+                __result = 1;
             }
         }
     }

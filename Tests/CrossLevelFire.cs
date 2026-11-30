@@ -184,6 +184,36 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         // 5-cell no-intercept zone, as on one floor.
         var sandbagDef = c.Def<ThingDef>("Sandbags");
         parapet = GenSpawn.Spawn(ThingMaker.MakeThing(sandbagDef, sandbagDef.MadeFromStuff ? GenStuff.DefaultStuffFor(sandbagDef) : null), new IntVec3(65, 0, 87), c.Map);
+        // The upward 2x2 turret: on the open ground at (116, 4), under a patch of solid floor
+        // in the band above (x 110..124, z 66..82) with one hole at (116, 72). The target is
+        // picked on that floor so that legality, solved from the turret's placed cell, uses
+        // the hole, while the line from its draw position crosses a cell beside it.
+        var floorDef = c.Def<TerrainDef>("AB_RoofSurface");
+        IntVec3 upHole = new IntVec3(116, 0, 72);
+        foreach (var cell in new CellRect(110, 66, 15, 17))
+            c.Map.terrainGrid.SetTerrain(cell, cell == upHole ? openAir : floorDef);
+        upTurret = GenSpawn.Spawn(ThingMaker.MakeThing(c.Def<ThingDef>("Turret_Autocannon")), new IntVec3(116, 0, 4), c.Map, Rot4.North);
+        upTurret.SetFaction(Faction.OfPlayer);
+        c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        Vector3 draw = upTurret.DrawPos;
+        foreach (var cand in new CellRect(110, 74, 15, 9).Cells.OrderBy(cc => (cc - upHole).LengthHorizontalSquared))
+        {
+            var sol = CrossLevelSol.Solve(c.Map, upTurret.Position, cand, 100f);
+            if (!sol.valid || sol.opening != upHole)
+                continue;
+            Vector3 tgt = cand.ToVector3Shifted() - new Vector3(0f, 0f, Slot);
+            Vector3 mid = (new Vector3(draw.x, 0f, draw.z) + tgt) / 2f;
+            Vector3 dirv = (tgt - new Vector3(draw.x, 0f, draw.z)).Yto0().normalized;
+            var near = new[] { 0f, -1f, 1f }.Select(s => (mid + dirv * s).ToIntVec3() + new IntVec3(0, 0, Slot)).ToList();
+            IntVec3 midCell = near[0];
+            if (near.Contains(upHole) || Math.Max(Math.Abs(midCell.x - upHole.x), Math.Abs(midCell.z - upHole.z)) > 1)
+                continue;
+            upTurretTarget = Plain("up-turret-target", cand);
+            upTurretInfo = "target " + cand + ", hole " + upHole + ", draw-line crossing " + midCell;
+            break;
+        }
+        c.Check("the upward turret case found a target whose draw-position line misses the hole by one cell",
+            upTurretTarget != null, new { upTurretInfo });
         var mortarDef = c.Def<ThingDef>("Turret_Mortar");
         mortar = GenSpawn.Spawn(ThingMaker.MakeThing(mortarDef, mortarDef.MadeFromStuff ? GenStuff.DefaultStuffFor(mortarDef) : null), new IntVec3(73, 0, 104), c.Map, Rot4.North);
         mortar.SetFaction(Faction.OfPlayer);
@@ -569,8 +599,14 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
             Vector3 end = path.Count > 0 ? path[path.Count - 1] : Vector3.zero;
             var bands = cc.Map.components.Single(AccessTools.TypeByName("AsAboveSoBelow.ABBandMap").IsInstanceOfType);
             bool gutter = (bool)AccessTools.Method(bands.GetType(), "InGutter").Invoke(bands, new object[] { end.ToIntVec3() });
-            cc.Check("wild: a wild miss scattered around the target flies across the floor and lands in the target's band, not the gutter",
-                end.z < Slot && !gutter && (VRec.Jumps(r) == 1 || end.z >= 86f), new { end = end.ToString("F2"), gutter, path = VRec.Path(r) });
+            // Either it crosses at an opening and lands on the target's floor, or its line meets
+            // the roof and it lands there; never the gutter, never both.
+            int jumpsW = VRec.Jumps(r);
+            bool crossedDown = jumpsW == 1 && end.z < Slot;
+            bool stoppedOnRoof = jumpsW == 0 && end.z >= Slot;
+            cc.Event("wild-outcome", new { crossedDown, stoppedOnRoof });
+            cc.Check("wild: a wild miss scattered around the target either crosses and lands on the target's floor or lands on the roof where its line meets it, never in the gutter",
+                !gutter && (crossedDown || stoppedOnRoof), new { end = end.ToString("F2"), gutter, jumps = jumpsW, path = VRec.Path(r) });
         }));
 
         // 10. Off camera, vanilla steps a projectile up to 15 ticks at a time.
@@ -587,6 +623,80 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
                 maxDelta > 1 && VRec.Jumps(r) == 1 && imp.hit == (interleaveTarget ?? farTarget),
                 new { maxDelta, hit = imp.hit?.LabelShort, path = VRec.Path(r) });
         }));
+
+        // 11. A crossing taken inside one multi-tick step (off camera, vanilla steps up to 15
+        //     ticks at once): the intercept check is split at the crossing. A wall just past
+        //     the crossing (lower floor) and one just before it (upper floor) are each hit in
+        //     that step, at a Position on the right floor; a rocket explodes on the right floor.
+        steps.Add(Shot("step-wall-after", cc => SteppedIntoWall(cc, 67, 16, "Bullet_AssaultRifle", after: true, out stepWall), (cc, r) =>
+        {
+            var imp = VRec.ImpactOf(r);
+            cc.Check("split intercept: in one 15-tick step across the crossing, a wall just past it on the lower floor stops the round, at a Position on the lower floor",
+                imp.hit == stepWall && imp.position.z < Slot, new { hit = imp.hit?.LabelShort ?? imp.hit?.def.defName, position = imp.position.ToString(), wall = stepWall?.Position.ToString(), path = VRec.Path(r) });
+            stepWall?.Destroy();
+        }));
+        steps.Add(Shot("step-wall-before", cc => SteppedIntoWall(cc, 70, 16, "Bullet_AssaultRifle", after: false, out stepWall), (cc, r) =>
+        {
+            var imp = VRec.ImpactOf(r);
+            cc.Check("split intercept: in the same kind of step, a wall just before the crossing on the upper floor stops the round there, at a Position on the upper floor",
+                imp.hit == stepWall && imp.position.z >= Slot && VRec.Jumps(r) == 0, new { hit = imp.hit?.LabelShort ?? imp.hit?.def.defName, position = imp.position.ToString(), wall = stepWall?.Position.ToString(), path = VRec.Path(r) });
+            stepWall?.Destroy();
+        }));
+        int explosionsBefore = 0;
+        steps.Add(Shot("step-rocket", cc =>
+        {
+            explosionsBefore = VRec.Explosions.Count;
+            return SteppedIntoWall(cc, 69, 20, "Bullet_Rocket", after: true, out stepWall);
+        }, (cc, r) =>
+        {
+            var blasts = VRec.Explosions.Skip(explosionsBefore).ToList();
+            cc.Check("split intercept: a rocket stopped by a wall just past the crossing, in a 15-tick step, explodes at that wall on the lower floor",
+                blasts.Count > 0 && blasts[0].z < Slot && stepWall != null
+                && Math.Max(Math.Abs(blasts[0].x - stepWallCell.x), Math.Abs(blasts[0].z - stepWallCell.z)) <= 1,
+                new { blasts = blasts.Select(b => b.ToString()).ToArray(), wall = stepWallCell.ToString(), path = VRec.Path(r) });
+            if (stepWall != null && !stepWall.Destroyed) stepWall.Destroy();
+        }));
+
+        // 12. The 2x2 turret, firing down through its one-cell hole and up through another,
+        //     launched exactly as its cast launches (spawned on its placed cell, origin at its
+        //     draw position), at a target it hits.
+        steps.Add(Shot("turret-down", cc => TurretLaunch(cc, rig.Turret, rig.TurretTarget), (cc, r) =>
+        {
+            var imp = VRec.ImpactOf(r);
+            var jumps = VRec.JumpList(r);
+            cc.Check("turret: firing down from its draw position, it crosses through the one-cell hole and hits",
+                jumps.Count == 1 && jumps[0] < 0 && imp.hit == rig.TurretTarget, new { jumps, hit = imp.hit?.LabelShort, path = VRec.Path(r) });
+        }));
+        int slackBefore = 0;
+        steps.Add(Shot("turret-up", cc =>
+        {
+            slackBefore = SlackUsed();
+            return upTurretTarget == null ? null : TurretLaunch(cc, upTurret, upTurretTarget);
+        }, (cc, r) =>
+        {
+            var imp = VRec.ImpactOf(r);
+            var jumps = VRec.JumpList(r);
+            cc.Check("turret: firing UP through a one-cell hole that its draw-position line misses by a cell, it is let through by the slack (counted) and hits",
+                r != null && jumps.Count == 1 && jumps[0] > 0 && imp.hit == upTurretTarget && SlackUsed() > slackBefore,
+                new { upTurretInfo, jumps, hit = imp.hit?.LabelShort, slackUsed = SlackUsed() - slackBefore, path = VRec.Path(r) });
+        }));
+
+        // 13. Flight time is the 3D length: a steep shot, 2 cells out and one floor down, where
+        //     3D and horizontal times differ.
+        steps.Add(cc =>
+        {
+            var p = Fire(cc, edgeShooter, new LocalTargetInfo(new IntVec3(61, 0, 20)), from: new IntVec3(61, 0, 86));
+            Vector3 o = (Vector3)OriginField.GetValue(p);
+            Vector3 d = (Vector3)DestinationField.GetValue(p);
+            float h = (d - o).Yto0().magnitude;
+            float speed = p.def.projectile.SpeedTilesPerTick;
+            int ticks = (int)AccessTools.Field(typeof(Projectile), "ticksToImpact").GetValue(p);
+            int t3 = Mathf.CeilToInt(Mathf.Sqrt(h * h + 4f) / speed), t2 = Mathf.CeilToInt(h / speed);
+            cc.Check("flight time: a steep shot one floor down takes the 3D length over the speed, not the horizontal",
+                ticks == t3 && t3 > t2, new { horizontal = h, ticks, threeD = t3, horizontalOnly = t2 });
+            p.Destroy();
+            return true;
+        });
 
         // 8. Save/reload: round A has crossed, B and C (C on one floor) were launched on the
         //    very tick of the save. Last step.
@@ -610,7 +720,59 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         });
     }
 
-    private Pawn interleaveTarget, downTarget, rocketTarget2;
+    private Pawn interleaveTarget, downTarget, rocketTarget2, upTurretTarget;
+    private Thing stepWall, upTurret;
+    private IntVec3 stepWallCell;
+    private string upTurretInfo = "";
+
+    private static int SlackUsed() => (int)AccessTools.Field(AccessTools.TypeByName("AsAboveSoBelow.ABVanillaFlight"), "slackUsed").GetValue(null);
+
+    /// <summary>Launch a round from the roof edge at a cell <paramref name="dist"/> cells out
+    /// on the lower floor, put a wall one cell past (or before) its planned crossing, and step
+    /// it once by 15 ticks - one step that contains the crossing - as vanilla does off camera.</summary>
+    private Projectile SteppedIntoWall(Context c, int x, int dist, string def, bool after, out Thing wall)
+    {
+        var p = Fire(c, coverShooter, new LocalTargetInfo(new IntVec3(x, 0, 22 - dist)), def, new IntVec3(x, 0, 86));
+        var flight = AccessTools.TypeByName("AsAboveSoBelow.ABVanillaFlight");
+        var args = new object[] { p, null };
+        AccessTools.Method(flight, "TryGetPlan").Invoke(null, args);
+        float f = ((List<float>)AccessTools.Field(args[1].GetType(), "fractions").GetValue(args[1]))[0];
+        var meet = (Vector3)AccessTools.Method(flight, "PositionAt").Invoke(null, new object[] { p, f });
+        Vector3 dirv = (((Vector3)DestinationField.GetValue(p)) - ((Vector3)OriginField.GetValue(p))).Yto0().normalized;
+        Vector3 at = meet + dirv * (after ? 1.0f : -1.0f);
+        IntVec3 cell = at.ToIntVec3();
+        if (after)
+            cell = new IntVec3(cell.x, 0, cell.z - Slot);
+        else
+            c.Map.terrainGrid.SetTerrain(cell, c.Def<TerrainDef>("AB_RoofSurface")); // a floor to stand on
+        wall = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), cell, c.Map);
+        stepWallCell = cell;
+        // Walk it up to about 7 ticks before the crossing one tick at a time (the walls are
+        // more than 5 cells out, beyond vanilla's no-intercept radius), then one 15-tick step.
+        var tick = AccessTools.Method(typeof(Projectile), "TickInterval");
+        var ttiField = AccessTools.Field(typeof(Projectile), "ticksToImpact");
+        int start = (int)ttiField.GetValue(p);
+        int crossTick = Mathf.FloorToInt(f * start);
+        while (p.Spawned && start - (int)ttiField.GetValue(p) < crossTick - 7)
+            tick.Invoke(p, new object[] { 1 });
+        int before = (int)ttiField.GetValue(p);
+        if (p.Spawned)
+            tick.Invoke(p, new object[] { 15 });
+        c.Event("stepped-wall", new { def, after, meet = meet.ToString("F2"), wall = cell.ToString(), startTicks = start, crossTick, stepFrom = start - before });
+        return p;
+    }
+
+    /// <summary>A turret's round launched as its cast launches it: spawned on its placed cell,
+    /// leaving from its draw position.</summary>
+    private static Projectile TurretLaunch(Context c, Thing turret, Pawn target)
+    {
+        var verb = (Verb)AccessTools.Property(turret.GetType(), "AttackVerb").GetValue(turret);
+        var def = (ThingDef)AccessTools.Property(typeof(Verb), "Projectile")?.GetValue(verb) ?? verb.verbProps.defaultProjectile;
+        var p = (Projectile)GenSpawn.Spawn(def, turret.Position, c.Map);
+        p.Launch(turret, turret.DrawPos, target, target, ProjectileHitFlags.IntendedTarget, false, ((Building_TurretGun)turret).gun);
+        VRec.Track(p);
+        return p;
+    }
 
     /// <summary>A real TryCastShot; returns the round it launched.</summary>
     private static Thing CastRound(Context c, Pawn shooter, LocalTargetInfo target, Verb verb = null)
@@ -737,7 +899,13 @@ public static class VRec
         public bool recorded;
         public Thing hit;
         public Vector3 at;
+        public IntVec3 position;
     }
+
+    /// <summary>Centres of every explosion, in order.</summary>
+    public static readonly List<IntVec3> Explosions = new List<IntVec3>();
+
+    private static void ExplosionPrefix(IntVec3 center) => Explosions.Add(center);
 
     public static void Install()
     {
@@ -747,6 +915,7 @@ public static class VRec
         var h = new Harmony("aasb.test.vanilla-recorder");
         h.Patch(AccessTools.Method(typeof(Projectile), "TickInterval"), postfix: new HarmonyMethod(typeof(VRec), nameof(StepPostfix)) { priority = Priority.Last });
         h.Patch(AccessTools.Method(typeof(Projectile), "Impact"), prefix: new HarmonyMethod(typeof(VRec), nameof(ImpactPrefix)) { priority = Priority.First });
+        h.Patch(AccessTools.Method(typeof(GenExplosion), nameof(GenExplosion.DoExplosion)), prefix: new HarmonyMethod(typeof(VRec), nameof(ExplosionPrefix)));
         h.Patch(AccessTools.Method(typeof(Projectile), nameof(Projectile.Launch), new[] { typeof(Thing), typeof(Vector3), typeof(LocalTargetInfo), typeof(LocalTargetInfo), typeof(ProjectileHitFlags), typeof(bool), typeof(Thing), typeof(ThingDef) }),
             postfix: new HarmonyMethod(typeof(VRec), nameof(LaunchPostfix)) { priority = Priority.Last });
     }
@@ -791,7 +960,7 @@ public static class VRec
     {
         if (samples.TryGetValue(__instance, out var l) && !impacts.ContainsKey(__instance))
         {
-            impacts[__instance] = new Impact { recorded = true, hit = hitThing, at = __instance.ExactPosition };
+            impacts[__instance] = new Impact { recorded = true, hit = hitThing, at = __instance.ExactPosition, position = __instance.Position };
             l.Add(__instance.ExactPosition);
         }
     }

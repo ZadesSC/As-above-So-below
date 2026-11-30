@@ -870,6 +870,26 @@ namespace AsAboveSoBelow
                         (verb?.caster ?? launcher) is Pawn, ABShaft.BodyHeight, ABShaft.BodyHeight,
                         out sol);
                     __state.sol = sol;
+                    if (__instance is Beam)
+                    {
+                        // ⚠ A BEAM IS NOT FLOWN. Beam.Launch impacts at once and draws from
+                        // origin to destination, so it keeps phase 1's placement: its origin
+                        // at the solved entry on the target's level (or, unsolved, its
+                        // destination over the target on the shooter's level).
+                        if (__state.solved)
+                        {
+                            origin = new Vector3(sol.entry.x + 0.5f, 0f, sol.entry.z + 0.5f);
+                            __state.text = "beam from entry " + sol.entry;
+                            ABCombatRelay.Register(__instance, launcher, bandFrom, bandTo, sol);
+                        }
+                        else
+                        {
+                            IntVec3 here = ABCombatV2.ClampIntoBand(map, bands, usedTarget.Cell, bandFrom);
+                            usedTarget = new LocalTargetInfo(here);
+                            __state.text = "beam unsolved, stays in band " + bandFrom;
+                        }
+                        return;
+                    }
                     __state.flight = true;
                     __state.bandFrom = bandFrom;
                     __state.bandTo = bandTo;
