@@ -3927,22 +3927,54 @@ public sealed class DigOutPockets : DigOut
 }
 
 /// <summary>
-/// #40 review: excavation never loses yield. A ladder digs its 1x1 far end in a solid steel vein with steel's yield
-/// forced to several stacks; the far floor around it is rock and every cell within 6 of the near link holds an item, so
-/// neither bounded spot has room. Every unit must survive, off both link tiles (the search widens along the floors), and
-/// the link-tile last resort must not be used. Then the last resort itself: Excavate called with no free cell on either
-/// floor puts every stack on the link tile - and still loses nothing.
+/// #40 review: excavation places its yield as vanilla mining does - GenPlace Near the dug cell on the far floor, then
+/// Near the near link on its floor, each kept to its own level, off the link tiles and planned landings - and what finds
+/// no room is not spawned, with a message. Steel's yield is forced to four stacks under a 1x1 ladder in a solid vein.
+/// Ample room: every unit placed, none on a link tile, all on the two link levels. Saturated (every cell either
+/// placement could reach already holds an item): every existing item untouched, the excess not spawned, the message
+/// shown, nothing on another level.
 /// </summary>
 public sealed class LandingYieldOverflow : LandingCase
 {
     public override string Id => "landing.yield-overflow";
 
-    public override string Intent => "A multi-stack excavation yield with no room nearby: nothing lost, link tile only as the last resort";
+    public override string Intent => "Excavation yield placed as vanilla mining: on its levels with room, not spawned (with a message) without";
 
-    private static int SteelOn(Map map, IEnumerable<IntVec3> cells) =>
-        cells.Where(x => x.InBounds(map)).SelectMany(x => x.GetThingList(map)).Where(t => t.def == ThingDefOf.Steel).Sum(t => t.stackCount);
+    private static List<Thing> Steel(Map map) => map.listerThings.ThingsOfDef(ThingDefOf.Steel).ToList();
 
-    private static int SteelTotal(Map map) => map.listerThings.ThingsOfDef(ThingDefOf.Steel).Sum(t => t.stackCount);
+    private static List<string> LiveMessages()
+    {
+        var field = AccessTools.Field(typeof(Messages), "liveMessages");
+        var list = field?.GetValue(null) as System.Collections.IEnumerable;
+        var texts = new List<string>();
+        if (list == null) return texts;
+        foreach (var m in list)
+        {
+            var text = AccessTools.Field(m.GetType(), "text")?.GetValue(m);
+            texts.Add(text?.ToString() ?? "");
+        }
+        return texts;
+    }
+
+    /// <summary>A wood log on every standable, item-free cell within 13 of <paramref name="centre"/> on its level (vanilla's
+    /// Near search reaches 12.9), except the given link tiles.</summary>
+    private List<Thing> Saturate(Map map, IntVec3 centre, CellRect skip)
+    {
+        var bands = ABBands.CompOf(map);
+        var rect = bands.RectOfBand(bands.BandOf(centre));
+        var logs = new List<Thing>();
+        foreach (var cell in GenRadial.RadialCellsAround(centre, 13.5f, true))
+        {
+            if (cell.InBounds(map) && rect.Contains(cell) && !bands.InGutter(cell) && !skip.Contains(cell)
+                && cell.Standable(map) && cell.GetFirstItem(map) == null)
+            {
+                var log = ThingMaker.MakeThing(ThingDefOf.WoodLog);
+                log.stackCount = 1;
+                logs.Add(GenSpawn.Spawn(log, cell, map));
+            }
+        }
+        return logs;
+    }
 
     protected override void Arrange(Context c)
     {
@@ -3953,73 +3985,63 @@ public sealed class LandingYieldOverflow : LandingCase
         var vein = c.Def<ThingDef>("MineableSteel").building;
         int yield0 = vein.mineableYield;
         float chance0 = vein.mineableDropChance;
-        int onTile0 = ABLinkLanding.YieldOnLinkTile;
         try
         {
             vein.mineableYield = 4 * ThingDefOf.Steel.stackLimit - 10;
             vein.mineableDropChance = 1f;
             int expected = vein.EffectiveMineableYield;
             int stacks = (expected + ThingDefOf.Steel.stackLimit - 1) / ThingDefOf.Steel.stackLimit;
+            int farBand = ABBands.BandOf(map, At(40, Basement)), nearBand = ABBands.BandOf(map, At(40, Surface));
 
-            // The near side: every standable cell within 6 of the ladder holds an item (a full stockpile).
-            var nearAt = At(60, Surface);
-            int filled = 0;
-            foreach (var cell in GenRadial.RadialCellsAround(nearAt, 6f, true))
-            {
-                if (cell.InBounds(map) && cell != nearAt && cell.Standable(map) && cell.GetFirstItem(map) == null)
-                {
-                    var log = ThingMaker.MakeThing(ThingDefOf.WoodLog);
-                    log.stackCount = 1;
-                    GenSpawn.Spawn(log, cell, map);
-                    filled++;
-                }
-            }
-            int before = SteelTotal(map);
-            var ladder = Link("AB2_LadderDown", nearAt);
+            // ---- ample room: the near floor is open.
+            var before = Steel(map).Select(t => t.thingIDNumber).ToHashSet();
+            int lost0 = ABLinkLanding.YieldNotPlaced;
+            var ladder = Link("AB2_LadderDown", At(40, Surface));
             var far = Far(ladder);
-            int after = SteelTotal(map);
-            var newStacks = map.listerThings.ThingsOfDef(ThingDefOf.Steel).ToList();
-            c.Event("overflow", new { expected, stacks, filled, gained = after - before, placed = newStacks.Select(t => t.Position + " x" + t.stackCount).ToList() });
-            c.Check("overflow: linked, far end dug in the vein (footprint only)", Linked(ladder) && far != null
+            var placed = Steel(map).Where(t => !before.Contains(t.thingIDNumber)).ToList();
+            var links = ladder.OccupiedRect().Cells.Concat(far.OccupiedRect().Cells).ToList();
+            c.Event("ample", new { expected, stacks, placed = placed.Select(t => t.Position + " band " + ABBands.BandOf(map, t.Position) + " x" + t.stackCount).ToList() });
+            c.Check("ample: linked, the far end dug in the vein (footprint only)", Linked(ladder) && far != null
                 && CellRect.CenteredOn(far.Position, 1).Cells.Where(x => x != far.Position).All(x => x.GetEdifice(map) is Mineable));
-            c.Check("overflow: every unit of the multi-stack yield survives", after - before == expected && stacks > 1,
-                new { expected, gained = after - before, stacks });
-            c.Check("overflow: no stack on either link tile, and the link-tile last resort was not used",
-                SteelOn(map, ladder.OccupiedRect().Cells.Concat(far.OccupiedRect().Cells)) == 0
-                && ABLinkLanding.YieldOnLinkTile == onTile0, new { onTile = ABLinkLanding.YieldOnLinkTile - onTile0 });
-            c.Check("overflow: the search widened past both full bounded spots",
-                newStacks.All(t => ABBands.BandOf(map, t.Position) == ABBands.BandOf(map, far.Position)
-                    ? (t.Position - far.Position).LengthHorizontal > 2.9f
-                    : (t.Position - ladder.OccupiedRect().CenterCell).LengthHorizontal > 4.9f),
-                new { placed = newStacks.Select(t => t.Position.ToString()).ToList() });
+            c.Check("ample: every unit of the multi-stack yield is placed, none lost", stacks > 1
+                && placed.Sum(t => t.stackCount) == expected && ABLinkLanding.YieldNotPlaced == lost0,
+                new { expected, placed = placed.Sum(t => t.stackCount), notPlaced = ABLinkLanding.YieldNotPlaced - lost0 });
+            c.Check("ample: no stack on a link tile, every stack on one of the two link levels",
+                placed.All(t => !links.Contains(t.Position))
+                && placed.All(t => ABBands.BandOf(map, t.Position) == farBand || ABBands.BandOf(map, t.Position) == nearBand),
+                new { placed = placed.Select(t => t.Position + " band " + ABBands.BandOf(map, t.Position)).ToList() });
 
-            // The last resort, directly: the far floor is nothing but a 2x2 link footprint (the dug rock and three cells
-            // cleared of rock) and there is no near side, so no free cell exists off the link tiles. Each stack must land
-            // on its own link tile - none displaced onto another, none merged past the stack limit, none lost.
-            var rockAt = At(90, Basement);
-            var tile = new CellRect(rockAt.x, rockAt.z, 2, 2);
-            foreach (var cell in tile.Cells.Where(x => x != rockAt)) ClearCell(cell);
-            var rock = rockAt.GetEdifice(map);
-            int lastBefore = SteelTotal(map), tileBefore = ABLinkLanding.YieldOnLinkTile;
-            AccessTools.Method(typeof(ABLinkLanding), "Excavate").Invoke(null, new object[]
-            {
-                rock, map, ABBands.CompOf(map), tile, tile, CellRect.Empty
-            });
-            var onTiles = tile.Cells.SelectMany(x => x.GetThingList(map)).Where(t => t.def == ThingDefOf.Steel).ToList();
-            c.Check("last resort: with no free cell off the link tiles, every stack survives, one per link tile, none over its limit",
-                SteelTotal(map) - lastBefore == expected && onTiles.Sum(t => t.stackCount) == expected
-                && onTiles.Count == stacks && onTiles.Select(t => t.Position).Distinct().Count() == stacks
-                && onTiles.All(t => t.stackCount <= ThingDefOf.Steel.stackLimit)
-                && ABLinkLanding.YieldOnLinkTile - tileBefore == stacks,
-                new { gained = SteelTotal(map) - lastBefore, onTiles = onTiles.Select(t => t.Position + " x" + t.stackCount).ToList(),
-                    uses = ABLinkLanding.YieldOnLinkTile - tileBefore });
+            // ---- saturated: every cell either placement could reach already holds an item.
+            var nearAt = At(90, Surface);
+            var farAt = At(90, Basement);
+            var existing = Saturate(map, nearAt, CellRect.SingleCell(nearAt)).Concat(Saturate(map, farAt, CellRect.SingleCell(farAt))).ToList();
+            var snapshot = existing.Select(t => (t, t.Position, t.stackCount)).ToList();
+            before = Steel(map).Select(t => t.thingIDNumber).ToHashSet();
+            lost0 = ABLinkLanding.YieldNotPlaced;
+            Messages.Clear();
+            var full = Link("AB2_LadderDown", nearAt);
+            var spawned = Steel(map).Where(t => !before.Contains(t.thingIDNumber)).ToList();
+            var messages = LiveMessages();
+            c.Event("saturated", new { existing = existing.Count, spawned = spawned.Select(t => t.Position + " x" + t.stackCount).ToList(),
+                notPlaced = ABLinkLanding.YieldNotPlaced - lost0, messages });
+            c.Check("saturated: linked into the vein", Linked(full) && existing.Count > 0, new { existing = existing.Count });
+            c.Check("saturated: every existing item untouched (same thing, same cell, same count)",
+                snapshot.All(x => x.t.Spawned && !x.t.Destroyed && x.t.Position == x.Position && x.t.stackCount == x.stackCount),
+                new { moved = snapshot.Count(x => !x.t.Spawned || x.t.Position != x.Position || x.t.stackCount != x.stackCount) });
+            c.Check("saturated: the excess is not spawned - here, all of it",
+                spawned.Sum(t => t.stackCount) == 0 && ABLinkLanding.YieldNotPlaced - lost0 == expected,
+                new { spawned = spawned.Sum(t => t.stackCount), notPlaced = ABLinkLanding.YieldNotPlaced - lost0, expected });
+            c.Check("saturated: a message names the amount that found no room",
+                messages.Any(m => m.Contains("No room to drop " + expected)), new { messages });
+            c.Check("saturated: nothing landed on another level", spawned.All(t => ABBands.BandOf(map, t.Position) == farBand
+                || ABBands.BandOf(map, t.Position) == nearBand));
         }
         finally
         {
             vein.mineableYield = yield0;
             vein.mineableDropChance = chance0;
         }
-        Do(() => View(At(60, Surface), 9f));
+        Do(() => View(At(40, Surface), 9f));
         Do(() => Shot("yield-overflow-near-floor"));
     }
 
