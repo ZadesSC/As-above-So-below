@@ -186,6 +186,10 @@ namespace AsAboveSoBelow
 
             public float minRange;
 
+            public float rootHeight;
+
+            public float targetHeight;
+
             public ABShotSolution sol;
         }
 
@@ -212,7 +216,8 @@ namespace AsAboveSoBelow
         /// <summary>Runs the REAL solve with tracing on, bypassing the memo (a cache hit would
         /// return no trace at all). Used by `AB2: why can't this pawn shoot that`.</summary>
         public static string Explain(Map map, IntVec3 root, IntVec3 target, float range,
-            float minRange, bool overheadFire, bool arc = false)
+            float minRange, bool overheadFire, bool arc = false, float rootHeight = BodyHeight,
+            float targetHeight = BodyHeight)
         {
             System.Text.StringBuilder sb = new System.Text.StringBuilder();
             ABBandMap bands = ABBands.CompOf(map);
@@ -228,7 +233,8 @@ namespace AsAboveSoBelow
             int bandTarg = bands.BandOf(target);
             sb.AppendLine("    root " + root + " band " + bandRoot + ", target " + target
                 + " band " + bandTarg + ", range " + range.ToString("0.0") + ", minRange "
-                + minRange.ToString("0.0") + ", overhead=" + overheadFire + ", arc=" + arc);
+                + minRange.ToString("0.0") + ", overhead=" + overheadFire + ", arc=" + arc
+                + ", heights " + rootHeight.ToString("0.00") + " -> " + targetHeight.ToString("0.00"));
             if (bandRoot == bandTarg)
             {
                 sb.AppendLine("    same band - vanilla handles this, we never look");
@@ -243,7 +249,7 @@ namespace AsAboveSoBelow
             try
             {
                 Solve(map, bands, root, target, bandRoot, bandTarg, range, minRange,
-                    overheadFire, arc, out ABShotSolution sol);
+                    overheadFire, arc, rootHeight, targetHeight, out ABShotSolution sol);
                 sb.AppendLine("    => " + (sol.valid
                     ? "SOLVED via " + (sol.overhead ? "overhead fire" : "opening " + sol.opening)
                         + ", effective distance " + sol.distance.ToString("0.0")
@@ -264,7 +270,22 @@ namespace AsAboveSoBelow
             float minRange, bool overheadFire, out ABShotSolution sol)
         {
             return TrySolveCore(map, root, target, range, minRange, overheadFire, false,
-                out sol);
+                BodyHeight, BodyHeight, out sol);
+        }
+
+        /// <summary>
+        /// The projectile entry point with the participants' real heights above their own
+        /// floors: where the shot leaves (<paramref name="rootHeight"/>) and where it is aimed
+        /// on the target (<paramref name="targetHeight"/>). Combat Extended rounds fly the real
+        /// line between those two points, so legality has to put the crossing where that line
+        /// does (ABCombatV2.ShotHeights); vanilla keeps <see cref="BodyHeight"/> for both.
+        /// </summary>
+        public static bool TrySolve(Map map, IntVec3 root, IntVec3 target, float range,
+            float minRange, bool overheadFire, float rootHeight, float targetHeight,
+            out ABShotSolution sol)
+        {
+            return TrySolveCore(map, root, target, range, minRange, overheadFire, false,
+                rootHeight, targetHeight, out sol);
         }
 
         /// <summary>
@@ -274,11 +295,13 @@ namespace AsAboveSoBelow
         public static bool TrySolveArc(Map map, IntVec3 root, IntVec3 target, float range,
             float minRange, out ABShotSolution sol)
         {
-            return TrySolveCore(map, root, target, range, minRange, false, true, out sol);
+            return TrySolveCore(map, root, target, range, minRange, false, true,
+                BodyHeight, BodyHeight, out sol);
         }
 
         private static bool TrySolveCore(Map map, IntVec3 root, IntVec3 target, float range,
-            float minRange, bool overheadFire, bool arc, out ABShotSolution sol)
+            float minRange, bool overheadFire, bool arc, float rootHeight, float targetHeight,
+            out ABShotSolution sol)
         {
             sol = default(ABShotSolution);
             if (map == null)
@@ -317,7 +340,9 @@ namespace AsAboveSoBelow
             // shares a slot and a launch's first attempt evicts the cast's own answer.
             int slotIdx = (int)((key ^ (key >> 21) ^ (key >> 34) ^ (key >> 47)) & (CacheSize - 1));
             if (cache[slotIdx].key == key && cache[slotIdx].tick == now
-                && cache[slotIdx].range == range && cache[slotIdx].minRange == minRange)
+                && cache[slotIdx].range == range && cache[slotIdx].minRange == minRange
+                && cache[slotIdx].rootHeight == rootHeight
+                && cache[slotIdx].targetHeight == targetHeight)
             {
                 cacheHits++;
                 sol = cache[slotIdx].sol;
@@ -326,7 +351,7 @@ namespace AsAboveSoBelow
 
             solves++;
             Solve(map, bands, root, target, bandRoot, bandTarg, range, minRange, overheadFire,
-                arc, out sol);
+                arc, rootHeight, targetHeight, out sol);
             if (!sol.valid)
             {
                 misses++;
@@ -335,6 +360,8 @@ namespace AsAboveSoBelow
             cache[slotIdx].tick = now;
             cache[slotIdx].range = range;
             cache[slotIdx].minRange = minRange;
+            cache[slotIdx].rootHeight = rootHeight;
+            cache[slotIdx].targetHeight = targetHeight;
             cache[slotIdx].sol = sol;
             return sol.valid;
         }
@@ -369,7 +396,7 @@ namespace AsAboveSoBelow
 
         private static void Solve(Map map, ABBandMap bands, IntVec3 root, IntVec3 target,
             int bandRoot, int bandTarg, float range, float minRange, bool overheadFire,
-            bool arc, out ABShotSolution sol)
+            bool arc, float rootHeight, float targetHeight, out ABShotSolution sol)
         {
             sol = default(ABShotSolution);
             sol.bandDelta = bandTarg - bandRoot;
@@ -415,7 +442,8 @@ namespace AsAboveSoBelow
 
             if (!arc)
             {
-                SolveBallistic(map, bands, root, target, horizontal, range, minRange, ref sol);
+                SolveBallistic(map, bands, root, target, horizontal, range, minRange,
+                    rootHeight, targetHeight, ref sol);
                 return;
             }
 
@@ -521,13 +549,19 @@ namespace AsAboveSoBelow
 
         /// <summary>
         /// THE BALLISTIC RULE. See the banner. The participants are reduced to the upper one
-        /// (A) and the lower one (B), and the line A-B is walked in A's band: it meets floor k
-        /// below A (k = 0 is A's own floor) at fraction
-        /// (BodyHeight + k * StoreyHeight) / (levels * StoreyHeight).
+        /// (A) and the lower one (B), and the line A-B is walked in A's band. A is hUpper
+        /// above its floor and B is hLower above its own, levels storeys down, so the line
+        /// meets floor k below A (k = 0 is A's own floor) at fraction
+        /// (hUpper + k * StoreyHeight) / (hUpper + levels * StoreyHeight - hLower).
+        /// ⚠ THE HEIGHTS ARE THE REAL ONES. With both at BodyHeight this is (1 + 2k) / (2 *
+        /// levels): one level down, halfway. A Combat Extended round leaves from the shooter's
+        /// real muzzle (0.46 for a drafted, crouching rifleman) and is aimed at the target's
+        /// body, so its line crosses about a quarter of the way out; legality checked at the
+        /// halfway point approved shots that every round put into the roof.
         /// </summary>
         private static void SolveBallistic(Map map, ABBandMap bands, IntVec3 root,
             IntVec3 target, float horizontal, float range, float minRange,
-            ref ABShotSolution sol)
+            float rootHeight, float targetHeight, ref ABShotSolution sol)
         {
             int levels = Mathf.Abs(sol.bandDelta);
             float dist = Ballistic(horizontal, levels);
@@ -568,7 +602,9 @@ namespace AsAboveSoBelow
                 return;
             }
             Vector2 dir = (b - a) / length;
-            float span = levels * StoreyHeight;
+            float hUpper = Mathf.Clamp(firingUp ? targetHeight : rootHeight, 0f, StoreyHeight);
+            float hLower = Mathf.Clamp(firingUp ? rootHeight : targetHeight, 0f, StoreyHeight);
+            float span = hUpper + levels * StoreyHeight - hLower;
             if (chain == null || chain.Length < levels)
             {
                 chain = new IntVec3[Mathf.Max(levels, 4)];
@@ -577,7 +613,7 @@ namespace AsAboveSoBelow
             // Candidates for the FIRST floor, nearest the geometric crossing first. Every
             // later floor is resolved greedily from the same rule; across one level (the
             // overwhelming case) there are no later floors.
-            float along0 = length * (BodyHeight / span);
+            float along0 = length * (hUpper / span);
             if (trace != null)
             {
                 Trace("upper participant " + upper + " (band " + upperBand + "), lower " + lower
@@ -609,7 +645,7 @@ namespace AsAboveSoBelow
                     continue;
                 }
                 chain[0] = c0;
-                if (!CompleteChain(map, bands, a, dir, length, levels, span, upperBand,
+                if (!CompleteChain(map, bands, a, dir, length, levels, span, hUpper, upperBand,
                         lower, lowerBand))
                 {
                     continue;
@@ -636,12 +672,13 @@ namespace AsAboveSoBelow
         /// <summary>Floors 1..levels-1 below the first crossing, then the lower leg.
         /// chain[k] is held in the UPPER band's coordinates.</summary>
         private static bool CompleteChain(Map map, ABBandMap bands, Vector2 a, Vector2 dir,
-            float length, int levels, float span, int upperBand, IntVec3 lower, int lowerBand)
+            float length, int levels, float span, float hUpper, int upperBand, IntVec3 lower,
+            int lowerBand)
         {
             for (int k = 1; k < levels; k++)
             {
                 int band = upperBand - k;
-                float along = length * ((BodyHeight + k * StoreyHeight) / span);
+                float along = length * ((hUpper + k * StoreyHeight) / span);
                 IntVec3 prev = bands.Translate(chain[k - 1], band);
                 bool found = false;
                 CrossingCandidates(a, dir, length, along, laterFloor);

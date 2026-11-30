@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System;
+using System.Reflection;
 using HarmonyLib;
 using RimWorld;
 using UnityEngine;
@@ -271,6 +272,7 @@ namespace AsAboveSoBelow
             }
 
             bool mustCastOnOpenGround = verb.verbProps.mustCastOnOpenGround;
+            ShotHeights(verb, targ, out float rootHeight, out float targetHeight);
             for (int j = 0; j < list.Count; j++)
             {
                 IntVec3 intVec3 = list[j];
@@ -278,7 +280,7 @@ namespace AsAboveSoBelow
                 for (int k = 0; k < tmpDests.Count; k++)
                 {
                     IntVec3 intVec4 = tmpDests[k];
-                    if ((!mustCastOnOpenGround || (intVec4.Standable(map) && !map.thingGrid.CellContains(intVec4, ThingCategory.Pawn))) && ABShaft.TrySolve(map, intVec3, intVec4, float.MaxValue, 0f, overheadFire: false, out var sol2))
+                    if ((!mustCastOnOpenGround || (intVec4.Standable(map) && !map.thingGrid.CellContains(intVec4, ThingCategory.Pawn))) && ABShaft.TrySolve(map, intVec3, intVec4, float.MaxValue, 0f, overheadFire: false, rootHeight, targetHeight, out var sol2))
                     {
                         sol2.distance = num3;
                         sol = sol2;
@@ -382,8 +384,8 @@ namespace AsAboveSoBelow
         /// memo answers it. Range is not re-checked: the cast already did.
         /// </summary>
         internal static bool TrySolveForLaunch(Map map, ABBandMap bands, IntVec3 spawn,
-            IntVec3 originCell, LocalTargetInfo aim, bool mustCastOnOpenGround,
-            out ABShotSolution sol)
+            IntVec3 originCell, LocalTargetInfo aim, bool mustCastOnOpenGround, bool lean,
+            float rootHeight, float targetHeight, out ABShotSolution sol)
         {
             sol = default;
             if (map == null || bands == null || !aim.IsValid || !aim.Cell.InBounds(map)
@@ -419,16 +421,21 @@ namespace AsAboveSoBelow
             {
                 sources.Add(originCell);
             }
-            IntVec3 leanFrom = sources[sources.Count - 1];
-            IntVec3 closest = (aim.HasThing ? aim.Thing.OccupiedRect() : CellRect.SingleCell(aim.Cell))
-                .ClosestCellTo(bands.Translate(leanFrom, targBand));
-            LeanCells(leanFrom, bands.Translate(closest, rootBand), map, tmpLaunchLean);
-            for (int i = 0; i < tmpLaunchLean.Count; i++)
+            // Lean cells only for a pawn: a building never leans, so a turret's fallback is its
+            // spawn and origin cells alone.
+            if (lean)
             {
-                IntVec3 c = tmpLaunchLean[i];
-                if (OnBand(map, bands, c, rootBand) && !sources.Contains(c))
+                IntVec3 leanFrom = sources[sources.Count - 1];
+                IntVec3 closest = (aim.HasThing ? aim.Thing.OccupiedRect() : CellRect.SingleCell(aim.Cell))
+                    .ClosestCellTo(bands.Translate(leanFrom, targBand));
+                LeanCells(leanFrom, bands.Translate(closest, rootBand), map, tmpLaunchLean);
+                for (int i = 0; i < tmpLaunchLean.Count; i++)
                 {
-                    sources.Add(c);
+                    IntVec3 c = tmpLaunchLean[i];
+                    if (OnBand(map, bands, c, rootBand) && !sources.Contains(c))
+                    {
+                        sources.Add(c);
+                    }
                 }
             }
             for (int j = 0; j < sources.Count; j++)
@@ -445,7 +452,7 @@ namespace AsAboveSoBelow
                         continue;
                     }
                     if (ABShaft.TrySolve(map, source, dest, float.MaxValue, 0f,
-                            overheadFire: false, out sol))
+                            overheadFire: false, rootHeight, targetHeight, out sol))
                     {
                         return true;
                     }
@@ -455,11 +462,33 @@ namespace AsAboveSoBelow
             return false;
         }
 
+        /// <summary>
+        /// The heights above their own floors that a shot leaves from and is aimed at, for the
+        /// ballistic legality solve. Combat Extended verbs fly the real line between the
+        /// shooter's muzzle and the point CE aims at on the target (ABCECompat.TryShotHeights),
+        /// so legality must put the crossing where that line does. Everything else keeps
+        /// ABShaft.BodyHeight for both ends (vanilla is phase 3).
+        /// </summary>
+        internal static void ShotHeights(Verb verb, LocalTargetInfo targ, out float rootHeight,
+            out float targetHeight)
+        {
+            rootHeight = ABShaft.BodyHeight;
+            targetHeight = ABShaft.BodyHeight;
+            if (verb != null && ABCECompat.Active && ABCECompat.VerbCE.IsInstanceOfType(verb))
+            {
+                ABCECompat.TryShotHeights(verb, targ, ref rootHeight, ref targetHeight);
+            }
+        }
+
         /// <summary>The cell a launch is solved from: the round's spawn cell when it has one,
         /// else the cell under its origin vector. Invalid when neither is a real place.</summary>
         internal static IntVec3 LaunchRoot(Map map, ABBandMap bands, IntVec3 spawn, IntVec3 originCell)
         {
-            if (spawn.IsValid && spawn.InBounds(map) && !bands.InGutter(spawn))
+            bool originOk = originCell.InBounds(map) && !bands.InGutter(originCell);
+            // The spawn cell is trusted only in the origin's band: a mod that spawns the
+            // round somewhere else entirely gets the origin's band, not a same-band verdict.
+            if (spawn.IsValid && spawn.InBounds(map) && !bands.InGutter(spawn)
+                && (!originOk || bands.BandOf(spawn) == bands.BandOf(originCell)))
             {
                 return spawn;
             }
@@ -471,13 +500,51 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// The verb that fired a round, from what Launch is handed: the equipment's primary
-        /// verb (a turret's gun is equipment too, which also covers a MANNED turret, whose
-        /// launcher is the manning pawn), else the launcher's own current verb. Null when
-        /// neither is known (a mod calling Launch with nothing).
+        /// The verbs whose TryCastShot is running on this thread, innermost last. Pushed and
+        /// popped around the cast (<see cref="Patch_Verb_ABRecordCastingVerb"/>), so it only
+        /// ever describes the call stack it is read from - unlike the shot-solution slot that
+        /// issue #11 removed, nothing outlives the cast.
+        /// </summary>
+        [ThreadStatic]
+        private static List<Verb> castingVerbs;
+
+        internal static void PushCastingVerb(Verb verb)
+        {
+            (castingVerbs ?? (castingVerbs = new List<Verb>())).Add(verb);
+        }
+
+        internal static void PopCastingVerb(Verb verb)
+        {
+            if (castingVerbs == null)
+            {
+                return;
+            }
+            int i = castingVerbs.LastIndexOf(verb);
+            if (i >= 0)
+            {
+                castingVerbs.RemoveAt(i);
+            }
+        }
+
+        /// <summary>
+        /// The verb that fired a round. The verb whose TryCastShot is running wins: that is
+        /// the cast that is launching it, abilities and secondary verbs included. Otherwise,
+        /// from what Launch is handed: the equipment's primary verb (an unmanned turret's gun),
+        /// a turret passed as equipment or launcher (vanilla passes the turret BUILDING as
+        /// equipment when it is manned), else the launcher's own current verb, which for a
+        /// manning pawn is the turret's. Null when none is known (a mod calling Launch with
+        /// nothing).
         /// </summary>
         internal static Verb LaunchVerb(Thing launcher, Thing equipment)
         {
+            if (castingVerbs != null && castingVerbs.Count > 0)
+            {
+                return castingVerbs[castingVerbs.Count - 1];
+            }
+            if (equipment is Building_Turret mannedTurret)
+            {
+                return mannedTurret.AttackVerb;
+            }
             Verb verb = equipment?.TryGetComp<CompEquippable>()?.PrimaryVerb;
             if (verb != null)
             {
@@ -787,17 +854,22 @@ namespace AsAboveSoBelow
                         && bands.BandOf(intendedTarget.Cell) == bandTo
                         ? intendedTarget : usedTarget;
                     if (ABCombatV2.TrySolveForLaunch(map, bands, root, originCell, aim,
-                            verb?.verbProps != null && verb.verbProps.mustCastOnOpenGround, out sol))
+                            verb?.verbProps != null && verb.verbProps.mustCastOnOpenGround,
+                            (verb?.caster ?? launcher) is Pawn, ABShaft.BodyHeight, ABShaft.BodyHeight,
+                            out sol))
                     {
                         origin = new Vector3(sol.entry.x + 0.5f, 0f, sol.entry.z + 0.5f);
                         __state = "opening " + sol.opening + " entry " + sol.entry;
                     }
                     else
                     {
-                        // ⚠ AN UNSOLVED ROUND NEVER REACHES THE OTHER LEVEL. A cast never
-                        // launches one (vanilla re-checks the shoot line on every burst shot);
-                        // this is for mods that call Launch directly at a target on another
-                        // level. It used to be moved into the target's band at the shooter's
+                        // ⚠ AN UNSOLVED ROUND NEVER REACHES THE OTHER LEVEL. A real cast can
+                        // launch one: TryCastShot only stops a burst without a shoot line when
+                        // verbProps.stopBurstWithoutLos is set, and the triple rocket launcher
+                        // (and modded weapons) clear it, so a target that steps out of the
+                        // crossing mid-burst gets the rest of the burst unsolved. So can a mod
+                        // calling Launch directly. ⚠ Where it lands (over the target, not where
+                        // the line meets the floor) is a known limit, left for phase 3. It used to be moved into the target's band at the shooter's
                         // column, through whatever floor was there. It now flies in its own
                         // band toward the spot over or under the target and lands there, on
                         // the floor or whatever is in the way.
@@ -934,6 +1006,39 @@ namespace AsAboveSoBelow
     /// TryCastShot spawned the projectile from it before the wild branch - so the mutation is
     /// contained.
     /// </summary>
+    /// <summary>
+    /// Records the verb whose TryCastShot is running, so a launch inside it judges overhead
+    /// fire and mustCastOnOpenGround by the verb that actually fired (an ability or a
+    /// secondary verb included) instead of guessing the equipment's primary verb. Vanilla's
+    /// Verb_LaunchProjectile and Combat Extended's Verb_LaunchProjectileCE both spawn and
+    /// launch the round inside their TryCastShot. Popped in a finalizer, so a throwing cast
+    /// cannot leave a stale entry behind.
+    /// </summary>
+    [HarmonyPatch]
+    public static class Patch_Verb_ABRecordCastingVerb
+    {
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            yield return AccessTools.DeclaredMethod(typeof(Verb_LaunchProjectile), "TryCastShot");
+            Type ce = ABCECompat.VerbCE;
+            MethodInfo m = ce == null ? null : AccessTools.DeclaredMethod(ce, "TryCastShot", Type.EmptyTypes);
+            if (m != null)
+            {
+                yield return m;
+            }
+        }
+
+        private static void Prefix(Verb __instance)
+        {
+            ABCombatV2.PushCastingVerb(__instance);
+        }
+
+        private static void Finalizer(Verb __instance)
+        {
+            ABCombatV2.PopCastingVerb(__instance);
+        }
+    }
+
     [HarmonyPatch(typeof(ShootLine), nameof(ShootLine.ChangeDestToMissWild))]
     public static class Patch_ShootLine_ABMissStaysInBand
     {

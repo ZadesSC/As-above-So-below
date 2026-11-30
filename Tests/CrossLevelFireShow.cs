@@ -78,13 +78,18 @@ public static class CrossLevelFireShow
         AccessTools.Method(view, "SetBand").Invoke(null, new object[] { map, band, true });
     }
 
-    /// <summary>Startup dialogs (Combat Extended opens one) would cover the photographs.</summary>
-    public static void CloseDialogs()
+    /// <summary>Startup dialogs (Combat Extended opens one) would cover the photographs.
+    /// ⚠ With <paramref name="always"/>, also outside rendered runs: CE's startup dialog
+    /// FORCE-PAUSES the game, and while it is open no tick runs at all, so no CE round ever
+    /// leaves its muzzle. Returns the dialogs closed.</summary>
+    public static string[] CloseDialogs(bool always = false)
     {
-        if (!Enabled)
-            return;
-        foreach (var window in Find.WindowStack.Windows.Where(w => w.layer == WindowLayer.Dialog).ToList())
+        if (!Enabled && !always)
+            return new string[0];
+        var closed = Find.WindowStack.Windows.Where(w => w.layer == WindowLayer.Dialog).ToList();
+        foreach (var window in closed)
             Find.WindowStack.TryRemove(window, doCloseSound: false);
+        return closed.Select(w => w.GetType().FullName + (w.forcePause ? " (forcePause)" : "")).ToArray();
     }
 
     public static HashSet<Thing> Projectiles(Map map) =>
@@ -235,7 +240,7 @@ public struct CrossLevelSol
     public static CrossLevelSol Solve(Map map, IntVec3 root, IntVec3 target, float range)
     {
         var args = new object[] { map, root, target, range, 0f, false, null };
-        AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABShaft"), "TrySolve").Invoke(null, args);
+        AccessTools.GetDeclaredMethods(AccessTools.TypeByName("AsAboveSoBelow.ABShaft")).First(m => m.Name == "TrySolve" && m.GetParameters().Length == 7).Invoke(null, args);
         var boxed = args[6];
         var t = boxed.GetType();
         return new CrossLevelSol

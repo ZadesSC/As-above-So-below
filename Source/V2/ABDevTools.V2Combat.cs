@@ -85,6 +85,7 @@ namespace AsAboveSoBelow
             ABBandSenses.ResetCounters();
             ABBandArrivals.ResetCounters();
             ABCECompat.ResetCounters();
+            ABCEFlight.ResetCounters();
             ABCEHuntCompat.huntDistancesLocalized = 0;
             ABShamblerCrossLevel.ResetCounters();
             Messages.Message("AB2: combat counters reset.", MessageTypeDefOf.TaskCompletion, historical: false);

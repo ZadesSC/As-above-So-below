@@ -199,6 +199,21 @@ namespace AsAboveSoBelow
             }
         }
 
+        /// <summary>A Combat Extended round has just crossed a floor at
+        /// <paramref name="upperCell"/> (ABCEFlight): mark it the way a solved opening is
+        /// marked at launch.</summary>
+        public static void MarkCrossing(Map map, IntVec3 upperCell, int upperBand, int lowerBand,
+            Thing launcher)
+        {
+            if (map == null)
+            {
+                return;
+            }
+            bool incoming = launcher != null && Faction.OfPlayerSilentFail != null
+                && launcher.HostileTo(Faction.OfPlayer);
+            MarkOpening(map, upperCell, upperBand, lowerBand, incoming);
+        }
+
         private static void MarkOpening(Map map, IntVec3 opening, int upperBand, int lowerBand,
             bool incoming)
         {
@@ -245,10 +260,67 @@ namespace AsAboveSoBelow
             DrawMarkers(map, bands, viewBand);
         }
 
+        [ThreadStatic]
+        private static HashSet<Thing> drawnThisPass;
+
+        /// <summary>
+        /// ⚠ COMBAT EXTENDED ROUNDS ABOVE THE VIEWED BAND ARE FOUND, NOT REMEMBERED. Any CE
+        /// round can rise into the band above (ABCEFlight): a same-floor lob, a grenade, a
+        /// fragment, or a round reloaded mid-flight that the relay never registered. Nothing
+        /// else draws a round in a band ABOVE the viewed one (the see-below pass looks down
+        /// only), so they are picked up here each frame from the map's projectile list and
+        /// drawn through the same open-column rule as registered rounds.
+        /// </summary>
+        private static void DrawUnregisteredAbove(Map map, ABBandMap bands, int viewBand)
+        {
+            Type ce = ABCECompat.ProjectileCE;
+            if (ce == null || viewBand >= bands.bandCount - 1)
+            {
+                return;
+            }
+            List<Thing> all = map.listerThings.ThingsInGroup(ThingRequestGroup.Projectile);
+            for (int i = 0; i < all.Count; i++)
+            {
+                Thing t = all[i];
+                if (t == null || !t.Spawned || !ce.IsInstanceOfType(t)
+                    || (drawnThisPass != null && drawnThisPass.Contains(t)))
+                {
+                    continue;
+                }
+                IntVec3 now = t.Position;
+                if (!now.InBounds(map) || bands.InGutter(now))
+                {
+                    continue;
+                }
+                int band = bands.BandOf(now);
+                if (band > viewBand)
+                {
+                    TryDrawFromAbove(map, bands, t, band, viewBand);
+                }
+            }
+        }
+
+        private static void TryDrawFromAbove(Map map, ABBandMap bands, Thing proj, int band, int viewBand)
+        {
+            Vector3 loc = proj.DrawPos;
+            IntVec3 cell = loc.ToIntVec3();
+            if (!cell.InBounds(map) || bands.BandOf(cell) != band || bands.InGutter(cell))
+            {
+                return;
+            }
+            if (!ABShaft.ColumnOpen(map, bands, cell, band, viewBand))
+            {
+                return;
+            }
+            DrawAt(proj, new Vector3(loc.x, loc.y, loc.z + (viewBand - band) * bands.Slot));
+        }
+
         private static void DrawProjectiles(Map map, ABBandMap bands, int viewBand)
         {
+            (drawnThisPass ?? (drawnThisPass = new HashSet<Thing>())).Clear();
             if (!live.TryGetValue(map, out List<Live> list) || list.Count == 0)
             {
+                DrawUnregisteredAbove(map, bands, viewBand);
                 return;
             }
             int slot = bands.Slot;
@@ -263,6 +335,16 @@ namespace AsAboveSoBelow
                     list.RemoveAt(i);
                     continue;
                 }
+                // ⚠ THE BAND IS READ FROM WHERE THE ROUND IS NOW, not fixed at launch: a
+                // Combat Extended round starts in the shooter's band and moves one band each
+                // time it crosses a floor (ABCEFlight). A remapped round is already in its
+                // target's band, so for those this is the band they were registered with.
+                IntVec3 now = e.proj.Position;
+                if (now.InBounds(map) && !bands.InGutter(now))
+                {
+                    e.band = bands.BandOf(now);
+                }
+                drawnThisPass.Add(e.proj);
                 if (e.band == viewBand)
                 {
                     continue; // it is in the viewed band; vanilla draws it natively (cases B, D)
@@ -321,6 +403,7 @@ namespace AsAboveSoBelow
                     list.RemoveAt(i);
                 }
             }
+            DrawUnregisteredAbove(map, bands, viewBand);
         }
 
         /// <summary>All three phases, for the reason spelled out in
