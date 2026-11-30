@@ -2788,3 +2788,334 @@ public sealed class LandingPlans : LandingCase
         c.Check("screenshots taken", Shots.Count == 1, new { shots = Shots });
     }
 }
+
+/// <summary>
+/// A directional link whose far end has no usable exit outside its footprint lands the arriving pawn ON that footprint
+/// (the mouth, else another free footprint cell), never outside it. Before, LandingCell refused (the AASB Landing
+/// Safety rule), the crossing was cancelled as Incompletable, and region reachability offered the same job again: a
+/// loop. Covers a front the player walled off on today's apron (with open, unreachable space beyond the wall - Landing
+/// Safety's wrong-side-of-a-wall case), a far end sealed in rock (as a forced spawn with no apron leaves it: here the
+/// carved apron is refilled with natural rock), and two pawns arriving at once.
+/// </summary>
+public sealed class LandingFallback : LandingCase
+{
+    public override string Id => "landing.fallback";
+
+    public override string Intent => "No exit outside the far footprint: land on the footprint, never across a wall, no loop";
+
+    private static LandingFallback s_active;
+    private Harmony _jobs;
+    private readonly Dictionary<Pawn, int> _band = new Dictionary<Pawn, int>();
+    private readonly List<(Pawn pawn, IntVec3 at, string phase)> _landings = new List<(Pawn, IntVec3, string)>();
+    private readonly Dictionary<string, int> _ends = new Dictionary<string, int>();
+    private readonly List<Pawn> _pawns = new List<Pawn>();
+    private string _phase = "";
+    private int _t0;
+
+    private Building_ABStairs2 _walled, _sealed, _pair;
+    private CellRect _walledFoot, _sealedFoot, _pairFoot;
+    private IntVec3 _sealedMouth, _sealedRock;
+    private readonly List<IntVec3> _beyond = new List<IntVec3>();
+    private Thing _frontWall;
+    private Pawn _builder, _miner, _a, _b;
+    private int _fallbacks0;
+    private bool _shotMouth;
+
+    public static void EndPrefix(Pawn_JobTracker __instance, JobCondition condition)
+    {
+        var self = s_active;
+        var job = __instance.curJob;
+        var pawn = AccessTools.Field(typeof(Pawn_JobTracker), "pawn").GetValue(__instance) as Pawn;
+        if (self == null || job == null || pawn == null || !self._pawns.Contains(pawn))
+        {
+            return;
+        }
+        var key = self._phase + "|" + pawn.LabelShort + "|" + job.def.defName + "|" + condition;
+        self._ends[key] = (self._ends.TryGetValue(key, out var n) ? n : 0) + 1;
+    }
+
+    private bool GotoSucceeded(string phase, Pawn pawn) =>
+        _ends.TryGetValue(phase + "|" + pawn.LabelShort + "|" + JobDefOf.Goto.defName + "|" + JobCondition.Succeeded, out var n) && n > 0;
+
+    private int Ends(string phase, string jobDef, JobCondition condition) =>
+        _ends.Where(kv => kv.Key.StartsWith(phase + "|") && kv.Key.EndsWith("|" + jobDef + "|" + condition)).Sum(kv => kv.Value);
+
+    private Pawn Colonist(Context c, IntVec3 at, WorkTypeDef work)
+    {
+        for (var i = 0; i < 40; i++)
+        {
+            var p = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+                forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+            if (work != null && p.WorkTypeIsDisabled(work))
+            {
+                Find.WorldPawns.PassToWorld(p, PawnDiscardDecideMode.Discard);
+                continue;
+            }
+            GenSpawn.Spawn(p, at, c.Map);
+            p.workSettings.EnableAndInitialize();
+            foreach (var w in DefDatabase<WorkTypeDef>.AllDefs)
+            {
+                if (!p.WorkTypeIsDisabled(w))
+                {
+                    p.workSettings.SetPriority(w, 0);
+                }
+            }
+            if (work != null)
+            {
+                p.skills.GetSkill(work == WorkTypeDefOf.Mining ? SkillDefOf.Mining : SkillDefOf.Construction).Level = 12;
+            }
+            _pawns.Add(p);
+            return p;
+        }
+        throw new Unsupported("no colonist able to do " + work?.defName);
+    }
+
+    private static Building_ABStairs2 FarOf(Building_ABStairs2 near) =>
+        near.Counterparts.FirstOrDefault(x => x != null && x.Spawned);
+
+    /// <summary>Refill the carved apron around a far end with natural rock, as an apron-less landing would be.</summary>
+    private void Seal(CellRect foot)
+    {
+        foreach (var cell in foot.ExpandedBy(1).ClipInsideMap(Map).Cells.Where(x => !foot.Contains(x)))
+        {
+            ClearCell(cell);
+            GenSpawn.Spawn(Ctx.Def<ThingDef>("Granite"), cell, Map);
+            Map.fogGrid.Unfog(cell);
+        }
+    }
+
+    private void Track()
+    {
+        foreach (var p in _pawns)
+        {
+            int band = ABBands.BandOf(Map, p.Position);
+            if (_band.TryGetValue(p, out var was) && was != band)
+            {
+                _landings.Add((p, p.Position, _phase));
+                if (!_shotMouth && _phase == "sealed" && p == _miner && p.Position == _sealedMouth)
+                {
+                    _shotMouth = true;
+                    Speed(TimeSpeed.Paused);
+                    View(_sealedMouth, 4f, false);
+                    Shot("fallback-03-pawn-landed-on-the-mouth");
+                }
+            }
+            _band[p] = band;
+        }
+    }
+
+    private List<string> LandingsOf(string phase) =>
+        _landings.Where(l => l.phase == phase).Select(l => l.pawn.LabelShort + " at " + l.at).ToList();
+
+    protected override void Arrange(Context c)
+    {
+        var map = c.Map;
+        SurfacePlot(14, 90);
+        BasementRock(14, 90);
+        ABBands.CompOf(map).Open(0);
+
+        // 1. Today's apron, then the player walls the far end in: walls on the carved ring, and open space beyond them
+        // (within LandingRadius of the anchor) that no path from the footprint reaches.
+        _walled = Link("AB2_StairsDown", At(30, Surface));
+        var wFar = FarOf(_walled);
+        _walledFoot = wFar.OccupiedRect();
+        ABLinkApproach.TryGet(wFar, out ABApproach wa);
+        foreach (var cell in _walledFoot.ExpandedBy(1).Cells.Where(x => !_walledFoot.Contains(x)))
+        {
+            ClearCell(cell);
+            var wall = Build("Wall", cell, "BlocksGranite", Faction.OfPlayer);
+            if (cell == wa.outside)
+            {
+                _frontWall = wall;
+            }
+        }
+        foreach (var cell in _walledFoot.ExpandedBy(3).Cells.Where(x => !_walledFoot.ExpandedBy(1).Contains(x)))
+        {
+            ClearCell(cell);
+            map.fogGrid.Unfog(cell);
+            _beyond.Add(cell);
+        }
+
+        // 2. A far end sealed in rock, as a forced spawn with no apron leaves it.
+        _sealed = Link("AB2_LadderDown", At(50, Surface));
+        var sFar = FarOf(_sealed);
+        _sealedFoot = sFar.OccupiedRect();
+        Seal(_sealedFoot);
+        ABLinkApproach.TryGet(sFar, out ABApproach sa);
+        _sealedMouth = sa.mouth;
+        _sealedRock = sa.outside;
+
+        // 3. Two pawns arriving at once on a sealed stairs far end.
+        _pair = Link("AB2_StairsDown", At(70, Surface));
+        _pairFoot = FarOf(_pair).OccupiedRect();
+        Seal(_pairFoot);
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+        _builder = Colonist(c, At(30, Surface, Z + 4), WorkTypeDefOf.Construction);
+        _miner = Colonist(c, At(50, Surface, Z + 4), WorkTypeDefOf.Mining);
+        _a = Colonist(c, At(69, Surface, Z + 4), null);
+        _b = Colonist(c, At(71, Surface, Z + 4), null);
+        c.Event("setup", new { walledFoot = _walledFoot.ToString(), frontWall = _frontWall?.Position.ToString(),
+            beyond = _beyond.Count, sealedFoot = _sealedFoot.ToString(), mouth = _sealedMouth.ToString(),
+            rock = _sealedRock.ToString(), pairFoot = _pairFoot.ToString() });
+        c.Check("setup: the walled front has a wall in front of the opening and open space beyond the walls",
+            _frontWall != null && _beyond.All(x => x.Standable(map)));
+        c.Check("setup: the sealed far ends have no standable cell around them",
+            _sealedFoot.ExpandedBy(1).Cells.Concat(_pairFoot.ExpandedBy(1).Cells)
+                .Where(x => !_sealedFoot.Contains(x) && !_pairFoot.Contains(x)).All(x => !x.Standable(map)));
+
+        s_active = this;
+        _jobs = new Harmony("aasb.test.landing-fallback");
+        _jobs.Patch(AccessTools.Method(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.EndCurrentJob)),
+            prefix: new HarmonyMethod(typeof(LandingFallback), nameof(EndPrefix)));
+
+        Do(() => { _fallbacks0 = ABWormholePather.FootprintLandings; View(_walledFoot.CenterCell, 5f); });
+        Do(() => Shot("fallback-01-walled-front-before"));
+
+        // Phase 1: deconstruct the wall in front of the opening.
+        Do(() =>
+        {
+            _phase = "walled";
+            map.designationManager.AddDesignation(new Designation(_frontWall, DesignationDefOf.Deconstruct));
+            _builder.workSettings.SetPriority(WorkTypeDefOf.Construction, 1);
+            _t0 = Find.TickManager.TicksGame;
+            Speed(TimeSpeed.Fast);
+        });
+        Until("walled", () => { Track(); return _frontWall.Destroyed || Find.TickManager.TicksGame - _t0 > 6000; }, 9000);
+        Do(() =>
+        {
+            Speed(TimeSpeed.Paused);
+            _builder.workSettings.SetPriority(WorkTypeDefOf.Construction, 0);
+            View(_walledFoot.CenterCell, 5f);
+        });
+        Do(() => Shot("fallback-02-walled-front-after"));
+        Do(() =>
+        {
+            var landed = _landings.Where(l => l.phase == "walled" && l.pawn == _builder).ToList();
+            c.Check("walled front: the wall in front of the opening is deconstructed", _frontWall.Destroyed,
+                new { landings = LandingsOf("walled"), ends = _ends });
+            c.Check("walled front: the builder landed on the far footprint", landed.Count > 0
+                && landed.All(l => _walledFoot.Contains(l.at)), new { landings = LandingsOf("walled") });
+            c.Check("walled front: never set down beyond the wall (Landing Safety)",
+                !_landings.Any(l => _beyond.Contains(l.at)), new { landings = LandingsOf("walled") });
+            c.Check("walled front: no job ended Incompletable (the old loop)",
+                _ends.Where(kv => kv.Key.StartsWith("walled|") && kv.Key.EndsWith("|Incompletable")).Sum(kv => kv.Value) == 0,
+                new { ends = _ends });
+        });
+
+        // Phase 2: a pawn sent to mine the rock in front of a sealed ladder lands on the mouth and mines it from there.
+        Do(() =>
+        {
+            _phase = "sealed";
+            ABBandView.SetBand(map, 0, false);
+            map.designationManager.AddDesignation(new Designation(_sealedRock, DesignationDefOf.Mine));
+            _miner.workSettings.SetPriority(WorkTypeDefOf.Mining, 1);
+            _t0 = Find.TickManager.TicksGame;
+            Speed(TimeSpeed.Fast);
+        });
+        Until("sealed", () =>
+        {
+            Track();
+            if (_shotMouth && Find.TickManager.Paused && Shots.Contains("fallback-03-pawn-landed-on-the-mouth"))
+            {
+                Speed(TimeSpeed.Fast);
+            }
+            return !(_sealedRock.GetEdifice(map) is Mineable) || Find.TickManager.TicksGame - _t0 > 6000;
+        }, 12000);
+        Do(() =>
+        {
+            Speed(TimeSpeed.Paused);
+            _miner.workSettings.SetPriority(WorkTypeDefOf.Mining, 0);
+            var landed = _landings.Where(l => l.phase == "sealed" && l.pawn == _miner).ToList();
+            c.Check("sealed: the miner landed on the mouth", landed.Count > 0 && landed[0].at == _sealedMouth,
+                new { landings = LandingsOf("sealed"), mouth = _sealedMouth.ToString() });
+            c.Check("sealed: it mined the adjacent rock from there", !(_sealedRock.GetEdifice(map) is Mineable)
+                && Ends("sealed", "Mine", JobCondition.Succeeded) >= 1, new { ends = _ends });
+            c.Check("sealed: no job ended Incompletable",
+                _ends.Where(kv => kv.Key.StartsWith("sealed|") && kv.Key.EndsWith("|Incompletable")).Sum(kv => kv.Value) == 0,
+                new { ends = _ends });
+        });
+
+        // Phase 3: two arrivals at a sealed stairs far end with no free exit. A is sent to the mouth and held there
+        // (drafted) once it lands; then B crosses and must be set down on a different footprint cell.
+        var pairFar = FarOf(_pair);
+        ABLinkApproach.TryGet(pairFar, out ABApproach pa);
+        var pairMouth = pa.mouth;
+        var pairOther = _pairFoot.Cells.First(x => x != pairMouth);
+        Do(() =>
+        {
+            _phase = "pair";
+            _a.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, pairMouth));
+            _t0 = Find.TickManager.TicksGame;
+            Speed(TimeSpeed.Fast);
+        });
+        Until("pair-a", () =>
+        {
+            Track();
+            return (_a.Position == pairMouth && _a.CurJobDef != JobDefOf.Goto) || Find.TickManager.TicksGame - _t0 > 3000;
+        }, 9000);
+        Do(() =>
+        {
+            _a.drafter.Drafted = true;
+            _b.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, pairOther));
+            _t0 = Find.TickManager.TicksGame;
+        });
+        // Both Goto orders must have finished (succeeded) before the return orders replace them (review).
+        Until("pair-b", () =>
+        {
+            Track();
+            return (GotoSucceeded("pair", _a) && GotoSucceeded("pair", _b)) || Find.TickManager.TicksGame - _t0 > 3000;
+        }, 9000);
+        Do(() => { Speed(TimeSpeed.Paused); View(pairFar.Position, 4f); });
+        Do(() => Shot("fallback-04-two-arrivals"));
+        Do(() =>
+        {
+            var firstA = _landings.FirstOrDefault(l => l.phase == "pair" && l.pawn == _a);
+            var firstB = _landings.FirstOrDefault(l => l.phase == "pair" && l.pawn == _b);
+            c.Check("two arrivals: A's first arrival was on the mouth", firstA.pawn == _a && firstA.at == pairMouth,
+                new { a = firstA.pawn == null ? "none" : firstA.at.ToString(), mouth = pairMouth.ToString() });
+            c.Check("two arrivals: A was held on the mouth while B crossed", _a.Position == pairMouth && _a.Drafted,
+                new { a = _a.Position.ToString() });
+            c.Check("two arrivals: B's first arrival was on another footprint cell, not A's",
+                firstB.pawn == _b && _pairFoot.Contains(firstB.at) && firstB.at != pairMouth,
+                new { b = firstB.pawn == null ? "none" : firstB.at.ToString(), mouth = pairMouth.ToString() });
+            c.Check("two arrivals: both Goto orders succeeded before the return orders",
+                GotoSucceeded("pair", _a) && GotoSucceeded("pair", _b) && _b.Position == pairOther,
+                new { b = _b.Position.ToString(), target = pairOther.ToString(), ends = _ends });
+            c.Check("two arrivals: no job ended Incompletable",
+                _ends.Where(kv => kv.Key.StartsWith("pair|") && kv.Key.EndsWith("|Incompletable")).Sum(kv => kv.Value) == 0,
+                new { ends = _ends });
+            _a.drafter.Drafted = false;
+            _phase = "home";
+            _a.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, At(69, Surface, Z + 4)));
+            _b.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, At(71, Surface, Z + 4)));
+            _builder.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, At(30, Surface, Z + 4)));
+            _miner.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, At(50, Surface, Z + 4)));
+            _t0 = Find.TickManager.TicksGame;
+            Speed(TimeSpeed.Fast);
+        });
+        Until("home", () =>
+        {
+            Track();
+            return _pawns.All(p => ABBands.BandOf(map, p.Position) == 1 && p.CurJobDef != JobDefOf.Goto)
+                || Find.TickManager.TicksGame - _t0 > 4000;
+        }, 9000);
+        Do(() =>
+        {
+            Speed(TimeSpeed.Paused);
+            c.Check("everyone came back up through the links", _pawns.All(p => ABBands.BandOf(map, p.Position) == 1),
+                new { pawns = _pawns.Select(p => p.LabelShort + " at " + p.Position).ToList() });
+            c.Check("every no-exit arrival used the footprint landing", ABWormholePather.FootprintLandings - _fallbacks0 >= 4,
+                new { count = ABWormholePather.FootprintLandings - _fallbacks0 });
+        });
+    }
+
+    protected override void Verify(Context c)
+    {
+        c.Event("landings", _landings.Select(l => l.phase + ": " + l.pawn.LabelShort + " at " + l.at).ToList());
+        c.Event("job-ends", _ends);
+        _jobs?.UnpatchAll("aasb.test.landing-fallback");
+        s_active = null;
+        c.Check("screenshots taken", Shots.Count == 4, new { shots = Shots });
+    }
+}
