@@ -398,11 +398,6 @@ namespace AsAboveSoBelow
                     if (thing.Spawned && thing.Map == map)
                     {
                         sb.AppendLine("      CanReach Touch/Deadly=" + pawn.CanReach(thing, PathEndMode.Touch, Danger.Deadly) + "  CanReach PassAllDestroyable=" + pawn.CanReach(thing, PathEndMode.Touch, Danger.Deadly, canBashDoors: false, canBashFences: false, TraverseMode.PassAllDestroyablePlayerOwnedThings));
-                        if (!flag2)
-                        {
-                            bool flag3 = ABWormhole.TryGetTransit(map, pawn.Position, thing.Position, pawn, out var near, out var far, thing);
-                            sb.AppendLine("      transit to it: " + (flag3 ? ("YES via " + near.Position.ToString() + " -> " + far.Position.ToString()) : ("NONE - " + ABWormhole.LastRefusalText)));
-                        }
                     }
                 }
 

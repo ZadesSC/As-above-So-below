@@ -10,8 +10,8 @@ using Verse.AI;
 namespace AsAboveSoBelow
 {
     /// <summary>
-    /// Executes crossings selected by native pathfinding. When native routing is unavailable,
-    /// StartPath splits a journey into same-floor walking legs joined by a crossing.
+    /// Executes crossings selected by native pathfinding (ABNativePortals): the entry hold and
+    /// animation, the landing cell on the far side, and resuming the original destination.
     /// </summary>
     public static class ABWormholePather
     {
@@ -21,194 +21,11 @@ namespace AsAboveSoBelow
             public PathEndMode realPeMode;
             public Building_Door near;
             public Building_Door far;
-            public int expiresAtTick;
             public bool nativePortal;
-
-            /// <summary>§78c: the cell ON the link that the pawn is walking to, or Invalid
-            /// when no usable one exists. Standing here means standing on the stair art,
-            /// which is where the clip is allowed to start.</summary>
-            public IntVec3 entryCell;
-
-            /// <summary>
-            /// §85.19 LEG ONE'S DESTINATION: the tile in FRONT of the opening, off the
-            /// footprint. Invalid when there isn't a usable one, and then the walk is the
-            /// single leg it always was.
-            ///
-            /// ⚠⚠ WHY A SECOND LEG EXISTS AT ALL. Setting the destination to the mouth cell
-            /// does NOT constrain which side the pawn enters it from - RimWorld has no notion
-            /// of an approach direction, so a pawn coming from the east steps onto the mouth
-            /// through the handrail and the field report is "the pathing line goes through
-            /// the side of the stairs". Two legs is the only way to say "come round to the
-            /// front": walk to the tile in front, THEN take one cardinal step in.
-            /// </summary>
-            public IntVec3 approachCell;
-
-            /// <summary>True once the one-cell step onto the mouth has been dispatched, so it
-            /// is issued exactly once.</summary>
-            public bool legTwo;
-
-            /// <summary>When the record was made, for the approach-patience backstop.</summary>
-            public int startedTick;
-
-            /// <summary>
-            /// First tick the pawn was within ArriveRadius of the near anchor; 0 until then.
-            ///
-            /// ⚠⚠ §85.14 THIS EXISTS BECAUSE THE PATIENCE WAS MEASURED FROM THE WRONG
-            /// EVENT. It used startedTick - the tick the transit was RECORDED, i.e. when the
-            /// pawn was ordered, often a long walk away - while its own banner said "within
-            /// two seconds of GETTING CLOSE". Any pawn more than ~7 cells from the stairwell
-            /// therefore arrived with the patience ALREADY expired, and was carried on the
-            /// first tick it came within ArriveRadius (3) of the anchor - from whichever side
-            /// it happened to be walking past, without ever reaching its entry cell.
-            /// </summary>
-            public int nearSinceTick;
-            public Job job;
         }
-
-        /// <summary>
-        /// How long a pawn that is already within ArriveRadius may keep walking toward its
-        /// entry cell before we carry it anyway.
-        ///
-        /// ⚠⚠ THIS IS THE ONLY THING STANDING BETWEEN §78c AND A RE-RUN OF THE OLD STALLS.
-        /// Waiting for the pawn to reach a specific cell is a NARROWER carry condition, and
-        /// narrowing this condition has caused a stairwell jam every single time it has been
-        /// tried (see the ArriveRadius banner). The patience makes the narrowing
-        /// time-bounded rather than conditional: within five seconds of getting close, the
-        /// pawn crosses whether or not it ever reached the cell.
-        ///
-        /// ⚠ MEASURED FROM Transit.nearSinceTick, NOT startedTick - see the banner there for
-        /// what measuring it from the wrong event did.
-        ///
-        /// ⚠ RAISED FROM 120 BECAUSE THE FOOTPRINT IS THE UNIT, NOT THE CELL. ArriveRadius
-        /// is measured from the anchor, so on a 3x3 grand staircase a pawn is already "close"
-        /// while it still has to walk most of the way AROUND the building to reach the mouth
-        /// - roughly 8 cells, about 1.7s at walk speed, and more if it has to yield. 120
-        /// ticks made the backstop fire mid-detour and land the pawn on the side it was
-        /// passing. This is a ceiling on a case that stoppedShort already catches instantly
-        /// whenever the pawn is genuinely blocked, so spending it is cheap.
-        /// </summary>
-        private const int ApproachPatienceTicks = 300;
-
-        /// <summary>A transit record lives this long before being abandoned. Long enough to
-        /// cross a band on foot, short enough that a stranded record cannot linger.</summary>
-        private const int TransitTimeoutTicks = 4000;
 
         /// <summary>How far from the far anchor a transiting pawn may be set down.</summary>
         internal const int LandingRadius = 2;
-
-        /// <summary>How close the pawn must get to the near anchor to be carried across.
-        ///
-        /// Deliberately LandingRadius + 1, not an independent number. Pawns that have already
-        /// crossed are set down within LandingRadius of the anchor, so they occupy exactly the
-        /// cells the next pawn wants to walk through - which makes that pawn come to rest up
-        /// to LandingRadius cells short. An arrival test tighter than that rejects a pawn that
-        /// is standing as close as it can physically get, the transit never completes, the job
-        /// re-issues, and the stairwell jams. Observed as:
-        ///   ARRIVE-MISMATCH Chewy at (92, 0, 659) expected (90, 0, 661)
-        /// where the pawn was 2.83 cells away - blocked by a pawn that had just landed.</summary>
-        private const int ArriveRadius = LandingRadius + 1;
-
-        private static readonly Dictionary<int, Transit> pending = new Dictionary<int, Transit>();
-
-        /// <summary>
-        /// Snapshot of every in-flight transit, for the "AB2: transit health" dev action.
-        ///
-        /// A PROBE, not a fix. "Pawns get stuck at the stairs" has now had three different
-        /// causes (stacked landings, mismatched arrival radii, cross-band wander roots), and
-        /// each was diagnosed only after a wrong guess. The distinguishing facts are always
-        /// the same four: how OLD the record is, what JOB owns it, how far the pawn still is
-        /// from its near anchor, and whether that anchor is even in the pawn's band. A record
-        /// ageing without the distance shrinking is a stuck pawn; a young record with a large
-        /// distance is just a pawn still walking.
-        /// </summary>
-        public static string HealthReport(Map map)
-        {
-            var sb = new System.Text.StringBuilder();
-            sb.AppendLine("pending transits: " + pending.Count);
-            // One line that splits "the transit side never fires" from "the draw side eats
-            // it" - the two invisible halves of "the stair animations are gone". See the
-            // counter banner in ABStairAnim.
-            sb.AppendLine(ABStairAnim.CountersLine());
-            if (map == null)
-            {
-                return sb.ToString();
-            }
-            int now = Find.TickManager.TicksGame;
-            IReadOnlyList<Pawn> spawned = map.mapPawns.AllPawnsSpawned;
-            foreach (KeyValuePair<int, Transit> kv in pending)
-            {
-                Pawn pawn = FindPawn(spawned, kv.Key);
-                Transit t = kv.Value;
-                int age = TransitTimeoutTicks - (t.expiresAtTick - now);
-                if (pawn == null)
-                {
-                    sb.AppendLine("  [id " + kv.Key + "] pawn not on this map; age=" + age);
-                    continue;
-                }
-                float dist = t.near != null
-                    ? pawn.Position.DistanceTo(t.near.Position)
-                    : -1f;
-                sb.AppendLine("  " + pawn.LabelShortCap
-                    + " (" + (pawn.RaceProps != null && pawn.RaceProps.Animal ? "animal" : "humanlike") + ")"
-                    + " at " + pawn.Position + " band " + ABBands.BandOf(map, pawn.Position)
-                    + " | job=" + (pawn.CurJob?.def?.defName ?? "none")
-                    + " | age=" + age + "/" + TransitTimeoutTicks
-                    + " | distToNear=" + dist.ToString("0.0") + " (need <=" + ArriveRadius + ")"
-                    + " | near=" + (t.near != null ? t.near.Position.ToString() : "null")
-                    + " band " + (t.near != null ? ABBands.BandOf(map, t.near.Position) : -1)
-                    + " | moving=" + (pawn.pather != null && pawn.pather.Moving));
-            }
-            return sb.ToString();
-        }
-
-        /// <summary>Pawns that have been segmented at least once. Arrival diagnostics are
-        /// scoped to these, otherwise every arrival of every pawn on the map logs a line and
-        /// the one that matters is buried.</summary>
-        private static readonly HashSet<int> everSegmented = new HashSet<int>();
-
-        public static bool HasPending(Pawn p) => p != null && pending.ContainsKey(p.thingIDNumber);
-
-        /// <summary>Is ANY transit in flight. A plain count read, so the renderer can skip
-        /// the dictionary probe entirely on the hot path - see ABStairAnim.ProgressFor.</summary>
-        public static bool AnyPending => pending.Count > 0;
-
-        /// <summary>
-        /// The in-flight transit for a pawn, for the SELECTION OVERLAYS to draw.
-        ///
-        /// ⚠ THE PATH LINE IS NOT MISSING PAST THE STAIRS, IT GENUINELY DOES NOT EXIST.
-        /// TrySegment rewrites the destination to the near anchor BEFORE the pather builds a
-        /// path, so `curPath` correctly ends at the stairwell and the rest of the journey
-        /// lives only here. Anything that wants to show the whole trip has to read this
-        /// record and compute the far side itself - see ABTransitVisuals.
-        /// </summary>
-        public static bool TryGetPending(Pawn p, out IntVec3 nearCell, out IntVec3 farCell,
-            out LocalTargetInfo realDest)
-        {
-            nearCell = IntVec3.Invalid;
-            farCell = IntVec3.Invalid;
-            realDest = LocalTargetInfo.Invalid;
-            if (p == null || !pending.TryGetValue(p.thingIDNumber, out Transit t))
-            {
-                return false;
-            }
-            if (t.near == null || t.far == null || !t.near.Spawned || !t.far.Spawned)
-            {
-                return false;
-            }
-            nearCell = t.near.Position;
-            farCell = t.far.Position;
-            realDest = t.realDest;
-            return true;
-        }
-
-        public static void Clear(Pawn p)
-        {
-            if (p != null)
-            {
-                pending.Remove(p.thingIDNumber);
-                lastReal.Remove(p.thingIDNumber);
-            }
-        }
 
         /// <summary>
         /// ⚠⚠ EVERY STATIC HERE IS KEYED BY thingIDNumber, AND THOSE IDS ARE STABLE ACROSS A
@@ -226,18 +43,11 @@ namespace AsAboveSoBelow
         /// ⚠ AND "PRIOR SAVE" IS THE TELL, NOT A DETAIL. Loading an EARLIER save rewinds
         /// TicksGame, so `now > expiresAtTick` is false for as long as the rewind lasts and
         /// the 4000-tick self-cleanup - the thing that would otherwise have hidden this bug -
-        /// cannot fire at all. See the matching guard in TickTransits.
+        /// cannot fire at all.
         /// </summary>
         [ABGameReset(0)]
         public static void ResetForNewGame()
         {
-            pending.Clear();
-            everSegmented.Clear();
-            lastReal.Clear();
-            tmpDone.Clear();
-            tmpStamp.Clear();
-            tmpLegTwo.Clear();
-            tmpCarry.Clear();
             holding.Clear();
             tmpHoldDone.Clear();
             tmpHoldFire.Clear();
@@ -277,6 +87,13 @@ namespace AsAboveSoBelow
         private static readonly Dictionary<int, Crossing> holding =
             new Dictionary<int, Crossing>();
 
+        /// <summary>Held crossings and the animation counters, for the "transit health" dev action.</summary>
+        public static string HealthReport(Map map) =>
+            "held crossings: " + holding.Count + "\n" + ABStairAnim.CountersLine();
+
+        /// <summary>Whether the pawn is being held at a link for its crossing right now.</summary>
+        public static bool IsCrossing(Pawn p) => p != null && holding.ContainsKey(p.thingIDNumber);
+
         private static readonly List<int> tmpHoldDone = new List<int>();
 
         private static readonly List<Crossing> tmpHoldFire = new List<Crossing>();
@@ -285,454 +102,18 @@ namespace AsAboveSoBelow
         /// something stopped ticking and finishing late beats never finishing.</summary>
         private const int MaxHoldTicks = 300;
 
-        /// <summary>Returns true when the destination was rewritten to a near anchor.</summary>
-        public static bool TrySegment(Pawn pawn, ref LocalTargetInfo dest, ref PathEndMode peMode)
-        {
-            if (pawn == null || !pawn.Spawned || !dest.IsValid)
-            {
-                return false;
-            }
-
-            Map map = pawn.Map;
-            if (!ABBands.Banded(map))
-            {
-                return false;
-            }
-
-            IntVec3 pawnTarget = dest.Cell;
-            if (dest.HasThing && dest.Thing != null && dest.Thing.Spawned)
-            {
-                Thing thing = dest.Thing;
-                if (peMode == PathEndMode.InteractionCell && thing.def.hasInteractionCell)
-                {
-                    IntVec3 interactionCell = thing.InteractionCell;
-                    if (interactionCell.InBounds(map))
-                    {
-                        pawnTarget = interactionCell;
-                    }
-                }
-                else if ((peMode == PathEndMode.Touch || peMode == PathEndMode.ClosestTouch) && (thing.def.size.x > 1 || thing.def.size.z > 1) && !ABBands.SameBand(map, pawn.Position, pawnTarget))
-                {
-                    foreach (IntVec3 occupiedCell in thing.OccupiedRect())
-                    {
-                        if (occupiedCell.InBounds(map) && ABBands.SameBand(map, pawn.Position, occupiedCell))
-                        {
-                            pawnTarget = occupiedCell;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            if (ABBands.SameBand(map, pawn.Position, pawnTarget) && !ABBandComponents.KnownDifferentComponents(map, pawn.Position, pawnTarget, pawn))
-            {
-                bool isActiveLeg = false;
-                if (pending.TryGetValue(pawn.thingIDNumber, out var currentTransit))
-                {
-                    isActiveLeg = pawnTarget == currentTransit.entryCell || pawnTarget == currentTransit.approachCell || (currentTransit.near != null && currentTransit.near.Spawned && currentTransit.near.OccupiedRect().Contains(pawnTarget));
-                    if (!isActiveLeg)
-                    {
-                        ABV2Debug.Transit($"SUPERSEDED {pawn.LabelShort}: new same-band order to {pawnTarget}"
-                            + $" is not this transit's leg (mouth {currentTransit.entryCell}, approach {currentTransit.approachCell}); dropping the record");
-                        Clear(pawn);
-                    }
-                }
-
-                if (!isActiveLeg)
-                {
-                    lastReal.Remove(pawn.thingIDNumber);
-                }
-
-                return false;
-            }
-
-            bool foundRoute = ABWormhole.TryGetTransit(map, pawn.Position, pawnTarget, pawn, out var near, out var far, dest);
-            if (ABV2Debug.LogTransit)
-            {
-                string route = foundRoute
-                    ? $"YES via {near.Position} -> {far.Position}"
-                    : $"NONE - {ABWormhole.LastRefusalText}; pawn will try to walk it and fail";
-                ABV2Debug.Transit($"{pawn.LabelShort} {pawn.Position} (band {ABBands.BandOf(map, pawn.Position)})"
-                    + $" comp {ABBandComponents.ComponentOf(map, pawn.Position, pawn)}"
-                    + $" -> {pawnTarget} (band {ABBands.BandOf(map, pawnTarget)})"
-                    + $" comp {ABBandComponents.ComponentOf(map, pawnTarget, pawn)}"
-                    + $" | forbidAware={ABBandComponents.RespectsForbiddenDoors(pawn)}"
-                    + $" | job={pawn.CurJob?.def?.defName ?? "none"} | pairs={ABWormhole.PairCount(map)} | transit={route}");
-            }
-
-            if (!foundRoute)
-            {
-                Clear(pawn);
-                lastOutcome = SegmentOutcome.FailedFast;
-                failedFastNoLink++;
-                MarkNextRequestDoomed(pawn);
-                return false;
-            }
-
-            IntVec3 mouth = EntryCellFor(near, pawn);
-            IntVec3 approach = ApproachCellFor(near, pawn, mouth);
-            ABV2Debug.Transit("  entry cell for " + near.def.defName + " " + near.Rotation.ToString() + " at " + near.Position.ToString() + " = " + (mouth.IsValid ? mouth.ToString() : "INVALID - walking to the building"));
-            everSegmented.Add(pawn.thingIDNumber);
-            Job order = pawn.CurJob;
-            pending[pawn.thingIDNumber] = new Transit
-            {
-                realDest = dest,
-                realPeMode = peMode,
-                near = near,
-                far = far,
-                entryCell = mouth,
-                approachCell = approach,
-                startedTick = Find.TickManager.TicksGame,
-                expiresAtTick = Find.TickManager.TicksGame + TransitTimeoutTicks,
-                job = order
-            };
-            int retries = ((lastReal.TryGetValue(pawn.thingIDNumber, out var previousLeg) && previousLeg.job != null && previousLeg.job == order) ? previousLeg.retries : 0);
-            lastReal[pawn.thingIDNumber] = new RealLeg
-            {
-                dest = dest,
-                peMode = peMode,
-                job = order,
-                retries = retries
-            };
-            IntVec3 position = pawn.Position;
-            if (approach.IsValid && approach == position)
-            {
-                approach = IntVec3.Invalid;
-            }
-
-            if (mouth.IsValid && mouth == position)
-            {
-                mouth = IntVec3.Invalid;
-            }
-
-            LocalTargetInfo firstLeg;
-            if (approach.IsValid)
-            {
-                firstLeg = new LocalTargetInfo(approach);
-            }
-            else
-            {
-                firstLeg = (mouth.IsValid ? new LocalTargetInfo(mouth) : ((LocalTargetInfo)near));
-            }
-
-            if (firstLeg.Cell == position)
-            {
-                ABV2Debug.Transit($"  StartPath rewritten -> own cell {position} (already on the mouth); arrival begins the crossing");
-                dest = new LocalTargetInfo(position);
-                peMode = PathEndMode.OnCell;
-                lastOutcome = SegmentOutcome.Rewritten;
-                arrivedOnMouth++;
-                return true;
-            }
-
-            dest = firstLeg;
-            peMode = PathEndMode.OnCell;
-            string legDescription = approach.IsValid ? $"  [leg 1 of 2, mouth is {mouth}]" : "  [single leg]";
-            ABV2Debug.Transit($"  StartPath rewritten -> {dest} (OnCell){legDescription}");
-            lastOutcome = SegmentOutcome.Rewritten;
-            return true;
-        }
 
         /// <summary>
-        /// The cell a pawn should stand in to use this link: the footprint cell on the edge
-        /// OPPOSITE the link's facing, centred on the run - i.e. just inside the notch.
-        ///
-        /// ⚠ ON THE FOOTPRINT, NOT ONE STEP OUTSIDE IT (§78c). It was outside, and the field
-        /// report was "the animation still starts before they hit the stair texture": the
-        /// clip legitimately began while the pawn was standing next to the staircase, so it
-        /// shrank into a descent it had not walked onto yet. Pathing the pawn ONTO the art
-        /// means the descent clip starts on the frame the pawn is standing on the treads,
-        /// and the approach is done by the pawn's own pather at its own walk speed instead
-        /// of being faked inside the clip.
-        ///
-        /// ⚠⚠ EVERY FAILURE RETURNS Invalid AND THE CALLER FALLS BACK. A link whose entry
-        /// cell is walled in, out of bounds or unreachable must stay USABLE - degrading to
-        /// a slightly wrong-looking animation is fine, refusing to path is the
-        /// ladder-to-nowhere class of bug and is not.
-        ///
-        /// ⚠ CanReach IS THE EXPENSIVE CLAUSE AND IT IS ORDERED LAST. The cheap tests
-        /// (bounds, standable) reject the walled-in case without touching the reachability
-        /// cache. This runs inside a StartPath prefix, but only on the cross-band path that
-        /// was already about to do a wormhole lookup, and CanReach is a read-only cache
-        /// query - it cannot re-enter StartPath.
-        ///
-        /// ⚠ THE EDGE IS TAKEN FROM OccupiedRect, NOT FROM Position. For an even-sized
-        /// footprint (the 2x2 stairs and elevator) Position is not the geometric centre -
-        /// GenAdj.AdjustForRotation shifts it - so deriving the edge arithmetically from
-        /// Position lands a cell off on half the rotations.
-        /// </summary>
-        private static IntVec3 EntryCellFor(Building_Door link, Pawn pawn)
-        {
-            if (link == null || pawn == null)
-            {
-                return IntVec3.Invalid;
-            }
-            Map map = link.Map;
-            if (map == null)
-            {
-                return IntVec3.Invalid;
-            }
-            // §85: the edge math that used to live here moved to ABLinkApproach, so the
-            // departure and the arrival read the SAME per-def table and cannot disagree
-            // about which side of the art is open. The derived fallback there is this code
-            // verbatim, so an untagged def behaves exactly as it did.
-            IntVec3 c = ABLinkApproach.TryGet(link, out ABApproach a)
-                ? a.mouth
-                : link.Position; // elevator: no open side, any footprint cell will do
-            // ⚠ WALKABLE, NOT STANDABLE. This cell is INSIDE the footprint, and the link is
-            // a Building_Door - `passability` is PassThroughOnly, so GenGrid.Standable is
-            // false for it and a Standable test would reject every link there is. Walkable
-            // reads the path grid, where a door is passable, which is the question actually
-            // being asked: can the pawn stand here on its way through.
-            if (!c.InBounds(map) || !c.Walkable(map))
-            {
-                return IntVec3.Invalid;
-            }
-            // Must be on the pawn's own side of the wormhole, or we would be asking it to
-            // path to a cell it can only get to by crossing the link it has not crossed yet.
-            if (!ABBands.SameBand(map, pawn.Position, c))
-            {
-                return IntVec3.Invalid;
-            }
-            if (!pawn.CanReach(c, PathEndMode.OnCell, Danger.Deadly))
-            {
-                return IntVec3.Invalid;
-            }
-            return c;
-        }
-
-
-        /// <summary>
-        /// §85.19 The cell a pawn should walk to BEFORE stepping onto the link: the tile
-        /// directly outside the opening, off the footprint. IntVec3.Invalid when there is no
-        /// usable one, and then the caller keeps the single-leg behaviour.
-        ///
-        /// ⚠ STANDABLE, NOT WALKABLE - the opposite of EntryCellFor's test, and deliberately.
-        /// That cell is OFF the footprint, so a walkable-but-not-standable cell out here is
-        /// somebody else's doorway, and parking the whole approach in a doorway is the jam
-        /// §85.4 exists to avoid. Inside the footprint the link is PassThroughOnly and only
-        /// Walkable is true, which is why the two tests differ.
-        ///
-        /// ⚠ TRANSIENT OCCUPANCY IS NOT CHECKED ON PURPOSE. A pawn standing on the approach
-        /// tile right now does not make it the wrong tile - it makes a queue, which is the
-        /// correct behaviour for a staircase and the reason this fixes the crowd case. Cells
-        /// are not reserved; a pawn that cannot get its exact cell comes to rest beside it and
-        /// the sweep's stoppedShort backstop carries it.
-        ///
-        /// ⚠ ORDERED CHEAP-FIRST AND CanReach IS LAST, same as EntryCellFor: this runs inside
-        /// a StartPath prefix and the reachability cache is the only expensive clause.
-        /// </summary>
-        private static IntVec3 ApproachCellFor(Building_Door link, Pawn pawn, IntVec3 entry)
-        {
-            if (link == null || pawn == null || !entry.IsValid)
-            {
-                return IntVec3.Invalid;   // no mouth resolved: nothing to stand in front of
-            }
-            if (pawn.Position == entry)
-            {
-                // Already standing on the art. Sending it out to the front tile so it can
-                // walk back in would be a visible round trip for no gain - and it is the
-                // exact shape of an oscillation, so it is refused rather than tolerated.
-                // (This is the routine [single leg] of every ping-pong return trip - the
-                // pawn is ordered back up the stairs it just came out of.)
-                Decline(link, "pawn already on the mouth");
-                return IntVec3.Invalid;
-            }
-            Map map = link.Map;
-            if (map == null || !ABLinkApproach.TryGet(link, out ABApproach a))
-            {
-                Decline(link, "no approach resolved for this def/rotation");
-                return IntVec3.Invalid;
-            }
-            IntVec3 c = a.outside;
-            if (!c.InBounds(map) || !c.Standable(map))
-            {
-                Decline(link, "front tile " + c + " not standable");
-                return IntVec3.Invalid;
-            }
-            // A seam runs between bands; the cell in front of a link built flush against one
-            // belongs to another level entirely.
-            if (!ABBands.SameBand(map, pawn.Position, c))
-            {
-                Decline(link, "front tile " + c + " is across a band seam");
-                return IntVec3.Invalid;
-            }
-            if (!pawn.CanReach(c, PathEndMode.OnCell, Danger.Deadly))
-            {
-                Decline(link, "front tile " + c + " unreachable for this pawn");
-                return IntVec3.Invalid;
-            }
-            return c;
-        }
-
-        /// <summary>
-        /// Rule 31: make the guard say which clause declined. §85.19's first field outing
-        /// produced `[single leg]` for two rotations and NO WAY TO TELL WHY - four clauses,
-        /// one silent Invalid. Behind LogTransit, so a Release build never builds the string.
-        /// </summary>
-        private static void Decline(Building_Door link, string why)
-        {
-            if (ABV2Debug.LogTransit)
-            {
-                ABV2Debug.Transit("  no front tile for " + link.def.defName + " "
-                    + link.Rotation + " at " + link.Position + ": " + why);
-            }
-        }
-
-        /// <summary>
-        /// Per-tick sweep: carry across any pawn that has reached its near anchor.
-        ///
-        /// This, not PatherArrived, is now the primary trigger. Hanging the transit off the
-        /// pather's arrival callback meant it only fired if the pawn finished a leg exactly
-        /// on (or beside) the anchor, and the pather has many ways to end a leg somewhere
-        /// else - a re-issued path, an interrupting job, stopping short. Sins ended four
-        /// cells away and the transit never ran.
-        ///
-        /// Position is the honest condition: if the pawn is standing at the stairwell with a
-        /// transit pending, take it. Cheap - the dictionary is empty almost always.
+        /// Per-tick sweep: finish held crossings, restore crossings from a save, and free pawns
+        /// that were saved mid-crossing.
         /// </summary>
         [ABGameTick(70)]
         public static void TickTransits()
         {
             ABStairAnim.Sweep();
             TickCrossings();
-            ABTransitVisuals.TickRoutes();
             DrainRestoreQueue();
             ReconcileAfterLoad();
-            if (pending.Count == 0)
-            {
-                return;
-            }
-
-            int ticksGame = Find.TickManager.TicksGame;
-            tmpDone.Clear();
-            tmpCarry.Clear();
-            foreach (KeyValuePair<int, Transit> item in pending)
-            {
-                Transit value = item.Value;
-                int num = value.expiresAtTick - ticksGame;
-                if (num <= 0 || num > 4000 || value.near == null || value.far == null || !value.near.Spawned || !value.far.Spawned)
-                {
-                    tmpDone.Add(item.Key);
-                    continue;
-                }
-
-                IReadOnlyList<Pawn> readOnlyList = value.near.Map?.mapPawns?.AllPawnsSpawned;
-                Pawn pawn = ((readOnlyList != null) ? FindPawn(readOnlyList, item.Key) : null);
-                if (pawn == null || !pawn.Spawned)
-                {
-                    tmpDone.Add(item.Key);
-                }
-                else if (value.job != null && pawn.CurJob != value.job)
-                {
-                    ABV2Debug.Transit("STALE " + pawn.LabelShort + ": record belongs to " + (value.job.def?.defName ?? "job") + ", pawn is now on " + (pawn.CurJob?.def?.defName ?? "none") + "; dropping");
-                    tmpDone.Add(item.Key);
-                }
-                else
-                {
-                    if (!pawn.Position.InHorDistOf(value.near.Position, 3f))
-                    {
-                        continue;
-                    }
-
-                    bool onEntry = value.entryCell.IsValid && pawn.Position == value.entryCell;
-                    if (!onEntry && value.entryCell.IsValid && value.approachCell.IsValid && !value.legTwo && pawn.Position == value.approachCell)
-                    {
-                        tmpLegTwo.Add(new KeyValuePair<Pawn, int>(pawn, item.Key));
-                        continue;
-                    }
-
-                    bool stoppedShort = pawn.pather == null || !pawn.pather.Moving;
-                    bool outOfPatience = value.nearSinceTick != 0 && ticksGame - value.nearSinceTick > 300;
-                    bool onApproach = value.approachCell.IsValid && pawn.Position == value.approachCell;
-                    if (onEntry || stoppedShort || outOfPatience)
-                    {
-                        ABV2Debug.Transit("CARRY " + pawn.LabelShort + " at " + pawn.Position.ToString() + " | entryCell=" + (value.entryCell.IsValid ? value.entryCell.ToString() : "INVALID (never rewritten)") + " | onEntry=" + onEntry + " stoppedShort=" + stoppedShort + " outOfPatience=" + outOfPatience + " | nearSince=" + ((value.nearSinceTick == 0) ? "this tick" : (ticksGame - value.nearSinceTick + "t")) + " | moving=" + (pawn.pather != null && pawn.pather.Moving) + " | legTwo=" + value.legTwo + " onApproach=" + onApproach + " | dest=" + ((pawn.pather != null) ? pawn.pather.Destination.ToString() : "none"));
-                        tmpDone.Add(item.Key);
-                        tmpCarry.Add(new KeyValuePair<Pawn, Transit>(pawn, value));
-                    }
-                    else if (value.nearSinceTick == 0)
-                    {
-                        tmpStamp.Add(item.Key);
-                    }
-                }
-            }
-
-            for (int i = 0; i < tmpLegTwo.Count; i++)
-            {
-                Pawn key = tmpLegTwo[i].Key;
-                if (pending.TryGetValue(tmpLegTwo[i].Value, out var value2) && key?.pather != null)
-                {
-                    value2.legTwo = true;
-                    pending[tmpLegTwo[i].Value] = value2;
-                    ABV2Debug.Transit($"LEG2 {key.LabelShort} at {key.Position} -> mouth {value2.entryCell}");
-                    try
-                    {
-                        key.pather.StartPath(new LocalTargetInfo(value2.entryCell), PathEndMode.OnCell);
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.ErrorOnce("[As above, So below] V2: leg-2 dispatch threw for " + key.LabelShortCap + ": " + ex, key.thingIDNumber ^ 0x2D6E2FE1);
-                    }
-                }
-            }
-
-            tmpLegTwo.Clear();
-            for (int j = 0; j < tmpStamp.Count; j++)
-            {
-                if (pending.TryGetValue(tmpStamp[j], out var value3))
-                {
-                    value3.nearSinceTick = ticksGame;
-                    pending[tmpStamp[j]] = value3;
-                }
-            }
-
-            tmpStamp.Clear();
-            for (int k = 0; k < tmpDone.Count; k++)
-            {
-                pending.Remove(tmpDone[k]);
-            }
-
-            for (int l = 0; l < tmpCarry.Count; l++)
-            {
-                try
-                {
-                    Carry(tmpCarry[l].Key, tmpCarry[l].Value);
-                }
-                catch (Exception ex2)
-                {
-                    Log.ErrorOnce("[As above, So below] V2: carry threw for " + tmpCarry[l].Key.LabelShortCap + ": " + ex2, tmpCarry[l].Key.thingIDNumber ^ 0x2D6E2FDF);
-                }
-            }
-
-            tmpCarry.Clear();
-            tmpDone.Clear();
-        }
-
-        private static readonly List<int> tmpDone = new List<int>();
-
-        /// <summary>Records to stamp with nearSinceTick, deferred out of the enumeration.</summary>
-        private static readonly List<int> tmpStamp = new List<int>();
-
-        /// <summary>Pawns owed the §85.19 step onto the mouth, deferred out of the
-        /// enumeration because StartPath re-enters TrySegment.</summary>
-        private static readonly List<KeyValuePair<Pawn, int>> tmpLegTwo =
-            new List<KeyValuePair<Pawn, int>>();
-
-        /// <summary>Carries deferred out of the enumeration - see TickTransits phase 1.</summary>
-        private static readonly List<KeyValuePair<Pawn, Transit>> tmpCarry =
-            new List<KeyValuePair<Pawn, Transit>>();
-
-        private static Pawn FindPawn(IReadOnlyList<Pawn> list, int thingId)
-        {
-            for (int i = 0; i < list.Count; i++)
-            {
-                if (list[i].thingIDNumber == thingId)
-                {
-                    return list[i];
-                }
-            }
-            return null;
         }
 
         /// <summary>
@@ -941,9 +322,7 @@ namespace AsAboveSoBelow
 
         private static void CancelBlockedLanding(Pawn pawn)
         {
-            Clear(pawn);
             ABStairAnim.Clear(pawn);
-            ABTransitVisuals.Clear(pawn);
             pawn.pather?.StopDead();
             pawn.jobs?.EndCurrentJob(JobCondition.Incompletable, false);
         }
@@ -1034,13 +413,11 @@ namespace AsAboveSoBelow
 
             holding.Remove(pawn.thingIDNumber);
             ABStairAnim.Clear(pawn);
-            ABTransitVisuals.Clear(pawn);
-        }
+                    }
 
         internal static void CarryNative(Pawn pawn, Building_Door near, Building_Door far,
             LocalTargetInfo destination, PathEndMode endMode)
         {
-            Clear(pawn);
             Carry(pawn, new Transit
             {
                 near = near,
@@ -1063,8 +440,7 @@ namespace AsAboveSoBelow
             // this) would otherwise trip the ARRIVED-NO-PENDING diagnostic and read as a
             // failure when it is simply the journey finishing normally. Done here rather
             // than in CarryNow so it happens once, whichever route the crossing takes.
-            everSegmented.Remove(pawn.thingIDNumber);
-            if (BeginCrossing(pawn, t))
+                        if (BeginCrossing(pawn, t))
             {
                 return;
             }
@@ -1075,19 +451,10 @@ namespace AsAboveSoBelow
         /// Hold the pawn at the stairwell for the length of its entry clip, then teleport.
         /// Returns false when no hold was started, in which case the caller must carry now.
         ///
-        /// ⚠⚠ WHY THIS IS NOT THE RUN #297 BUG WEARING A NEW HAT. That attempt held the pawn
-        /// by REFUSING AN ARRIVAL - it gated TryConsumeArrival/ReadyToCarry, so vanilla's
-        /// PatherArrived never ran, the leg never completed, the job re-issued StartPath,
-        /// TrySegment re-segmented (the real destination is still on another band) and the
-        /// pawn re-arrived at the same anchor forever. The transit DECISION was the thing
-        /// being deferred, and it was deferred by a cosmetic condition.
-        ///
-        /// Here the decision is already final: by the time this runs the record has left
-        /// `pending` (tick sweep phase 2, or Clear() on the arrival path) and everSegmented
-        /// has been dropped. Nothing can re-segment this leg, because there is no leg left -
-        /// StopDead ends it. What remains is a plain timer that owns one thing, the position
-        /// write, and that timer cannot decline to fire: every exit from TickCrossings either
-        /// teleports or abandons, and MaxHoldTicks backstops both.
+        /// The crossing decision is already final when this runs (native routing chose the link inside
+        /// the path), so the hold only defers the MOVE: StopDead ends the path, and what remains is a
+        /// plain timer that owns one thing, the position write. That timer cannot decline to fire:
+        /// every exit from TickCrossings either teleports or abandons, and MaxHoldTicks backstops both.
         ///
         /// ⚠ STOPDEAD, NOT A SUPPRESSED ARRIVAL. StopDead releases the path and clears
         /// `moving` WITHOUT notifying the JobDriver, so the toil that completes on
@@ -1149,8 +516,8 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// Age every held crossing. Collect-then-act, for the same reason TickTransits is:
-        /// CarryNow calls StartPath, which re-enters TrySegment, which writes `pending`.
+        /// Age every held crossing. Collect-then-act: CarryNow calls StartPath, which can start
+        /// another crossing and so write `holding` during the enumeration.
         /// </summary>
         private static void TickCrossings()
         {
@@ -1216,8 +583,7 @@ namespace AsAboveSoBelow
                         if (pawn.Position != crossing.holdCell)
                         {
                             ABStairAnim.Clear(pawn);
-                            ABTransitVisuals.Clear(pawn);
-                            ABNativePortals.Replan(pawn, crossing.realDest, crossing.realPeMode);
+                                                        ABNativePortals.Replan(pawn, crossing.realDest, crossing.realPeMode);
                             continue;
                         }
                     }
@@ -1249,8 +615,7 @@ namespace AsAboveSoBelow
             if (t.nativePortal && !ABNativePortals.CanCarry(pawn, t.near, t.far))
             {
                 ABStairAnim.Clear(pawn);
-                ABTransitVisuals.Clear(pawn);
-                ABNativePortals.Replan(pawn, t.realDest, t.realPeMode);
+                                ABNativePortals.Replan(pawn, t.realDest, t.realPeMode);
                 return;
             }
             IntVec3 landing = LandingCell(pawn, t.far);
@@ -1276,8 +641,7 @@ namespace AsAboveSoBelow
             // A camera locked to this pawn (Perspective Shift avatar, follow-selected)
             // treats its transit as the player's own level change. No-op for everyone else.
             ABBandView.FollowTransit(pawn);
-            ABTransitVisuals.Clear(pawn);
-            // The real destination was captured when the trip STARTED, and the walk to the
+                        // The real destination was captured when the trip STARTED, and the walk to the
             // stairwell takes time - the target can die, be hauled away or be deconstructed
             // in the meantime. Resuming onto a destroyed thing makes vanilla log
             // "pathing to destroyed thing" and fail the pather.
@@ -1326,99 +690,11 @@ namespace AsAboveSoBelow
             }
             else
             {
-                // Unreachable in practice (TrySegment only records a valid destination) but
+                // Unreachable in practice (a crossing only records a valid destination) but
                 // it must not become a third silent exit if that ever changes.
                 ABV2Debug.Transit("  destination no longer valid; ending job at " + landing);
                 pawn.jobs?.EndCurrentJob(JobCondition.Incompletable);
             }
-        }
-
-        /// <summary>Called from the PatherArrived prefix. Returns true when it consumed
-        /// the arrival (pawn transited and was re-dispatched), meaning the JobDriver
-        /// must NOT be told it arrived - the journey is not over.</summary>
-        public static bool TryConsumeArrival(Pawn_PathFollower pather, Pawn pawn)
-        {
-            if (pawn == null)
-            {
-                return false;
-            }
-
-            if (!pending.TryGetValue(pawn.thingIDNumber, out var value))
-            {
-                return TryRecoverArrival(pather, pawn);
-            }
-
-            if (value.near == null || value.far == null || !value.near.Spawned || !value.far.Spawned)
-            {
-                ABV2Debug.Transit("ARRIVED-ANCHOR-GONE " + pawn.LabelShort + " at " + pawn.Position.ToString());
-                Clear(pawn);
-                return false;
-            }
-
-            if (!pawn.Position.InHorDistOf(value.near.Position, 3f))
-            {
-                Map map = pawn.Map;
-                ABV2Debug.Transit("ARRIVE-MISMATCH " + pawn.LabelShort + " at " + pawn.Position.ToString() + " (band " + ABBands.BandOf(map, pawn.Position) + ") expected within " + 3 + " of near " + value.near.Position.ToString() + " (band " + ABBands.BandOf(map, value.near.Position) + "), far " + value.far.Position.ToString() + " (band " + ABBands.BandOf(map, value.far.Position) + ") | job=" + (pawn.CurJob?.def?.defName ?? "none") + " | entryCell=" + (value.entryCell.IsValid ? value.entryCell.ToString() : "INVALID") + " | patherDest=" + ((pawn.pather != null) ? pawn.pather.Destination.ToString() : "none") + " | moving=" + (pawn.pather != null && pawn.pather.Moving) + " | aimedAtEntry=" + (pawn.pather != null && value.entryCell.IsValid && pawn.pather.Destination.Cell == value.entryCell));
-                if (!ABBands.SameBand(map, pawn.Position, value.near.Position))
-                {
-                    ABV2Debug.Transit("  stale record dropped (near anchor is in another band)");
-                    Clear(pawn);
-                }
-
-                return false;
-            }
-
-            if (value.entryCell.IsValid && value.approachCell.IsValid && !value.legTwo && pawn.Position == value.approachCell && pawn.Position != value.entryCell && pawn.pather != null)
-            {
-                value.legTwo = true;
-                pending[pawn.thingIDNumber] = value;
-                ABV2Debug.Transit($"LEG2-ON-ARRIVAL {pawn.LabelShort} at {pawn.Position} -> mouth {value.entryCell}");
-                pawn.pather.StartPath(new LocalTargetInfo(value.entryCell), PathEndMode.OnCell);
-                return true;
-            }
-
-            Clear(pawn);
-            if (BeginCrossing(pawn, value))
-            {
-                return true;
-            }
-
-            CarryNow(pawn, value);
-            return true;
-        }
-        private static bool TryRecoverArrival(Pawn_PathFollower pather, Pawn pawn)
-        {
-            int thingIDNumber = pawn.thingIDNumber;
-            if (!lastReal.TryGetValue(thingIDNumber, out var value))
-            {
-                return false;
-            }
-
-            Job curJob = pawn.CurJob;
-            if (value.job == null || curJob != value.job || !value.dest.IsValid || pather == null || (value.dest.HasThing && (value.dest.ThingDestroyed || !value.dest.Thing.Spawned)))
-            {
-                lastReal.Remove(thingIDNumber);
-                return false;
-            }
-
-            if (pawn.CanReachImmediate(value.dest, value.peMode))
-            {
-                lastReal.Remove(thingIDNumber);
-                return false;
-            }
-
-            if (value.retries >= 2)
-            {
-                ABV2Debug.Transit("ARRIVED-NO-PENDING " + pawn.LabelShort + " at " + pawn.Position.ToString() + " - recovery budget spent; delivering the arrival");
-                lastReal.Remove(thingIDNumber);
-                return false;
-            }
-
-            value.retries++;
-            lastReal[thingIDNumber] = value;
-            ABV2Debug.Transit("ARRIVED-NO-PENDING " + pawn.LabelShort + " at " + pawn.Position.ToString() + " - record was dropped before arrival; re-issuing the real leg to " + value.dest.Cell.ToString() + " (" + value.retries + "/" + 2 + ")");
-            pather.StartPath(value.dest, value.peMode);
-            return true;
         }
 
         private static void CarryRopees(Pawn pawn, Building_Door near, IntVec3 landing)
@@ -1441,72 +717,6 @@ namespace AsAboveSoBelow
                     ABFogReveal.RevealArrival(pawn2, result);
                 }
             }
-        }
-
-        internal static void NoteIfDoomed(Pawn pawn, LocalTargetInfo dest)
-        {
-            if (pawn == null || !pawn.Spawned || !dest.IsValid)
-            {
-                return;
-            }
-
-            Map map = pawn.Map;
-            if (map == null || !ABBands.Banded(map))
-            {
-                return;
-            }
-
-            if (ABBands.SameBand(map, pawn.Position, dest.Cell))
-            {
-                if (lastOutcome == SegmentOutcome.Rewritten)
-                {
-                    segmentedOk++;
-                }
-
-                return;
-            }
-
-            switch (lastOutcome)
-            {
-                case SegmentOutcome.NoLinkPair:
-                    doomedNoLinkPair++;
-                    break;
-                case SegmentOutcome.CollapsedOntoSelf:
-                    doomedCollapsed++;
-                    break;
-                case SegmentOutcome.FailedFast:
-                    break;
-                default:
-                    doomedOther++;
-                    break;
-            }
-        }
-
-        internal static void ResetDoomedStats()
-        {
-            doomedNoLinkPair = 0;
-            doomedCollapsed = 0;
-            doomedOther = 0;
-            segmentedOk = 0;
-            failedFastNoLink = 0;
-            arrivedOnMouth = 0;
-        }
-
-        internal static bool ConsumeDoomedRequest(Pawn requester)
-        {
-            return doomedPawn != null && requester != null && requester == doomedPawn && doomedTick == (Find.TickManager?.TicksGame ?? (-2));
-        }
-
-        internal static void ClearDoomedMark()
-        {
-            doomedPawn = null;
-            doomedTick = -1;
-        }
-
-        private static void MarkNextRequestDoomed(Pawn pawn)
-        {
-            doomedPawn = pawn;
-            doomedTick = Find.TickManager?.TicksGame ?? (-1);
         }
 
         private static void ReconcileAfterLoad()
@@ -1620,45 +830,6 @@ namespace AsAboveSoBelow
                         }
                         continue;
                     }
-                    if (transitRecord.near == null || transitRecord.far == null
-                        || !transitRecord.near.Spawned || !transitRecord.far.Spawned)
-                        continue;
-
-                    if (pather != null && pather.Moving && curJob != null && pather.Destination.IsValid)
-                    {
-                        IntVec3 cell = pather.Destination.Cell;
-                        if (cell == transitRecord.entryCell || cell == transitRecord.approachCell || transitRecord.near.OccupiedRect().Contains(cell))
-                        {
-                            if (ABNativePortals.UsesNativeRouting(key))
-                            {
-                                if (TryRestoreNativeLeg(key, transitRecord, pather.Destination))
-                                    num++;
-                                continue;
-                            }
-                            pending[transitRecord.pawn.thingIDNumber] = new Transit
-                            {
-                                realDest = transitRecord.realDest,
-                                realPeMode = transitRecord.realPeMode,
-                                near = transitRecord.near,
-                                far = transitRecord.far,
-                                entryCell = transitRecord.entryCell,
-                                approachCell = transitRecord.approachCell,
-                                legTwo = transitRecord.legTwo,
-                                startedTick = transitRecord.startedTick,
-                                expiresAtTick = transitRecord.expiresAtTick,
-                                nearSinceTick = transitRecord.nearSinceTick,
-                                job = curJob
-                            };
-                            lastReal[transitRecord.pawn.thingIDNumber] = new RealLeg
-                            {
-                                dest = transitRecord.realDest,
-                                peMode = transitRecord.realPeMode,
-                                job = curJob
-                            };
-                            everSegmented.Add(transitRecord.pawn.thingIDNumber);
-                            num++;
-                        }
-                    }
                 }
             }
 
@@ -1667,85 +838,6 @@ namespace AsAboveSoBelow
             {
                 ABV2Debug.Transit("RESTORED " + num + " transit record(s) from the save");
             }
-        }
-
-        private static readonly FieldInfo DriverToils = AccessTools.Field(typeof(JobDriver), "toils");
-
-        private static bool TryRestoreNativeLeg(Map map, TransitRecord record, LocalTargetInfo leg)
-        {
-            Pawn pawn = record.pawn;
-            Job job = pawn.CurJob;
-            JobDriver driver = pawn.jobs.curDriver;
-            int remaining = record.expiresAtTick - Find.TickManager.TicksGame;
-            if (record.near.Map != map || record.far.Map != map
-                || remaining <= 0 || remaining > TransitTimeoutTicks
-                || (leg.HasThing && leg.Thing != record.near)
-                || !ABBands.SameBand(map, pawn.Position, record.near.Position)
-                || driver?.job != job || WantsNextToil(driver)
-                || job.startTick > record.startedTick)
-                return false;
-
-            LocalTargetInfo destination = record.realDest;
-            // Without a job ID, corroborate the saved order with the current job. A
-            // construction toil chooses an adjacent cell, which is absent from its job targets.
-            if (TryGetBuildTarget(driver, out TargetIndex index))
-            {
-                LocalTargetInfo target = job.GetTarget(index);
-                Thing thing = target.Thing;
-                if (thing == null || !thing.Spawned || thing.Map != map
-                    || record.realPeMode != PathEndMode.OnCell
-                    || (destination != target && (destination.HasThing
-                        || !IsBuildWorkCell(thing, destination.Cell))))
-                    return false;
-
-                // Use the same destination choice as vanilla GotoBuild on the loaded map.
-                destination = RCellFinder.TryFindGoodAdjacentSpotToTouch(pawn, thing, out IntVec3 workCell)
-                    ? (LocalTargetInfo)workCell
-                    : target;
-            }
-            else if (destination != job.targetA && destination != job.targetB && destination != job.targetC)
-            {
-                return false;
-            }
-
-            ABNativePortals.Replan(pawn, destination, record.realPeMode);
-            return true;
-        }
-
-        private static bool IsBuildWorkCell(Thing thing, IntVec3 cell)
-        {
-            foreach (IntVec3 adjacent in GenAdj.CellsAdjacent8Way(thing))
-            {
-                if (adjacent == cell)
-                    return true;
-            }
-            return false;
-        }
-
-        private static bool TryGetBuildTarget(JobDriver driver, out TargetIndex index)
-        {
-            index = TargetIndex.None;
-            int current = driver.CurToilIndex;
-            if (!(DriverToils?.GetValue(driver) is List<Toil> toils) || current < 0 || current >= toils.Count)
-                return false;
-
-            Toil toil = toils[current];
-            Action init = toil.initAction;
-            // Read the selected index from the stock closure. Other computed-cell toils
-            // need their own target validation. Running arbitrary init actions can change job state.
-            if (toil.defaultCompleteMode != ToilCompleteMode.PatherArrival || init == null
-                || init.GetInvocationList().Length != 1
-                || init.Method.DeclaringType?.DeclaringType != typeof(Toils_Goto)
-                || !init.Method.Name.StartsWith("<GotoBuild>", StringComparison.Ordinal))
-                return false;
-
-            if (AccessTools.Field(init.Method.DeclaringType, "ind")?.GetValue(init.Target) is TargetIndex target
-                && (target == TargetIndex.A || target == TargetIndex.B || target == TargetIndex.C))
-            {
-                index = target;
-                return true;
-            }
-            return false;
         }
 
         public static void QueueRestore(Map map, List<TransitRecord> records)
@@ -1796,43 +888,8 @@ namespace AsAboveSoBelow
                     resumeJobId = crossing.job.loadID
                 });
             }
-            if (pending.Count == 0)
-                return list;
-
-            IReadOnlyList<Pawn> allPawnsSpawned = map.mapPawns.AllPawnsSpawned;
-            foreach (KeyValuePair<int, Transit> item in pending)
-            {
-                Transit value = item.Value;
-                if (value.near != null && value.far != null && value.near.Map == map)
-                {
-                    Pawn pawn = FindPawn(allPawnsSpawned, item.Key);
-                    if (pawn != null)
-                    {
-                        list.Add(new TransitRecord { pawn = pawn, near = value.near, far = value.far, realDest = value.realDest, realPeMode = value.realPeMode, entryCell = value.entryCell, approachCell = value.approachCell, legTwo = value.legTwo, startedTick = value.startedTick, expiresAtTick = value.expiresAtTick, nearSinceTick = value.nearSinceTick });
-                    }
-                }
-            }
-
             return list;
         }
-
-        internal static int arrivedOnMouth;
-
-        internal static int failedFastNoLink;
-
-        internal static int segmentedOk;
-
-        internal static int doomedOther;
-
-        internal static int doomedCollapsed;
-
-        internal static int doomedNoLinkPair;
-
-        internal static SegmentOutcome lastOutcome;
-
-        private static int doomedTick = -1;
-
-        private static Pawn doomedPawn;
 
 
         private static readonly FieldInfo WantBeginNextToilField = AccessTools.Field(typeof(JobDriver), "wantBeginNextToil");
@@ -1841,56 +898,19 @@ namespace AsAboveSoBelow
 
         private static readonly List<KeyValuePair<Map, List<TransitRecord>>> restoreQueue = new List<KeyValuePair<Map, List<TransitRecord>>>();
 
-        private const int MaxArrivalRecoveries = 2;
-
-        private static readonly Dictionary<int, RealLeg> lastReal = new Dictionary<int, RealLeg>();
-
-        internal enum SegmentOutcome : byte
-        {
-            NotOurs,
-            NoLinkPair,
-            CollapsedOntoSelf,
-            Rewritten,
-            FailedFast
-        }
-
         public sealed class TransitRecord : IExposable
         {
             public Pawn pawn;
-            public Building_Door near;
-            public Building_Door far;
             public LocalTargetInfo realDest = LocalTargetInfo.Invalid;
             public PathEndMode realPeMode = PathEndMode.OnCell;
-            public IntVec3 entryCell = IntVec3.Invalid;
-            public IntVec3 approachCell = IntVec3.Invalid;
-            public bool legTwo;
-            public int startedTick;
-            public int expiresAtTick;
-            public int nearSinceTick;
             public int resumeJobId = -1;
             public void ExposeData()
             {
                 Scribe_References.Look(ref pawn, "pawn");
-                Scribe_References.Look(ref near, "near");
-                Scribe_References.Look(ref far, "far");
                 Scribe_TargetInfo.Look(ref realDest, "realDest");
                 Scribe_Values.Look(ref realPeMode, "realPeMode", PathEndMode.OnCell);
-                Scribe_Values.Look(ref entryCell, "entryCell", IntVec3.Invalid);
-                Scribe_Values.Look(ref approachCell, "approachCell", IntVec3.Invalid);
-                Scribe_Values.Look(ref legTwo, "legTwo", defaultValue: false);
-                Scribe_Values.Look(ref startedTick, "startedTick", 0);
-                Scribe_Values.Look(ref expiresAtTick, "expiresAtTick", 0);
-                Scribe_Values.Look(ref nearSinceTick, "nearSinceTick", 0);
                 Scribe_Values.Look(ref resumeJobId, "resumeJobId", -1);
             }
-        }
-
-        private struct RealLeg
-        {
-            public LocalTargetInfo dest;
-            public PathEndMode peMode;
-            public Job job;
-            public int retries;
         }
 
     }
@@ -1903,42 +923,13 @@ namespace AsAboveSoBelow
             try
             {
                 ABWormholePather.CancelSupersededNativeCrossing(___pawn, dest, peMode);
-                if (ABNativePortals.UsesNativeRouting(___pawn?.Map))
-                {
-                    ABWormholePather.Clear(___pawn);
-                    return;
-                }
-                ABWormholePather.lastOutcome = ABWormholePather.SegmentOutcome.NotOurs;
-                ABWormholePather.TrySegment(___pawn, ref dest, ref peMode);
-                ABWormholePather.NoteIfDoomed(___pawn, dest);
             }
             catch (Exception ex)
             {
-                Log.Error("[As above, So below] V2 spike: StartPath segmentation threw: " + ex);
+                Log.Error("[As above, So below] V2: StartPath crossing check threw: " + ex);
             }
-        }
-        private static void Postfix()
-        {
-            ABWormholePather.ClearDoomedMark();
         }
 
     }
 
-    [HarmonyPatch(typeof(Pawn_PathFollower), "PatherArrived")]
-    public static class Patch_PathFollower_ABPatherArrived
-    {
-        private static bool Prefix(Pawn_PathFollower __instance, Pawn ___pawn)
-        {
-            try
-            {
-                return !ABWormholePather.TryConsumeArrival(__instance, ___pawn);
-            }
-            catch (Exception e)
-            {
-                Log.Error(ABLog.Tag + " V2 spike: transit arrival threw: " + e);
-                ABWormholePather.Clear(___pawn);
-                return true;
-            }
-        }
-    }
 }

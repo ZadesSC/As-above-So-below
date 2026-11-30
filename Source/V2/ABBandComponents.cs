@@ -12,9 +12,9 @@ namespace AsAboveSoBelow
     /// <summary>
     /// INTRA-BAND WALKABLE ISLANDS: "where could this pawn get to WITHOUT using a staircase".
     ///
-    /// Consumed by `ABWormholePather.TrySegment` (should this same-band trip be routed through
-    /// a stairwell) and by `ABWormhole.TryGetTransit` (is this anchor one the pawn can
-    /// actually reach). See §34.
+    /// Consumed by the landing choice (ABWormholePather.LandingCell: is an exit reachable from the
+    /// mouth), by the trip estimate behind band-aware distance ranking (ABWormhole.TryEstimateTrip,
+    /// ABBandDistance) and by same-island-first work selection (ABIslandWorkScope). See §34.
     ///
     /// ⚠⚠ THIS IS FLOODED OVER CELLS, NOT OVER REGIONS, AND THE FIRST VERSION GOT THAT WRONG
     /// IN A WAY THAT MADE IT USELESS. Flooding `Region.Neighbors` produced components that
@@ -281,64 +281,12 @@ namespace AsAboveSoBelow
             return local < 0 ? -1 : band * BandStride + local;
         }
 
-        /// <summary>
-        /// True ONLY when both cells resolve to an island AND those islands differ.
-        ///
-        /// ⚠ THIS IS NOT `!SameComponent`, AND THE DIFFERENCE IS THE WHOLE SAFETY MARGIN. An
-        /// unresolved cell (-1) is a wall, the gutter, or unfogged rock. Reading unknown as
-        /// "different island" would route every ordinary intra-band order through a staircase.
-        /// Unknown must mean LEAVE IT ALONE.
-        ///
-        /// ⚠ AND THE FRAGMENTED FLAG IS CHECKED FIRST, PER BAND. This runs on
-        /// `Pawn_PathFollower.StartPath`. On a band with no island worth naming the answer is
-        /// always false and costs one bool - and only THAT band is ever rebuilt, never the
-        /// whole stack.
-        /// </summary>
-        public static bool KnownDifferentComponents(Map map, IntVec3 a, IntVec3 b)
+        /// <summary>For the component report: both cells on a known island, and different ones.</summary>
+        private static bool DifferentKnownIslands(Map map, IntVec3 a, IntVec3 b, bool forbidAware)
         {
-            return KnownDifferentComponents(map, a, b, false);
-        }
-
-        /// <summary>As above, asked on behalf of a pawn. THIS is the overload every movement
-        /// decision must use: the optimistic one answers for a pawn that ignores forbidden
-        /// doors, and answering that question for a colonist is §59's bug.</summary>
-        public static bool KnownDifferentComponents(Map map, IntVec3 a, IntVec3 b, Pawn pawn)
-        {
-            return KnownDifferentComponents(map, a, b, RespectsForbiddenDoors(pawn));
-        }
-
-        public static bool KnownDifferentComponents(Map map, IntVec3 a, IntVec3 b,
-            bool forbidAware)
-        {
-            if (map == null)
-            {
-                return false;
-            }
-            int ba = ABBands.BandOf(map, a);
-            int bb = ABBands.BandOf(map, b);
-            if (ba < 0 || bb < 0)
-            {
-                return false;
-            }
-            if (ba == bb)
-            {
-                BandData bd = BandFor(map, ba);
-                // ⚠ BOTH FLAGS, OR THE FAST PATH SWALLOWS THE FIX. A band with one forbidden
-                // door across a corridor is NOT fragmented optimistically and IS fragmented
-                // for a colonist; checking only `fragmented` would return false here and the
-                // same-band half of §59 would never reach the slow branch at all.
-                if (bd == null || !(bd.fragmented || (forbidAware && bd.forbidFragmented)))
-                {
-                    return false; // the fast path, and the common one
-                }
-            }
             int ca = ComponentOf(map, a, forbidAware);
-            if (ca < 0)
-            {
-                return false;
-            }
             int cb = ComponentOf(map, b, forbidAware);
-            return cb >= 0 && ca != cb;
+            return ca >= 0 && cb >= 0 && ca != cb;
         }
 
         public static bool SameComponent(Map map, IntVec3 a, IntVec3 b)
@@ -707,7 +655,7 @@ namespace AsAboveSoBelow
                         + " island " + ComponentOf(map, dest, aware)
                         + "  sameBand=" + ABBands.SameBand(map, selected.Position, dest)
                         + "  knownDifferentIslands="
-                        + KnownDifferentComponents(map, selected.Position, dest, aware));
+                        + DifferentKnownIslands(map, selected.Position, dest, aware));
                 }
             }
             return sb.ToString();

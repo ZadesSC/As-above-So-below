@@ -367,7 +367,7 @@ namespace AsAboveSoBelow
             array2[28] = " | destChanges=";
             array2[29] = destChanges.ToString();
             array2[30] = " | pendingTransit=";
-            array2[31] = ABWormholePather.HasPending(p).ToString();
+            array2[31] = ABWormholePather.IsCrossing(p).ToString();
             array2[32] = " | nextCell=";
             array2[33] = text2;
             array2[34] = " | busy=";
@@ -430,7 +430,7 @@ namespace AsAboveSoBelow
                 names += (names.Length > 0 ? "," : string.Empty)
                     + (q == self ? "SELF" : q.LabelShortCap)
                     + "(" + (q.pather != null && q.pather.Moving ? "moving" : "idle")
-                    + (ABWormholePather.HasPending(q) ? ",TRANSIT" : string.Empty) + ")";
+                    + (ABWormholePather.IsCrossing(q) ? ",TRANSIT" : string.Empty) + ")";
             }
             return count + (count > 0 ? " [" + names + "]" : string.Empty);
         }

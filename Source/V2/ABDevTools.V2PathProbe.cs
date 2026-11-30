@@ -145,7 +145,7 @@ namespace AsAboveSoBelow
 
             stringBuilder.AppendLine(pawn.LabelShortCap + " at " + pawn.Position.ToString() + " band " + ABBands.BandOf(map, pawn.Position));
             stringBuilder.AppendLine("  job=" + (pawn.CurJob?.def?.defName ?? "none") + " moving=" + (pawn.pather != null && pawn.pather.Moving) + " carrying=" + (pawn.carryTracker?.CarriedThing?.LabelCap ?? "nothing"));
-            stringBuilder.AppendLine("  pendingTransit=" + ABWormholePather.HasPending(pawn));
+            stringBuilder.AppendLine("  crossingHeld=" + ABWormholePather.IsCrossing(pawn));
             LocalTargetInfo localTargetInfo = pawn.CurJob?.targetA ?? LocalTargetInfo.Invalid;
             if (pawn.pather != null && pawn.pather.Destination.IsValid)
             {
@@ -217,7 +217,7 @@ namespace AsAboveSoBelow
                 int num = ABBandComponents.ComponentOf(map, pawn.Position, flag7);
                 int num2 = ABBandComponents.ComponentOf(map, cell, flag7);
                 bool flag8 = ABBands.SameBand(map, pawn.Position, cell);
-                bool flag9 = ABBandComponents.KnownDifferentComponents(map, pawn.Position, cell, flag7);
+                bool flag9 = num >= 0 && num2 >= 0 && num != num2;
                 stringBuilder.AppendLine("  component: pawn=" + num + " dest=" + num2 + "  sameBand=" + flag8 + "  knownDifferentIslands=" + flag9 + "  respectsForbiddenDoors=" + flag7);
                 if (flag7)
                 {
@@ -230,15 +230,13 @@ namespace AsAboveSoBelow
                 }
                 else if (flag8 && !flag9)
                 {
-                    stringBuilder.AppendLine("    >> SAME ISLAND: no segmentation wanted. If the pawn cannot walk it, the component map disagrees with the pathfinder and THAT is the bug.");
+                    stringBuilder.AppendLine("    (island diagnostics only, not a routing verdict) same island on one level. The verdict is the pawn's own FindPathNow below.");
                 }
                 else if (flag8)
                 {
-                    stringBuilder.AppendLine("    >> SAME BAND, DIFFERENT ISLAND: phase 3 SHOULD segment this. See the transit line below.");
+                    stringBuilder.AppendLine("    (island diagnostics only, not a routing verdict) same level, different islands: a route has to leave this level through links and come back. The verdict is the pawn's own FindPathNow below.");
                 }
 
-                bool flag10 = ABWormhole.TryGetTransit(map, pawn.Position, cell, pawn, out var near, out var far, localTargetInfo);
-                stringBuilder.AppendLine("  TryGetTransit = " + (flag10 ? ("YES via " + near.Position.ToString() + " (comp " + ABBandComponents.ComponentOf(map, near.Position, flag7) + ") -> " + far.Position.ToString() + " (comp " + ABBandComponents.ComponentOf(map, far.Position, flag7) + ")") : ("NONE - " + ABWormhole.LastRefusalText)));
                 stringBuilder.AppendLine("  wormhole pairs on map = " + ABWormhole.PairCount(map));
                 if (num2 < 0)
                 {
@@ -293,7 +291,7 @@ namespace AsAboveSoBelow
                         stringBuilder.AppendLine(string.Concat(array3));
                     }
 
-                    stringBuilder.AppendLine("    " + num3 + " of 8 are standable, in the target's own band, and have an island. THOSE are the approach islands the planner seeds from - if one of them shares an island with a link anchor and the trip still fails, the island flood and the pathfinder disagree.");
+                    stringBuilder.AppendLine("    (island diagnostics only, not a routing verdict) " + num3 + " of 8 are standable, in the target's own level, and on an island. Native routing does not seed from these; the verdict is the pawn's own FindPathNow below.");
                 }
 
                 PawnPath pawnPath = null;
@@ -309,17 +307,19 @@ namespace AsAboveSoBelow
                     pawnPath?.ReleaseToPool();
                 }
 
-                if (flag6 && !flag13 && !flag8)
+                // THE ROUTING VERDICT: the pawn-specific native search above (TraverseParms.For(pawn), so link permissions
+                // for this pawn apply). The island lines are diagnostics only (#39 review).
+                if (!flag13 && !flag8)
                 {
-                    stringBuilder.AppendLine("  >> CROSS-BAND: NOT FOUND HERE IS BY DESIGN AND MEANS NOTHING. The pathfinder cannot cross a band, and Patch_PathFinder_ABRejectCrossBandSync answers this probe with the not-found singleton on purpose. The crossing is made by the transit system, so the TryGetTransit line above is the verdict that matters: NONE there, with its reason, is the real failure.");
+                    stringBuilder.AppendLine("  >> VERDICT (native FindPathNow for this pawn): NOT FOUND across levels. Check that the links between these levels are crossable (not an elevator) and that this pawn may pass them (forbidden, door permissions).");
                 }
-                else if (flag6 && !flag13)
+                else if (!flag13)
                 {
-                    stringBuilder.AppendLine("  >> SAME BAND, CanReach(Touch,Deadly)=True with NOT FOUND at the same mode: the region graph is connected but no walkable route exists (usually a diagonal-only link past an impassable cell). That is the re-issue loop.");
+                    stringBuilder.AppendLine("  >> VERDICT (native FindPathNow for this pawn): NOT FOUND on this level, including any route out through links and back." + (flag6 ? " CanReach(Touch,Deadly)=True disagrees: the region graph is connected but no route exists for this pawn (usually a diagonal-only gap past an impassable cell, or a link this pawn may not pass). That is the re-issue loop." : string.Empty));
                 }
-                else if (flag13)
+                else
                 {
-                    stringBuilder.AppendLine("  >> A path EXISTS, so this is not a connectivity failure. If the pawn is not advancing along it, the problem is movement or repeated re-targeting, not reachability.");
+                    stringBuilder.AppendLine("  >> VERDICT (native FindPathNow for this pawn): FOUND. This is not a connectivity failure; if the pawn is not advancing, the problem is movement or repeated re-targeting.");
                 }
             }
             else
@@ -376,9 +376,7 @@ namespace AsAboveSoBelow
         private static void V2PathingReport()
         {
             string text = "\n  §60 animal ecosystem cap: applied " + Patch_WildAnimalSpawner_ABSliceEcosystem.capsApplied + "x, last scale " + Patch_WildAnimalSpawner_ABSliceEcosystem.lastScale.ToString("0.000") + " (1.000 means NOT capped: unbanded map, or the getter never ran)";
-            int num = ABWormholePather.doomedNoLinkPair + ABWormholePather.doomedCollapsed + ABWormholePather.doomedOther;
-            string text2 = "\n  §183 doomed cross-band StartPath dispatches: " + num + " (vs " + ABWormholePather.segmentedOk + " segmented cleanly)\n      no link pair joins those bands : " + ABWormholePather.doomedNoLinkPair + "\n      entry collapsed onto pawn cell : " + ABWormholePather.doomedCollapsed + "\n      other / declined earlier       : " + ABWormholePather.doomedOther + "\n    handled without a dispatch (post-fix branches):\n      no link pair -> failed fast     : " + ABWormholePather.failedFastNoLink + "\n      already on mouth -> arrived     : " + ABWormholePather.arrivedOnMouth + ((num == 0) ? "\n      (zero is the pass condition - nothing is being handed to vanilla undoable)" : "\n      NON-ZERO: each one costs a wasted path job + a yellow vanilla warning.");
-            Log.Warning("[As above, So below] " + ABPathBandScope.Report() + text + text2);
+                        Log.Warning("[As above, So below] " + ABPathBandScope.Report() + text);
             Messages.Message("AB2: pathing report written to log.", MessageTypeDefOf.TaskCompletion, historical: false);
         }
 
@@ -419,25 +417,6 @@ namespace AsAboveSoBelow
             Pawn sel = Find.Selector?.SingleSelectedThing as Pawn;
             Log.Warning(ABLog.Tag + " " + ABBandComponents.Report(map, sel));
             Messages.Message("AB2: component report written to log.",
-                MessageTypeDefOf.TaskCompletion, false);
-        }
-
-        /// <summary>Node-by-node dump of the cross-level route preview, for the "line goes
-        /// half way then straight down" report. Select the transiting pawn first.</summary>
-        [DebugAction("As above", "AB2: route line dump",
-            allowedGameStates = AllowedGameStates.PlayingOnMap)]
-        private static void V2RouteLineDump()
-        {
-            Pawn pawn = Find.Selector?.SingleSelectedThing as Pawn;
-            if (pawn == null)
-            {
-                Messages.Message("AB2: select exactly one pawn first.",
-                    MessageTypeDefOf.RejectInput, false);
-                return;
-            }
-            Log.Warning(ABLog.Tag + " AB2 ROUTE LINE DUMP for " + pawn.LabelShortCap + "\n"
-                + ABTransitVisuals.DescribeRoute(pawn));
-            Messages.Message("AB2: route dump written to log.",
                 MessageTypeDefOf.TaskCompletion, false);
         }
 

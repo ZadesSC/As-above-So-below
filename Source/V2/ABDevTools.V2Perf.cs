@@ -136,7 +136,6 @@ namespace AsAboveSoBelow
                     MessageTypeDefOf.RejectInput, false);
                 return;
             }
-            int rejectedBefore = ABPathBandScope.rejectedSync;
             TraverseParms tp = TraverseParms.For(TraverseMode.PassDoors, Danger.Deadly);
             long total = 0;
             for (int i = 0; i < pairs; i++)
@@ -148,10 +147,8 @@ namespace AsAboveSoBelow
                 }
                 total += ABPerfStats.Now() - t0;
             }
-            int rejected = ABPathBandScope.rejectedSync - rejectedBefore;
-            string msg = "AB2 STRESS pathfind cross-band: " + pairs + " requests band " + bandA
-                + " -> " + bandB + "; " + rejected + " rejected by the guard; total "
-                + ABPerfStats.MsOf(total).ToString("0.00") + " ms (should be near zero)";
+            string msg = "AB2 STRESS pathfind cross-band: " + pairs + " native requests band " + bandA
+                + " -> " + bandB + "; total " + ABPerfStats.MsOf(total).ToString("0.00") + " ms";
             Log.Warning(ABLog.Tag + " " + msg);
             Messages.Message(msg, MessageTypeDefOf.TaskCompletion, false);
         }

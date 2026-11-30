@@ -3586,3 +3586,102 @@ public sealed class RoutingPortalDelay : LandingCase
         if (_anim.HasValue) ABMod.Settings.transitAnim = _anim.Value;
     }
 }
+
+/// <summary>
+/// #39 review: a shambler's cross-level probe must ask native routing with the shambler in the TraverseParms, so a link
+/// the shambler may not pass is not offered. The only route to a colonist on the surface is one ladder; a hostile pawn in
+/// the basement stands in for the shambler (ABShamblerCrossLevel.TryAnswer only needs a non-player pawn), and the ladder
+/// is made impassable to it. No AttackMelee may be issued; the failure is cached, so asking again runs no new search.
+/// </summary>
+public sealed class ShamblerForbiddenLink : LandingCase
+{
+    public override string Id => "routing.shambler-forbidden-link";
+
+    public override string Intent => "A shambler's only route uses a link it may not pass: no attack, failure cached, no repeated search";
+
+    private static Pawn s_denied;
+    private static Building_Door s_link;
+    private static int s_searches;
+    private Harmony _h;
+
+    public static void PassPostfix(Building_Door __instance, Pawn p, ref bool __result)
+    {
+        if (s_denied != null && p == s_denied && __instance == s_link) __result = false;
+    }
+
+    public static void SearchPrefix() => s_searches++;
+
+    protected override void Arrange(Context c)
+    {
+        var map = c.Map;
+        SurfacePlot(14, 110);
+        BasementRoom(14, 110);
+        ABBands.CompOf(map).Open(0);
+        var ladder = Link("AB2_LadderDown", At(40, Surface));
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        var target = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+            forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+        GenSpawn.Spawn(target, At(50, Surface, Z + 3), map);
+        var enemy = Find.FactionManager.AllFactions.FirstOrDefault(f => f.HostileTo(Faction.OfPlayer) && f.def.humanlikeFaction && !f.Hidden)
+            ?? throw new Unsupported("no hostile humanlike faction");
+        var shamblerAt = At(46, Basement);
+        Pawn shambler = null;
+
+        _h = new Harmony("aasb.test.shambler-forbidden-link");
+        _h.Patch(AccessTools.Method(typeof(Building_Door), nameof(Building_Door.CanPhysicallyPass)),
+            postfix: new HarmonyMethod(typeof(ShamblerForbiddenLink), nameof(PassPostfix)));
+        _h.Patch(AccessTools.Method(typeof(PathFinder), nameof(PathFinder.FindPathNow), new[]
+            {
+                typeof(IntVec3), typeof(LocalTargetInfo), typeof(TraverseParms), typeof(PathFinderCostTuning?),
+                typeof(PathEndMode), typeof(PathRequest.IPathGridCustomizer)
+            }), prefix: new HarmonyMethod(typeof(ShamblerForbiddenLink), nameof(SearchPrefix)));
+
+        Do(() =>
+        {
+            // Spawned in the same step it is asked in, paused, so nothing has ticked it in between.
+            Speed(TimeSpeed.Paused);
+            shambler = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Villager, enemy,
+                forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+            GenSpawn.Spawn(shambler, shamblerAt, map);
+            ABShamblerCrossLevel.ResetForNewGame();
+            ABShamblerCrossLevel.ResetCounters();
+            var inputs = new
+            {
+                broken = ABShamblerCrossLevel.broken, spawned = shambler.Spawned, targetSpawned = target.Spawned,
+                sameMap = shambler.Map == target.Map, shamblerBand = ABBands.BandOf(map, shambler.Position),
+                targetBand = ABBands.BandOf(map, target.Position), at = shambler.Position.ToString(),
+                faction = shambler.Faction?.Name
+            };
+            c.Event("shambler-inputs", inputs);
+            bool answered = ABShamblerCrossLevel.TryAnswer(shambler, target, out Job job, out bool drop);
+            c.Check("control: with the ladder passable, the shambler is sent to attack across levels",
+                answered && job?.def == JobDefOf.AttackMelee && !drop, new { answered, job = job?.def?.defName, drop, inputs });
+
+            s_link = ladder;
+            s_denied = shambler;
+            int dropped = ABShamblerCrossLevel.targetsDropped, sent = ABShamblerCrossLevel.sentAtTarget + ABShamblerCrossLevel.sentAtBlocker;
+            answered = ABShamblerCrossLevel.TryAnswer(shambler, target, out job, out drop);
+            c.Check("forbidden: with its only link impassable to it, no AttackMelee is issued and the target is dropped",
+                answered && job == null && drop && ABShamblerCrossLevel.targetsDropped == dropped + 1
+                && ABShamblerCrossLevel.sentAtTarget + ABShamblerCrossLevel.sentAtBlocker == sent,
+                new { answered, job = job?.def?.defName, drop, dropped = ABShamblerCrossLevel.targetsDropped - dropped });
+
+            int searches = s_searches, hits = ABShamblerCrossLevel.dropCacheHits;
+            for (int i = 0; i < 5; i++)
+                ABShamblerCrossLevel.TryAnswer(shambler, target, out job, out drop);
+            c.Check("forbidden: asking again answers from the failure cache, with no new search",
+                s_searches == searches && ABShamblerCrossLevel.dropCacheHits == hits + 5 && job == null && drop,
+                new { newSearches = s_searches - searches, cacheHits = ABShamblerCrossLevel.dropCacheHits - hits });
+            s_denied = null;
+            s_link = null;
+            shambler.Destroy();
+        });
+    }
+
+    protected override void Verify(Context c)
+    {
+        _h?.UnpatchAll("aasb.test.shambler-forbidden-link");
+        s_denied = null;
+        s_link = null;
+    }
+}

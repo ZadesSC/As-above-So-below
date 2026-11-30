@@ -47,11 +47,6 @@ public static class ABShamblerCrossLevel
         return t is Building_ABStairs2 || t is Building_ABAnchor;
     }
 
-    private static bool LetsThrough(Building_Door near, Building_Door far, Pawn pawn)
-    {
-        return near != null && near.CanPhysicallyPass(pawn) && (far?.CanPhysicallyPass(pawn) ?? true);
-    }
-
     private static bool Drop(Pawn pawn, Thing target, int now, out bool drop)
     {
         drop = true;
@@ -98,7 +93,8 @@ public static class ABShamblerCrossLevel
             return false;
         }
 
-        if (ABBands.SameBand(map, pawn.Position, enemyTarget.Position) && !ABBandComponents.KnownDifferentComponents(map, pawn.Position, enemyTarget.Position, pawn))
+        // Same level: vanilla's own logic (native routing also covers a target in another pocket of this level).
+        if (ABBands.SameBand(map, pawn.Position, enemyTarget.Position))
         {
             return false;
         }
@@ -111,33 +107,20 @@ public static class ABShamblerCrossLevel
             return true;
         }
 
-        bool flag = ABWormhole.TryGetTransit(map, pawn.Position, enemyTarget.Position, pawn, out var near, out var far, enemyTarget);
-        if (flag && !LetsThrough(near, far, pawn))
-        {
-            return Drop(pawn, enemyTarget, ticksGame, out drop);
-        }
-
-        if (!flag)
-        {
-            ABWormhole.TryGetTransit(map, pawn.Position, enemyTarget.Position, null, out near, out far, enemyTarget);
-            if (near != null && !LetsThrough(near, far, pawn))
-            {
-                return Drop(pawn, enemyTarget, ticksGame, out drop);
-            }
-        }
-
-        if (near == null || !near.Spawned || !ABBands.SameBand(map, pawn.Position, near.Position))
-        {
-            return Drop(pawn, enemyTarget, ticksGame, out drop);
-        }
-
+        // Another level: native routing crosses the links inside the path itself, so path to the target the way
+        // vanilla's shambler does (bashing through the player's things) and attack the first blocker on the way -
+        // never a link end, which is a crossing, not a wall.
+        // ⚠ THE PROBE CARRIES THE PAWN (#39 review). Native routing only checks a link's permission for the pawn in
+        // the TraverseParms; without it, a link this shambler may not pass would pass the probe, AttackMelee would
+        // be issued and fail in the pather, and - the probe having "succeeded" - the drop cache below would never
+        // engage, so every re-acquire ran another full synchronous search.
         PathFinderCostTuning? tuning = null;
         if (TuningField != null && TuningField.GetValue(null)is PathFinderCostTuning value2)
         {
             tuning = value2;
         }
 
-        using (PawnPath pawnPath = map.pathFinder.FindPathNow(pawn.Position, near, TraverseParms.For(TraverseMode.PassAllDestroyablePlayerOwnedThings), tuning, PathEndMode.Touch))
+        using (PawnPath pawnPath = map.pathFinder.FindPathNow(pawn.Position, enemyTarget, TraverseParms.For(pawn, Danger.Deadly, TraverseMode.PassAllDestroyablePlayerOwnedThings), tuning, PathEndMode.Touch))
         {
             if (!pawnPath.Found)
             {
@@ -151,11 +134,6 @@ public static class ABShamblerCrossLevel
                 sentAtBlocker++;
                 return true;
             }
-        }
-
-        if (!flag)
-        {
-            return Drop(pawn, enemyTarget, ticksGame, out drop);
         }
 
         job = MeleeJob(enemyTarget);
