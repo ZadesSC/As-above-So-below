@@ -829,7 +829,7 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
                 return false;
             }
             Teleport(ringProbe, RingProbePark, drafted: false);
-            var heights = AccessTools.Method(combat, "ShotHeights");
+            var heights = AccessTools.GetDeclaredMethods(combat).First(m => m.Name == "ShotHeights" && m.GetParameters().Length == 5);
             var hargs = new object[] { verb, new LocalTargetInfo(new IntVec3(RingX, 0, 6)), 0f, 0f, false };
             heights.Invoke(null, hargs);
             cc.Check("ring: the range ring agrees with clicking a standing pawn for every roof cell and target cell tried, firing down",
