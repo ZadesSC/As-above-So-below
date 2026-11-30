@@ -3936,6 +3936,7 @@ public abstract class DigOut : LandingCase
 
 public sealed class DigOutLadder : DigOut { public override string Id => "landing.dig-out.ladder"; protected override (string, string, int)[] Sites => new[] { ("ladder", "AB2_LadderDown", 30) }; }
 public sealed class DigOutStairs : DigOut { public override string Id => "landing.dig-out.stairs"; protected override (string, string, int)[] Sites => new[] { ("stairs", "AB2_StairsDown", 30) }; }
+public sealed class DigOutRamp : DigOut { public override string Id => "landing.dig-out.ramp"; protected override (string, string, int)[] Sites => new[] { ("vehicle ramp", "AB2_VehicleRampDown", 30) }; }
 public sealed class DigOutGrand : DigOut { public override string Id => "landing.dig-out.grand"; protected override (string, string, int)[] Sites => new[] { ("grand stairs", "AB2_GrandStairsDown", 30) }; }
 public sealed class DigOutPockets : DigOut
 {
@@ -4159,6 +4160,19 @@ public sealed class LandingYieldOverflow : LandingCase
                     !SpotAt(Rot4.East, origin, surfRect, CellRect.SingleCell(eastOnly)) && SpotAt(Rot4.East, origin, surfRect, CellRect.Empty));
                 var edge = new[] { new IntVec3(25, 0, surfRect.maxZ), new IntVec3(25, 0, surfRect.minZ) }
                     .First(o => GenAdj.OccupiedRect(o, Rot4.East, longYield.size).Cells.Any(x => !surfRect.Contains(x)));
+                // With randomizeRotationOnSpawn on, GenSpawn may spawn at any rotation, so a log in a cell that only a
+                // non-East rotation covers must still be refused - even though the placing rotation is East (review).
+                longYield.randomizeRotationOnSpawn = true;
+                var nonEastOnly = new[] { Rot4.North, Rot4.South, Rot4.West }
+                    .SelectMany(r => GenAdj.OccupiedRect(origin, r, longYield.size).Cells)
+                    .First(x => !GenAdj.OccupiedRect(origin, Rot4.East, longYield.size).Contains(x));
+                var otherLog = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.WoodLog), nonEastOnly, map);
+                c.Check("rotated: with random rotation on spawn, a log in a cell only a non-East rotation covers is refused (East-only scan would allow it)",
+                    !SpotAt(Rot4.East, origin, surfRect, CellRect.Empty), new { cell = nonEastOnly.ToString() });
+                longYield.randomizeRotationOnSpawn = false;
+                c.Check("rotated: the same spot is allowed when the def does not randomize its rotation",
+                    SpotAt(Rot4.East, origin, surfRect, CellRect.Empty));
+                otherLog.Destroy();
                 c.Check("rotated: at the band edge, an origin inside the band whose East rect reaches out of it is refused",
                     surfRect.Contains(edge) && !SpotAt(Rot4.East, edge, surfRect, CellRect.Empty), new { edge = edge.ToString() });
 

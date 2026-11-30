@@ -442,19 +442,12 @@ namespace AsAboveSoBelow
 
         private ThingDef CounterpartDef() => ABLinkLanding.CounterpartDefFor(def);
 
-        /// <summary>What a far end carves and checks: its own footprint (#37). The player digs, roofs or
-        /// floors the surroundings; an arrival with no exit lands on the footprint and works from there
-        /// (ABWormholePather.LandingCell). A vehicle ramp keeps a ring of LandingRadius: a vehicle cannot dig
-        /// its own way out, and the ramp's approach needs the room.</summary>
-        internal static CellRect LandingApron(Map map, CellRect footprint, ThingDef connector)
-        {
-            return IsVehicleRamp(connector)
-                ? footprint.ExpandedBy(ABWormholePather.LandingRadius).ClipInsideMap(map)
-                : footprint.ClipInsideMap(map);
-        }
-
-        internal static bool IsVehicleRamp(ThingDef def) =>
-            def != null && (def.defName == "AB2_VehicleRampUp" || def.defName == "AB2_VehicleRampDown");
+        /// <summary>What a far end carves and checks: its own footprint, for every link type (#37) - vehicle ramps
+        /// included. The player digs, roofs or floors the surroundings; a pawn arriving with no exit lands on the
+        /// footprint and works from there (ABWormholePather.LandingCell). A vehicle needs the player to dig its exit lane
+        /// (VehicleRamps' RampClearance) before it can use a ramp into rock.</summary>
+        internal static CellRect LandingApron(Map map, CellRect footprint, ThingDef connector) =>
+            footprint.ClipInsideMap(map);
 
         /// <summary>Makes the far END (and an apron around it) usable: clears rock below,
         /// lays a platform above, unfogs, and leaves the roof alone below so the basement
@@ -470,8 +463,7 @@ namespace AsAboveSoBelow
         ///     Zero approach cells were carved and the arriving pawn was sealed in solid
         ///     rock on every side. Observed as a colonist stranded on the stairs.
         ///
-        /// #37: every link carves only its own footprint (LandingApron); a vehicle ramp keeps its
-        /// ring. Transit searches for a usable landing independently and lands on the footprint
+        /// #37: every link carves only its own footprint (LandingApron). Transit searches for a usable landing independently and lands on the footprint
         /// when there is no exit. <paramref name="nearFootprint"/> is where a chunk goes when the far
         /// floor has no free cell off the footprint (see ABLinkLanding.Excavate).</summary>
         private static void CarveLanding(Map map, ABBandMap bands, CellRect footprint, int targetBand,

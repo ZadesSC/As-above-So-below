@@ -368,7 +368,7 @@ namespace AsAboveSoBelow
                 IntVec3 farPos = bands.Translate(origin, band);
                 CellRect far = FarRect(bands, cpDef, origin, rot, band);
                 // Only the placement cursor shows the "leads into unexplored ground" hint, so only it pays for
-                // scanning the apron (81 cells for a vehicle ramp).
+                // scanning the landing (25 cells for a vehicle ramp).
                 if (wantFogHint && !report.AnyFogged)
                 {
                     foreach (IntVec3 c in Building_ABStairs2.LandingApron(map, far, cpDef))
