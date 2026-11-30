@@ -36,8 +36,8 @@ namespace AsAboveSoBelow
             StringBuilder stringBuilder = new StringBuilder();
             stringBuilder.AppendLine("V2 combat report:");
             stringBuilder.AppendLine("  guard: combat=" + ABGuard.On(ABGuard.Combat) + " rendering=" + ABGuard.On(ABGuard.Rendering) + " clickThrough=" + ABBelowClickThrough.Enabled);
-            stringBuilder.AppendLine("  geometry rule: driftPerLevel=" + 12f + " verticalCostPerLevel=" + 3f);
-            stringBuilder.AppendLine("  shaft: " + ABShaft.CounterReport() + " leanSolves=" + ABCombatV2.leanSolves);
+            stringBuilder.AppendLine("  geometry rule: ballistic storeyHeight=" + ABShaft.StoreyHeight + " bodyHeight=" + ABShaft.BodyHeight + " crossingSlack=" + ABShaft.CrossingSlack + "; arc driftPerLevel=" + ABShaft.MaxDriftPerLevel + " verticalCostPerLevel=" + ABShaft.VerticalCostPerLevel);
+            stringBuilder.AppendLine("  shaft: " + ABShaft.CounterReport() + " leanSolves=" + ABCombatV2.leanSolves + " unsolvedLaunches=" + ABCombatV2.unsolvedLaunches);
             stringBuilder.AppendLine("  " + ABCombatCover.CounterReport() + " largePawnsCrossSight=" + LargePawnsCompat.crossAnswered);
             stringBuilder.AppendLine("  " + Patch_ShotReport_ABBandLocalDistance.CounterReport());
             stringBuilder.AppendLine("  " + ABCombatAcquisition.CounterReport());
@@ -70,6 +70,7 @@ namespace AsAboveSoBelow
         {
             ABShaft.ResetCounters();
             ABCombatV2.leanSolves = 0;
+            ABCombatV2.unsolvedLaunches = 0;
             ABCombatCover.ResetCounters();
             LargePawnsCompat.crossAnswered = 0;
             Patch_ShotReport_ABBandLocalDistance.ResetCounters();

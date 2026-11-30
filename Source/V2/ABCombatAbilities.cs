@@ -107,8 +107,8 @@ namespace AsAboveSoBelow
                 // `Props.range > 0f`), so it must mean unlimited here too - otherwise an
                 // ability with no declared range would suddenly acquire one.
                 float range = props != null && props.range > 0f ? props.range : float.MaxValue;
-                __result = ABShaft.TrySolve(map, selected.Cell, target.Cell, range, 0f,
-                    overheadFire: false, out ABShotSolution sol);
+                __result = ABShaft.TrySolveArc(map, selected.Cell, target.Cell, range, 0f,
+                    out ABShotSolution sol);
                 if (__result)
                 {
                     ABCombatAbilities.destSolves++;

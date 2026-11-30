@@ -135,7 +135,10 @@ public static class Patch_ShotReport_ABBandLocalDistance
             return LineHasSmoke(map, bands.Translate(source, toBand2), dest);
         }
 
-        return LineHasSmoke(map, source, bands.Translate(sol.opening, toBand)) || LineHasSmoke(map, bands.Translate(sol.opening, toBand2), dest);
+        // The target's leg starts where the round enters the target's band, which across
+        // several levels is not the opening's own column.
+        IntVec3 entry = sol.entry.IsValid ? sol.entry : bands.Translate(sol.opening, toBand2);
+        return LineHasSmoke(map, source, bands.Translate(sol.opening, toBand)) || LineHasSmoke(map, entry, dest);
     }
 
     private static bool LineHasSmoke(Map map, IntVec3 from, IntVec3 to)
