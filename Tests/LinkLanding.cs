@@ -3350,7 +3350,13 @@ public abstract class RoutingBenchmark : LandingCase
         }
         var stitched = new List<KeyValuePair<Building_Door, Building_Door>>();
         ABWormhole.CollectPairs(map, stitched);
-        c.Event("benchmark-setup", new { linkPairs = pairs, stitched = stitched.Count, walkers = Walkers, runTicks = RunTicks });
+        var graph = AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABNativePortals"), "GraphFor").Invoke(null, new object[] { map });
+        int portalEdges = ((System.Collections.ICollection)AccessTools.Field(graph.GetType(), "Links").GetValue(graph)).Count;
+        c.Event("benchmark-setup", new { linkPairs = pairs, stitched = stitched.Count, portalEdges, walkers = Walkers, runTicks = RunTicks });
+        // Before timing anything: every link pair built is stitched and in the native graph (both directions), so a
+        // run that lost pairs cannot pass as the "many links" measurement (review).
+        c.Check("benchmark setup: every link pair is stitched and has both portal edges",
+            stitched.Count == pairs && portalEdges == 2 * pairs, new { pairs, stitched = stitched.Count, portalEdges });
 
         _h = new Harmony("aasb.test.routing-benchmark");
         _h.Patch(AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABNativePortals"), "Prepare"),
@@ -3411,3 +3417,148 @@ public abstract class RoutingBenchmark : LandingCase
 
 public sealed class RoutingBenchmarkMany : RoutingBenchmark { public override string Id => "routing.benchmark.many"; protected override bool ManyLinks => true; }
 public sealed class RoutingBenchmarkFew : RoutingBenchmark { public override string Id => "routing.benchmark.few"; protected override bool ManyLinks => false; }
+
+/// <summary>
+/// #38 review: the hold at a link is the same delay native routing prices the crossing with
+/// (ABStairAnim.TryPortalDelay). Two third-party-style links, cloned from this mod's stairs: one overriding
+/// <c>portalDelayTicks</c> to 10, one named "...ServiceLadder..." with no override (stairs default, though the
+/// name reads as a ladder), plus this mod's own ladder as a control. A drafted colonist crosses each; the elapsed hold
+/// (crossing begun -> carried) is measured and must equal the priced delay.
+/// </summary>
+public sealed class RoutingPortalDelay : LandingCase
+{
+    public override string Id => "routing.portal-delay";
+
+    public override string Intent => "The hold at a link equals the delay native routing prices it with, for custom links";
+
+    private static RoutingPortalDelay s_active;
+    private Harmony _h;
+    private Pawn _pawn;
+    private int _begun = -1, _carried = -1;
+    private bool? _anim;
+    private readonly List<Building_ABStairs2> _custom = new List<Building_ABStairs2>();
+
+    public static void BeginPostfix(Pawn pawn, bool __result)
+    {
+        if (s_active != null && __result && pawn == s_active._pawn && s_active._begun < 0)
+            s_active._begun = Find.TickManager.TicksGame;
+    }
+
+    public static void CarryPrefix(Pawn pawn)
+    {
+        if (s_active != null && pawn == s_active._pawn && s_active._carried < 0)
+            s_active._carried = Find.TickManager.TicksGame;
+    }
+
+    /// <summary>A link def as another mod would ship it: this mod's stairs, renamed, with its own extension. Not added
+    /// to the DefDatabase (its far end is this mod's AB2_StairsUp); the things made from it are destroyed before the
+    /// reload so nothing saves a reference to it.</summary>
+    private static ThingDef CustomLink(ThingDef source, string defName, int portalDelayTicks)
+    {
+        var clone = AccessTools.Method(typeof(object), "MemberwiseClone");
+        var def = (ThingDef)clone.Invoke(source, null);
+        def.defName = defName;
+        def.modExtensions = source.modExtensions.Select(e =>
+        {
+            if (!(e is ABBandStairsExt ext)) return e;
+            var copy = (ABBandStairsExt)clone.Invoke(ext, null);
+            copy.portalDelayTicks = portalDelayTicks;
+            return (DefModExtension)copy;
+        }).ToList();
+        return def;
+    }
+
+    private static int PricedDelay(Building_Door link)
+    {
+        object[] args = { link, 0 };
+        bool ok = (bool)AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABStairAnim"), "TryPortalDelay").Invoke(null, args);
+        return ok ? (int)args[1] : -1;
+    }
+
+    private Building_ABStairs2 Spawn(ThingDef def, IntVec3 at)
+    {
+        var thing = ThingMaker.MakeThing(def, GenStuff.DefaultStuffFor(def));
+        thing.SetFactionDirect(Faction.OfPlayer);
+        return (Building_ABStairs2)GenSpawn.Spawn(thing, at, Map, Rot4.North);
+    }
+
+    protected override void Arrange(Context c)
+    {
+        var map = c.Map;
+        SurfacePlot(14, 110);
+        BasementRoom(14, 110);
+        ABBands.CompOf(map).Open(0);
+        var stairs = c.Def<ThingDef>("AB2_StairsDown");
+        var quick = Spawn(CustomLink(stairs, "AB2Test_QuickStairsDown", 10), At(30, Surface));
+        var service = Spawn(CustomLink(stairs, "AB2Test_ServiceLadderDown", 0), At(65, Surface));
+        _custom.Add(quick);
+        _custom.Add(service);
+        var ladder = Link("AB2_LadderDown", At(100, Surface));
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        _anim = ABMod.Settings.transitAnim;
+        ABMod.Settings.transitAnim = true;
+
+        var cases = new[] { ("override 10", (Building_ABStairs2)quick, 10), ("no override, named ServiceLadder", service, 90),
+            ("this mod's ladder", ladder, 110) };
+        c.Check("setup: every link linked, and each prices the delay expected for it",
+            cases.All(x => Linked(x.Item2) && PricedDelay(x.Item2) == x.Item3),
+            new { priced = cases.Select(x => x.Item1 + " " + PricedDelay(x.Item2) + " linked " + Linked(x.Item2)).ToList() });
+
+        _pawn = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+            forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+        GenSpawn.Spawn(_pawn, At(20, Surface, Z + 4), map);
+        _pawn.drafter.Drafted = true;
+
+        s_active = this;
+        _h = new Harmony("aasb.test.routing-portal-delay");
+        var pather = AccessTools.TypeByName("AsAboveSoBelow.ABWormholePather");
+        _h.Patch(AccessTools.Method(pather, "BeginCrossing"), postfix: new HarmonyMethod(typeof(RoutingPortalDelay), nameof(BeginPostfix)));
+        _h.Patch(AccessTools.Method(pather, "CarryNow"), prefix: new HarmonyMethod(typeof(RoutingPortalDelay), nameof(CarryPrefix)));
+
+        foreach (var (name, link, expected) in cases)
+        {
+            var near = link;
+            var far = Far(near);
+            int t0 = 0;
+            IntVec3 start = near.Position + new IntVec3(-3, 0, 3);
+            IntVec3 goal = far.Position + new IntVec3(3, 0, -3);
+            Do(() =>
+            {
+                _pawn.jobs.StopAll();
+                _pawn.Position = start;
+                _pawn.Notify_Teleported(false, true);
+                _begun = _carried = -1;
+                t0 = Find.TickManager.TicksGame;
+                _pawn.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, goal));
+                Speed(TimeSpeed.Normal);
+            });
+            Until("cross " + name, () => _pawn.Position == goal || Find.TickManager.TicksGame - t0 > 2500, 6000);
+            Do(() =>
+            {
+                Speed(TimeSpeed.Paused);
+                int held = _begun >= 0 && _carried >= 0 ? _carried - _begun : -1;
+                c.Event("portal-delay", new { link = name, priced = PricedDelay(near), held, begun = _begun, carried = _carried });
+                c.Check(name + ": the colonist crossed and arrived", _pawn.Position == goal, new { at = _pawn.Position.ToString(), goal = goal.ToString() });
+                c.Check(name + ": the elapsed hold equals the priced delay (" + expected + " ticks)",
+                    held >= expected && held <= expected + 1, new { held, priced = PricedDelay(near), expected });
+            });
+        }
+        Do(() =>
+        {
+            // Nothing made from the unregistered defs may be saved.
+            foreach (var l in _custom)
+            {
+                var far = Far(l);
+                if (l.Spawned) l.Destroy();
+                if (far != null && far.Spawned) far.Destroy();
+            }
+        });
+    }
+
+    protected override void Verify(Context c)
+    {
+        _h?.UnpatchAll("aasb.test.routing-portal-delay");
+        s_active = null;
+        if (_anim.HasValue) ABMod.Settings.transitAnim = _anim.Value;
+    }
+}
