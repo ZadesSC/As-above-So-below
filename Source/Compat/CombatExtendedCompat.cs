@@ -109,6 +109,8 @@ namespace AsAboveSoBelow
             ceRayCastsRemapped = 0;
             ceCeilingEntries = 0;
             ceCeilingPullbacks = 0;
+            firingStanceAdjusted = 0;
+            shotHeightFailures = 0;
         }
 
         public static string CounterReport()
@@ -118,7 +120,7 @@ namespace AsAboveSoBelow
                 return "CE: not loaded";
             }
 
-            return "CE: solved=" + ceShotsSolved + " denied=" + ceShotsDenied + " originsRemapped=" + ceOriginsRemapped + " suppressionScaled=" + ceSuppressionScaled + " highGroundShots=" + ceHighGroundShots + " turretOrders=" + ceTurretOrdersLocalized + " fireArcs=" + ceFireArcsLocalized + " leanSolves=" + ceLeanSolves + " coverEyeReads=" + ceCoverEyeReads + " openingEmergences=" + ceOpeningEmergences + " unsolvedLaunches=" + ceLaunchUnsolved + " rayCasts=" + ceRayCastsRemapped + " ceilingEntries=" + ceCeilingEntries + " ceilingPullbacks=" + ceCeilingPullbacks + (suppressionSeamFound ? "" : " | ⚠ suppression seam MISSING (CE renamed it)") + (coverSeamArmed ? "" : " | ⚠ cover walk NOT ARMED (cross-level cover stripped instead)") + (heightSeamArmed ? "" : " | ⚠ instant-shot height seam NOT ARMED") + ((tProjectilePropsCE == null || pGravityPerWidth != null) ? "" : " | ⚠ GravityPerWidth NOT FOUND (every remapped round treated as straight)") + ((mBoundsFor != null) ? "" : (boundsThrew ? " | ⚠ GetBoundsFor switched off after throwing (ceiling entries ignore the target's box)" : " | ⚠ GetBoundsFor NOT FOUND (ceiling entries ignore the target's box)")) + (launchSeamFound ? "" : " | ⚠ launch seam MISSING (rounds fly on the shooter's level)") + " | " + ABCEFlight.CounterReport();
+            return "CE: solved=" + ceShotsSolved + " denied=" + ceShotsDenied + " originsRemapped=" + ceOriginsRemapped + " suppressionScaled=" + ceSuppressionScaled + " highGroundShots=" + ceHighGroundShots + " turretOrders=" + ceTurretOrdersLocalized + " fireArcs=" + ceFireArcsLocalized + " leanSolves=" + ceLeanSolves + " coverEyeReads=" + ceCoverEyeReads + " openingEmergences=" + ceOpeningEmergences + " unsolvedLaunches=" + ceLaunchUnsolved + " rayCasts=" + ceRayCastsRemapped + " ceilingEntries=" + ceCeilingEntries + " ceilingPullbacks=" + ceCeilingPullbacks + " firingStanceAdjusted=" + firingStanceAdjusted + " shotHeightFailures=" + shotHeightFailures + (suppressionSeamFound ? "" : " | ⚠ suppression seam MISSING (CE renamed it)") + (coverSeamArmed ? "" : " | ⚠ cover walk NOT ARMED (cross-level cover stripped instead)") + (heightSeamArmed ? "" : " | ⚠ instant-shot height seam NOT ARMED") + ((tProjectilePropsCE == null || pGravityPerWidth != null) ? "" : " | ⚠ GravityPerWidth NOT FOUND (every remapped round treated as straight)") + ((mBoundsFor != null) ? "" : (boundsThrew ? " | ⚠ GetBoundsFor switched off after throwing (ceiling entries ignore the target's box)" : " | ⚠ GetBoundsFor NOT FOUND (ceiling entries ignore the target's box)")) + (launchSeamFound ? "" : " | ⚠ launch seam MISSING (rounds fly on the shooter's level)") + " | " + ABCEFlight.CounterReport();
         }
 
         public static bool Active
