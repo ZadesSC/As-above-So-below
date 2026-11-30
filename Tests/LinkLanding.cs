@@ -3993,18 +3993,26 @@ public sealed class LandingYieldOverflow : LandingCase
                     : (t.Position - ladder.OccupiedRect().CenterCell).LengthHorizontal > 4.9f),
                 new { placed = newStacks.Select(t => t.Position.ToString()).ToList() });
 
-            // The last resort, directly: no free cell on either floor (the far floor is just the dug cell, no near side).
+            // The last resort, directly: the far floor is nothing but a 2x2 link footprint (the dug rock and three cells
+            // cleared of rock) and there is no near side, so no free cell exists off the link tiles. Each stack must land
+            // on its own link tile - none displaced onto another, none merged past the stack limit, none lost.
             var rockAt = At(90, Basement);
+            var tile = new CellRect(rockAt.x, rockAt.z, 2, 2);
+            foreach (var cell in tile.Cells.Where(x => x != rockAt)) ClearCell(cell);
             var rock = rockAt.GetEdifice(map);
             int lastBefore = SteelTotal(map), tileBefore = ABLinkLanding.YieldOnLinkTile;
             AccessTools.Method(typeof(ABLinkLanding), "Excavate").Invoke(null, new object[]
             {
-                rock, map, ABBands.CompOf(map), CellRect.SingleCell(rockAt), CellRect.SingleCell(rockAt), CellRect.Empty
+                rock, map, ABBands.CompOf(map), tile, tile, CellRect.Empty
             });
-            c.Check("last resort: with no free cell anywhere, every stack survives on the link tile",
-                SteelTotal(map) - lastBefore == expected && SteelOn(map, new[] { rockAt }) == expected
+            var onTiles = tile.Cells.SelectMany(x => x.GetThingList(map)).Where(t => t.def == ThingDefOf.Steel).ToList();
+            c.Check("last resort: with no free cell off the link tiles, every stack survives, one per link tile, none over its limit",
+                SteelTotal(map) - lastBefore == expected && onTiles.Sum(t => t.stackCount) == expected
+                && onTiles.Count == stacks && onTiles.Select(t => t.Position).Distinct().Count() == stacks
+                && onTiles.All(t => t.stackCount <= ThingDefOf.Steel.stackLimit)
                 && ABLinkLanding.YieldOnLinkTile - tileBefore == stacks,
-                new { gained = SteelTotal(map) - lastBefore, onTile = SteelOn(map, new[] { rockAt }), uses = ABLinkLanding.YieldOnLinkTile - tileBefore });
+                new { gained = SteelTotal(map) - lastBefore, onTiles = onTiles.Select(t => t.Position + " x" + t.stackCount).ToList(),
+                    uses = ABLinkLanding.YieldOnLinkTile - tileBefore });
         }
         finally
         {

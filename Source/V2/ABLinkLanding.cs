@@ -804,11 +804,11 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            // Last resort: a link tile - the far footprint, then the near one. Never destroyed, and never spawned onto
-            // another item: vanilla's GenSpawn moves an item already on the cell aside and DESTROYS it when there is no
-            // room, so a later stack is merged into a same-kind stack instead (oversized if it must be; haulers split it).
+            // Last resort: a link tile - the far footprint, then the near one. Never spawned onto another item: vanilla's
+            // GenSpawn moves an item already on the cell aside and DESTROYS it when there is no room. Nor merged past the
+            // stack limit: an oversized stack is truncated when it is spawned or loaded.
             YieldOnLinkTile++;
-            IEnumerable<IntVec3> tiles = footprint.Cells.Concat(nearFootprint.Cells).Where(c => c.InBounds(map) && !bands.InGutter(c));
+            List<IntVec3> tiles = footprint.Cells.Concat(nearFootprint.Cells).Where(c => c.InBounds(map) && !bands.InGutter(c)).ToList();
             foreach (IntVec3 c in tiles)
             {
                 if (c.GetFirstItem(map) == null)
@@ -817,35 +817,35 @@ namespace AsAboveSoBelow
                     return;
                 }
             }
-            Thing same = tiles.SelectMany(c => c.GetThingList(map)).FirstOrDefault(t => t.def == stack.def)
-                ?? NearestSame(map, stack.def, at, farRect) ?? NearestSame(map, stack.def, nearCentre, nearRect);
-            if (same != null)
+            // Room in a stack of the same kind (up to its limit): on a link tile, then the nearest on either floor.
+            IEnumerable<Thing> same = tiles.SelectMany(c => c.GetThingList(map)).Where(t => t.def == stack.def)
+                .Concat(SameKindByDistance(map, stack.def, at, farRect))
+                .Concat(SameKindByDistance(map, stack.def, nearCentre, nearRect));
+            foreach (Thing t in same.ToList())
             {
-                same.stackCount += stack.stackCount;
+                if (t.Spawned && t.TryAbsorbStack(stack, respectStackLimit: true))
+                {
+                    return;
+                }
+            }
+            // Vanilla's own placement, from the dug cell and then the near link; a part it cannot place stays in hand.
+            if (GenPlace.TryPlaceThing(stack, at, map, ThingPlaceMode.Near)
+                || (nearCentre.IsValid && GenPlace.TryPlaceThing(stack, nearCentre, map, ThingPlaceMode.Near)))
+            {
                 return;
             }
-            // Both floors without a single free cell AND without a stack of this kind anywhere: the only path left.
+            // Unreachable short of both floors holding an item on every cell within vanilla's reach of both links.
             GenSpawn.Spawn(stack, at, map);
         }
 
-        private static Thing NearestSame(Map map, ThingDef def, IntVec3 centre, CellRect rect)
+        private static IEnumerable<Thing> SameKindByDistance(Map map, ThingDef def, IntVec3 centre, CellRect rect)
         {
             if (!centre.IsValid)
             {
-                return null;
+                return Enumerable.Empty<Thing>();
             }
-            Thing best = null;
-            int bestDist = int.MaxValue;
-            foreach (Thing t in map.listerThings.ThingsOfDef(def))
-            {
-                int d = (t.Position - centre).LengthHorizontalSquared;
-                if (t.Spawned && rect.Contains(t.Position) && d < bestDist)
-                {
-                    best = t;
-                    bestDist = d;
-                }
-            }
-            return best;
+            return map.listerThings.ThingsOfDef(def).Where(t => t.Spawned && rect.Contains(t.Position))
+                .OrderBy(t => (t.Position - centre).LengthHorizontalSquared).ToList();
         }
 
         private static bool SpawnOnFirst(Thing stack, Map map, IntVec3 centre, float radius, Predicate<IntVec3> ok)
