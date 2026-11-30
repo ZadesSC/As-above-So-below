@@ -43,7 +43,14 @@ public static class LargePawnsCompat
 
     private static bool CrossLevelSight(Map map, IntVec3 real, IntVec3 cell)
     {
-        if (ABShaft.TrySolve(map, real, cell, float.MaxValue, 0f, overheadFire: false, out var sol))
+        // The heights the shooter's real solve uses (Combat Extended: its firing-stance muzzle
+        // and its aim point on whatever stands in the cell); body height otherwise.
+        Pawn shooter = real.GetFirstPawn(map);
+        Verb verb = shooter?.CurrentEffectiveVerb;
+        Thing standing = cell.GetFirstPawn(map);
+        ABCombatV2.ShotHeights(verb, standing != null ? new LocalTargetInfo(standing) : new LocalTargetInfo(cell),
+            out float rootH, out float targetH, nominalStandingTarget: standing == null);
+        if (ABShaft.TrySolve(map, real, cell, float.MaxValue, 0f, overheadFire: false, rootH, targetH, out var sol))
         {
             return true;
         }
@@ -64,7 +71,7 @@ public static class LargePawnsCompat
         for (int i = 0; i < tmpLean.Count; i++)
         {
             IntVec3 intVec = tmpLean[i];
-            if (!(intVec == real) && intVec.InBounds(map) && aBBandMap.BandOf(intVec) == num && !aBBandMap.InGutter(intVec) && ABShaft.TrySolve(map, intVec, cell, float.MaxValue, 0f, overheadFire: false, out sol))
+            if (!(intVec == real) && intVec.InBounds(map) && aBBandMap.BandOf(intVec) == num && !aBBandMap.InGutter(intVec) && ABShaft.TrySolve(map, intVec, cell, float.MaxValue, 0f, overheadFire: false, rootH, targetH, out sol))
             {
                 return true;
             }

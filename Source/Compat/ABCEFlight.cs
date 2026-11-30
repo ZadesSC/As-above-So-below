@@ -94,11 +94,16 @@ namespace AsAboveSoBelow
         public static int ceilingHits;
         public static int launched;
         public static int destinationsRepaired;
+        public static int destinationRepairsFailed;
         public static int swept;
+        public static int sweepErrors;
 
         public static void ResetCounters()
         {
             destinationsRepaired = 0;
+            destinationRepairsFailed = 0;
+            sweepErrors = 0;
+            cellsPastUpCrossing = 0;
             swept = 0;
             crossedDown = 0;
             crossedUp = 0;
@@ -110,7 +115,8 @@ namespace AsAboveSoBelow
         {
             return "CE flight: launched=" + launched + " crossedDown=" + crossedDown
                 + " crossedUp=" + crossedUp + " ceilingHits=" + ceilingHits
-                + " destinationsRepaired=" + destinationsRepaired + " sweptAfterCrossing=" + swept
+                + " destinationsRepaired=" + destinationsRepaired + " destinationRepairsFailed=" + destinationRepairsFailed
+                + " sweptAfterCrossing=" + swept + " sweepErrors=" + sweepErrors + " cellsPastUpCrossing=" + cellsPastUpCrossing
                 + (Armed ? "" : " | ⚠ flight seams NOT ARMED (rounds stop at the floor)");
         }
 
@@ -170,6 +176,43 @@ namespace AsAboveSoBelow
             }
             object w = pTrajectoryWorker?.GetValue(proj);
             return w != null && pGuided != null && (bool)pGuided.GetValue(w);
+        }
+
+        /// <summary>
+        /// A homing weapon trait (Fable #42 re-review M3): Verb_LaunchProjectileCE gives the
+        /// round homingAcceleration and the homing worker from the weapon's unique-weapon
+        /// traits just before Launch, so the def says nothing. Such a round is guided, takes
+        /// the map-coordinate remap, and must not be aimed one storey off.
+        /// </summary>
+        internal static bool HasHomingTrait(Verb verb)
+        {
+            ThingWithComps eq = verb?.EquipmentSource;
+            if (eq == null)
+            {
+                return false;
+            }
+            List<ThingComp> comps = eq.AllComps;
+            for (int i = 0; i < comps.Count; i++)
+            {
+                ThingComp comp = comps[i];
+                if (comp == null || comp.GetType().Name != "CompUniqueWeapon")
+                {
+                    continue;
+                }
+                if (!(AccessTools.Property(comp.GetType(), "TraitsListForReading")?.GetValue(comp) is System.Collections.IEnumerable traits))
+                {
+                    return false;
+                }
+                foreach (object trait in traits)
+                {
+                    FieldInfo f = trait == null ? null : AccessTools.Field(trait.GetType(), "homingAcceleration");
+                    if (f != null && f.FieldType == typeof(float) && (float)f.GetValue(trait) > 0f)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         /// <summary>Same, from a projectile def, for the aim (before the round exists).</summary>
@@ -276,8 +319,11 @@ namespace AsAboveSoBelow
             }
             if ((bool)fLanded.GetValue(proj)
                 || ((RimWorld.Planet.GlobalTargetInfo)fGlobalTarget.GetValue(proj)).IsValid
-                || mapCoordinateRounds.TryGetValue(proj, out _))
+                || mapCoordinateRounds.TryGetValue(proj, out _)
+                || IsGuided(proj))
             {
+                // A guided round steers at map coordinates (the phase 1 remap): it never
+                // crosses a floor, whether it was remapped or not.
                 return false;
             }
             return true;
@@ -400,6 +446,72 @@ namespace AsAboveSoBelow
             mImpact.Invoke(proj, new object[] { null });
         }
 
+        public static int cellsPastUpCrossing;
+
+        /// <summary>
+        /// ⚠ THE PART OF AN UP-CROSSING TICK PAST THE CEILING PLANE BELONGS TO THE BAND ABOVE.
+        /// CE sweeps the whole tick (LastPos to ExactPosition) in the band the round is still
+        /// in before <see cref="TryCrossUp"/> moves it, so a round that passes the plane over
+        /// open air and runs on into a cell beyond can be stopped by whatever stands there in
+        /// the LOWER band - a natural rock wall under the next floor, a roof's box - though it
+        /// is already above that floor. Found by the three-level CE test: an upward round
+        /// crossing at band-local 20.9 was impacted by band 1's rock at 22 at height 2.27,
+        /// short of the target standing on band 2 at 22. True for a cell CE is about to check
+        /// that lies past the meet point of an open-air up-crossing this tick; the crossing's
+        /// own sweep checks that segment in the band above (<see cref="Shift"/>).
+        /// </summary>
+        internal static bool CellPastUpCrossing(Thing proj, IntVec3 cell)
+        {
+            float storey = ABShaft.StoreyHeight;
+            Vector3 exact = ReadExact(proj);
+            if (exact.y < storey || !Eligible(proj, out Map map, out ABBandMap bands))
+            {
+                return false;
+            }
+            Vector3 last = (Vector3)fLastPos.GetValue(proj);
+            if (last.y >= storey || exact.y <= last.y)
+            {
+                return false;
+            }
+            Vector3 meet = Vector3.Lerp(last, exact, (storey - last.y) / (exact.y - last.y));
+            IntVec3 meetCell = meet.ToIntVec3();
+            if (meetCell == cell || !meetCell.InBounds(map) || bands.InGutter(meetCell) || !cell.InBounds(map))
+            {
+                return false;
+            }
+            int band = bands.BandOf(meetCell);
+            if (!bands.BandExists(band + 1) || bands.InGutter(cell) || bands.BandOf(cell) != band)
+            {
+                return false;
+            }
+            IntVec3 above = bands.Translate(meetCell, band + 1);
+            if (!above.InBounds(map) || bands.InGutter(above) || map.terrainGrid.TerrainAt(above) != ABDefOf.AB_OpenAir)
+            {
+                return false; // a ceiling: TryCrossUp stops it there, as CE would
+            }
+            // Past the meet point along this tick's path: the line enters this cell above the plane.
+            Vector3 dir = (exact - last).Yto0();
+            Vector3 toCell = (cell.ToVector3Shifted() - meet).Yto0();
+            if (Vector3.Dot(dir, toCell) <= 0f)
+            {
+                return false;
+            }
+            // The cell's near edge along the path must be past the meet point too.
+            Vector2 d2 = new Vector2(dir.x, dir.z).normalized;
+            Vector2 m2 = new Vector2(meet.x, meet.z);
+            float near = float.MaxValue;
+            foreach (Vector2 corner in new[] { new Vector2(cell.x, cell.z), new Vector2(cell.x + 1, cell.z), new Vector2(cell.x, cell.z + 1), new Vector2(cell.x + 1, cell.z + 1) })
+            {
+                near = Mathf.Min(near, Vector2.Dot(corner - m2, d2));
+            }
+            if (near < 0f)
+            {
+                return false;
+            }
+            cellsPastUpCrossing++;
+            return true;
+        }
+
         /// <summary>CE's lerped flight from the round's current launch fields: seconds until it
         /// returns to height 0, and the Destination that goes with it. Written out because
         /// CE_Utility.MaxProjectileRange treats a launch height under 0.001 as zero, and a
@@ -445,6 +557,17 @@ namespace AsAboveSoBelow
             {
                 fDestination.SetValue(proj, rebuilt);
                 destinationsRepaired++;
+            }
+            else
+            {
+                // The round keeps a non-finite Destination and CE destroys it as out of bounds
+                // on its next tick, with no impact: say so (the reload-loss investigation).
+                destinationRepairsFailed++;
+                Log.Warning(ABLog.Tag + " CE reload: could not rebuild the Destination of "
+                    + proj.def?.defName + " " + proj.ThingID + " (origin " + origin
+                    + ", shotHeight " + fShotHeight.GetValue(proj) + ", speed " + fShotSpeed.GetValue(proj)
+                    + ", angle " + fShotAngle.GetValue(proj) + ", gravity " + fGravityPerWidth.GetValue(proj)
+                    + "); it will be lost on its next tick");
             }
         }
 
@@ -532,7 +655,19 @@ namespace AsAboveSoBelow
             if (mCheckForCollisionBetween != null && (entered - moved).sqrMagnitude > 0.0001f)
             {
                 swept++;
-                mCheckForCollisionBetween.Invoke(proj, null);
+                try
+                {
+                    mCheckForCollisionBetween.Invoke(proj, null);
+                }
+                catch (Exception e)
+                {
+                    // CE's own collision code (or a mod's patch on it) threw: not the
+                    // crossing's fault, so combat stays on.
+                    sweepErrors++;
+                    Exception inner = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+                    Log.ErrorOnce(ABLog.Tag + " CE collision sweep after a crossing threw for "
+                        + proj.def?.defName + ": " + inner, 0x5EE9 ^ (proj.def?.shortHash ?? 0));
+                }
             }
         }
     }
@@ -565,6 +700,41 @@ namespace AsAboveSoBelow
             {
                 Log.WarningOnce(ABLog.Tag + " CE reload repair threw: " + e.Message, 762195933);
             }
+        }
+    }
+
+    /// <summary>The rest of an up-crossing tick is swept in the band above: see
+    /// <see cref="ABCEFlight.CellPastUpCrossing"/>.</summary>
+    [HarmonyPatch]
+    public static class Patch_CE_CheckCellForCollision_ABPastUpCrossing
+    {
+        private static MethodBase TargetMethod()
+        {
+            Type p = ABCECompat.ProjectileCE;
+            return p == null ? null : AccessTools.DeclaredMethod(p, "CheckCellForCollision", new[] { typeof(IntVec3) });
+        }
+
+        private static bool Prepare()
+        {
+            ABCEFlight.Resolve();
+            return TargetMethod() != null && ABCEFlight.Armed;
+        }
+
+        private static bool Prefix(Thing __instance, IntVec3 cell, ref bool __result)
+        {
+            try
+            {
+                if (ABCEFlight.CellPastUpCrossing(__instance, cell))
+                {
+                    __result = false;
+                    return false;
+                }
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " CE up-crossing cell check threw: " + e, 0x1F7A3);
+            }
+            return true;
         }
     }
 
@@ -700,7 +870,7 @@ namespace AsAboveSoBelow
                 ThingDef proj = pProjectile.GetValue(__instance) as ThingDef;
                 if (proj?.projectile == null || (bool)fIsInstant.GetValue(proj.projectile)
                     || ABCombatV2.LaunchIsOverhead(proj, __instance, __instance.verbProps)
-                    || ABCEFlight.IsGuidedDef(proj))
+                    || ABCEFlight.IsGuidedDef(proj) || ABCEFlight.HasHomingTrait(__instance))
                 {
                     return;
                 }

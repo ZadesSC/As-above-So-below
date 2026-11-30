@@ -157,8 +157,11 @@ public sealed class CrossLevelShot
     public Vector3 RoundStart;
     public readonly List<string> Flight = new List<string>();
 
-    public CrossLevelShot(string name, int band, Vector3 cameraAt, float cameraSize, Func<bool> fire, Func<object[]> marks)
+    private readonly int maxFrames;
+
+    public CrossLevelShot(string name, int band, Vector3 cameraAt, float cameraSize, Func<bool> fire, Func<object[]> marks, int maxFrames = 30)
     {
+        this.maxFrames = maxFrames;
         Name = name;
         this.band = band;
         this.cameraAt = cameraAt;
@@ -209,7 +212,7 @@ public sealed class CrossLevelShot
                 step = 2;
                 return false;
             case 2:
-                if (Round != null && Round.Spawned && frame < 30)
+                if (Round != null && Round.Spawned && frame < maxFrames)
                 {
                     Flight.Add(Round.DrawPos.ToString("F2"));
                     CrossLevelFireShow.Capture(c, Name + "-" + frame.ToString("00"), Marks());

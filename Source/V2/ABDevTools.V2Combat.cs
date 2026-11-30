@@ -158,7 +158,11 @@ namespace AsAboveSoBelow
 
                 num2++;
                 stringBuilder.AppendLine("  --- " + thing3.LabelShortCap + " (band " + aBBandMap.BandOf(thing3.Position) + ", hostile=" + thing.HostileTo(thing3) + ")");
-                stringBuilder.Append(ABShaft.Explain(currentMap, thing.Position, thing3.Position, verb.EffectiveRange, verb.verbProps.EffectiveMinRange(thing3, thing), flag));
+                // The heights the real solve uses (CE: the firing-stance muzzle and the aim
+                // point on the target), so a SOLVED here means the cast is solved too.
+                ABCombatV2.ShotHeights(verb, thing3, out float rootH, out float targetH);
+                stringBuilder.AppendLine("  heights: muzzle " + rootH.ToString("0.00") + " above its floor, aim " + targetH.ToString("0.00") + " above the target's");
+                stringBuilder.Append(ABShaft.Explain(currentMap, thing.Position, thing3.Position, verb.EffectiveRange, verb.verbProps.EffectiveMinRange(thing3, thing), flag, false, rootH, targetH));
                 bool flag2 = ABCombatV2.TrySolve(verb, thing.Position, thing3, out var sol, out var source, out var dest);
                 string text = "";
                 if (flag2)

@@ -225,6 +225,12 @@ namespace AsAboveSoBelow
                 return;
             }
             List<Live> list = live.GetValue(map, _ => new List<Live>());
+            // The draw pass prunes only the viewed map, and ABVanillaFlight scans this list
+            // every tick for each planned round, so keep it short here as well.
+            if (list.Count >= 16)
+            {
+                list.RemoveAll(l => l.proj == null || l.proj.Destroyed || !l.proj.Spawned);
+            }
             list.Add(new Live
             {
                 proj = proj,
@@ -238,9 +244,32 @@ namespace AsAboveSoBelow
             {
                 bool incoming = launcher != null && Faction.OfPlayerSilentFail != null
                     && launcher.HostileTo(Faction.OfPlayer);
-                MarkOpening(map, sol.opening, Mathf.Max(fromBand, toBand),
-                    Mathf.Min(fromBand, toBand), incoming);
+                if (sol.floors != null)
+                {
+                    // ⚠ One marker per floor, at that floor's own crossing, seen from the band
+                    // above and the band below it: across several levels the line does not
+                    // cross every floor at the opening's column (Fable #41 review, finding 4).
+                    for (int k = 0; k < sol.floors.Length; k++)
+                    {
+                        int floorBand = BandOfOrNone(map, sol.floors[k]);
+                        if (floorBand > 0)
+                        {
+                            MarkOpening(map, sol.floors[k], floorBand, floorBand - 1, incoming);
+                        }
+                    }
+                }
+                else
+                {
+                    MarkOpening(map, sol.opening, Mathf.Max(fromBand, toBand),
+                        Mathf.Min(fromBand, toBand), incoming);
+                }
             }
+        }
+
+        private static int BandOfOrNone(Map map, IntVec3 c)
+        {
+            ABBandMap bands = ABBands.CompOf(map);
+            return bands == null || !c.InBounds(map) || bands.InGutter(c) ? -1 : bands.BandOf(c);
         }
 
         /// <summary>A Combat Extended round has just crossed a floor at
@@ -331,23 +360,35 @@ namespace AsAboveSoBelow
                 {
                     continue;
                 }
-                IntVec3 now = t.Position;
-                if (!now.InBounds(map) || bands.InGutter(now))
+                // One round that throws must not abort the pass (and the markers) every frame.
+                try
                 {
-                    continue;
+                    IntVec3 now = t.Position;
+                    if (!now.InBounds(map) || bands.InGutter(now))
+                    {
+                        continue;
+                    }
+                    int band = bands.BandOf(now);
+                    if (band > viewBand)
+                    {
+                        TryDrawFromAbove(map, bands, t, band, viewBand);
+                    }
                 }
-                int band = bands.BandOf(now);
-                if (band > viewBand)
+                catch (Exception e)
                 {
-                    TryDrawFromAbove(map, bands, t, band, viewBand);
+                    Log.ErrorOnce(ABLog.Tag + " drawing a projectile from above threw ("
+                        + t.def?.defName + "): " + e, 0x7E1A4 ^ (t.def?.shortHash ?? 0));
                 }
             }
         }
 
         private static void TryDrawFromAbove(Map map, ABBandMap bands, Thing proj, int band, int viewBand)
         {
+            // ⚠ The column is tested at the round's true cell (Position): a lerped CE round's
+            // DrawPos sits up to 1.7 cells north of it (its height is drawn as z). It is
+            // drawn at DrawPos.
             Vector3 loc = proj.DrawPos;
-            IntVec3 cell = loc.ToIntVec3();
+            IntVec3 cell = proj.Position;
             if (!cell.InBounds(map) || bands.BandOf(cell) != band || bands.InGutter(cell))
             {
                 return;
@@ -405,7 +446,7 @@ namespace AsAboveSoBelow
                         // under its CURRENT cell is open air all the way down to the view.
                         // Works for overhead fire too (a mortar shell arcing up through the
                         // gap), which the old mouth-only rule skipped for want of an opening.
-                        IntVec3 cell = loc.ToIntVec3();
+                        IntVec3 cell = e.proj.Position; // true cell, see TryDrawFromAbove
                         if (!cell.InBounds(map) || bands.BandOf(cell) != e.band
                             || bands.InGutter(cell))
                         {

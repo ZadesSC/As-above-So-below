@@ -43,9 +43,28 @@ namespace AsAboveSoBelow
         /// and anything else whose projectile flies overhead. See ABShaft's banner.</summary>
         public bool overhead;
 
+        /// <summary>
+        /// Across two or more levels, the cell where the line crosses each floor, nearest the
+        /// upper participant first: floors[k] is the open cell in band (upper band - k), the
+        /// floor of that band. floors[0] is <see cref="opening"/>. Null for one level, where
+        /// <see cref="opening"/> is the only floor (use <see cref="FloorCell"/>).
+        /// </summary>
+        public IntVec3[] floors;
+
         public int Levels => Mathf.Abs(bandDelta);
 
         public bool FiringUp => bandDelta > 0;
+
+        /// <summary>The open cell of floor k (0 = the floor nearest the upper participant),
+        /// in the band whose floor it is. Invalid when unknown.</summary>
+        public IntVec3 FloorCell(int k)
+        {
+            if (floors != null && k >= 0 && k < floors.Length)
+            {
+                return floors[k];
+            }
+            return k == 0 ? opening : IntVec3.Invalid;
+        }
     }
 
     /// <summary>
@@ -605,6 +624,16 @@ namespace AsAboveSoBelow
             float hUpper = Mathf.Clamp(firingUp ? targetHeight : rootHeight, 0f, StoreyHeight);
             float hLower = Mathf.Clamp(firingUp ? rootHeight : targetHeight, 0f, StoreyHeight);
             float span = hUpper + levels * StoreyHeight - hLower;
+            if (span < 0.01f)
+            {
+                // One level, the upper end on its floor and the lower one a full storey up:
+                // the line lies in the floor plane and has no crossing point.
+                if (trace != null)
+                {
+                    Trace("REJECT: the line runs along the floor plane (span " + span.ToString("0.000") + ")");
+                }
+                return;
+            }
             if (chain == null || chain.Length < levels)
             {
                 chain = new IntVec3[Mathf.Max(levels, 4)];
@@ -654,6 +683,17 @@ namespace AsAboveSoBelow
                 sol.valid = true;
                 sol.opening = c0;
                 sol.entry = firingUp ? c0 : bands.Translate(chain[levels - 1], lowerBand);
+                if (levels > 1)
+                {
+                    // Every floor's own crossing, for the consumers that walk or mark each
+                    // leg (smoke, opening markers): across several levels they are not one
+                    // column (Fable #41 review, finding 4).
+                    sol.floors = new IntVec3[levels];
+                    for (int k = 0; k < levels; k++)
+                    {
+                        sol.floors[k] = bands.Translate(chain[k], upperBand - k);
+                    }
+                }
                 if (trace != null)
                 {
                     Trace("ACCEPTED: opening " + c0 + ", round enters band " + sol.targetBand

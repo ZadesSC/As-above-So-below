@@ -289,7 +289,9 @@ namespace AsAboveSoBelow
             {
                 // The body of the shoot-line patch WITHOUT the patch's side effect. See the
                 // banner: CanHitTargetFrom would park a solution per cell.
-                return ABCombatV2.TrySolve(verb, root, cell, out ABShotSolution _);
+                // ⚠ A nominal standing pawn in the cell, not the bare ground: under CE the aim
+                // height moves the crossing, and the ring must agree with clicking a pawn there.
+                return ABCombatV2.TrySolveForStandingTarget(verb, root, cell);
             }
             return ABShaft.TrySolve(map, root, cell, range, minRange, overheadFire: false,
                 out ABShotSolution _);

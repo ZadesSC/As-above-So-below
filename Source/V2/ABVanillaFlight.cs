@@ -120,6 +120,14 @@ namespace AsAboveSoBelow
             return plans.TryGetValue(p, out plan);
         }
 
+        internal static void ClearPlan(Projectile p)
+        {
+            if (p != null)
+            {
+                plans.Remove(p);
+            }
+        }
+
         internal static void SetPlan(Projectile p, FlightPlan plan)
         {
             plans.Remove(p);
@@ -162,9 +170,11 @@ namespace AsAboveSoBelow
             float slot = bands.Slot;
             Vector3 origin = OriginRef(p);
             Vector3 dest = DestinationRef(p);
-            // The target's point, seen from the shooter's band; one storey per level as y so
-            // that the flight time is the 3D length.
-            Vector3 destHere = new Vector3(dest.x, ABShaft.StoreyHeight * levels, dest.z - dir * levels * slot);
+            // The target's point, seen from the shooter's band. Its y is one storey per level
+            // BELOW the ground, whichever way the round flies: origin keeps vanilla's muzzle
+            // altitude (~8.45), so the flight takes vanilla's time for the same horizontal shot
+            // plus one storey per level, never less.
+            Vector3 destHere = new Vector3(dest.x, -ABShaft.StoreyHeight * levels, dest.z - dir * levels * slot);
             DestinationRef(p) = destHere;
             var plan = new FlightPlan { dir = dir };
             string text = "flies " + levels + " level(s) " + (dir < 0 ? "down" : "up");
@@ -197,7 +207,7 @@ namespace AsAboveSoBelow
                 if (!open)
                 {
                     // FLOOR IN THE WAY: land where the line meets it.
-                    Vector3 landing = new Vector3(meet.x, ABShaft.StoreyHeight * k, meet.z);
+                    Vector3 landing = new Vector3(meet.x, -ABShaft.StoreyHeight * k, meet.z);
                     DestinationRef(p) = landing;
                     for (int j = 0; j < plan.fractions.Count; j++)
                     {
@@ -353,7 +363,7 @@ namespace AsAboveSoBelow
                 // them) is not the crossing's fault: log it, and do not switch combat off.
                 stepErrors++;
                 Log.ErrorOnce(ABLog.Tag + " exception in a projectile's crossing tick ("
-                    + p.def?.defName + "): " + e, 762195935);
+                    + p.def?.defName + "): " + e, 762195935 ^ (p.def?.shortHash ?? 0));
             }
             return false;
         }

@@ -109,6 +109,8 @@ namespace AsAboveSoBelow
             ceRayCastsRemapped = 0;
             ceCeilingEntries = 0;
             ceCeilingPullbacks = 0;
+            firingStanceAdjusted = 0;
+            shotHeightFailures = 0;
         }
 
         public static string CounterReport()
@@ -118,7 +120,7 @@ namespace AsAboveSoBelow
                 return "CE: not loaded";
             }
 
-            return "CE: solved=" + ceShotsSolved + " denied=" + ceShotsDenied + " originsRemapped=" + ceOriginsRemapped + " suppressionScaled=" + ceSuppressionScaled + " highGroundShots=" + ceHighGroundShots + " turretOrders=" + ceTurretOrdersLocalized + " fireArcs=" + ceFireArcsLocalized + " leanSolves=" + ceLeanSolves + " coverEyeReads=" + ceCoverEyeReads + " openingEmergences=" + ceOpeningEmergences + " unsolvedLaunches=" + ceLaunchUnsolved + " rayCasts=" + ceRayCastsRemapped + " ceilingEntries=" + ceCeilingEntries + " ceilingPullbacks=" + ceCeilingPullbacks + (suppressionSeamFound ? "" : " | ⚠ suppression seam MISSING (CE renamed it)") + (coverSeamArmed ? "" : " | ⚠ cover walk NOT ARMED (cross-level cover stripped instead)") + (heightSeamArmed ? "" : " | ⚠ instant-shot height seam NOT ARMED") + ((tProjectilePropsCE == null || pGravityPerWidth != null) ? "" : " | ⚠ GravityPerWidth NOT FOUND (every remapped round treated as straight)") + ((mBoundsFor != null) ? "" : (boundsThrew ? " | ⚠ GetBoundsFor switched off after throwing (ceiling entries ignore the target's box)" : " | ⚠ GetBoundsFor NOT FOUND (ceiling entries ignore the target's box)")) + (launchSeamFound ? "" : " | ⚠ launch seam MISSING (rounds fly on the shooter's level)") + " | " + ABCEFlight.CounterReport();
+            return "CE: solved=" + ceShotsSolved + " denied=" + ceShotsDenied + " originsRemapped=" + ceOriginsRemapped + " suppressionScaled=" + ceSuppressionScaled + " highGroundShots=" + ceHighGroundShots + " turretOrders=" + ceTurretOrdersLocalized + " fireArcs=" + ceFireArcsLocalized + " leanSolves=" + ceLeanSolves + " coverEyeReads=" + ceCoverEyeReads + " openingEmergences=" + ceOpeningEmergences + " unsolvedLaunches=" + ceLaunchUnsolved + " rayCasts=" + ceRayCastsRemapped + " ceilingEntries=" + ceCeilingEntries + " ceilingPullbacks=" + ceCeilingPullbacks + " firingStanceAdjusted=" + firingStanceAdjusted + " shotHeightFailures=" + shotHeightFailures + (suppressionSeamFound ? "" : " | ⚠ suppression seam MISSING (CE renamed it)") + (coverSeamArmed ? "" : " | ⚠ cover walk NOT ARMED (cross-level cover stripped instead)") + (heightSeamArmed ? "" : " | ⚠ instant-shot height seam NOT ARMED") + ((tProjectilePropsCE == null || pGravityPerWidth != null) ? "" : " | ⚠ GravityPerWidth NOT FOUND (every remapped round treated as straight)") + ((mBoundsFor != null) ? "" : (boundsThrew ? " | ⚠ GetBoundsFor switched off after throwing (ceiling entries ignore the target's box)" : " | ⚠ GetBoundsFor NOT FOUND (ceiling entries ignore the target's box)")) + (launchSeamFound ? "" : " | ⚠ launch seam MISSING (rounds fly on the shooter's level)") + " | " + ABCEFlight.CounterReport();
         }
 
         public static bool Active
@@ -482,18 +484,24 @@ namespace AsAboveSoBelow
         /// can move CE's aim within the body; that variation is inside CrossingSlack at the
         /// ranges CE weapons reach.
         /// </summary>
-        internal static bool TryShotHeights(Verb verb, LocalTargetInfo targ, ref float rootHeight, ref float targetHeight)
+        internal static bool TryShotHeights(Verb verb, LocalTargetInfo targ, ref float rootHeight, ref float targetHeight,
+            bool nominalStandingTarget = false)
         {
             if (!heightsResolved)
             {
                 heightsResolved = true;
                 Type cv = AccessTools.TypeByName("CombatExtended.CollisionVertical");
+                Type util = AccessTools.TypeByName("CombatExtended.CE_Utility");
                 pShotHeight = VerbCE == null ? null : AccessTools.Property(VerbCE, "ShotHeight");
                 cCollisionVertical = cv == null ? null : AccessTools.Constructor(cv, new[] { typeof(Thing) });
                 pCvMax = cv == null ? null : AccessTools.Property(cv, "Max");
                 fCvHeightRange = cv == null ? null : AccessTools.Field(cv, "heightRange");
+                mIsCrouching = util == null ? null : AccessTools.Method(util, "IsCrouching", new[] { typeof(Pawn) });
+                mBodyFactors = util == null ? null : AccessTools.Method(util, "GetCollisionBodyFactors", new[] { typeof(Pawn) });
                 if (pShotHeight != null && pShotHeight.PropertyType != typeof(float)) pShotHeight = null;
                 if (fCvHeightRange != null && fCvHeightRange.FieldType != typeof(FloatRange)) fCvHeightRange = null;
+                if (mIsCrouching != null && mIsCrouching.ReturnType != typeof(bool)) mIsCrouching = null;
+                if (mBodyFactors != null && mBodyFactors.ReturnType != typeof(Vector2)) mBodyFactors = null;
             }
             if (pShotHeight == null || cCollisionVertical == null || pCvMax == null || verb?.caster == null)
             {
@@ -501,30 +509,101 @@ namespace AsAboveSoBelow
             }
             try
             {
-                rootHeight = (float)pShotHeight.GetValue(verb);
+                // ⚠ Locals first: a throw part-way must not leave a CE root height paired
+                // with the default target height.
+                float root = FiringShotHeight(verb);
+                float target;
                 Thing t = targ.Thing;
                 if (t == null)
                 {
-                    targetHeight = 0f;
+                    // A real ground-target cast aims at the ground. The range ring asks
+                    // for a nominal standing pawn in the cell, so that the ring and a click
+                    // on a pawn standing there agree.
+                    target = nominalStandingTarget ? NominalStandingAim : 0f;
                 }
                 else
                 {
                     object cv = cCollisionVertical.Invoke(new object[] { t });
                     if (t is Pawn)
                     {
-                        targetHeight = (float)pCvMax.GetValue(cv) * 0.65f;
+                        target = (float)pCvMax.GetValue(cv) * 0.65f;
                     }
                     else
                     {
-                        targetHeight = fCvHeightRange != null ? ((FloatRange)fCvHeightRange.GetValue(cv)).Average : (float)pCvMax.GetValue(cv) * 0.5f;
+                        target = fCvHeightRange != null ? ((FloatRange)fCvHeightRange.GetValue(cv)).Average : (float)pCvMax.GetValue(cv) * 0.5f;
                     }
                 }
+                rootHeight = root;
+                targetHeight = target;
                 return true;
             }
-            catch (Exception)
+            catch (Exception e)
             {
+                shotHeightFailures++;
+                Exception inner = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+                Log.WarningOnce(ABLog.Tag + " CE shot heights failed for " + verb.caster + " -> " + targ
+                    + "; legality falls back to body height: " + inner.Message, 0x5A07E1);
                 return false;
             }
+        }
+
+        /// <summary>Where a standing humanlike's CE aim point is: 0.65 of its height (the
+        /// average of its bottom and middle body regions), for a 1.0-high Humanoid.</summary>
+        internal const float NominalStandingAim = 0.65f;
+
+        private static MethodInfo mIsCrouching;
+
+        private static MethodInfo mBodyFactors;
+
+        public static int shotHeightFailures;
+
+        public static int firingStanceAdjusted;
+
+        /// <summary>
+        /// THE HEIGHT THE CASTER WILL FIRE FROM, not the one it has now (Fable #42 re-review
+        /// M1). CE's ShotHeight is CollisionVertical(caster).shotHeight, and CE crouches a
+        /// humanlike only while its current job is a crouch job (AttackStatic, Wait_Combat,
+        /// ManTurret, ...). A pawn asked while walking or between jobs reports its standing
+        /// height (0.85 for a human) but fires from AttackStatic, crouched (0.46). So a
+        /// humanlike that is not crouching now gets CE's own crouched formula: its height
+        /// lowered to max(0.45 of it, the tallest partial cover beside it) + 0.01 + 0.15 of
+        /// it (CollisionVertical.CalculateHeightRange); everything else in that formula is the
+        /// same both ways and cancels. A hunter fires from its hunt job, standing, so it keeps
+        /// what it has.
+        /// </summary>
+        private static float FiringShotHeight(Verb verb)
+        {
+            float now = (float)pShotHeight.GetValue(verb);
+            if (!(verb.caster is Pawn pawn) || mIsCrouching == null || mBodyFactors == null
+                || !pawn.RaceProps.Humanlike || pawn.Downed || !pawn.Spawned
+                || (bool)mIsCrouching.Invoke(null, new object[] { pawn })
+                || pawn.CurJobDef == JobDefOf.Hunt)
+            {
+                return now;
+            }
+            float h = ((Vector2)mBodyFactors.Invoke(null, new object[] { pawn })).y;
+            float flying = pawn.Flying ? 1f : 0f;
+            float crouch = 0.45f * h;
+            Map map = pawn.Map;
+            foreach (IntVec3 c in GenAdjFast.AdjacentCells8Way(pawn.Position))
+            {
+                if (!c.InBounds(map))
+                {
+                    continue;
+                }
+                Thing cover = c.GetCover(map);
+                if (cover != null && cover.def.Fillage == FillCategory.Partial && cover.def.category != ThingCategory.Plant)
+                {
+                    float top = (float)pCvMax.GetValue(cCollisionVertical.Invoke(new object[] { cover })) - flying;
+                    if (top > crouch)
+                    {
+                        crouch = top;
+                    }
+                }
+            }
+            float crouched = Mathf.Min(h, crouch + 0.01f + h * 0.14999998f);
+            firingStanceAdjusted++;
+            return now - (h - crouched);
         }
 
         internal static float MinCollisionFor(float targetDistance)
@@ -1279,6 +1358,13 @@ namespace AsAboveSoBelow
             float shotRotation = (float)ABCECompat.fShotRotation.GetValue(proj);
             float shotHeight = (float)ABCECompat.fShotHeight.GetValue(proj);
             float shotSpeed = (float)ABCECompat.fShotSpeed.GetValue(proj);
+            if (!(proj.def?.projectile?.flyOverhead ?? false))
+            {
+                // Verb-overhead and guided rounds: placed by map coordinates, never crossing -
+                // marked BEFORE the remap, so that an unsolved one (no remap) does not fly
+                // from the shooter's band and cross floors on its own.
+                ABCEFlight.MarkMapCoordinates(proj);
+            }
             if (!ABCECompat.TryRemap(proj, map, bands, ref origin, ref shotAngle, ref shotRotation, ref shotHeight, shotSpeed, instant: false, verb, verb?.verbProps, out var r))
             {
                 return;
@@ -1287,11 +1373,6 @@ namespace AsAboveSoBelow
             ABCECompat.fShotRotation.SetValue(proj, shotRotation);
             ABCECompat.fShotHeight.SetValue(proj, shotHeight);
             ABCECompat.fMinCollision.SetValue(proj, ABCECompat.MinCollisionFor(r.newDist));
-            if (!(proj.def?.projectile?.flyOverhead ?? false))
-            {
-                // Verb-overhead and guided rounds: placed by map coordinates, never crossing.
-                ABCEFlight.MarkMapCoordinates(proj);
-            }
             ABCECompat.ceOriginsRemapped++;
             ABCombatRelay.Register(proj, launcher, r.bandFrom, r.bandTo, r.sol);
             if (ABV2Debug.LogCombat)
