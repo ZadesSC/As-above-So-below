@@ -402,10 +402,11 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// A relayed round whose starting or final band is the viewed one ticks every tick. Vanilla
-    /// steps a projectile the camera does not see up to 15 ticks at a time, and the view rect
-    /// is clipped to the viewed band, so a round on the other floor would otherwise jump along
-    /// its leg there while the relay draws it.
+    /// A relayed round on screen ticks every tick: its starting or final band is the viewed one
+    /// and its position, seen in that band, is in the camera's view (ABCombatRelay.WatchedFrom).
+    /// Vanilla steps a projectile the camera does not see up to 15 ticks at a time and tests
+    /// only its map cell, so a round on the other floor would otherwise jump along its leg
+    /// there while the relay draws it.
     /// </summary>
     [HarmonyPatch(typeof(Projectile), nameof(Projectile.UpdateRateTicks), MethodType.Getter)]
     public static class Patch_Projectile_ABRelayedTickRate
