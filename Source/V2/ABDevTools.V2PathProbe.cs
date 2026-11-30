@@ -230,11 +230,11 @@ namespace AsAboveSoBelow
                 }
                 else if (flag8 && !flag9)
                 {
-                    stringBuilder.AppendLine("    >> SAME ISLAND: no segmentation wanted. If the pawn cannot walk it, the component map disagrees with the pathfinder and THAT is the bug.");
+                    stringBuilder.AppendLine("    (island diagnostics only, not a routing verdict) same island on one level. The verdict is the pawn's own FindPathNow below.");
                 }
                 else if (flag8)
                 {
-                    stringBuilder.AppendLine("    >> SAME BAND, DIFFERENT ISLAND: native routing must cross out of this level and back through links.");
+                    stringBuilder.AppendLine("    (island diagnostics only, not a routing verdict) same level, different islands: a route has to leave this level through links and come back. The verdict is the pawn's own FindPathNow below.");
                 }
 
                 stringBuilder.AppendLine("  wormhole pairs on map = " + ABWormhole.PairCount(map));
@@ -291,7 +291,7 @@ namespace AsAboveSoBelow
                         stringBuilder.AppendLine(string.Concat(array3));
                     }
 
-                    stringBuilder.AppendLine("    " + num3 + " of 8 are standable, in the target's own band, and have an island. THOSE are the approach islands the planner seeds from - if one of them shares an island with a link anchor and the trip still fails, the island flood and the pathfinder disagree.");
+                    stringBuilder.AppendLine("    (island diagnostics only, not a routing verdict) " + num3 + " of 8 are standable, in the target's own level, and on an island. Native routing does not seed from these; the verdict is the pawn's own FindPathNow below.");
                 }
 
                 PawnPath pawnPath = null;
@@ -307,17 +307,19 @@ namespace AsAboveSoBelow
                     pawnPath?.ReleaseToPool();
                 }
 
-                if (flag6 && !flag13 && !flag8)
+                // THE ROUTING VERDICT: the pawn-specific native search above (TraverseParms.For(pawn), so link permissions
+                // for this pawn apply). The island lines are diagnostics only (#39 review).
+                if (!flag13 && !flag8)
                 {
-                    stringBuilder.AppendLine("  >> CROSS-BAND NOT FOUND: native routing found no crossing. Check that the links between these levels are crossable (not an elevator) and not forbidden to this pawn.");
+                    stringBuilder.AppendLine("  >> VERDICT (native FindPathNow for this pawn): NOT FOUND across levels. Check that the links between these levels are crossable (not an elevator) and that this pawn may pass them (forbidden, door permissions).");
                 }
-                else if (flag6 && !flag13)
+                else if (!flag13)
                 {
-                    stringBuilder.AppendLine("  >> SAME BAND, CanReach(Touch,Deadly)=True with NOT FOUND at the same mode: the region graph is connected but no walkable route exists (usually a diagonal-only link past an impassable cell). That is the re-issue loop.");
+                    stringBuilder.AppendLine("  >> VERDICT (native FindPathNow for this pawn): NOT FOUND on this level, including any route out through links and back." + (flag6 ? " CanReach(Touch,Deadly)=True disagrees: the region graph is connected but no route exists for this pawn (usually a diagonal-only gap past an impassable cell, or a link this pawn may not pass). That is the re-issue loop." : string.Empty));
                 }
-                else if (flag13)
+                else
                 {
-                    stringBuilder.AppendLine("  >> A path EXISTS, so this is not a connectivity failure. If the pawn is not advancing along it, the problem is movement or repeated re-targeting, not reachability.");
+                    stringBuilder.AppendLine("  >> VERDICT (native FindPathNow for this pawn): FOUND. This is not a connectivity failure; if the pawn is not advancing, the problem is movement or repeated re-targeting.");
                 }
             }
             else

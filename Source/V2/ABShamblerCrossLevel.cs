@@ -110,13 +110,17 @@ public static class ABShamblerCrossLevel
         // Another level: native routing crosses the links inside the path itself, so path to the target the way
         // vanilla's shambler does (bashing through the player's things) and attack the first blocker on the way -
         // never a link end, which is a crossing, not a wall.
+        // ⚠ THE PROBE CARRIES THE PAWN (#39 review). Native routing only checks a link's permission for the pawn in
+        // the TraverseParms; without it, a link this shambler may not pass would pass the probe, AttackMelee would
+        // be issued and fail in the pather, and - the probe having "succeeded" - the drop cache below would never
+        // engage, so every re-acquire ran another full synchronous search.
         PathFinderCostTuning? tuning = null;
         if (TuningField != null && TuningField.GetValue(null)is PathFinderCostTuning value2)
         {
             tuning = value2;
         }
 
-        using (PawnPath pawnPath = map.pathFinder.FindPathNow(pawn.Position, enemyTarget, TraverseParms.For(TraverseMode.PassAllDestroyablePlayerOwnedThings), tuning, PathEndMode.Touch))
+        using (PawnPath pawnPath = map.pathFinder.FindPathNow(pawn.Position, enemyTarget, TraverseParms.For(pawn, Danger.Deadly, TraverseMode.PassAllDestroyablePlayerOwnedThings), tuning, PathEndMode.Touch))
         {
             if (!pawnPath.Found)
             {
