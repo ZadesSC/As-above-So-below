@@ -704,10 +704,23 @@ public sealed class LandingMatrix : LandingCase
         // B x 20..32: a ladder and 1x2 stairs (facing east) into solid unexplored rock.
         SurfacePlot(20, 32);
         BasementRock(20, 32);
+        // Footprint-only (#37) digs just three granite cells here; at granite's own drop chance zero chunks is a
+        // coin flip, so the drop chance is forced to 1 for this dig and every dug cell must yield exactly one chunk.
+        var graniteRock = c.Def<ThingDef>("Granite").building;
+        float graniteChance = graniteRock.mineableDropChance;
+        graniteRock.mineableDropChance = 1f;
+        Building_ABStairs2 ladderB, stairsB;
         Rand.PushState(2803);
-        var ladderB = Link("AB2_LadderDown", At(23, Surface));
-        var stairsB = Link("AB2_StairsDown", At(29, Surface), Rot4.East);
-        Rand.PopState();
+        try
+        {
+            ladderB = Link("AB2_LadderDown", At(23, Surface));
+            stairsB = Link("AB2_StairsDown", At(29, Surface), Rot4.East);
+        }
+        finally
+        {
+            Rand.PopState();
+            graniteRock.mineableDropChance = graniteChance;
+        }
         // #37: a far end carves only its own footprint; the rock around it stays for the player to dig.
         var ladderApron = Far(ladderB)?.OccupiedRect() ?? CellRect.SingleCell(At(23, Basement));
         var stairsFar = Far(stairsB);
@@ -724,9 +737,11 @@ public sealed class LandingMatrix : LandingCase
         // With solid rock all round, a chunk has no free cell on the far floor but the link tile itself, so it drops
         // beside the near link instead.
         var chunks = CountOf("ChunkGranite", ladderApron.ExpandedBy(2).Cells.Concat(stairsApron.ExpandedBy(2).Cells)
-            .Concat(ladderB.OccupiedRect().ExpandedBy(3).Cells).Concat(stairsB.OccupiedRect().ExpandedBy(3).Cells)
+            .Concat(ladderB.OccupiedRect().ExpandedBy(5).Cells).Concat(stairsB.OccupiedRect().ExpandedBy(5).Cells)
             .Distinct());
-        c.Check("rock: carving drops granite chunks as mining would", chunks > 0, new { chunks });
+        int dug = (Far(ladderB)?.OccupiedRect().Area ?? 0) + (stairsFar?.OccupiedRect().Area ?? 0);
+        c.Check("rock: carving drops one granite chunk per dug cell as mining would (drop chance forced to 1)",
+            dug > 0 && chunks == dug, new { chunks, dug });
         c.Check("rock: no chunk lands on a link footprint",
             !Far(ladderB).OccupiedRect().Cells.Concat(stairsFar?.OccupiedRect().Cells ?? Enumerable.Empty<IntVec3>())
                 .Any(cell => cell.GetThingList(map).Any(t => t.def.defName == "ChunkGranite")));
@@ -737,7 +752,7 @@ public sealed class LandingMatrix : LandingCase
         BasementRock(36, 44, "MineableSteel");
         var ladderC = Link("AB2_LadderDown", At(40, Surface));
         // #37: only the 1x1 footprint is carved; with ore all round, its steel drops beside the near ladder.
-        var oreArea = CellRect.CenteredOn(At(40, Basement), 4).Cells.Concat(CellRect.CenteredOn(At(40, Surface), 4).Cells).ToList();
+        var oreArea = CellRect.CenteredOn(At(40, Basement), 4).Cells.Concat(CellRect.CenteredOn(At(40, Surface), 5).Cells).ToList();
         var steel = CountOf("Steel", oreArea);
         var perRock = c.Def<ThingDef>("MineableSteel").building.EffectiveMineableYield;
         c.Check("ore: linked into the vein", Linked(ladderC));
@@ -1618,7 +1633,7 @@ public sealed class LandingConstruction : LandingCase
         c.Check("first ladder: built and linked into the unexplored basement", Linked(first));
         c.Check("first ladder: its landing was dug out (footprint only)", At(30, Basement).GetEdifice(map) is Building_ABStairs2);
         // The yield drops beside the far landing when there is room, else beside the near ladder (#37).
-        var near = CellRect.CenteredOn(At(30, Basement), 4).Cells.Concat(CellRect.CenteredOn(At(30, Surface), 4).Cells).ToList();
+        var near = CellRect.CenteredOn(At(30, Basement), 4).Cells.Concat(CellRect.CenteredOn(At(30, Surface), 5).Cells).ToList();
         var steel = CountOf("Steel", near);
         var chunks = CountOf("ChunkGranite", near);
         c.Check("first ladder: the steel vein dropped steel", steel > 0, new { steel, chunks });
