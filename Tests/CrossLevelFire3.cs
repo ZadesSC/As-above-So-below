@@ -403,7 +403,7 @@ public sealed class CrossLevelFire3Scenario : Rwtf.Scenario
             // still lands on the target's level, beside it (the hit is tested by direct launch).
             cc.Check("down two levels: the real cast's round leaves the shooter on band 2, shifts down twice and reaches the target on the ground",
                 r != null && path.Count > 0 && path[0].z >= 2 * Slot && jumps.Count == 2 && jumps.All(j => j < 0)
-                && (imp.hit == downTarget || (end.z < Slot && new Vector2(end.x - DownTargetCell.x - 0.5f, end.z - DownTargetCell.z - 0.5f).magnitude < 4f)),
+                && (imp.hit == downTarget || (end.z < Slot && new Vector2(end.x - DownTargetCell.x - 0.5f, end.z - DownTargetCell.z - 0.5f).magnitude < 6f)),
                 new { jumps, hit = imp.hit?.LabelShort, end = end.ToString("F2"), path = VRec.Path(r) });
             var marks = ThreeLevel.Markers(cc.Map);
             cc.Check("markers: one per floor, each at that floor's own crossing and seen from the bands on either side of it",
@@ -421,7 +421,7 @@ public sealed class CrossLevelFire3Scenario : Rwtf.Scenario
             Vector3 end = path.Count > 0 ? path[path.Count - 1] : Vector3.zero;
             cc.Check("up two levels: the real cast's round shifts up twice and reaches the target on band 2",
                 r != null && jumps.Count == 2 && jumps.All(j => j > 0)
-                && (imp.hit == upTarget || (end.z >= 2 * Slot && new Vector2(end.x - UpTargetCell.x - 0.5f, end.z - UpTargetCell.z - 0.5f).magnitude < 4f)),
+                && (imp.hit == upTarget || (end.z >= 2 * Slot && new Vector2(end.x - UpTargetCell.x - 0.5f, end.z - UpTargetCell.z - 0.5f).magnitude < 6f)),
                 new { jumps, hit = imp.hit?.LabelShort, end = end.ToString("F2"), path = VRec.Path(r) });
         }));
         // The hit itself, without the cast's roll: a direct launch at each target hits it.

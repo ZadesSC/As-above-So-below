@@ -31,6 +31,12 @@ public sealed class CrossLevelFire3CEScenario : Rwtf.Scenario
     private Pawn downShooter, downTarget, upShooter, upTarget, solidShooter, solidTarget;
     private Pawn beltShooter, beltTarget, broadShooter, broadTarget;
     private Thing broadshield;
+    // Up past a wall: band 1 has a wall at band-local 22, under the edge of band 2's floor
+    // strip; the targets stand one cell further on. The up-crossing tick ends past the plane
+    // over that wall's cell.
+    private static readonly int[] WallColumns = { 150, 153, 156, 159 };
+    private static readonly int[] WallShooterZ = { 1, 2, 3, 4 }; // the line meets the plane at band-local 21.3..21.6, short of the wall
+    private readonly Pawn[] wallTargets = new Pawn[4];
     private readonly List<Func<Context, bool>> steps = new List<Func<Context, bool>>();
     private int stepIndex;
     private bool done, built;
@@ -61,6 +67,23 @@ public sealed class CrossLevelFire3CEScenario : Rwtf.Scenario
         broadShooter = Shooter("broad-shooter", BroadShooterCell);
         broadTarget = Target("broad-target", BroadTargetCell + new IntVec3(0, 0, 2));
         broadshield = ThreeLevel.SpawnBroadshield(c, BroadshieldCell);
+        for (int i = 0; i < WallColumns.Length; i++)
+        {
+            foreach (int z in new[] { Slot + 22, Slot + 23, Slot + 24 })
+            {
+                // Rock under the strip, as generation leaves it: a natural thin rock roof over
+                // band 1's cell (CE's box for it is 2 to 4 high), plus the rock itself at the
+                // strip's edge.
+                var cell = new IntVec3(WallColumns[i], 0, z);
+                foreach (var t in cell.GetThingList(c.Map).ToArray())
+                    if (!(t is Pawn)) t.Destroy();
+                c.Map.roofGrid.SetRoof(cell, RoofDefOf.RoofRockThin);
+                if (z == Slot + 22)
+                    GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), cell, c.Map);
+            }
+            // One cell further onto the strip than the wall below its edge.
+            wallTargets[i] = Target("wall-target-" + i, new IntVec3(WallColumns[i], 0, 2 * Slot + 23));
+        }
         CeRecorder.Install();
     }
 
@@ -126,6 +149,11 @@ public sealed class CrossLevelFire3CEScenario : Rwtf.Scenario
         //    crossing on each floor, in that floor's band; refused through a solid middle floor.
         steps.Add(cc =>
         {
+            var unarmed = new[] { downShooter, upShooter, solidShooter, beltShooter, broadShooter }
+                .Where(p => p.equipment?.PrimaryEq == null).Select(p => p.LabelShort + " dead=" + p.Dead + " downed=" + p.Downed + " at " + p.PositionHeld).ToArray();
+            cc.Check("every shooter still holds its rifle", unarmed.Length == 0, unarmed);
+            if (unarmed.Length > 0)
+                return true;
             var down = ThreeLevel.Solve(downShooter.equipment.PrimaryEq.PrimaryVerb, DownShooterCell, downTarget, out _);
             var up = ThreeLevel.Solve(upShooter.equipment.PrimaryEq.PrimaryVerb, UpShooterCell, upTarget, out _);
             var solid = ThreeLevel.Solve(solidShooter.equipment.PrimaryEq.PrimaryVerb, SolidShooterCell, solidTarget, out _);
@@ -155,6 +183,10 @@ public sealed class CrossLevelFire3CEScenario : Rwtf.Scenario
             // The last crossing and the hit can fall in the same tick (the sweep after the
             // crossing finds the target), leaving no sample in band 2: the impact point is.
             bool twice = jumps.Count == 2 || (jumps.Count == 1 && BandOfZ(imp.at.z) == 2);
+            // What stands under band 2's floor at the strip's edge (generated): the run that
+            // found the past-the-plane sweep bug was stopped there, at (70, 86) in band 1.
+            cc.Event("up-under-strip", Enumerable.Range(Slot + 20, 5).Select(z => new IntVec3(UpTargetCell.x, 0, z))
+                .Select(cell => cell.z + ": roof " + (cell.GetRoof(cc.Map)?.defName ?? "none") + ", " + string.Join("/", cell.GetThingList(cc.Map).Select(t => t.def.defName))).ToArray());
             cc.Check("CE up two levels: the real cast's round shifts up twice and hits",
                 r != null && twice && jumps.All(j => j > 0) && imp.hit == upTarget,
                 new { jumps, hit = imp.hit?.LabelShort, impactAt = imp.at.ToString("F2"), samples = CeRecorder.Path(r) });
@@ -199,6 +231,31 @@ public sealed class CrossLevelFire3CEScenario : Rwtf.Scenario
                 jumps.Count >= 1 && jumps.All(j => j < 0) && BandOfZ(end.z) < 2,
                 new { jumps, end = end.ToString("F2"), samples = CeRecorder.Path(r) });
         }));
+
+        // 5b. Firing up past a wall that stands in the band below, beyond the crossing: the part
+        //     of the crossing tick past the ceiling plane is swept in the band above, so the
+        //     wall under the next floor does not stop the round; it hits the target standing on
+        //     that floor. Four shooter distances, four tick phases.
+        int pastBefore = 0;
+        for (int i = 0; i < WallColumns.Length; i++)
+        {
+            int k = i;
+            steps.Add(Shot("past-wall-" + k, cc =>
+            {
+                if (k == 0)
+                    pastBefore = (int)AccessTools.Field(AccessTools.TypeByName("AsAboveSoBelow.ABCEFlight"), "cellsPastUpCrossing").GetValue(null);
+                return CrossLevelFireCEScenario.DirectLaunchFrom(cc.Map, upShooter, new IntVec3(WallColumns[k], 0, WallShooterZ[k]), new LocalTargetInfo(wallTargets[k]), null, null);
+            }, (cc, r) =>
+            {
+                var jumps = CeRecorder.JumpList(r);
+                var imp = CeRecorder.ImpactOf(r);
+                cc.Check("CE up past a wall in the band below (shooter " + WallShooterZ[k] + " out): the round crosses both floors and hits the target, not the wall under its floor",
+                    jumps.All(j => j > 0) && imp.hit == wallTargets[k],
+                    new { jumps, hit = imp.hit?.LabelShort ?? imp.hit?.def.defName, impactAt = imp.at.ToString("F2"), samples = CeRecorder.Path(r) });
+                if (k == WallColumns.Length - 1)
+                    cc.Event("past-up-crossing", new { cells = (int)AccessTools.Field(AccessTools.TypeByName("AsAboveSoBelow.ABCEFlight"), "cellsPastUpCrossing").GetValue(null) - pastBefore });
+            }));
+        }
 
         // 6. A shield belt two levels down absorbs the CE round that reaches it.
         float energyBefore = 0f;

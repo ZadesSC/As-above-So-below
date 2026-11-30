@@ -179,7 +179,7 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         parapetShooter = Armed("parapet-shooter", new IntVec3(65, 0, 89));
         parapetTarget = Plain("parapet-target", new IntVec3(65, 0, 8));
         interleaveTarget = Plain("offcam-target", new IntVec3(57, 0, 12));
-        watchTarget = Plain("watch-target", new IntVec3(64, 0, 6)); // clear of the rig's sandbags at (55, 14)
+        watchTarget = Plain("watch-target", new IntVec3(48, 0, 6)); // clear of the rig's sandbags at (55, 14) and the rockets' blasts at x 62
         downTarget = Plain("down-target", new IntVec3(59, 0, 12));
         // Sandbags on the roof 2 cells in front of the parapet shooter: inside vanilla's
         // 5-cell no-intercept zone, as on one floor.
@@ -649,7 +649,7 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         steps.Add(Shot("watched-from-below", cc =>
         {
             CrossLevelFireShow.ViewLevel(cc.Map, 0);
-            Find.CameraDriver.SetRootPosAndSize(new Vector3(61f, 0f, 15f), 14f);
+            Find.CameraDriver.SetRootPosAndSize(new Vector3(53f, 0f, 15f), 14f);
             return Fire(cc, edgeShooter, watchTarget);
         }, (cc, r) =>
         {
