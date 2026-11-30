@@ -749,6 +749,11 @@ namespace AsAboveSoBelow
         /// (<c>Mineable.Destroy(KillFinalize)</c>) needs a pawn's accumulated mining damage, gives a
         /// single unit without one, and can drop it on another band, so this mirrors it instead.
         /// </summary>
+        /// <summary>How far from the dug cell a yield may land on the far floor, and from the near link's centre on its
+        /// own floor, before falling back to anywhere on the far floor.</summary>
+        private const float YieldRadius = 2.9f;
+        private const float NearYieldRadius = 4.9f;
+
         internal static void Excavate(Building rock, Map map, ABBandMap bands, CellRect bandRect, CellRect footprint,
             CellRect nearFootprint)
         {
@@ -764,8 +769,11 @@ namespace AsAboveSoBelow
             yield.stackCount = Mathf.Max(1, b.EffectiveMineableYield);
             // Off the link's own footprint when there is room, so the landing stays clear; chunks are
             // passable items, so one beside the link never blocks its approach.
+            // ⚠ BOUNDED. GenPlace's Near search widens until it finds a free cell, so in solid rock it would drop the
+            // yield somewhere far off across the floor; keep it beside the dig or fall through to the near link.
             if (GenPlace.TryPlaceThing(yield, at, map, ThingPlaceMode.Near, null,
-                    c => bandRect.Contains(c) && !bands.InGutter(c) && !footprint.Contains(c)))
+                    c => bandRect.Contains(c) && !bands.InGutter(c) && !footprint.Contains(c)
+                        && (c - at).LengthHorizontalSquared <= YieldRadius * YieldRadius))
             {
                 return;
             }
@@ -775,8 +783,10 @@ namespace AsAboveSoBelow
             {
                 int nearBand = bands.BandOf(nearFootprint.CenterCell);
                 CellRect nearBandRect = nearBand >= 0 ? bands.RectOfBand(nearBand) : CellRect.Empty;
-                if (nearBand >= 0 && GenPlace.TryPlaceThing(yield, nearFootprint.CenterCell, map, ThingPlaceMode.Near,
-                        null, c => nearBandRect.Contains(c) && !bands.InGutter(c) && !nearFootprint.Contains(c)))
+                IntVec3 nearCentre = nearFootprint.CenterCell;
+                if (nearBand >= 0 && GenPlace.TryPlaceThing(yield, nearCentre, map, ThingPlaceMode.Near,
+                        null, c => nearBandRect.Contains(c) && !bands.InGutter(c) && !nearFootprint.Contains(c)
+                            && (c - nearCentre).LengthHorizontalSquared <= NearYieldRadius * NearYieldRadius))
                 {
                     return;
                 }
