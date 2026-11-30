@@ -245,7 +245,14 @@ public sealed class CrossLevelFire3Scenario : Rwtf.Scenario
     private static readonly IntVec3 BroadshieldCell = new IntVec3(120, 0, 3);
 
     private Pawn downShooter, downTarget, upShooter, upTarget, solidShooter, solidTarget, smokeShooter, smokeTarget;
-    private Pawn beltShooter, beltTarget, broadShooter, broadTarget;
+    private Pawn beltShooter, beltTarget, broadShooter, broadTarget, showShooter, showTarget, showShieldShooter, showShieldTarget;
+    // Photographed under --rendered: a two-level shot seen from the ground, and one stopped by
+    // a broadshield on the ground right after its last crossing.
+    private static readonly IntVec3 ShowShooterCell = new IntVec3(50, 0, 2 * Slot + 22);
+    private static readonly IntVec3 ShowTargetCell = new IntVec3(50, 0, 6);
+    private static readonly IntVec3 ShowShieldShooterCell = new IntVec3(140, 0, 2 * Slot + 22);
+    private static readonly IntVec3 ShowShieldTargetCell = new IntVec3(140, 0, 5);
+    private static readonly IntVec3 ShowShieldCell = new IntVec3(140, 0, 4);
     private Thing broadshield;
     private readonly List<Func<Context, bool>> steps = new List<Func<Context, bool>>();
     private int stepIndex;
@@ -280,6 +287,11 @@ public sealed class CrossLevelFire3Scenario : Rwtf.Scenario
         broadShooter = Shooter("broad-shooter", BroadShooterCell);
         broadTarget = Target("broad-target", BroadTargetCell);
         broadshield = ThreeLevel.SpawnBroadshield(c, BroadshieldCell);
+        showShooter = Shooter("show-shooter", ShowShooterCell);
+        showTarget = Target("show-target", ShowTargetCell);
+        showShieldShooter = Shooter("show-shield-shooter", ShowShieldShooterCell);
+        showShieldTarget = Target("show-shield-target", ShowShieldTargetCell);
+        ThreeLevel.SpawnBroadshield(c, ShowShieldCell);
         c.Check("the fixture has three bands and the layout's floors", (int)AccessTools.Field(AccessTools.TypeByName("AsAboveSoBelow.ABBandMap"), "bandCount").GetValue(ThreeLevelFixture.Bands(c.Map)) == 3
             && c.Map.terrainGrid.TerrainAt(DownShooterCell).defName == "AB_RoofSurface"
             && c.Map.terrainGrid.TerrainAt(new IntVec3(105, 0, Slot + 10)).defName == "AB_RoofSurface"
@@ -452,6 +464,7 @@ public sealed class CrossLevelFire3Scenario : Rwtf.Scenario
             return true;
         });
         ShieldSteps(c);
+        ShowSteps(c);
     }
 
 
@@ -509,6 +522,22 @@ public sealed class CrossLevelFire3Scenario : Rwtf.Scenario
                 VRec.Jumps(r) == 2 && imp.recorded && imp.hit == null && interceptTickAfterStep >= launchTick && broadTarget.health.hediffSet.hediffs.Count(h => h is Hediff_Injury) == broadInjuries,
                 new { end = end.ToString("F2"), launchTick, interceptTickAfterStep, hit = imp.hit?.LabelShort, path = VRec.Path(r) });
         }));
+    }
+
+    private void ShowSteps(Context c)
+    {
+        Func<object[]> marks(Pawn shooter, Pawn target) => () => new object[]
+        {
+            "shooter (top floor)", shooter.DrawPos,
+            "shooter seen from the ground", shooter.DrawPos - new Vector3(0f, 0f, 2 * Slot),
+            "target (ground)", target.DrawPos
+        };
+        var two = new CrossLevelShot("three-level-down", 0, new Vector3(50.5f, 0f, 14f), 11f,
+            () => { var r = DirectLaunch(c, showShooter, showTarget); return r != null; }, marks(showShooter, showTarget), maxFrames: 60);
+        var shield = new CrossLevelShot("three-level-shield", 0, new Vector3(140.5f, 0f, 12f), 11f,
+            () => { var r = DirectLaunch(c, showShieldShooter, showShieldTarget); return r != null; }, marks(showShieldShooter, showShieldTarget), maxFrames: 60);
+        steps.Add(cc => two.Advance(cc));
+        steps.Add(cc => shield.Advance(cc));
     }
 
     public override void Assert(Context c) => c.Check("the three-level checks ran", done);
