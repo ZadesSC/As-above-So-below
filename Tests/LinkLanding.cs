@@ -4130,6 +4130,9 @@ public sealed class LandingYieldOverflow : LandingCase
             longYield.surfaceType = SurfaceType.None;
             longYield.size = new IntVec2(2, 1);
             longYield.defaultPlacingRot = Rot4.East;
+            // ChunkGranite spawns at a random rotation (randomizeRotationOnSpawn), which overrides the placing rotation;
+            // off for the deterministic checks, on again for the last dig below.
+            longYield.randomizeRotationOnSpawn = false;
             var thingBefore = vein.mineableThing;
             int yieldBefore = vein.mineableYield;
             vein.mineableThing = longYield;
@@ -4159,28 +4162,46 @@ public sealed class LandingYieldOverflow : LandingCase
                 c.Check("rotated: at the band edge, an origin inside the band whose East rect reaches out of it is refused",
                     surfRect.Contains(edge) && !SpotAt(Rot4.East, edge, surfRect, CellRect.Empty), new { edge = edge.ToString() });
 
-                // In game: Excavate with this yield beside wood logs, near the band edge; every log survives and the
-                // placed yield's real rect stays on the far band, out of the gutter, off the link tile and off every log.
+                // In game: Excavate with this yield beside wood logs (alternate columns, so free vertical spots remain),
+                // at the band's edge. Every log survives and the placed yield's real rect stays on the far band, out of the
+                // gutter, off the link tile and off every log - at East, and at whatever rotation a random-rotation def gets.
                 var farRect = bandsC.RectOfBand(bandsC.BandOf(At(25, Basement)));
-                var dig = new IntVec3(25, 0, farRect.maxZ - 1);
-                var area = CellRect.CenteredOn(dig, 3).ClipInsideMap(map);
-                foreach (var cell in area.Cells.Where(x => x != dig && farRect.Contains(x))) { ClearCell(cell); map.terrainGrid.SetTerrain(cell, c.Def<TerrainDef>("Gravel")); }
-                if (!(dig.GetEdifice(map) is Mineable)) GenSpawn.Spawn(c.Def<ThingDef>("MineableSteel"), dig, map);
-                var logs = area.Cells.Where(x => x != dig && farRect.Contains(x) && x.x % 2 == 0)
-                    .Select(x => GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.WoodLog), x, map)).ToList();
-                var logSnap = logs.Select(t => (t, t.Position, t.stackCount)).ToList();
-                AccessTools.Method(typeof(ABLinkLanding), "Excavate").Invoke(null, new object[]
-                    { dig.GetEdifice(map), map, bandsC, farRect, CellRect.SingleCell(dig), CellRect.Empty });
-                var placedLong = map.listerThings.AllThings.Where(t => ReferenceEquals(t.def, longYield)).ToList();
-                c.Event("rotated", new { dig = dig.ToString(), placed = placedLong.Select(t => t.Position + " rot " + t.Rotation + " rect " + t.OccupiedRect()).ToList() });
-                c.Check("rotated: every log beside the dig survives (same thing, cell and count)",
-                    logSnap.All(x => x.t.Spawned && x.t.Position == x.Position && x.t.stackCount == x.stackCount));
-                // Logs on alternate columns leave free vertical (East) spots beside the dig, so the yield is placed.
-                c.Check("rotated: the placed yield's real rect is on the far band, out of the gutter, off the link tile and off every log",
-                    placedLong.Count == 1 && placedLong[0].Rotation == Rot4.East && placedLong.All(t => t.OccupiedRect().Cells.All(x => farRect.Contains(x) && !bandsC.InGutter(x) && x != dig
-                        && !logs.Any(l => l.Position == x))),
-                    new { placed = placedLong.Select(t => t.OccupiedRect().ToString()).ToList() });
-                foreach (var t in placedLong) if (t.Spawned) t.Destroy();
+                void Dig(int x, bool randomize, string label)
+                {
+                    longYield.randomizeRotationOnSpawn = randomize;
+                    var dig = new IntVec3(x, 0, farRect.maxZ - 1);
+                    var area = CellRect.CenteredOn(dig, 3).ClipInsideMap(map);
+                    foreach (var cell in area.Cells.Where(q => farRect.Contains(q)))
+                    {
+                        ClearCell(cell);
+                        map.terrainGrid.SetTerrain(cell, c.Def<TerrainDef>("Gravel"));
+                        map.fogGrid.Unfog(cell);
+                    }
+                    // The dig cell must be the vein carrying the test yield, not whatever rock the map put there.
+                    GenSpawn.Spawn(c.Def<ThingDef>("MineableSteel"), dig, map);
+                    map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+                    var logs = area.Cells.Where(q => q != dig && farRect.Contains(q) && q.x % 2 == 0)
+                        .Select(q => GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.WoodLog), q, map)).ToList();
+                    var logSnap = logs.Select(t => (t, t.Position, t.stackCount)).ToList();
+                    int lost0 = ABLinkLanding.YieldNotPlaced;
+                    AccessTools.Method(typeof(ABLinkLanding), "Excavate").Invoke(null, new object[]
+                        { dig.GetEdifice(map), map, bandsC, farRect, CellRect.SingleCell(dig), CellRect.Empty });
+                    var placedLong = map.listerThings.AllThings.Where(t => ReferenceEquals(t.def, longYield)).ToList();
+                    c.Event("rotated-" + label, new { dig = dig.ToString(), notPlaced = ABLinkLanding.YieldNotPlaced - lost0,
+                        placed = placedLong.Select(t => t.Position + " rot " + t.Rotation + " rect " + t.OccupiedRect()).ToList() });
+                    c.Check("rotated (" + label + "): every log beside the dig survives (same thing, cell and count)",
+                        logSnap.All(q => q.t.Spawned && q.t.Position == q.Position && q.t.stackCount == q.stackCount),
+                        new { lost = logSnap.Where(q => !q.t.Spawned).Select(q => q.Position.ToString()).ToList() });
+                    c.Check("rotated (" + label + "): the yield is placed" + (randomize ? "" : " at East")
+                        + ", its real rect on the far band, out of the gutter, off the link tile and off every log",
+                        placedLong.Count == 1 && (randomize || placedLong[0].Rotation == Rot4.East)
+                        && placedLong.All(t => t.OccupiedRect().Cells.All(q => farRect.Contains(q) && !bandsC.InGutter(q) && q != dig
+                            && !logs.Any(l => l.Position == q))),
+                        new { placed = placedLong.Select(t => t.Position + " rot " + t.Rotation + " rect " + t.OccupiedRect()).ToList() });
+                    foreach (var t in placedLong) if (t.Spawned) t.Destroy();
+                }
+                Dig(25, false, "placing rotation East");
+                Dig(33, true, "random rotation on spawn");
             }
             finally
             {

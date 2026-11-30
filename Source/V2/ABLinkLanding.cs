@@ -819,9 +819,30 @@ namespace AsAboveSoBelow
         internal static bool YieldSpotAllowed(Map map, ABBandMap bands, ThingDef yieldDef, Rot4 rot, IntVec3 c, CellRect rect,
             CellRect footprint, CellRect nearFootprint)
         {
-            // Every cell the yield would occupy at this rotation - not just its origin - must be on the floor's band,
-            // out of the gutter, off both link tiles, on no planned landing and over nothing it would wipe.
-            foreach (IntVec3 cell in GenAdj.OccupiedRect(c, rot, yieldDef.size))
+            // Every cell the yield would occupy - not just its origin - must be on the floor's band, out of the gutter,
+            // off both link tiles, on no planned landing and over nothing it would wipe. At the placing rotation; and
+            // since GenSpawn replaces that rotation with a random one for a def with randomizeRotationOnSpawn, at all four
+            // for such a def when it is not 1x1.
+            bool random = yieldDef.randomizeRotationOnSpawn && (yieldDef.size.x != 1 || yieldDef.size.z != 1);
+            for (int r = 0; r < 4; r++)
+            {
+                Rot4 at = random ? new Rot4(r) : rot;
+                if (!CellsAllowed(map, bands, yieldDef, GenAdj.OccupiedRect(c, at, yieldDef.size), rect, footprint, nearFootprint))
+                {
+                    return false;
+                }
+                if (!random)
+                {
+                    break;
+                }
+            }
+            return true;
+        }
+
+        private static bool CellsAllowed(Map map, ABBandMap bands, ThingDef yieldDef, CellRect occupied, CellRect rect,
+            CellRect footprint, CellRect nearFootprint)
+        {
+            foreach (IntVec3 cell in occupied)
             {
                 if (!cell.InBounds(map) || !rect.Contains(cell) || bands.InGutter(cell)
                     || footprint.Contains(cell) || nearFootprint.Contains(cell))
