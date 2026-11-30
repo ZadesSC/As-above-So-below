@@ -79,8 +79,18 @@ namespace AsAboveSoBelow
         // as fast as it did on screen. If the motion now reads hurried rather than the
         // crossing reading long, DOUBLE these - that is the other defensible reading of the
         // same approval, and it costs 2.67s per staircase.
+        /// <summary>The entry hold for a crossable link - the ONE delay, used both to price the crossing in native
+        /// routing (ABNativePortals) and to hold the pawn (Begin): the def's own <see cref="ABBandStairsExt.portalDelayTicks"/>
+        /// when set, else this mod's values, else the stairs value for any other directional link (another mod's
+        /// stairs). Zero, and so not crossable, for the elevator and for anything that is not a link.</summary>
         internal static bool TryPortalDelay(Building_Door link, out int ticks)
         {
+            int own = link.def.GetModExtension<ABBandStairsExt>()?.portalDelayTicks ?? 0;
+            if (own > 0)
+            {
+                ticks = own;
+                return true;
+            }
             ticks = link.def.defName switch
             {
                 "AB2_LadderUp" or "AB2_LadderDown" => LadderEntry,
@@ -89,6 +99,10 @@ namespace AsAboveSoBelow
                 "AB2_GrandStairsUp" or "AB2_GrandStairsDown" => GrandEntry,
                 _ => 0
             };
+            if (ticks == 0 && link is Building_ABStairs2 && ABLinkApproach.Directional(link))
+            {
+                ticks = StairsEntry;
+            }
             return ticks > 0;
         }
 
@@ -96,11 +110,6 @@ namespace AsAboveSoBelow
         private const int GrandEntry = 90;
         private const int LadderEntry = 110;
 
-        /// <summary>Elevator rides scale with distance, but sub-linearly and capped: a
-        /// sky-to-basement ride is three times the levels, not three times the patience.</summary>
-        private const int ElevEntryBase = 90;
-        private const int ElevEntryPerLevel = 16;
-        private const int ElevEntryMax = 130;
 
         /// <summary>V1's arrival flourish was 22 ticks for every link type and it does not
         /// need to be longer: the pawn is already where it belongs, this only eases it out
@@ -390,19 +399,13 @@ namespace AsAboveSoBelow
             c.phase = Phase.Entry;
             c.phaseStart = Find.TickManager.TicksGame;
 
-            int climb;
-            switch (c.kind)
+            // ⚠ THE HOLD IS THE PORTAL DELAY, NOT A PROPERTY OF THE CLIP (#38 review). Native routing prices the
+            // crossing with TryPortalDelay(near); holding for anything else makes the search lie (a third-party stair
+            // overridden to 10 ticks costing 10 but holding 90, a "ServiceLadder" priced as stairs but held as a
+            // ladder). KindOf only picks the art.
+            if (!TryPortalDelay(near, out int climb))
             {
-                case ClipKind.Grand: climb = GrandEntry; break;
-                case ClipKind.Ladder: climb = LadderEntry; break;
-                case ClipKind.Elevator:
-                {
-                    int levels = Mathf.Max(1, Mathf.Abs(toBand - fromBand));
-                    climb = Mathf.Min(ElevEntryMax,
-                        ElevEntryBase + ElevEntryPerLevel * (levels - 1));
-                    break;
-                }
-                default: climb = StairsEntry; break;
+                return false;
             }
             c.entryTicks = climb;
             c.emergeTicks = EmergeTicks;

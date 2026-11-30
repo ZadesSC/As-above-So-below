@@ -65,6 +65,14 @@ namespace AsAboveSoBelow
             }
 
             CellRect footprint = GenAdj.OccupiedRect(center, rot, def.Size);
+            // Native routing crosses mouth to mouth, so a mouth off the map or in the gutter between levels could never be
+            // crossed. (A footprint on a level always holds its mouth, so this is a guard, not a common refusal.)
+            if (def is ThingDef mouthDef && ABLinkApproach.TryGetFor(mouthDef, footprint, rot, out ABApproach approach)
+                && (!approach.mouth.InBounds(map) || aBBandMap.InGutter(approach.mouth)
+                    || !ABBands.SameBand(map, approach.mouth, center)))
+            {
+                return new AcceptanceReport("AB_LinkMouthOffLevel".Translate());
+            }
             LandingReport landing = def is ThingDef linkDef && ABLinkLanding.IsLinkDef(linkDef)
                 ? ABLinkLanding.CheckForUI(map, linkDef, center, rot, thingToIgnore)
                 : null;

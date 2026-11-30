@@ -18,7 +18,7 @@ public sealed class GrandStairRoutingFixture : FixtureProvider
         {
             var contract = layout.Contract;
             contract.Id = "aasb-grand-stair-routing";
-            contract.Intent = "Native trips on a mixed stair map and compatibility with built elevators";
+            contract.Intent = "Native trips on a mixed stair map; an existing elevator is an unusable building";
             contract.Interventions = contract.Interventions.Concat(new[] {
                 "paired-grand-staircase", "paired-elevator-spawned-as-existing-building",
                 "assigned-goto", "controlled-forbidden-links", "forced-crossing-animation"
@@ -46,7 +46,7 @@ public sealed class GrandStairRoutingScenario : Rwtf.Scenario
         (Upper, "AB2_GrandStairsUp", true),
         (Home, "AB2_GrandStairsDown", true),
         (Upper, "AB2_LadderUp", true),
-        (Home, "AB2_Elevator", false)
+        (Home, "AB2_LadderDown", true)
     };
 
     private Pawn walker;
@@ -61,7 +61,7 @@ public sealed class GrandStairRoutingScenario : Rwtf.Scenario
     private bool sawCrossing;
 
     public override string Id => "aasb.grand-stair-routing";
-    public override string Intent => "Use both grand stair directions and a ladder natively, then cross through an existing elevator";
+    public override string Intent => "Use both grand stair directions and a ladder natively; an existing elevator is disabled and not crossable";
     public override string ProgressionMode => "native-frames-v1";
     public override string EvidenceLevel => "assigned-job";
     public override string[] SupportedGameVersions => new[] { "1.7" };
@@ -106,8 +106,17 @@ public sealed class GrandStairRoutingScenario : Rwtf.Scenario
             }
             if (trip == 3)
             {
+                // #37: an existing elevator keeps native routing on, cannot be crossed (the only other routes, the
+                // ladder and the grand stairs, are forbidden at this point, so Home is unreachable) and says so; then
+                // the ladder is allowed again and the walk home goes down it, natively.
                 ladder.SetForbidden(true);
-                Spawn(c, elevator, ElevatorCell);
+                var built = Spawn(c, elevator, ElevatorCell);
+                c.Check("an existing elevator keeps native routing active", Native(c.Map));
+                c.Check("an existing elevator is not crossable: with the stairs forbidden, home is unreachable",
+                    !walker.CanReach(Home, PathEndMode.OnCell, Danger.Deadly));
+                c.Check("an existing elevator says it is disabled pending rework",
+                    built.GetInspectString().Contains("Elevator disabled pending rework"), new { inspect = built.GetInspectString() });
+                ladder.SetForbidden(false);
             }
 
             c.Check(link + " trip selected the expected routing mode", Native(c.Map) == native);
@@ -140,10 +149,9 @@ public sealed class GrandStairRoutingScenario : Rwtf.Scenario
 
     public override void AfterReload(Context c)
     {
-        c.Check("existing shaft still connects both floors after reload",
-            c.Map.listerThings.ThingsOfDef(elevator).Count == 2 && !Native(c.Map)
-            && c.Map.reachability.CanReach(ElevatorCell, ElevatorCell + new IntVec3(0, 0, 64),
-                PathEndMode.OnCell, TraverseParms.For(TraverseMode.PassDoors, Danger.Deadly)));
+        c.Check("after reload the existing elevator is still there, still disabled, and native routing stays on",
+            c.Map.listerThings.ThingsOfDef(elevator).Count == 2 && Native(c.Map)
+            && c.Map.listerThings.ThingsOfDef(elevator).All(t => t.GetInspectString().Contains("Elevator disabled pending rework")));
         c.Check("walker kept the final destination position", c.Subject<Pawn>("grand-stair-walker").Position == Home);
     }
 

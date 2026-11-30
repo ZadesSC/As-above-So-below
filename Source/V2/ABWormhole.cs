@@ -192,6 +192,13 @@ namespace AsAboveSoBelow
                 return;
             }
 
+            // Only pairs native routing can cross are stitched (elevators pending their rework, the anchor spike, a
+            // mouth off its level): a stitched pair the pather cannot cross is a job offered forever and never done.
+            if (!ABNativePortals.Crossable(a, b))
+            {
+                return;
+            }
+
             List<Pair> list = ListFor(a.Map);
             for (int i = 0; i < list.Count; i++)
             {

@@ -1216,6 +1216,15 @@ public sealed class LandingMatrix : LandingCase
                 members.Count == 3 && members.All(m => m.Counterparts.Count(cp => cp != null && cp.Spawned) == 2)
                 && members.Select(m => ABBands.BandOf(map, m.Position)).Distinct().Count() == 3,
                 new { members = members.Select(m => m.Position.ToString()) });
+            // #37: native routing is the only crossing and it has no elevator yet - an elevator is an unusable building:
+            // its shaft stands, but no member is stitched into the region graph (so nothing is ever offered through it)
+            // and every member says so.
+            var stitched = new List<KeyValuePair<Building_Door, Building_Door>>();
+            ABWormhole.CollectPairs(map, stitched);
+            c.Check("elevator: disabled pending rework - no member is stitched, and each one says so",
+                !stitched.Any(p => members.Contains(p.Key as Building_ABStairs2) || members.Contains(p.Value as Building_ABStairs2))
+                && members.All(m => m.GetInspectString().Contains("AB_ElevatorDisabled".Translate())),
+                new { stitched = stitched.Count, inspect = members.FirstOrDefault()?.GetInspectString() });
 
             // Fifth review: footprints that cross a level's edge. South-facing 1x2 stairs down and a south-facing
             // elevator anchored on the surface's first row (z 64): their own footprint dips into the gutter (z 63),
@@ -3117,5 +3126,463 @@ public sealed class LandingFallback : LandingCase
         _jobs?.UnpatchAll("aasb.test.landing-fallback");
         s_active = null;
         c.Check("screenshots taken", Shots.Count == 4, new { shots = Shots });
+    }
+}
+
+/// <summary>
+/// #37: a colonist in one sealed basement pocket, mining in another sealed pocket on the same floor, both pockets reached
+/// by their own ladder from one surface room - with an elevator elsewhere on the map. While any elevator switched the
+/// whole map to the segmented planner, its same-floor shortcut sent this to vanilla as a same-floor path between two
+/// disconnected pockets: ErroredPather, the job offered again, forever. Native routing crosses up one ladder and down
+/// the other in a single path search.
+/// </summary>
+public sealed class RoutingPockets : LandingCase
+{
+    public override string Id => "routing.pockets";
+
+    public override string Intent => "Pocket to pocket on one floor through two links, with an elevator on the map";
+
+    private static RoutingPockets s_active;
+    private Harmony _h;
+    private readonly Dictionary<string, int> _ends = new Dictionary<string, int>();
+    private Pawn _pawn;
+    private string _phase = "";
+    private int _t0;
+
+    public static void EndPrefix(Pawn_JobTracker __instance, JobCondition condition)
+    {
+        var self = s_active;
+        var job = __instance.curJob;
+        if (self == null || job == null || self._pawn == null || __instance != self._pawn.jobs) return;
+        var key = self._phase + "|" + job.def.defName + "|" + condition;
+        self._ends[key] = (self._ends.TryGetValue(key, out var n) ? n : 0) + 1;
+    }
+
+    private int Ends(string phase, string jobDef, JobCondition condition) =>
+        _ends.TryGetValue(phase + "|" + jobDef + "|" + condition, out var n) ? n : 0;
+
+    private static CellRect Carved(Map map, Building_ABStairs2 far) =>
+        (CellRect)AccessTools.Method(typeof(Building_ABStairs2), "LandingApron").Invoke(null, new object[] { map, far.OccupiedRect(), far.def });
+
+    protected override void Arrange(Context c)
+    {
+        var map = c.Map;
+        SurfacePlot(14, 110);
+        BasementRock(14, 110);
+        ABBands.CompOf(map).Open(0);
+        var l1 = Link("AB2_LadderDown", At(30, Surface));
+        var l2 = Link("AB2_LadderDown", At(60, Surface));
+        Link("AB2_Elevator", At(90, Surface));
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        var far1 = l1.Counterparts.First(x => x != null && x.Spawned);
+        var far2 = l2.Counterparts.First(x => x != null && x.Spawned);
+        var pocket1 = Carved(map, far1);
+        var pocket2 = Carved(map, far2);
+        var start = pocket1.Cells.First(x => !far1.OccupiedRect().Contains(x) && x.Standable(map));
+        var inside2 = pocket2.Cells.First(x => !far2.OccupiedRect().Contains(x) && x.Standable(map));
+        var rock = new IntVec3(pocket2.maxX + 1, 0, pocket2.CenterCell.z);
+
+        for (var i = 0; i < 40 && _pawn == null; i++)
+        {
+            var p = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+                forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+            if (p.WorkTypeIsDisabled(WorkTypeDefOf.Mining)) { Find.WorldPawns.PassToWorld(p, PawnDiscardDecideMode.Discard); continue; }
+            GenSpawn.Spawn(p, start, map);
+            p.workSettings.EnableAndInitialize();
+            foreach (var w in DefDatabase<WorkTypeDef>.AllDefs) if (!p.WorkTypeIsDisabled(w)) p.workSettings.SetPriority(w, w == WorkTypeDefOf.Mining ? 1 : 0);
+            p.skills.GetSkill(SkillDefOf.Mining).Level = 12;
+            _pawn = p;
+        }
+        var native = (bool)AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABNativePortals"), "UsesNativeRouting").Invoke(null, new object[] { map });
+        c.Check("setup: two sealed pockets on one floor, an elevator on the map, native routing on",
+            native && rock.GetEdifice(map) is Mineable, new { start = start.ToString(), inside2 = inside2.ToString(), rock = rock.ToString() });
+
+        s_active = this;
+        _h = new Harmony("aasb.test.routing-pockets");
+        _h.Patch(AccessTools.Method(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.EndCurrentJob)), prefix: new HarmonyMethod(typeof(RoutingPockets), nameof(EndPrefix)));
+
+        Do(() =>
+        {
+            _phase = "mine";
+            _t0 = Find.TickManager.TicksGame;
+            map.designationManager.AddDesignation(new Designation(rock, DesignationDefOf.Mine));
+            Speed(TimeSpeed.Fast);
+        });
+        Until("mine", () => !(rock.GetEdifice(map) is Mineable) || Find.TickManager.TicksGame - _t0 > 4000, 9000);
+        Do(() =>
+        {
+            c.Check("pocket to pocket: the rock in the other pocket is mined", !(rock.GetEdifice(map) is Mineable),
+                new { ends = _ends, pawn = _pawn.Position.ToString() });
+            c.Check("pocket to pocket: no ErroredPather (the old loop)", Ends("mine", "Mine", JobCondition.ErroredPather) == 0,
+                new { ends = _ends });
+            _pawn.workSettings.SetPriority(WorkTypeDefOf.Mining, 0);
+            _pawn.jobs.StopAll();
+            _pawn.DeSpawn();
+            GenSpawn.Spawn(_pawn, start, map);
+            _phase = "goto";
+            _t0 = Find.TickManager.TicksGame;
+            _pawn.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, inside2));
+        });
+        Until("goto", () => _pawn.Position == inside2 || Find.TickManager.TicksGame - _t0 > 3000, 9000);
+        Do(() =>
+        {
+            Speed(TimeSpeed.Paused);
+            c.Check("pocket to pocket: a walk order into the other pocket arrives", _pawn.Position == inside2,
+                new { pawn = _pawn.Position.ToString() });
+        });
+    }
+
+    protected override void Verify(Context c)
+    {
+        c.Event("job-ends", _ends);
+        _h?.UnpatchAll("aasb.test.routing-pockets");
+        s_active = null;
+    }
+}
+
+/// <summary>
+/// #37 benchmark: native routing's own overhead. The same three-level map with many link pairs (32, every level) or
+/// few (2), and 20 drafted colonists sent to random cells on other levels for a fixed number of ticks. Measured per path
+/// search: ABNativePortals.Prepare (time and managed allocation - it builds the portal edge table per request) and
+/// PathFinderJob.Execute (time, nodes expanded = cells left Closed, path length), so portal edges that distorted the
+/// heuristic would show as more nodes per path cell.
+/// </summary>
+public abstract class RoutingBenchmark : LandingCase
+{
+    protected abstract bool ManyLinks { get; }
+
+    public override string Intent => "Native routing overhead with " + (ManyLinks ? "32" : "2") + " link pairs and 20 cross-level walkers";
+
+    private const int Walkers = 20;
+    private const int RunTicks = 5000;
+
+    private static long s_prepareCalls, s_prepareTicks, s_prepareBytes;
+    private static long s_searches, s_searchTicks, s_nodes, s_pathCells, s_crossSearches, s_crossNodes, s_crossCells, s_crossTicks;
+    private static Map s_map;
+    private Harmony _h;
+    private readonly List<Pawn> _walkers = new List<Pawn>();
+    private readonly List<IntVec3> _cells = new List<IntVec3>();
+    private System.Random _rng;
+    private int _t0, _orders, _arrivals;
+    private readonly Dictionary<Pawn, IntVec3> _goal = new Dictionary<Pawn, IntVec3>();
+
+    public static void PreparePrefix(out (long t, long b) __state) =>
+        __state = (System.Diagnostics.Stopwatch.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread());
+
+    public static void PreparePostfix((long t, long b) __state)
+    {
+        System.Threading.Interlocked.Increment(ref s_prepareCalls);
+        System.Threading.Interlocked.Add(ref s_prepareTicks, System.Diagnostics.Stopwatch.GetTimestamp() - __state.t);
+        System.Threading.Interlocked.Add(ref s_prepareBytes, GC.GetAllocatedBytesForCurrentThread() - __state.b);
+    }
+
+    public static void ExecutePrefix(out long __state) => __state = System.Diagnostics.Stopwatch.GetTimestamp();
+
+    public static void ExecutePostfix(ref PathFinderJob __instance, long __state)
+    {
+        long ticks = System.Diagnostics.Stopwatch.GetTimestamp() - __state;
+        var grid = __instance.calcGrid;
+        int closed = 0;
+        for (int i = 0; i < grid.Length; i++)
+        {
+            if (grid[i].status == PathFinderJob.CalcNode.Status.Closed) closed++;
+        }
+        int cells = __instance.path.Length;
+        var map = s_map;
+        bool cross = map != null && ABBands.BandOf(map, __instance.start) != ABBands.BandOf(map, __instance.destCell);
+        System.Threading.Interlocked.Increment(ref s_searches);
+        System.Threading.Interlocked.Add(ref s_searchTicks, ticks);
+        System.Threading.Interlocked.Add(ref s_nodes, closed);
+        System.Threading.Interlocked.Add(ref s_pathCells, cells);
+        if (cross)
+        {
+            System.Threading.Interlocked.Increment(ref s_crossSearches);
+            System.Threading.Interlocked.Add(ref s_crossTicks, ticks);
+            System.Threading.Interlocked.Add(ref s_crossNodes, closed);
+            System.Threading.Interlocked.Add(ref s_crossCells, cells);
+        }
+    }
+
+    private void Order(Pawn p)
+    {
+        int band = ABBands.BandOf(Map, p.Position);
+        for (int tries = 0; tries < 20; tries++)
+        {
+            var cell = _cells[_rng.Next(_cells.Count)];
+            if (ABBands.BandOf(Map, cell) != band && cell.Standable(Map) && cell.GetFirstPawn(Map) == null)
+            {
+                _goal[p] = cell;
+                p.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, cell));
+                _orders++;
+                return;
+            }
+        }
+    }
+
+    protected override void Arrange(Context c)
+    {
+        var map = c.Map;
+        s_map = map;
+        SurfacePlot(14, 178);
+        BasementRoom(14, 178);
+        SkyPlot(14, 178);
+        ABBands.CompOf(map).Open(0);
+        ABBands.CompOf(map).Open(2);
+        int pairs = 0;
+        for (int k = 0; k < (ManyLinks ? 16 : 1); k++)
+        {
+            Link("AB2_LadderDown", At(22 + 10 * k, Surface, Z + 1));
+            Link("AB2_LadderUp", At(27 + 10 * k, Surface, Z - 1));
+            pairs += 2;
+        }
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        _cells.AddRange(Plot(16, 176, Basement, Z - 4, Z + 4));
+        _cells.AddRange(Plot(16, 176, Surface, Z - 4, Z + 4));
+        _cells.AddRange(Plot(16, 176, Sky, Z - 2, Z + 2));
+        _rng = new System.Random(3701);
+        for (int i = 0; i < Walkers; i++)
+        {
+            var p = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+                forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+            GenSpawn.Spawn(p, At(20 + 8 * i, Surface, Z + 3), map);
+            p.drafter.Drafted = true;
+            _walkers.Add(p);
+        }
+        var stitched = new List<KeyValuePair<Building_Door, Building_Door>>();
+        ABWormhole.CollectPairs(map, stitched);
+        var graph = AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABNativePortals"), "GraphFor").Invoke(null, new object[] { map });
+        int portalEdges = ((System.Collections.ICollection)AccessTools.Field(graph.GetType(), "Links").GetValue(graph)).Count;
+        c.Event("benchmark-setup", new { linkPairs = pairs, stitched = stitched.Count, portalEdges, walkers = Walkers, runTicks = RunTicks });
+        // Before timing anything: every link pair built is stitched and in the native graph (both directions), so a
+        // run that lost pairs cannot pass as the "many links" measurement (review).
+        c.Check("benchmark setup: every link pair is stitched and has both portal edges",
+            stitched.Count == pairs && portalEdges == 2 * pairs, new { pairs, stitched = stitched.Count, portalEdges });
+
+        _h = new Harmony("aasb.test.routing-benchmark");
+        _h.Patch(AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABNativePortals"), "Prepare"),
+            prefix: new HarmonyMethod(typeof(RoutingBenchmark), nameof(PreparePrefix)),
+            postfix: new HarmonyMethod(typeof(RoutingBenchmark), nameof(PreparePostfix)));
+        _h.Patch(AccessTools.Method(typeof(PathFinderJob), nameof(PathFinderJob.Execute)),
+            prefix: new HarmonyMethod(typeof(RoutingBenchmark), nameof(ExecutePrefix)),
+            postfix: new HarmonyMethod(typeof(RoutingBenchmark), nameof(ExecutePostfix)));
+
+        Do(() =>
+        {
+            s_prepareCalls = s_prepareTicks = s_prepareBytes = 0;
+            s_searches = s_searchTicks = s_nodes = s_pathCells = s_crossSearches = s_crossNodes = s_crossCells = s_crossTicks = 0;
+            _t0 = Find.TickManager.TicksGame;
+            foreach (var p in _walkers) Order(p);
+            Speed(TimeSpeed.Ultrafast);
+        });
+        Until("walk", () =>
+        {
+            foreach (var p in _walkers)
+            {
+                if (p.CurJobDef != JobDefOf.Goto)
+                {
+                    if (_goal.TryGetValue(p, out var g) && p.Position == g) _arrivals++;
+                    Order(p);
+                }
+            }
+            return Find.TickManager.TicksGame - _t0 >= RunTicks;
+        }, 90000);
+        Do(() =>
+        {
+            Speed(TimeSpeed.Paused);
+            double us(long t) => t * 1e6 / System.Diagnostics.Stopwatch.Frequency;
+            c.Event("benchmark", new
+            {
+                linkPairs = pairs, walkers = Walkers, ticks = Find.TickManager.TicksGame - _t0, orders = _orders, arrivals = _arrivals,
+                prepare = new { calls = s_prepareCalls, totalMs = us(s_prepareTicks) / 1000.0,
+                    meanUs = s_prepareCalls == 0 ? 0 : us(s_prepareTicks) / s_prepareCalls,
+                    bytesPerCall = s_prepareCalls == 0 ? 0 : s_prepareBytes / s_prepareCalls },
+                search = new { count = s_searches, totalMs = us(s_searchTicks) / 1000.0,
+                    meanUs = s_searches == 0 ? 0 : us(s_searchTicks) / s_searches,
+                    nodesPerSearch = s_searches == 0 ? 0 : (double)s_nodes / s_searches,
+                    nodesPerPathCell = s_pathCells == 0 ? 0 : (double)s_nodes / s_pathCells },
+                crossLevel = new { count = s_crossSearches, meanUs = s_crossSearches == 0 ? 0 : us(s_crossTicks) / s_crossSearches,
+                    nodesPerSearch = s_crossSearches == 0 ? 0 : (double)s_crossNodes / s_crossSearches,
+                    nodesPerPathCell = s_crossCells == 0 ? 0 : (double)s_crossNodes / s_crossCells },
+            });
+            c.Check("benchmark: walkers kept crossing levels", _arrivals > Walkers, new { arrivals = _arrivals, orders = _orders });
+        });
+    }
+
+    protected override void Verify(Context c)
+    {
+        _h?.UnpatchAll("aasb.test.routing-benchmark");
+        s_map = null;
+    }
+}
+
+public sealed class RoutingBenchmarkMany : RoutingBenchmark { public override string Id => "routing.benchmark.many"; protected override bool ManyLinks => true; }
+public sealed class RoutingBenchmarkFew : RoutingBenchmark { public override string Id => "routing.benchmark.few"; protected override bool ManyLinks => false; }
+
+/// <summary>
+/// #38 review: the hold at a link is the same delay native routing prices the crossing with
+/// (ABStairAnim.TryPortalDelay). Two third-party-style links, cloned from this mod's stairs: one overriding
+/// <c>portalDelayTicks</c> to 10, one named "...ServiceLadder..." with no override (stairs default, though the
+/// name reads as a ladder), plus this mod's own ladder as a control. A drafted colonist crosses each; the elapsed hold
+/// (crossing begun -> carried) is measured and must equal the priced delay.
+/// </summary>
+public sealed class RoutingPortalDelay : LandingCase
+{
+    public override string Id => "routing.portal-delay";
+
+    public override string Intent => "The hold at a link equals the delay native routing prices it with, for custom links";
+
+    private static RoutingPortalDelay s_active;
+    private Harmony _h;
+    private Pawn _pawn;
+    private int _begun = -1, _carried = -1;
+    private bool? _anim;
+    private readonly List<Building_ABStairs2> _custom = new List<Building_ABStairs2>();
+
+    public static void BeginPostfix(Pawn pawn, bool __result)
+    {
+        if (s_active != null && __result && pawn == s_active._pawn && s_active._begun < 0)
+            s_active._begun = Find.TickManager.TicksGame;
+    }
+
+    public static void CarryPrefix(Pawn pawn)
+    {
+        if (s_active != null && pawn == s_active._pawn && s_active._carried < 0)
+            s_active._carried = Find.TickManager.TicksGame;
+    }
+
+    /// <summary>A link def as another mod would ship it: this mod's stairs, renamed, with its own extension. Not added
+    /// to the DefDatabase (its far end is this mod's AB2_StairsUp); the things made from it are destroyed before the
+    /// reload so nothing saves a reference to it.</summary>
+    private static ThingDef CustomLink(ThingDef source, string defName, int portalDelayTicks)
+    {
+        var clone = AccessTools.Method(typeof(object), "MemberwiseClone");
+        var def = (ThingDef)clone.Invoke(source, null);
+        def.defName = defName;
+        def.modExtensions = source.modExtensions.Select(e =>
+        {
+            if (!(e is ABBandStairsExt ext)) return e;
+            var copy = (ABBandStairsExt)clone.Invoke(ext, null);
+            copy.portalDelayTicks = portalDelayTicks;
+            return (DefModExtension)copy;
+        }).ToList();
+        return def;
+    }
+
+    private static int PricedDelay(Building_Door link)
+    {
+        object[] args = { link, 0 };
+        bool ok = (bool)AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABStairAnim"), "TryPortalDelay").Invoke(null, args);
+        return ok ? (int)args[1] : -1;
+    }
+
+    /// <summary>The delay stored on the native graph's DIRECTED edge near -> far (-1 when there is no such edge).</summary>
+    private static int EdgeDelay(Map map, Building_Door near, Building_Door far)
+    {
+        var portals = AccessTools.TypeByName("AsAboveSoBelow.ABNativePortals");
+        var graph = AccessTools.Method(portals, "GraphFor").Invoke(null, new object[] { map });
+        foreach (var link in (System.Collections.IEnumerable)AccessTools.Field(graph.GetType(), "Links").GetValue(graph))
+        {
+            var t = link.GetType();
+            if (AccessTools.Field(t, "Near").GetValue(link) == near && AccessTools.Field(t, "Far").GetValue(link) == far)
+                return (int)AccessTools.Field(t, "Delay").GetValue(link);
+        }
+        return -1;
+    }
+
+    private Building_ABStairs2 Spawn(ThingDef def, IntVec3 at)
+    {
+        var thing = ThingMaker.MakeThing(def, GenStuff.DefaultStuffFor(def));
+        thing.SetFactionDirect(Faction.OfPlayer);
+        return (Building_ABStairs2)GenSpawn.Spawn(thing, at, Map, Rot4.North);
+    }
+
+    protected override void Arrange(Context c)
+    {
+        var map = c.Map;
+        SurfacePlot(14, 110);
+        BasementRoom(14, 110);
+        ABBands.CompOf(map).Open(0);
+        var stairs = c.Def<ThingDef>("AB2_StairsDown");
+        var quick = Spawn(CustomLink(stairs, "AB2Test_QuickStairsDown", 10), At(30, Surface));
+        var service = Spawn(CustomLink(stairs, "AB2Test_ServiceLadderDown", 0), At(65, Surface));
+        _custom.Add(quick);
+        _custom.Add(service);
+        var ladder = Link("AB2_LadderDown", At(100, Surface));
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        _anim = ABMod.Settings.transitAnim;
+        ABMod.Settings.transitAnim = true;
+
+        var cases = new[] { ("override 10", (Building_ABStairs2)quick, 10), ("no override, named ServiceLadder", service, 90),
+            ("this mod's ladder", ladder, 110) };
+        c.Check("setup: every link linked, and each prices the delay expected for it",
+            cases.All(x => Linked(x.Item2) && PricedDelay(x.Item2) == x.Item3),
+            new { priced = cases.Select(x => x.Item1 + " " + PricedDelay(x.Item2) + " linked " + Linked(x.Item2)).ToList() });
+        // The delay on each DIRECTED edge (review): near -> far carries the near end's delay. The 10-tick override's far
+        // end is this mod's stairs (90), so a bug that stored the far end's delay on the near end's edge reads 90 here.
+        c.Check("setup: the native graph's near -> far edge of each link stores that link's delay",
+            cases.All(x => EdgeDelay(map, x.Item2, Far(x.Item2)) == x.Item3),
+            new { edges = cases.Select(x => x.Item1 + " near->far " + EdgeDelay(map, x.Item2, Far(x.Item2))
+                + " far->near " + EdgeDelay(map, Far(x.Item2), x.Item2)).ToList() });
+        c.Check("setup: the override's reverse edge (far -> near) stores the far end's own delay, not the override",
+            EdgeDelay(map, Far(quick), quick) == PricedDelay(Far(quick)) && PricedDelay(Far(quick)) != 10,
+            new { reverse = EdgeDelay(map, Far(quick), quick), farPriced = PricedDelay(Far(quick)) });
+
+        _pawn = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+            forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+        GenSpawn.Spawn(_pawn, At(20, Surface, Z + 4), map);
+        _pawn.drafter.Drafted = true;
+
+        s_active = this;
+        _h = new Harmony("aasb.test.routing-portal-delay");
+        var pather = AccessTools.TypeByName("AsAboveSoBelow.ABWormholePather");
+        _h.Patch(AccessTools.Method(pather, "BeginCrossing"), postfix: new HarmonyMethod(typeof(RoutingPortalDelay), nameof(BeginPostfix)));
+        _h.Patch(AccessTools.Method(pather, "CarryNow"), prefix: new HarmonyMethod(typeof(RoutingPortalDelay), nameof(CarryPrefix)));
+
+        foreach (var (name, link, expected) in cases)
+        {
+            var near = link;
+            var far = Far(near);
+            int t0 = 0;
+            IntVec3 start = near.Position + new IntVec3(-3, 0, 3);
+            IntVec3 goal = far.Position + new IntVec3(3, 0, -3);
+            Do(() =>
+            {
+                _pawn.jobs.StopAll();
+                _pawn.Position = start;
+                _pawn.Notify_Teleported(false, true);
+                _begun = _carried = -1;
+                t0 = Find.TickManager.TicksGame;
+                _pawn.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, goal));
+                Speed(TimeSpeed.Normal);
+            });
+            Until("cross " + name, () => _pawn.Position == goal || Find.TickManager.TicksGame - t0 > 2500, 6000);
+            Do(() =>
+            {
+                Speed(TimeSpeed.Paused);
+                int held = _begun >= 0 && _carried >= 0 ? _carried - _begun : -1;
+                c.Event("portal-delay", new { link = name, priced = PricedDelay(near), held, begun = _begun, carried = _carried });
+                c.Check(name + ": the colonist crossed and arrived", _pawn.Position == goal, new { at = _pawn.Position.ToString(), goal = goal.ToString() });
+                int edge = EdgeDelay(map, near, far);
+                c.Check(name + ": the elapsed hold equals the delay on the near -> far edge (" + expected + " ticks)",
+                    edge == expected && held >= edge && held <= edge + 1, new { held, edge, priced = PricedDelay(near), expected });
+            });
+        }
+        Do(() =>
+        {
+            // Nothing made from the unregistered defs may be saved.
+            foreach (var l in _custom)
+            {
+                var far = Far(l);
+                if (l.Spawned) l.Destroy();
+                if (far != null && far.Spawned) far.Destroy();
+            }
+        });
+    }
+
+    protected override void Verify(Context c)
+    {
+        _h?.UnpatchAll("aasb.test.routing-portal-delay");
+        s_active = null;
+        if (_anim.HasValue) ABMod.Settings.transitAnim = _anim.Value;
     }
 }

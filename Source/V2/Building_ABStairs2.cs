@@ -19,6 +19,10 @@ namespace AsAboveSoBelow
         /// pairwise linked, instead of a single far end. levelDelta is ignored when set.</summary>
         public bool linksAllLevels;
 
+        /// <summary>Ticks a pawn is held at the mouth before crossing (native routing's portal delay). 0 uses this
+        /// mod's value for its own links, and the stairs value for another mod's directional link.</summary>
+        public int portalDelayTicks;
+
         /// <summary>
         /// WHERE THE ART'S OPENING IS, one entry per rotation in Rot4 order (north, east,
         /// south, west). Each is the landing tile as (dx,dz) from the footprint's SOUTH-WEST
@@ -595,10 +599,22 @@ namespace AsAboveSoBelow
                     mine = "Connects to level" + (levels.Count > 1 ? "s " : " ")
                         + string.Join(", ", levels);
                 }
+                if (levels.Count > 0 && !LinksAllLevels
+                    && !counterparts.Any(c => c != null && c.Spawned && ABNativePortals.Crossable(this, c)))
+                {
+                    mine = "Not connected: " + "AB_LinkNotCrossable".Translate();
+                }
             }
             if (lastBlock != null && !AnyLiveCounterpart)
             {
                 mine += ": " + lastBlock;
+            }
+            if (LinksAllLevels)
+            {
+                // Not crossable and not stitched (native routing has no elevator yet). The building and its shaft
+                // stay; a connection problem is still reported under it.
+                string disabled = "AB_ElevatorDisabled".Translate();
+                mine = lastBlock != null && !AnyLiveCounterpart ? disabled + "\n" + mine : disabled;
             }
             return string.IsNullOrEmpty(s) ? mine : s + "\n" + mine;
         }

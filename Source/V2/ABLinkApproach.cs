@@ -79,18 +79,29 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            CellRect r = link.OccupiedRect();
-            if (r.Width <= 0 || r.Height <= 0)
+            return TryGetFor(link.def, link.OccupiedRect(), link.Rotation, out a);
+        }
+
+        /// <summary>Directional for a def: rotatable art with an open side (every link but the elevator).</summary>
+        public static bool Directional(ThingDef def) =>
+            def != null && def.rotatable && !(def.GetModExtension<ABBandStairsExt>()?.linksAllLevels ?? false);
+
+        /// <summary>The approach of a link of <paramref name="def"/> occupying <paramref name="r"/> at
+        /// <paramref name="rot"/> - the same answer TryGet gives once it is built, so placement can ask first.</summary>
+        public static bool TryGetFor(ThingDef def, CellRect r, Rot4 rot, out ABApproach a)
+        {
+            a = default;
+            if (!Directional(def) || r.Width <= 0 || r.Height <= 0)
             {
                 return false;
             }
-            List<IntVec2> tags = link.def.GetModExtension<ABBandStairsExt>()?.approachCells;
-            if (tags != null && tags.Count == 4 && FromTag(r, tags[link.Rotation.AsInt & 3], ref a))
+            List<IntVec2> tags = def.GetModExtension<ABBandStairsExt>()?.approachCells;
+            if (tags != null && tags.Count == 4 && FromTag(r, tags[rot.AsInt & 3], ref a))
             {
                 a.tagged = true;
                 return true;
             }
-            Derive(r, link.Rotation, ref a);
+            Derive(r, rot, ref a);
             return true;
         }
 
