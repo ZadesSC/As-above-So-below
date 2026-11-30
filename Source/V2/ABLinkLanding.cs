@@ -773,7 +773,10 @@ namespace AsAboveSoBelow
             int nearBand = nearAt.IsValid && nearAt.InBounds(map) ? bands.BandOf(nearAt) : -1;
             CellRect nearRect = nearBand >= 0 ? bands.RectOfBand(nearBand) : CellRect.Empty;
             ThingDef yieldDef = b.mineableThing;
-            bool Allowed(IntVec3 c, CellRect rect) => YieldSpotAllowed(map, bands, yieldDef, c, rect, footprint, nearFootprint);
+            // ONE rotation for the placement and its check (review): passed explicitly to GenPlace, and the validator
+            // scans the rect the yield will really occupy at it.
+            Rot4 rot = yieldDef.defaultPlacingRot;
+            bool Allowed(IntVec3 c, CellRect rect) => YieldSpotAllowed(map, bands, yieldDef, rot, c, rect, footprint, nearFootprint);
 
             int remaining = Mathf.Max(1, b.EffectiveMineableYield);
             int limit = Mathf.Max(1, b.mineableThing.stackLimit);
@@ -783,13 +786,13 @@ namespace AsAboveSoBelow
                 Thing stack = ThingMaker.MakeThing(b.mineableThing);
                 stack.stackCount = Mathf.Min(remaining, limit);
                 remaining -= stack.stackCount;
-                if (GenPlace.TryPlaceThing(stack, at, map, ThingPlaceMode.Near, null, c => Allowed(c, bandRect)))
+                if (GenPlace.TryPlaceThing(stack, at, map, ThingPlaceMode.Near, null, c => Allowed(c, bandRect), rot))
                 {
                     continue;
                 }
                 // A part placed above is spawned; what is left in `stack` was not.
                 if (nearBand >= 0 && !stack.Destroyed && stack.stackCount > 0
-                    && GenPlace.TryPlaceThing(stack, nearAt, map, ThingPlaceMode.Near, null, c => Allowed(c, nearRect)))
+                    && GenPlace.TryPlaceThing(stack, nearAt, map, ThingPlaceMode.Near, null, c => Allowed(c, nearRect), rot))
                 {
                     continue;
                 }
@@ -813,16 +816,15 @@ namespace AsAboveSoBelow
         /// (GenSpawn.SpawningWipes), and GenPlace spawns with WipeMode.Vanish, so a storage cell whose own spot check
         /// accepts it would lose its items (#40 review).
         /// </summary>
-        internal static bool YieldSpotAllowed(Map map, ABBandMap bands, ThingDef yieldDef, IntVec3 c, CellRect rect,
+        internal static bool YieldSpotAllowed(Map map, ABBandMap bands, ThingDef yieldDef, Rot4 rot, IntVec3 c, CellRect rect,
             CellRect footprint, CellRect nearFootprint)
         {
-            if (!rect.Contains(c) || bands.InGutter(c) || footprint.Contains(c) || nearFootprint.Contains(c))
+            // Every cell the yield would occupy at this rotation - not just its origin - must be on the floor's band,
+            // out of the gutter, off both link tiles, on no planned landing and over nothing it would wipe.
+            foreach (IntVec3 cell in GenAdj.OccupiedRect(c, rot, yieldDef.size))
             {
-                return false;
-            }
-            foreach (IntVec3 cell in GenAdj.OccupiedRect(c, Rot4.North, yieldDef.size))
-            {
-                if (!cell.InBounds(map))
+                if (!cell.InBounds(map) || !rect.Contains(cell) || bands.InGutter(cell)
+                    || footprint.Contains(cell) || nearFootprint.Contains(cell))
                 {
                     return false;
                 }
