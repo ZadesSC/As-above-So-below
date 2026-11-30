@@ -46,7 +46,7 @@ public sealed class GrandStairRoutingScenario : Rwtf.Scenario
         (Upper, "AB2_GrandStairsUp", true),
         (Home, "AB2_GrandStairsDown", true),
         (Upper, "AB2_LadderUp", true),
-        (Home, "AB2_LadderUp", true)
+        (Home, "AB2_LadderDown", true)
     };
 
     private Pawn walker;
