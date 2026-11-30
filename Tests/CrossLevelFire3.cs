@@ -104,8 +104,11 @@ public static class ThreeLevel
                     c.Map.terrainGrid.SetTerrain(cell, terrain);
                 c.Map.fogGrid.Unfog(cell);
             }
+            // Ground everyone can stand on: generation can leave water or other impassable
+            // terrain in the strip.
+            var ground = c.Def<TerrainDef>("Gravel");
             foreach (var cell in new CellRect(2, 2, 188, 20))
-                Clear(cell, null);
+                Clear(cell, ground);
             foreach (var cell in new CellRect(2, Slot + 2, 188, 20))
                 Clear(cell, cell.x >= SolidX0 && cell.x <= SolidX1 ? floor : openAir);
             foreach (var cell in new CellRect(2, 2 * Slot + 2, 188, 20))
