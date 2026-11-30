@@ -1,3 +1,5 @@
+using System;
+using System.Linq;
 using System.Collections.Generic;
 using RimWorld;
 using UnityEngine;
@@ -366,7 +368,7 @@ namespace AsAboveSoBelow
                 IntVec3 farPos = bands.Translate(origin, band);
                 CellRect far = FarRect(bands, cpDef, origin, rot, band);
                 // Only the placement cursor shows the "leads into unexplored ground" hint, so only it pays for
-                // scanning the apron (81 cells for a vehicle ramp).
+                // scanning the landing (25 cells for a vehicle ramp).
                 if (wantFogHint && !report.AnyFogged)
                 {
                     foreach (IntVec3 c in Building_ABStairs2.LandingApron(map, far, cpDef))
@@ -748,8 +750,16 @@ namespace AsAboveSoBelow
         /// with <c>EffectiveMineableYield</c> as a full-yield miner would get it. Vanilla's own path
         /// (<c>Mineable.Destroy(KillFinalize)</c>) needs a pawn's accumulated mining damage, gives a
         /// single unit without one, and can drop it on another band, so this mirrors it instead.
+        ///
+        /// PLACED AS VANILLA MINING PLACES IT (#40 review): each stack-limit stack goes through
+        /// GenPlace.TryPlaceThing(Near) from the dug cell on the far floor, then from the near link on its own floor,
+        /// each with a validator that keeps it on that floor's band, out of the gutter, off both link tiles and off
+        /// planned landings. What neither placement takes is not spawned - exactly as vanilla mining with no room -
+        /// and a message names the amount. This never spawns onto an occupied cell, so no existing item is ever
+        /// displaced or destroyed.
         /// </summary>
-        internal static void Excavate(Building rock, Map map, ABBandMap bands, CellRect bandRect, CellRect footprint)
+        internal static void Excavate(Building rock, Map map, ABBandMap bands, CellRect bandRect, CellRect footprint,
+            CellRect nearFootprint)
         {
             ThingDef def = rock.def;
             IntVec3 at = rock.Position;
@@ -759,16 +769,104 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            Thing yield = ThingMaker.MakeThing(b.mineableThing);
-            yield.stackCount = Mathf.Max(1, b.EffectiveMineableYield);
-            // Off the link's own footprint when there is room, so the landing stays clear; chunks are
-            // passable items, so one beside the link never blocks its approach.
-            if (!GenPlace.TryPlaceThing(yield, at, map, ThingPlaceMode.Near, null,
-                    c => bandRect.Contains(c) && !bands.InGutter(c) && !footprint.Contains(c)))
+            IntVec3 nearAt = nearFootprint.Area > 0 ? nearFootprint.CenterCell : IntVec3.Invalid;
+            int nearBand = nearAt.IsValid && nearAt.InBounds(map) ? bands.BandOf(nearAt) : -1;
+            CellRect nearRect = nearBand >= 0 ? bands.RectOfBand(nearBand) : CellRect.Empty;
+            ThingDef yieldDef = b.mineableThing;
+            // ONE rotation for the placement and its check (review): passed explicitly to GenPlace, and the validator
+            // scans the rect the yield will really occupy at it.
+            Rot4 rot = yieldDef.defaultPlacingRot;
+            bool Allowed(IntVec3 c, CellRect rect) => YieldSpotAllowed(map, bands, yieldDef, rot, c, rect, footprint, nearFootprint);
+
+            int remaining = Mathf.Max(1, b.EffectiveMineableYield);
+            int limit = Mathf.Max(1, b.mineableThing.stackLimit);
+            int lost = 0;
+            while (remaining > 0)
             {
-                GenPlace.TryPlaceThing(yield, at, map, ThingPlaceMode.Near, null,
-                    c => bandRect.Contains(c) && !bands.InGutter(c));
+                Thing stack = ThingMaker.MakeThing(b.mineableThing);
+                stack.stackCount = Mathf.Min(remaining, limit);
+                remaining -= stack.stackCount;
+                if (GenPlace.TryPlaceThing(stack, at, map, ThingPlaceMode.Near, null, c => Allowed(c, bandRect), rot))
+                {
+                    continue;
+                }
+                // A part placed above is spawned; what is left in `stack` was not.
+                if (nearBand >= 0 && !stack.Destroyed && stack.stackCount > 0
+                    && GenPlace.TryPlaceThing(stack, nearAt, map, ThingPlaceMode.Near, null, c => Allowed(c, nearRect), rot))
+                {
+                    continue;
+                }
+                if (!stack.Spawned && !stack.Destroyed)
+                {
+                    lost += stack.stackCount;
+                }
+            }
+            if (lost > 0)
+            {
+                YieldNotPlaced += lost;
+                Messages.Message("AB_NoRoomForYield".Translate(lost, b.mineableThing.label), new TargetInfo(at, map),
+                    MessageTypeDefOf.NeutralEvent, historical: false);
             }
         }
+
+        /// <summary>
+        /// Whether excavation yield may be placed with its origin at <paramref name="c"/>: on the given floor's band, out
+        /// of the gutter, off both link tiles, and - over every cell it would occupy - on no planned landing and over
+        /// nothing it would WIPE. A modded yield that is impassable with surfaceType None wipes the items under it
+        /// (GenSpawn.SpawningWipes), and GenPlace spawns with WipeMode.Vanish, so a storage cell whose own spot check
+        /// accepts it would lose its items (#40 review).
+        /// </summary>
+        internal static bool YieldSpotAllowed(Map map, ABBandMap bands, ThingDef yieldDef, Rot4 rot, IntVec3 c, CellRect rect,
+            CellRect footprint, CellRect nearFootprint)
+        {
+            // Every cell the yield would occupy - not just its origin - must be on the floor's band, out of the gutter,
+            // off both link tiles and any other link's, on no planned landing and over nothing it would wipe. At the placing rotation; and
+            // since GenSpawn replaces that rotation with a random one for a def with randomizeRotationOnSpawn, at all four
+            // for such a def when it is not 1x1.
+            bool random = yieldDef.randomizeRotationOnSpawn && (yieldDef.size.x != 1 || yieldDef.size.z != 1);
+            for (int r = 0; r < 4; r++)
+            {
+                Rot4 at = random ? new Rot4(r) : rot;
+                if (!CellsAllowed(map, bands, yieldDef, GenAdj.OccupiedRect(c, at, yieldDef.size), rect, footprint, nearFootprint))
+                {
+                    return false;
+                }
+                if (!random)
+                {
+                    break;
+                }
+            }
+            return true;
+        }
+
+        private static bool CellsAllowed(Map map, ABBandMap bands, ThingDef yieldDef, CellRect occupied, CellRect rect,
+            CellRect footprint, CellRect nearFootprint)
+        {
+            foreach (IntVec3 cell in occupied)
+            {
+                if (!cell.InBounds(map) || !rect.Contains(cell) || bands.InGutter(cell)
+                    || footprint.Contains(cell) || nearFootprint.Contains(cell))
+                {
+                    return false;
+                }
+                List<Thing> things = cell.GetThingList(map);
+                for (int i = 0; i < things.Count; i++)
+                {
+                    // Any link's tile - not only this link's: a second link carved beside a first must not drop its
+                    // yield into the first one's doorway.
+                    if (things[i] is PlannedLanding || things[i] is Building_ABStairs2
+                        || GenSpawn.SpawningWipes(yieldDef, things[i].def))
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        /// <summary>Units of excavation yield that found no room and were not spawned, as vanilla mining (runtime only;
+        /// read by the scenario tests).</summary>
+        public static int YieldNotPlaced;
+
     }
 }

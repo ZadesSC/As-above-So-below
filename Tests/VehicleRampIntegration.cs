@@ -218,3 +218,181 @@ public sealed class VehicleRampIntegrationScenario : Rwtf.Scenario, IFixturePers
             far.SetForbidden(forbidden);
     }
 }
+
+/// <summary>
+/// #37 footprint-only vehicle ramps. The floor below is solid rock around the ramp's lower end before the ramp is built,
+/// so its far end is carved footprint-only, sealed in rock. A vehicle upstairs is ordered down to the parking area:
+/// it must fail cleanly (no path, no crossing, no job or movement churn). Then the case measures what clearance Vehicle
+/// Framework needs: it digs, in turn, A) just the exit lane VehicleRamps computes for this vehicle (2x7 for the 2x6
+/// Navistar), B) that lane plus a 4-wide passage to the open floor, B2) the lane extended sideways to the open floor at
+/// its full depth, C) the lane with 3 cells of turning room beside it and past its far end, out to the open floor -
+/// recording VF's reachability after each. A and B do not reach; B2 reaches down but not back up (no room to turn into
+/// the lane); C reaches both ways. Through C, the vehicle drives down through the ramp and back up.
+/// </summary>
+public sealed class RampEnclosedFarEnd : RampCase
+{
+    public override string Id => "ramps.enclosed-far-end";
+
+    public override string Intent => "A ramp whose far end is sealed in rock: the vehicle fails cleanly, then crosses and returns once an exit is dug";
+
+    protected override int StepTimeoutTicks => 6000;
+
+    private VehiclePawn _vehicle;
+    private Building_ABStairs2 _far;
+    private CellRect _block, _lane;
+    private IntVec3 _outward;
+    private long _crossings0;
+    private int _jobChanges, _moves, _stillSince;
+    private JobDef _lastJob;
+    private IntVec3 _lastPos;
+
+    private void Dig(CellRect rect)
+    {
+        var map = Ctx.Map;
+        foreach (var cell in rect.ClipInsideMap(map).Cells)
+        {
+            foreach (var t in cell.GetThingList(map).ToList())
+            {
+                if (t is Mineable || (t.def.category == ThingCategory.Building && !(t is Building_ABStairs2)))
+                {
+                    t.Destroy();
+                }
+            }
+        }
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+    }
+
+    protected override void Arrange(Context c)
+    {
+        var map = c.Map;
+        // Floor 0 around the ramp's lower end (LowerA) is solid granite; the parking area (x 58) stays open.
+        _block = new CellRect(20, 10, 30, 43);
+        foreach (var cell in _block.Cells)
+        {
+            if (cell.GetEdifice(map) == null)
+            {
+                foreach (var t in cell.GetThingList(map).Where(t => t.def.category == ThingCategory.Item).ToList()) t.Destroy();
+                GenSpawn.Spawn(ThingDefOf.Granite, cell, map);
+            }
+        }
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        var down = SpawnRamp("AB2_VehicleRampDown", UpperA, Rot4.North);
+        _far = CounterpartOf(down);
+        var foot = _far?.OccupiedRect() ?? CellRect.Empty;
+        c.Check("the far end landed in the rock, footprint only", _far != null && _far.Position == LowerA
+            && foot.Cells.All(x => !(x.GetEdifice(map) is Mineable))
+            && foot.ExpandedBy(1).Cells.Where(x => !foot.Contains(x)).All(x => x.GetEdifice(map) != null),
+            new { far = foot.ToString() });
+
+        _vehicle = SpawnVehicle(MainVehicle, UpperGoal, Rot4.North);
+        var lowerFloor = FloorOf(LowerA);
+        var edges = Table.EdgesFor(_vehicle.VehicleDef.size).Where(e => e.Group.ToFloor == lowerFloor).ToList();
+        bool found = edges.Count > 0;
+        var edge = found ? edges[0] : default;
+        _lane = found ? edge.ExitLane : CellRect.Empty;
+        _outward = found ? edge.Group.ExitOutward : IntVec3.Invalid;
+        c.Event("exit-lane", new { vehicle = _vehicle.VehicleDef.defName, size = _vehicle.VehicleDef.size.ToString(),
+            lane = _lane.ToString(), laneSize = _lane.Width + "x" + _lane.Height, mouth = found ? edge.Group.ExitMouth.ToString() : "-",
+            outward = _outward.ToString(), entryLane = found ? edge.EntryLane.ToString() : "-" });
+        c.Check("VehicleRamps has a descending crossing for this vehicle", found && _lane.Area > 0);
+
+        // ---- enclosed: the order must fail cleanly.
+        Step(Wait(60));
+        Step(ctx =>
+        {
+            var path = SyncPath(_vehicle, Parking);
+            var reach = Reach(_vehicle, _vehicle.Position, Parking);
+            _crossings0 = RampDiagnostics.Crossings;
+            bool ordered = Order(_vehicle, Parking);
+            ctx.Event("enclosed-order", new { path, reach, ordered, state = State(_vehicle) });
+            ctx.Check("enclosed: no vehicle path and no reachability down to the parking area", path.StartsWith("valid=False") && !reach,
+                new { path, reach });
+            _lastJob = _vehicle.CurJobDef;
+            _lastPos = _vehicle.Position;
+            _stillSince = ctx.Tick;
+            return true;
+        });
+        var watchStart = -1;
+        Step(ctx =>
+        {
+            if (watchStart < 0) watchStart = ctx.Tick;
+            if (_vehicle.CurJobDef != _lastJob) { _jobChanges++; _lastJob = _vehicle.CurJobDef; }
+            if (_vehicle.Position != _lastPos) { _moves++; _lastPos = _vehicle.Position; _stillSince = ctx.Tick; }
+            return ctx.Tick - watchStart >= 900;
+        });
+        Step(ctx =>
+        {
+            ctx.Event("enclosed-watch", new { jobChanges = _jobChanges, moves = _moves, stillFor = ctx.Tick - _stillSince,
+                crossings = RampDiagnostics.Crossings - _crossings0, state = State(_vehicle) });
+            ctx.Check("enclosed: the vehicle fails cleanly - no crossing, not moving, no repeating job or movement loop",
+                RampDiagnostics.Crossings == _crossings0 && !_vehicle.vehiclePather.Moving && _jobChanges <= 2
+                && ctx.Tick - _stillSince >= 300 && FloorOf(_vehicle.Position) != FloorOf(LowerA),
+                new { jobChanges = _jobChanges, moves = _moves, stillFor = ctx.Tick - _stillSince, state = State(_vehicle) });
+            return true;
+        });
+
+        // ---- measure: A) the exit lane only, B) plus a 4-wide passage east to the open floor, B2) full lane depth.
+        // Vehicle Framework's path grid updates on a delay, so each dig is measured after the grid has caught up.
+        var exitCell = LowerA + _outward * (3 + 6 / 2);
+        Step(ctx => { Dig(_lane); return true; });
+        Step(Wait(250));
+        Step(ctx =>
+        {
+            ctx.Event("dig-A", new { dug = _lane.ToString(), exitCell = exitCell.ToString(), pathToExitCell = SyncPath(_vehicle, exitCell),
+                pathToParking = SyncPath(_vehicle, Parking), reach = Reach(_vehicle, _vehicle.Position, Parking) });
+            var far = _outward.z > 0 ? _lane.maxZ : _lane.minZ;
+            Dig(new CellRect(_lane.minX, _outward.z > 0 ? far - 3 : far, _block.maxX + 1 - _lane.minX, 4));
+            return true;
+        });
+        Step(Wait(250));
+        Step(ctx =>
+        {
+            ctx.Event("dig-B", new { pathToParking = SyncPath(_vehicle, Parking), reach = Reach(_vehicle, _vehicle.Position, Parking) });
+            // B2: the passage as tall as the whole lane - turning room of the vehicle's length.
+            var tall = CellRect.FromLimits(_lane.minX, _lane.minZ, _block.maxX, _lane.maxZ);
+            Dig(tall);
+            ctx.Event("dig-B2-area", new { dug = tall.ToString() });
+            return true;
+        });
+        Step(Wait(250));
+        Step(ctx =>
+        {
+            // VF's own reachability through the ramp crossing is the verdict (its synchronous path search, recorded for
+            // diagnosis, did not see the dug cells in this fixture); the drive below proves it.
+            // B2 is one-way: the vehicle can leave the lane and turn east, but coming back it cannot turn from the strip
+            // into the lane towards the mouth - the strip ends at the lane's edge and nothing lies beyond the lane's end.
+            ctx.Event("dig-B2", new { pathToParking = SyncPath(_vehicle, Parking), reachDown = Reach(_vehicle, _vehicle.Position, Parking),
+                reachBackUp = Reach(_vehicle, Parking, UpperGoal) });
+            // C: the lane with turning room on every side the vehicle turns toward - 3 cells beside it away from the
+            // passage and 3 past its far end, out to the open floor.
+            var clearing = _outward.z > 0
+                ? CellRect.FromLimits(_lane.minX - 3, _lane.minZ, _block.maxX, _lane.maxZ + 3)
+                : CellRect.FromLimits(_lane.minX - 3, _lane.minZ - 3, _block.maxX, _lane.maxZ);
+            Dig(clearing);
+            ctx.Event("dig-C-area", new { dug = clearing.ToString(), size = clearing.Width + "x" + clearing.Height });
+            return true;
+        });
+        Step(Wait(250));
+        Step(ctx =>
+        {
+            // VF's own reachability through the ramp crossing is the verdict (its synchronous path search, recorded for
+            // diagnosis, did not see the dug cells in this fixture); the drives below prove it.
+            var path = SyncPath(_vehicle, Parking);
+            bool down = Reach(_vehicle, _vehicle.Position, Parking), up = Reach(_vehicle, Parking, UpperGoal);
+            ctx.Event("dig-C", new { pathToParking = path, reachDown = down, reachBackUp = up });
+            ctx.Check("dug: with the clearing in front of the mouth the parking area is reachable through the ramp, and back up",
+                down && up, new { path, down, up });
+            Shot("enclosed-far-end-dug.png", LowerA + new IntVec3(0, 0, 4));
+            return true;
+        });
+        Step(Wait(30));
+        Step(Drive(() => _vehicle, Parking, "down through the dug far end"));
+        Step(Drive(() => _vehicle, UpperGoal, "back up"));
+        Step(ctx =>
+        {
+            ctx.Check("dug: the vehicle crossed down and came back up", RampDiagnostics.Crossings - _crossings0 >= 2
+                && _vehicle.Position == UpperGoal, new { crossings = RampDiagnostics.Crossings - _crossings0, state = State(_vehicle) });
+            return true;
+        });
+    }
+}

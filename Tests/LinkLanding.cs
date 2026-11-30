@@ -704,23 +704,51 @@ public sealed class LandingMatrix : LandingCase
         // B x 20..32: a ladder and 1x2 stairs (facing east) into solid unexplored rock.
         SurfacePlot(20, 32);
         BasementRock(20, 32);
+        // Footprint-only (#37) digs just three granite cells here; at granite's own drop chance zero chunks is a
+        // coin flip, so the drop chance is forced to 1 for this dig and every dug cell must yield exactly one chunk.
+        var graniteRock = c.Def<ThingDef>("Granite").building;
+        float graniteChance = graniteRock.mineableDropChance;
+        graniteRock.mineableDropChance = 1f;
+        // Counted by identity, not by area: vanilla's Near placement may put a yield up to 12.9 cells away.
+        var chunkDef = c.Def<ThingDef>("ChunkGranite");
+        var chunksBefore = map.listerThings.ThingsOfDef(chunkDef).Select(t => t.thingIDNumber).ToHashSet();
+        int notPlaced0 = ABLinkLanding.YieldNotPlaced;
+        Building_ABStairs2 ladderB, stairsB;
         Rand.PushState(2803);
-        var ladderB = Link("AB2_LadderDown", At(23, Surface));
-        var stairsB = Link("AB2_StairsDown", At(29, Surface), Rot4.East);
-        Rand.PopState();
-        var ladderApron = CellRect.CenteredOn(At(23, Basement), 1);
+        try
+        {
+            ladderB = Link("AB2_LadderDown", At(23, Surface));
+            stairsB = Link("AB2_StairsDown", At(29, Surface), Rot4.East);
+        }
+        finally
+        {
+            Rand.PopState();
+            graniteRock.mineableDropChance = graniteChance;
+        }
+        // #37: a far end carves only its own footprint; the rock around it stays for the player to dig.
+        var ladderApron = Far(ladderB)?.OccupiedRect() ?? CellRect.SingleCell(At(23, Basement));
         var stairsFar = Far(stairsB);
-        var stairsApron = stairsFar == null ? CellRect.Empty : stairsFar.OccupiedRect().ExpandedBy(1);
+        var stairsApron = stairsFar == null ? CellRect.Empty : stairsFar.OccupiedRect();
         c.Check("rock: ladder and east-facing stairs linked", Linked(ladderB) && Linked(stairsB),
             new { stairsFar = stairsFar?.OccupiedRect().ToString(), near = stairsB.OccupiedRect().ToString() });
         c.Check("rock: the far stairs footprint matches the near one, rotated east",
             stairsFar != null && stairsFar.Rotation == Rot4.East && stairsFar.OccupiedRect().Width == 2
             && stairsFar.OccupiedRect().minX == stairsB.OccupiedRect().minX);
-        c.Check("rock: both landings and their aprons are dug out", ladderApron.Cells.Concat(stairsApron.Cells)
+        c.Check("rock: both landings are dug out, footprint only", ladderApron.Cells.Concat(stairsApron.Cells)
             .All(cell => cell.GetEdifice(map) == null || cell.GetEdifice(map) is Building_ABStairs2));
-        var chunks = CountOf("ChunkGranite", ladderApron.ExpandedBy(2).Cells.Concat(stairsApron.ExpandedBy(2).Cells)
-            .Distinct());
-        c.Check("rock: carving drops granite chunks as mining would", chunks > 0, new { chunks });
+        c.Check("rock: the rock around the far ladder is left standing (no apron)",
+            ladderApron.ExpandedBy(1).Cells.Where(x => !ladderApron.Contains(x)).All(x => x.GetEdifice(map) is Mineable));
+        var newChunks = map.listerThings.ThingsOfDef(chunkDef).Where(t => !chunksBefore.Contains(t.thingIDNumber)).ToList();
+        int chunks = newChunks.Count;
+        int dug = (Far(ladderB)?.OccupiedRect().Area ?? 0) + (stairsFar?.OccupiedRect().Area ?? 0);
+        c.Check("rock: carving drops one granite chunk per dug cell as mining would (drop chance forced to 1), all placed",
+            dug > 0 && chunks == dug && ABLinkLanding.YieldNotPlaced == notPlaced0,
+            new { chunks, dug, notPlaced = ABLinkLanding.YieldNotPlaced - notPlaced0 });
+        var linkTiles = new[] { ladderB, Far(ladderB), stairsB, stairsFar }.Where(x => x != null).SelectMany(x => x.OccupiedRect().Cells).ToHashSet();
+        c.Check("rock: every chunk is on one of the two link levels and off the link tiles",
+            newChunks.All(t => !linkTiles.Contains(t.Position) && (ABBands.BandOf(map, t.Position) == ABBands.BandOf(map, At(23, Basement))
+                || ABBands.BandOf(map, t.Position) == ABBands.BandOf(map, At(23, Surface)))),
+            new { chunks = newChunks.Select(t => t.Position.ToString()).ToList() });
         c.Check("rock: no chunk lands on a link footprint",
             !Far(ladderB).OccupiedRect().Cells.Concat(stairsFar?.OccupiedRect().Cells ?? Enumerable.Empty<IntVec3>())
                 .Any(cell => cell.GetThingList(map).Any(t => t.def.defName == "ChunkGranite")));
@@ -729,15 +757,25 @@ public sealed class LandingMatrix : LandingCase
         // C x 36..44: a ladder into a steel vein.
         SurfacePlot(36, 44);
         BasementRock(36, 44, "MineableSteel");
+        var steelBefore = map.listerThings.ThingsOfDef(ThingDefOf.Steel).Select(t => t.thingIDNumber).ToHashSet();
+        int steelQty0 = map.listerThings.ThingsOfDef(ThingDefOf.Steel).Sum(t => t.stackCount);
+        int oreNotPlaced0 = ABLinkLanding.YieldNotPlaced;
         var ladderC = Link("AB2_LadderDown", At(40, Surface));
-        var steel = CountOf("Steel", CellRect.CenteredOn(At(40, Basement), 4).Cells);
+        // #37: only the 1x1 footprint is carved; its steel is placed as vanilla mining places it.
+        var newSteel = map.listerThings.ThingsOfDef(ThingDefOf.Steel).Where(t => !steelBefore.Contains(t.thingIDNumber)).ToList();
+        // Quantity delta (review): a yield merged into an existing stack adds no new thing, but it adds steel.
+        var steel = map.listerThings.ThingsOfDef(ThingDefOf.Steel).Sum(t => t.stackCount) - steelQty0;
         var perRock = c.Def<ThingDef>("MineableSteel").building.EffectiveMineableYield;
         c.Check("ore: linked into the vein", Linked(ladderC));
-        c.Check("ore: carving the 3x3 landing yields full-yield steel for every vein cell",
-            steel >= perRock * 9 * c.Def<ThingDef>("MineableSteel").building.mineableDropChance * 0.99f && steel > 0,
-            new { steel, perRock });
-        c.Check("ore: dropped steel is not forbidden", CellRect.CenteredOn(At(40, Basement), 4).Cells
-            .SelectMany(cell => cell.GetThingList(map)).Where(t => t.def == ThingDefOf.Steel).All(t => !t.IsForbidden(Faction.OfPlayer)));
+        c.Check("ore: carving the 1x1 landing yields full-yield steel for its vein cell",
+            steel >= perRock * c.Def<ThingDef>("MineableSteel").building.mineableDropChance * 0.99f && steel > 0
+            && ABLinkLanding.YieldNotPlaced == oreNotPlaced0, new { steel, perRock, notPlaced = ABLinkLanding.YieldNotPlaced - oreNotPlaced0 });
+        c.Check("ore: the vein around the landing is left standing (no apron)",
+            CellRect.CenteredOn(At(40, Basement), 1).Cells.Where(x => x != At(40, Basement)).All(x => x.GetEdifice(map) is Mineable));
+        c.Check("ore: dropped steel is not forbidden, on a link level and off the link tiles", newSteel.All(t => !t.IsForbidden(Faction.OfPlayer)
+            && !ladderC.OccupiedRect().Contains(t.Position) && !Far(ladderC).OccupiedRect().Contains(t.Position)
+            && (ABBands.BandOf(map, t.Position) == ABBands.BandOf(map, At(40, Basement)) || ABBands.BandOf(map, t.Position) == ABBands.BandOf(map, At(40, Surface)))),
+            new { steel = newSteel.Select(t => t.Position + " x" + t.stackCount).ToList() });
 
         // D x 48..56: an unowned granite ruin wall where the ladder lands.
         SurfacePlot(48, 56);
@@ -1107,7 +1145,8 @@ public sealed class LandingMatrix : LandingCase
             var apronLadder = Link("AB2_LadderDown", At(172, Surface));
             c.Check("quest: with the vein only in the apron, the ladder links and the vein is left standing",
                 Linked(apronLadder) && questApron.Spawned && At(173, Basement).GetEdifice(map) == questApron);
-            c.Check("quest: the ordinary boulder in the same apron is still dug out", apronBoulder.Destroyed);
+            c.Check("quest: the ordinary boulder beside it is left standing too (only the footprint is carved)",
+                apronBoulder.Spawned);
 
             var before = ABLinkLanding.RefusedCompletions;
             var questFrame = SuppliedFrame(At(180, Surface));
@@ -1314,9 +1353,9 @@ public sealed class LandingMatrix : LandingCase
             c.Check("owned rock: a spawned ladder over it stays unconnected and the rock stands",
                 !Linked(ownedLadder) && ownedFoot.Spawned);
             var apronOwnedLadder = Link("AB2_LadderDown", At(132, Surface, Z + 3));
-            c.Check("owned rock: with owned rock only in the apron the ladder links, the owned rock stands and the "
-                + "ordinary boulder beside it is dug out", Linked(apronOwnedLadder) && ownedApron.Spawned
-                && plainApron.Destroyed);
+            c.Check("owned rock: with owned rock only beside the landing the ladder links, and the owned rock and the "
+                + "ordinary boulder beside it both stand (only the footprint is carved)", Linked(apronOwnedLadder)
+                && ownedApron.Spawned && plainApron.Spawned);
 
             // Seventh review: a foreign orphan is not adopted, so removing the player ladder cannot take it along.
             var foreignOrphanReport = CanPlace("AB2_LadderDown", At(154, Surface), Rot4.North);
@@ -1478,6 +1517,7 @@ public sealed class LandingConstruction : LandingCase
     private int _refusedAt;
     private int _loops;
     private float _casketFrameMaterials;
+    private int _steelBefore;
 
     protected override void Arrange(Context c)
     {
@@ -1485,7 +1525,8 @@ public sealed class LandingConstruction : LandingCase
         SurfacePlot(20, 100);
         // Unexplored basement: granite with a steel vein through the first ladder's landing.
         BasementRock(24, 36);
-        foreach (var cell in new[] { At(31, Basement, Z), At(31, Basement, Z + 1), At(30, Basement, Z + 1) })
+        // The landing cell itself is vein: footprint-only landings (#37) dig only that cell.
+        foreach (var cell in new[] { At(30, Basement, Z), At(31, Basement, Z), At(31, Basement, Z + 1), At(30, Basement, Z + 1) })
         {
             ClearCell(cell);
             GenSpawn.Spawn(c.Def<ThingDef>("MineableSteel"), cell, map);
@@ -1529,6 +1570,8 @@ public sealed class LandingConstruction : LandingCase
             View(At(36, Surface), 6f);
             StartVideo("construction", 3);
             Teleport(At(32, Surface, Z + 1));
+            // Steel baseline after all setup, just before the first frame is released (review).
+            _steelBefore = map.listerThings.ThingsOfDef(ThingDefOf.Steel).Sum(t => t.stackCount);
             _first.SetForbidden(false, false);
             Speed(TimeSpeed.Fast);
         });
@@ -1604,11 +1647,11 @@ public sealed class LandingConstruction : LandingCase
         var map = c.Map;
         var first = LinkAt(At(30, Surface));
         c.Check("first ladder: built and linked into the unexplored basement", Linked(first));
-        var apron = CellRect.CenteredOn(At(30, Basement), 1);
-        c.Check("first ladder: its landing and apron were dug out", apron.Cells.All(cell =>
-            cell.GetEdifice(map) == null || cell.GetEdifice(map) is Building_ABStairs2));
-        var near = CellRect.CenteredOn(At(30, Basement), 4).Cells.ToList();
-        var steel = CountOf("Steel", near);
+        c.Check("first ladder: its landing was dug out (footprint only)", At(30, Basement).GetEdifice(map) is Building_ABStairs2);
+        // The yield is placed as vanilla mining places it: within its Near reach (12.9) of the dig, else of the near ladder.
+        var near = CellRect.CenteredOn(At(30, Basement), 13).Cells.Concat(CellRect.CenteredOn(At(30, Surface), 13).Cells).Distinct().ToList();
+        // Quantity delta (review): pre-existing steel and a yield merged into an existing stack are both handled.
+        var steel = map.listerThings.ThingsOfDef(ThingDefOf.Steel).Sum(t => t.stackCount) - _steelBefore;
         var chunks = CountOf("ChunkGranite", near);
         c.Check("first ladder: the steel vein dropped steel", steel > 0, new { steel, chunks });
         c.Event("first-ladder-yield", new { steel, chunks });
@@ -2404,15 +2447,16 @@ public sealed class LandingMarkerSelect : LandingCase
 }
 
 /// <summary>
-/// Playtest of #34: placing a link where a plan (blueprint or frame) already stands - on the far landing, in the far
-/// apron, or under the link's own footprint - must be refused, and a plan appearing later must be refused at frame
-/// completion. Conduit and floor plans, which the link stands over, stay allowed.
+/// Playtest of #34: placing a link where a plan (blueprint or frame) already stands - on the far landing or under the
+/// link's own footprint - must be refused, and a plan appearing on the landing later must be refused at frame
+/// completion. Beside the far landing is allowed (no apron, #37). Conduit and floor plans, which the link stands over,
+/// stay allowed.
 /// </summary>
 public sealed class LandingPlans : LandingCase
 {
     public override string Id => "landing.plans";
 
-    public override string Intent => "Existing plans on a link's landing, apron or footprint refuse its placement";
+    public override string Intent => "Existing plans on a link's landing or footprint refuse its placement; beside the landing they do not";
 
     private readonly Dictionary<string, string> _reasons = new Dictionary<string, string>();
 
@@ -2465,8 +2509,7 @@ public sealed class LandingPlans : LandingCase
         ABBands.CompOf(map).Open(0);
         map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
 
-        // 1x2 stairs down facing north at x occupy (x, Z..Z+1); the far landing is (x, Z..Z+1) below; its apron
-        // the ring around it.
+        // 1x2 stairs down facing north at x occupy (x, Z..Z+1); the far landing is (x, Z..Z+1) below.
         WallPlan(At(20, Basement));
         GenConstruct.PlaceBlueprintForBuild(c.Def<ThingDef>("TableButcher"), At(26, Basement, Z + 1), map, Rot4.North,
             Faction.OfPlayer, GenStuff.DefaultStuffFor(c.Def<ThingDef>("TableButcher")));
@@ -2484,8 +2527,9 @@ public sealed class LandingPlans : LandingCase
         Expect(c, "far landing: the player's wall blueprint", 20, false);
         Expect(c, "far landing: the player's bench blueprint", 26, false);
         Expect(c, "far landing: the player's wall frame", 32, false);
-        Expect(c, "far apron: the player's wall blueprint", 38, false);
-        Expect(c, "far apron: the player's wall frame", 44, false);
+        // #37: no apron - a plan beside the far landing is the player's business, not the link's.
+        Expect(c, "beside the far landing: the player's wall blueprint", 38, true);
+        Expect(c, "beside the far landing: the player's wall frame", 44, true);
         Expect(c, "own footprint: the player's wall blueprint", 50, false);
         Expect(c, "own footprint: the player's wall frame", 56, false);
         Expect(c, "far landing: a conduit plan", 62, true);
@@ -2786,8 +2830,8 @@ public sealed class LandingPlans : LandingCase
             WallPlan(At(91, Basement, Z));
             before = ABLinkLanding.RefusedCompletions;
             nearFrame.CompleteConstruction(builder);
-            c.Check("a wall plan put in the apron after placement: completion is refused and the frame forbidden",
-                ABLinkLanding.RefusedCompletions == before + 1 && nearFrame.IsForbidden(Faction.OfPlayer));
+            c.Check("a wall plan put beside the landing after placement: completion is not refused (no apron)",
+                ABLinkLanding.RefusedCompletions == before && Linked(LinkAt(At(92, Surface))));
         });
     }
 
@@ -3161,8 +3205,17 @@ public sealed class RoutingPockets : LandingCase
     private int Ends(string phase, string jobDef, JobCondition condition) =>
         _ends.TryGetValue(phase + "|" + jobDef + "|" + condition, out var n) ? n : 0;
 
-    private static CellRect Carved(Map map, Building_ABStairs2 far) =>
-        (CellRect)AccessTools.Method(typeof(Building_ABStairs2), "LandingApron").Invoke(null, new object[] { map, far.OccupiedRect(), far.def });
+    /// <summary>A small dug pocket around a far end: its footprint plus one ring, cleared to ground (the player dug it).</summary>
+    private CellRect Pocket(Map map, Building_ABStairs2 far)
+    {
+        var pocket = far.OccupiedRect().ExpandedBy(1);
+        foreach (var cell in pocket.Cells.Where(x => !far.OccupiedRect().Contains(x)))
+        {
+            ClearCell(cell);
+            map.fogGrid.Unfog(cell);
+        }
+        return pocket;
+    }
 
     protected override void Arrange(Context c)
     {
@@ -3176,8 +3229,9 @@ public sealed class RoutingPockets : LandingCase
         map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
         var far1 = l1.Counterparts.First(x => x != null && x.Spawned);
         var far2 = l2.Counterparts.First(x => x != null && x.Spawned);
-        var pocket1 = Carved(map, far1);
-        var pocket2 = Carved(map, far2);
+        var pocket1 = Pocket(map, far1);
+        var pocket2 = Pocket(map, far2);
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
         var start = pocket1.Cells.First(x => !far1.OccupiedRect().Contains(x) && x.Standable(map));
         var inside2 = pocket2.Cells.First(x => !far2.OccupiedRect().Contains(x) && x.Standable(map));
         var rock = new IntVec3(pocket2.maxX + 1, 0, pocket2.CenterCell.z);
@@ -3684,4 +3738,527 @@ public sealed class ShamblerForbiddenLink : LandingCase
         s_denied = null;
         s_link = null;
     }
+}
+
+/// <summary>
+/// #37 footprint-only landings, in game: each far end lands sealed in solid rock (only its own footprint is carved),
+/// the ring of rock around it is designated through the real Mine designator, and three unattended miners per far end dig it out
+/// - landing on the link's own footprint (no exit yet), mining from there, then from the dug cells - and are finally
+/// ordered back up. Several sealed pockets on the same floor and no elevator in the combined case.
+/// </summary>
+public abstract class DigOut : LandingCase
+{
+    protected abstract (string name, string def, int x)[] Sites { get; }
+
+    public override string Intent => "Footprint-only far ends dug out by unattended miners: " + string.Join(", ", Sites.Select(s => s.name));
+
+    private sealed class DigSite
+    {
+        public string Name;
+        public Building_ABStairs2 Near, Far;
+        public CellRect Foot;
+        public List<IntVec3> Ring;
+    }
+
+    private static DigOut s_active;
+    private Harmony _h;
+    private readonly List<DigSite> _sites = new List<DigSite>();
+    private readonly List<Pawn> _pawns = new List<Pawn>();
+    private readonly Dictionary<string, int> _ends = new Dictionary<string, int>();
+    private readonly Dictionary<Pawn, (IntVec3 pos, int since)> _still = new Dictionary<Pawn, (IntVec3, int)>();
+    private readonly HashSet<string> _minedFromFoot = new HashSet<string>();
+    /// <summary>The miners actually seen on the far (basement) level: only these crossed, so only these must come back.</summary>
+    private readonly HashSet<Pawn> _crossed = new HashSet<Pawn>();
+    private int _farBand = -1;
+    private readonly HashSet<string> _shot = new HashSet<string>();
+    private int _maxStill, _t0;
+    private string _phase = "dig";
+
+    public static void EndPrefix(Pawn_JobTracker __instance, JobCondition condition)
+    {
+        var self = s_active;
+        var job = __instance.curJob;
+        if (self == null || job == null) return;
+        var pawn = self._pawns.FirstOrDefault(p => p.jobs == __instance);
+        if (pawn == null) return;
+        var key = self._phase + "|" + job.def.defName + "|" + condition;
+        self._ends[key] = (self._ends.TryGetValue(key, out var n) ? n : 0) + 1;
+    }
+
+    private int Ends(string phase, string jobDef, JobCondition condition) =>
+        _ends.TryGetValue(phase + "|" + jobDef + "|" + condition, out var n) ? n : 0;
+
+    private Pawn Miner(Context c, IntVec3 at)
+    {
+        for (var i = 0; i < 40; i++)
+        {
+            var p = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+                forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+            if (p.WorkTypeIsDisabled(WorkTypeDefOf.Mining)) { Find.WorldPawns.PassToWorld(p, PawnDiscardDecideMode.Discard); continue; }
+            GenSpawn.Spawn(p, at, c.Map);
+            p.workSettings.EnableAndInitialize();
+            foreach (var w in DefDatabase<WorkTypeDef>.AllDefs) if (!p.WorkTypeIsDisabled(w)) p.workSettings.SetPriority(w, w == WorkTypeDefOf.Mining ? 1 : 0);
+            p.skills.GetSkill(SkillDefOf.Mining).Level = 12;
+            return p;
+        }
+        throw new Unsupported("no colonist able to mine");
+    }
+
+    private IntVec3 Home(int i) => At(46 + 2 * i, Surface, Z + 4);
+
+    private void Sample()
+    {
+        int now = Find.TickManager.TicksGame;
+        foreach (var p in _pawns)
+        {
+            if (_phase == "dig" && p.Spawned && ABBands.BandOf(Map, p.Position) == _farBand) _crossed.Add(p);
+            if (!_still.TryGetValue(p, out var st) || st.pos != p.Position) _still[p] = (p.Position, now);
+            else if (p.CurJobDef == JobDefOf.Mine || p.CurJobDef == JobDefOf.Goto) _maxStill = Math.Max(_maxStill, now - st.since);
+            if (p.CurJobDef == JobDefOf.Mine)
+            {
+                var on = _sites.FirstOrDefault(s => s.Foot.Contains(p.Position));
+                if (on != null && _phase == "dig") _minedFromFoot.Add(on.Name);
+                if (on != null && _shot.Add(on.Name))
+                {
+                    View(p.Position, 5f, false);
+                    Shot("dig-out-" + on.Name.Replace(' ', '-') + "-miner-on-the-link");
+                }
+            }
+        }
+    }
+
+    protected override void Arrange(Context c)
+    {
+        var map = c.Map;
+        SurfacePlot(14, 110);
+        BasementRock(14, 110);
+        ABBands.CompOf(map).Open(0);
+        foreach (var (name, def, x) in Sites)
+        {
+            var near = Link(def, At(x, Surface));
+            var far = Far(near);
+            var site = new DigSite { Name = name, Near = near, Far = far, Foot = far?.OccupiedRect() ?? CellRect.Empty };
+            site.Ring = site.Foot.ExpandedBy(1).ClipInsideMap(map).Cells.Where(cell => !site.Foot.Contains(cell)).ToList();
+            _sites.Add(site);
+        }
+        map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        c.Check("every far end linked, footprint only, sealed in rock",
+            _sites.All(s => s.Far != null && s.Ring.All(cell => cell.GetEdifice(map) is Mineable)),
+            new { sites = _sites.Select(s => s.Name + " " + s.Foot + " rock " + s.Ring.Count(cell => cell.GetEdifice(map) is Mineable) + "/" + s.Ring.Count) });
+        for (var i = 0; i < 3 * Sites.Length; i++) _pawns.Add(Miner(c, Home(i)));
+        _farBand = ABBands.BandOf(map, _sites[0].Far.Position);
+
+        var mine = new Designator_Mine();
+        ABBandView.SetBand(map, 0, false);
+        int designated = 0;
+        foreach (var s in _sites)
+        {
+            foreach (var cell in s.Ring)
+            {
+                if (mine.CanDesignateCell(cell).Accepted)
+                {
+                    mine.DesignateSingleCell(cell);
+                    designated++;
+                }
+            }
+        }
+        ABBandView.SetBand(map, 1, false);
+        c.Check("the whole ring around every far end can be designated", designated == _sites.Sum(s => s.Ring.Count),
+            new { designated, ring = _sites.Sum(s => s.Ring.Count) });
+
+        s_active = this;
+        _h = new Harmony("aasb.test.dig-out");
+        _h.Patch(AccessTools.Method(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.EndCurrentJob)),
+            prefix: new HarmonyMethod(typeof(DigOut), nameof(EndPrefix)));
+        Do(() => { _t0 = Find.TickManager.TicksGame; Speed(TimeSpeed.Ultrafast); });
+        Until("dig", () =>
+        {
+            Sample();
+            bool done = map.designationManager.AllDesignations.All(d => d.def != DesignationDefOf.Mine);
+            return done || Find.TickManager.TicksGame - _t0 > 9500;
+        }, 90000);
+        Do(() =>
+        {
+            Speed(TimeSpeed.Paused);
+            int left = _sites.Sum(s => s.Ring.Count(cell => cell.GetEdifice(map) is Mineable));
+            c.Event("dig", new { ticks = Find.TickManager.TicksGame - _t0, left, ends = _ends, maxStillTicks = _maxStill, minedFrom = _minedFromFoot.ToList() });
+            c.Check("dig-out: every ring rock around every far end is mined", left == 0, new { left });
+            c.Check("dig-out: no Mine job ended Incompletable or ErroredPather (no loop)",
+                Ends("dig", "Mine", JobCondition.Incompletable) == 0 && Ends("dig", "Mine", JobCondition.ErroredPather) == 0,
+                new { ends = _ends });
+            // Sealed in rock, the footprint is the only cell a miner can stand on, so a Mine job worked from it means
+            // the arrival landed there and dug its way out from it.
+            c.Check("dig-out: a miner landed on each sealed far end's footprint and mined from it",
+                _sites.All(s => _minedFromFoot.Contains(s.Name)), new { minedFrom = _minedFromFoot.ToList() });
+            c.Check("dig-out: nobody stood still on a Mine or Goto job for more than 6000 ticks", _maxStill <= 6000,
+                new { maxStill = _maxStill });
+            _phase = "home";
+            for (var i = 0; i < _pawns.Count; i++)
+            {
+                _pawns[i].workSettings.SetPriority(WorkTypeDefOf.Mining, 0);
+                // Drafted, so a miner home first does not wander off while the others are still on their way.
+                _pawns[i].drafter.Drafted = true;
+                _pawns[i].jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, Home(i)));
+            }
+            _t0 = Find.TickManager.TicksGame;
+            Speed(TimeSpeed.Ultrafast);
+        });
+        Until("home", () => _pawns.Select((p, i) => p.Position == Home(i)).All(x => x) || Find.TickManager.TicksGame - _t0 > 3000, 40000);
+        Do(() =>
+        {
+            Speed(TimeSpeed.Paused);
+            // Explicitly per pawn that crossed (review): a miner that never left the surface proves nothing about the return.
+            var crossed = _pawns.Select((p, i) => (p, i)).Where(x => _crossed.Contains(x.p)).ToList();
+            c.Check("dig-out: miners reached the far level, at least one per sealed far end",
+                crossed.Count >= _sites.Count, new { crossed = crossed.Select(x => x.p.LabelShort).ToList(), sites = _sites.Count });
+            foreach (var (p, i) in crossed)
+            {
+                c.Check("dig-out: " + p.LabelShort + ", who crossed to the far level, came back up to their home cell",
+                    p.Spawned && ABBands.BandOf(map, p.Position) != _farBand && p.Position == Home(i),
+                    new { at = p.Position.ToString(), home = Home(i).ToString() });
+            }
+        });
+        foreach (var s in _sites)
+        {
+            var site = s;
+            Do(() => View(site.Far.Position, 5f));
+            Do(() => Shot("dig-out-" + site.Name.Replace(' ', '-') + "-dug"));
+        }
+    }
+
+    protected override void Verify(Context c)
+    {
+        _h?.UnpatchAll("aasb.test.dig-out");
+        s_active = null;
+        c.Check("screenshots taken", Shots.Count >= _sites.Count, new { shots = Shots });
+    }
+}
+
+public sealed class DigOutLadder : DigOut { public override string Id => "landing.dig-out.ladder"; protected override (string, string, int)[] Sites => new[] { ("ladder", "AB2_LadderDown", 30) }; }
+public sealed class DigOutStairs : DigOut { public override string Id => "landing.dig-out.stairs"; protected override (string, string, int)[] Sites => new[] { ("stairs", "AB2_StairsDown", 30) }; }
+public sealed class DigOutRamp : DigOut { public override string Id => "landing.dig-out.ramp"; protected override (string, string, int)[] Sites => new[] { ("vehicle ramp", "AB2_VehicleRampDown", 30) }; }
+public sealed class DigOutGrand : DigOut { public override string Id => "landing.dig-out.grand"; protected override (string, string, int)[] Sites => new[] { ("grand stairs", "AB2_GrandStairsDown", 30) }; }
+public sealed class DigOutPockets : DigOut
+{
+    public override string Id => "landing.dig-out.pockets";
+    protected override (string, string, int)[] Sites => new[] { ("ladder", "AB2_LadderDown", 30), ("stairs", "AB2_StairsDown", 55), ("grand stairs", "AB2_GrandStairsDown", 80) };
+}
+
+/// <summary>
+/// #40 review: excavation places its yield as vanilla mining does - GenPlace Near the dug cell on the far floor, then
+/// Near the near link on its floor, each kept to its own level, off the link tiles and planned landings - and what finds
+/// no room is not spawned, with a message. Steel's yield is forced to four stacks under a 1x1 ladder in a solid vein.
+/// Ample room: every unit placed, none on a link tile, all on the two link levels. Saturated (every cell either
+/// placement could reach already holds an item): every existing item untouched, the excess not spawned, the message
+/// shown, nothing on another level.
+/// </summary>
+public sealed class LandingYieldOverflow : LandingCase
+{
+    public override string Id => "landing.yield-overflow";
+
+    public override string Intent => "Excavation yield placed as vanilla mining: on its levels with room, not spawned (with a message) without";
+
+    private static List<Thing> Steel(Map map) => map.listerThings.ThingsOfDef(ThingDefOf.Steel).ToList();
+
+    private static List<string> LiveMessages()
+    {
+        var field = AccessTools.Field(typeof(Messages), "liveMessages");
+        var list = field?.GetValue(null) as System.Collections.IEnumerable;
+        var texts = new List<string>();
+        if (list == null) return texts;
+        foreach (var m in list)
+        {
+            var text = AccessTools.Field(m.GetType(), "text")?.GetValue(m);
+            texts.Add(text?.ToString() ?? "");
+        }
+        return texts;
+    }
+
+    /// <summary>Fills every cell vanilla's own Near placement would accept from <paramref name="centre"/> on its level:
+    /// full stacks of wood logs (so nothing merges) placed through GenPlace until it refuses, never on
+    /// <paramref name="skip"/>.</summary>
+    private List<Thing> Saturate(Map map, IntVec3 centre, IEnumerable<IntVec3> skipCells)
+    {
+        var bands = ABBands.CompOf(map);
+        var rect = bands.RectOfBand(bands.BandOf(centre));
+        var skip = new HashSet<IntVec3>(skipCells);
+        var logs = new List<Thing>();
+        for (int k = 0; k < 4000; k++)
+        {
+            var log = ThingMaker.MakeThing(ThingDefOf.WoodLog);
+            log.stackCount = ThingDefOf.WoodLog.stackLimit;
+            if (!GenPlace.TryPlaceThing(log, centre, map, ThingPlaceMode.Near, out Thing placed, null,
+                    cell => rect.Contains(cell) && !bands.InGutter(cell) && !skip.Contains(cell)))
+                break;
+            logs.Add(placed);
+        }
+        return logs;
+    }
+
+    protected override void Arrange(Context c)
+    {
+        var map = c.Map;
+        SurfacePlot(14, 110);
+        BasementRock(14, 110, "MineableSteel");
+        ABBands.CompOf(map).Open(0);
+        var vein = c.Def<ThingDef>("MineableSteel").building;
+        int yield0 = vein.mineableYield;
+        float chance0 = vein.mineableDropChance;
+        try
+        {
+            vein.mineableYield = 4 * ThingDefOf.Steel.stackLimit - 10;
+            vein.mineableDropChance = 1f;
+            int expected = vein.EffectiveMineableYield;
+            int stacks = (expected + ThingDefOf.Steel.stackLimit - 1) / ThingDefOf.Steel.stackLimit;
+            int farBand = ABBands.BandOf(map, At(40, Basement)), nearBand = ABBands.BandOf(map, At(40, Surface));
+
+            // ---- ample room: the near floor is open.
+            var before = Steel(map).Select(t => t.thingIDNumber).ToHashSet();
+            int lost0 = ABLinkLanding.YieldNotPlaced;
+            var ladder = Link("AB2_LadderDown", At(40, Surface));
+            var far = Far(ladder);
+            var placed = Steel(map).Where(t => !before.Contains(t.thingIDNumber)).ToList();
+            var links = ladder.OccupiedRect().Cells.Concat(far.OccupiedRect().Cells).ToList();
+            c.Event("ample", new { expected, stacks, placed = placed.Select(t => t.Position + " band " + ABBands.BandOf(map, t.Position) + " x" + t.stackCount).ToList() });
+            c.Check("ample: linked, the far end dug in the vein (footprint only)", Linked(ladder) && far != null
+                && CellRect.CenteredOn(far.Position, 1).Cells.Where(x => x != far.Position).All(x => x.GetEdifice(map) is Mineable));
+            c.Check("ample: every unit of the multi-stack yield is placed, none lost", stacks > 1
+                && placed.Sum(t => t.stackCount) == expected && ABLinkLanding.YieldNotPlaced == lost0,
+                new { expected, placed = placed.Sum(t => t.stackCount), notPlaced = ABLinkLanding.YieldNotPlaced - lost0 });
+            c.Check("ample: no stack on a link tile, every stack on one of the two link levels",
+                placed.All(t => !links.Contains(t.Position))
+                && placed.All(t => ABBands.BandOf(map, t.Position) == farBand || ABBands.BandOf(map, t.Position) == nearBand),
+                new { placed = placed.Select(t => t.Position + " band " + ABBands.BandOf(map, t.Position)).ToList() });
+
+            // ---- wipe (review): a modded yield that is impassable with surfaceType None wipes the items under it when
+            // spawned. A shelf beside the near link holds wood with a free slot - vanilla's checks accept that cell - and
+            // every other cell either placement could reach holds an item. The shelf's wood must survive.
+            var boulder = (ThingDef)AccessTools.Method(typeof(object), "MemberwiseClone").Invoke(c.Def<ThingDef>("ChunkGranite"), null);
+            boulder.defName = "AB2Test_ImpassableYield";
+            boulder.passability = Traversability.Impassable;
+            boulder.surfaceType = SurfaceType.None;
+            var shelfDef = DefDatabase<ThingDef>.GetNamedSilentFail("Shelf") ?? throw new Unsupported("no Shelf def");
+            var thing0 = vein.mineableThing;
+            int veinYield = vein.mineableYield;
+            vein.mineableThing = boulder;
+            vein.mineableYield = 1;
+            try
+            {
+                var wipeAt = At(65, Surface);
+                var shelf = ThingMaker.MakeThing(shelfDef, ThingDefOf.WoodLog);
+                shelf.SetFactionDirect(Faction.OfPlayer);
+                GenSpawn.Spawn(shelf, wipeAt + new IntVec3(2, 0, 0), map, Rot4.North);
+                var store = (shelf as IStoreSettingsParent)?.GetStoreSettings();
+                store?.filter.SetAllow(boulder, true);
+                store?.filter.SetAllow(ThingDefOf.WoodLog, true);
+                // Everything vanilla would accept around both placements is filled first, the shelf excluded; then the
+                // shelf gets its wood, one stack per cell, leaving its other slots free.
+                var keepOut = shelf.OccupiedRect().Cells.Concat(new[] { wipeAt }).ToList();
+                var others = Saturate(map, wipeAt, keepOut).Concat(Saturate(map, At(65, Basement), new[] { At(65, Basement) })).ToList();
+                var shelved = shelf.OccupiedRect().Cells.Select(cell =>
+                {
+                    var wood = ThingMaker.MakeThing(ThingDefOf.WoodLog);
+                    wood.stackCount = 5;
+                    return GenSpawn.Spawn(wood, cell, map);
+                }).ToList();
+
+                // What vanilla's own spot check says about the yield on each shelf cell (diagnostic).
+                var probe = ThingMaker.MakeThing(boulder);
+                var quality = AccessTools.Method(typeof(GenPlace), "PlaceSpotQualityAt");
+                var shelfQuality = shelf.OccupiedRect().Cells.Select(cell =>
+                {
+                    try
+                    {
+                        var ps = quality.GetParameters();
+                        var args = ps.Select(pi => pi.Name switch
+                        {
+                            "c" => (object)cell, "rot" => Rot4.North, "map" => map, "thing" => probe, "center" => cell,
+                            "allowStacking" => true, _ => pi.HasDefaultValue ? pi.DefaultValue : null
+                        }).ToArray();
+                        return cell + " " + quality.Invoke(null, args);
+                    }
+                    catch (Exception ex) { return cell + " " + ex.GetType().Name; }
+                }).ToList();
+                c.Event("wipe-probe", new { shelfPassability = shelfDef.passability.ToString(), shelfQuality,
+                    wipes = GenSpawn.SpawningWipes(boulder, ThingDefOf.WoodLog), walkable = shelf.Position.Walkable(map) });
+                // The guard itself, directly: a storage cell whose own spot check accepted this yield would lose its wood
+                // (vanilla 1.7's shelf rates it Unusable - see wipe-probe - but a modded storage need not).
+                var spot = AccessTools.Method(typeof(ABLinkLanding), "YieldSpotAllowed");
+                var bandsComp = ABBands.CompOf(map);
+                var surfaceRect = bandsComp.RectOfBand(bandsComp.BandOf(wipeAt));
+                bool Spot(ThingDef d, IntVec3 cell) => (bool)spot.Invoke(null, new object[]
+                    { map, bandsComp, d, d.defaultPlacingRot, cell, surfaceRect, CellRect.SingleCell(At(65, Basement)), CellRect.SingleCell(wipeAt) });
+                var emptyCell = At(65, Surface, Z + 6);
+                foreach (var t in emptyCell.GetThingList(map).Where(t => t.def.category == ThingCategory.Item).ToList()) t.Destroy();
+                c.Check("wipe guard: a shelf cell holding wood is refused for an impassable surfaceType-None yield (it would wipe the wood)",
+                    GenSpawn.SpawningWipes(boulder, ThingDefOf.WoodLog) && !Spot(boulder, shelf.Position));
+                c.Check("wipe guard: the same shelf cell is allowed for an ordinary chunk, and an empty cell for the impassable yield",
+                    Spot(c.Def<ThingDef>("ChunkGranite"), shelf.Position) && Spot(boulder, emptyCell),
+                    new { chunkOnShelf = Spot(c.Def<ThingDef>("ChunkGranite"), shelf.Position), boulderOnEmpty = Spot(boulder, emptyCell) });
+                // Refill the emptied cell so the scenario stays saturated; the survival snapshot is taken after this, just
+                // before the link is placed, so the refill cannot swap a snapshotted thing's identity (review).
+                others.AddRange(Saturate(map, wipeAt, keepOut));
+                var kept = shelved.Concat(others).Where(t => t.Spawned).Select(t => (t, t.Position, t.stackCount)).ToList();
+                int wipeLost0 = ABLinkLanding.YieldNotPlaced;
+                var wipeLink = Link("AB2_LadderDown", wipeAt);
+                // By reference: the clone shares ChunkGranite's index, so a def-keyed lister would also return natural chunks.
+                var boulders = map.listerThings.AllThings.Where(t => ReferenceEquals(t.def, boulder)).ToList();
+                c.Event("wipe", new { shelf = shelf.OccupiedRect().ToString(), shelved = shelved.Select(t => t.Position + " x" + t.stackCount + " spawned " + t.Spawned).ToList(),
+                    others = others.Count, boulders = boulders.Select(t => t.Position.ToString()).ToList(), notPlaced = ABLinkLanding.YieldNotPlaced - wipeLost0 });
+                c.Check("wipe: linked, a shelf with wood and free slots beside the near ladder", Linked(wipeLink) && store != null
+                    && shelved.All(t => t.Spawned) && shelf.OccupiedRect().Cells.Any(x => x.GetThingList(map).Count(t => t.def.category == ThingCategory.Item) < 3));
+                c.Check("wipe: the shelf's wood and every other existing item survive (same thing, cell and count)",
+                    kept.All(x => x.t.Spawned && !x.t.Destroyed && x.t.Position == x.Position && x.t.stackCount == x.stackCount),
+                    new { lost = kept.Where(x => !x.t.Spawned || x.t.Destroyed).Select(x => x.t.def.defName + " at " + x.Position).ToList() });
+                c.Check("wipe: the impassable yield was not placed over any item - with no other room it is not spawned",
+                    boulders.All(t => t.Position.GetThingList(map).All(o => o == t || o.def.category != ThingCategory.Item))
+                    && boulders.Count == 0 && ABLinkLanding.YieldNotPlaced - wipeLost0 == 1,
+                    new { boulders = boulders.Select(t => t.Position.ToString()).ToList(), notPlaced = ABLinkLanding.YieldNotPlaced - wipeLost0 });
+                foreach (var t in map.listerThings.AllThings.Where(t => ReferenceEquals(t.def, boulder)).ToList()) t.Destroy();
+                store?.filter.SetAllow(boulder, false);
+            }
+            finally
+            {
+                vein.mineableThing = thing0;
+                vein.mineableYield = veinYield;
+            }
+
+            // ---- rotated (review): a 2x1 impassable surfaceType-None yield whose defaultPlacingRot is East occupies, at
+            // East, a cell that its North rect does not. The check must scan the rect vanilla really places.
+            var longYield = (ThingDef)AccessTools.Method(typeof(object), "MemberwiseClone").Invoke(c.Def<ThingDef>("ChunkGranite"), null);
+            longYield.defName = "AB2Test_LongYield";
+            longYield.passability = Traversability.Impassable;
+            longYield.surfaceType = SurfaceType.None;
+            longYield.size = new IntVec2(2, 1);
+            longYield.defaultPlacingRot = Rot4.East;
+            // ChunkGranite spawns at a random rotation (randomizeRotationOnSpawn), which overrides the placing rotation;
+            // off for the deterministic checks, on again for the last dig below.
+            longYield.randomizeRotationOnSpawn = false;
+            var thingBefore = vein.mineableThing;
+            int yieldBefore = vein.mineableYield;
+            vein.mineableThing = longYield;
+            vein.mineableYield = 1;
+            try
+            {
+                var bandsC = ABBands.CompOf(map);
+                var spotM = AccessTools.Method(typeof(ABLinkLanding), "YieldSpotAllowed");
+                bool SpotAt(Rot4 r, IntVec3 cell, CellRect rect, CellRect foot) => (bool)spotM.Invoke(null, new object[]
+                    { map, bandsC, longYield, r, cell, rect, foot, CellRect.Empty });
+                IntVec3 EastOnly(IntVec3 o) => GenAdj.OccupiedRect(o, Rot4.East, longYield.size).Cells
+                    .First(x => !GenAdj.OccupiedRect(o, Rot4.North, longYield.size).Contains(x));
+                var surfRect = bandsC.RectOfBand(bandsC.BandOf(At(25, Surface)));
+                var origin = At(25, Surface, Z + 2);
+                var eastOnly = EastOnly(origin);
+                foreach (var cell in GenAdj.OccupiedRect(origin, Rot4.East, longYield.size).Cells.Concat(GenAdj.OccupiedRect(origin, Rot4.North, longYield.size).Cells))
+                    foreach (var t in cell.GetThingList(map).Where(t => t.def.category == ThingCategory.Item).ToList()) t.Destroy();
+                var log = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.WoodLog), eastOnly, map);
+                c.Check("rotated: an item in the East-only cell is caught at the real (East) rotation - a North-only scan misses it",
+                    !SpotAt(Rot4.East, origin, surfRect, CellRect.Empty) && SpotAt(Rot4.North, origin, surfRect, CellRect.Empty),
+                    new { origin = origin.ToString(), eastOnly = eastOnly.ToString() });
+                log.Destroy();
+                c.Check("rotated: a link tile in the East-only cell is refused, the same spot without it allowed",
+                    !SpotAt(Rot4.East, origin, surfRect, CellRect.SingleCell(eastOnly)) && SpotAt(Rot4.East, origin, surfRect, CellRect.Empty));
+                var edge = new[] { new IntVec3(25, 0, surfRect.maxZ), new IntVec3(25, 0, surfRect.minZ) }
+                    .First(o => GenAdj.OccupiedRect(o, Rot4.East, longYield.size).Cells.Any(x => !surfRect.Contains(x)));
+                // With randomizeRotationOnSpawn on, GenSpawn may spawn at any rotation, so a log in a cell that only a
+                // non-East rotation covers must still be refused - even though the placing rotation is East (review).
+                longYield.randomizeRotationOnSpawn = true;
+                var nonEastOnly = new[] { Rot4.North, Rot4.South, Rot4.West }
+                    .SelectMany(r => GenAdj.OccupiedRect(origin, r, longYield.size).Cells)
+                    .First(x => !GenAdj.OccupiedRect(origin, Rot4.East, longYield.size).Contains(x));
+                var otherLog = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.WoodLog), nonEastOnly, map);
+                c.Check("rotated: with random rotation on spawn, a log in a cell only a non-East rotation covers is refused (East-only scan would allow it)",
+                    !SpotAt(Rot4.East, origin, surfRect, CellRect.Empty), new { cell = nonEastOnly.ToString() });
+                longYield.randomizeRotationOnSpawn = false;
+                c.Check("rotated: the same spot is allowed when the def does not randomize its rotation",
+                    SpotAt(Rot4.East, origin, surfRect, CellRect.Empty));
+                otherLog.Destroy();
+                c.Check("rotated: at the band edge, an origin inside the band whose East rect reaches out of it is refused",
+                    surfRect.Contains(edge) && !SpotAt(Rot4.East, edge, surfRect, CellRect.Empty), new { edge = edge.ToString() });
+
+                // In game: Excavate with this yield beside wood logs (alternate columns, so free vertical spots remain),
+                // at the band's edge. Every log survives and the placed yield's real rect stays on the far band, out of the
+                // gutter, off the link tile and off every log - at East, and at whatever rotation a random-rotation def gets.
+                var farRect = bandsC.RectOfBand(bandsC.BandOf(At(25, Basement)));
+                void Dig(int x, bool randomize, string label)
+                {
+                    longYield.randomizeRotationOnSpawn = randomize;
+                    var dig = new IntVec3(x, 0, farRect.maxZ - 1);
+                    var area = CellRect.CenteredOn(dig, 3).ClipInsideMap(map);
+                    foreach (var cell in area.Cells.Where(q => farRect.Contains(q)))
+                    {
+                        ClearCell(cell);
+                        map.terrainGrid.SetTerrain(cell, c.Def<TerrainDef>("Gravel"));
+                        map.fogGrid.Unfog(cell);
+                    }
+                    // The dig cell must be the vein carrying the test yield, not whatever rock the map put there.
+                    GenSpawn.Spawn(c.Def<ThingDef>("MineableSteel"), dig, map);
+                    map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+                    // A random-rotation yield needs a spot clear at all four rotations, which alternate log columns never
+                    // leave; so in that case a 3x3 block beside the dig is left free.
+                    var block = new CellRect(dig.x + 1, dig.z - 3, 3, 3);
+                    var logs = area.Cells.Where(q => q != dig && farRect.Contains(q) && q.x % 2 == 0 && !(randomize && block.Contains(q)))
+                        .Select(q => GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.WoodLog), q, map)).ToList();
+                    var logSnap = logs.Select(t => (t, t.Position, t.stackCount)).ToList();
+                    int lost0 = ABLinkLanding.YieldNotPlaced;
+                    AccessTools.Method(typeof(ABLinkLanding), "Excavate").Invoke(null, new object[]
+                        { dig.GetEdifice(map), map, bandsC, farRect, CellRect.SingleCell(dig), CellRect.Empty });
+                    var placedLong = map.listerThings.AllThings.Where(t => ReferenceEquals(t.def, longYield)).ToList();
+                    c.Event("rotated-" + label, new { dig = dig.ToString(), notPlaced = ABLinkLanding.YieldNotPlaced - lost0,
+                        placed = placedLong.Select(t => t.Position + " rot " + t.Rotation + " rect " + t.OccupiedRect()).ToList() });
+                    c.Check("rotated (" + label + "): every log beside the dig survives (same thing, cell and count)",
+                        logSnap.All(q => q.t.Spawned && q.t.Position == q.Position && q.t.stackCount == q.stackCount),
+                        new { lost = logSnap.Where(q => !q.t.Spawned).Select(q => q.Position.ToString()).ToList() });
+                    c.Check("rotated (" + label + "): the yield is placed" + (randomize ? "" : " at East")
+                        + ", its real rect on the far band, out of the gutter, off the link tile and off every log",
+                        placedLong.Count == 1 && (randomize || placedLong[0].Rotation == Rot4.East)
+                        && placedLong.All(t => t.OccupiedRect().Cells.All(q => farRect.Contains(q) && !bandsC.InGutter(q) && q != dig
+                            && !logs.Any(l => l.Position == q))),
+                        new { placed = placedLong.Select(t => t.Position + " rot " + t.Rotation + " rect " + t.OccupiedRect()).ToList() });
+                    foreach (var t in placedLong) if (t.Spawned) t.Destroy();
+                }
+                Dig(25, false, "placing rotation East");
+                Dig(33, true, "random rotation on spawn");
+            }
+            finally
+            {
+                vein.mineableThing = thingBefore;
+                vein.mineableYield = yieldBefore;
+            }
+
+            // ---- saturated: every cell either placement could reach already holds an item.
+            var nearAt = At(90, Surface);
+            var farAt = At(90, Basement);
+            var existing = Saturate(map, nearAt, new[] { nearAt }).Concat(Saturate(map, farAt, new[] { farAt })).ToList();
+            var snapshot = existing.Select(t => (t, t.Position, t.stackCount)).ToList();
+            before = Steel(map).Select(t => t.thingIDNumber).ToHashSet();
+            lost0 = ABLinkLanding.YieldNotPlaced;
+            Messages.Clear();
+            var full = Link("AB2_LadderDown", nearAt);
+            var spawned = Steel(map).Where(t => !before.Contains(t.thingIDNumber)).ToList();
+            var messages = LiveMessages();
+            c.Event("saturated", new { existing = existing.Count, spawned = spawned.Select(t => t.Position + " x" + t.stackCount).ToList(),
+                notPlaced = ABLinkLanding.YieldNotPlaced - lost0, messages });
+            c.Check("saturated: linked into the vein", Linked(full) && existing.Count > 0, new { existing = existing.Count });
+            c.Check("saturated: every existing item untouched (same thing, same cell, same count)",
+                snapshot.All(x => x.t.Spawned && !x.t.Destroyed && x.t.Position == x.Position && x.t.stackCount == x.stackCount),
+                new { moved = snapshot.Count(x => !x.t.Spawned || x.t.Position != x.Position || x.t.stackCount != x.stackCount) });
+            c.Check("saturated: the excess is not spawned - here, all of it",
+                spawned.Sum(t => t.stackCount) == 0 && ABLinkLanding.YieldNotPlaced - lost0 == expected,
+                new { spawned = spawned.Sum(t => t.stackCount), notPlaced = ABLinkLanding.YieldNotPlaced - lost0, expected });
+            c.Check("saturated: a message names the amount that found no room",
+                messages.Any(m => m.Contains("No room to drop " + expected)), new { messages });
+            c.Check("saturated: nothing landed on another level", spawned.All(t => ABBands.BandOf(map, t.Position) == farBand
+                || ABBands.BandOf(map, t.Position) == nearBand));
+        }
+        finally
+        {
+            vein.mineableYield = yield0;
+            vein.mineableDropChance = chance0;
+        }
+        Do(() => View(At(40, Surface), 9f));
+        Do(() => Shot("yield-overflow-near-floor"));
+    }
+
+    protected override void Verify(Context c) => c.Check("screenshot taken", Shots.Count == 1, new { shots = Shots });
 }
