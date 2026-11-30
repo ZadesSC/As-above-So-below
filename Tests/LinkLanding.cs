@@ -1496,7 +1496,8 @@ public sealed class LandingConstruction : LandingCase
         SurfacePlot(20, 100);
         // Unexplored basement: granite with a steel vein through the first ladder's landing.
         BasementRock(24, 36);
-        foreach (var cell in new[] { At(31, Basement, Z), At(31, Basement, Z + 1), At(30, Basement, Z + 1) })
+        // The landing cell itself is vein: footprint-only landings (#37) dig only that cell.
+        foreach (var cell in new[] { At(30, Basement, Z), At(31, Basement, Z), At(31, Basement, Z + 1), At(30, Basement, Z + 1) })
         {
             ClearCell(cell);
             GenSpawn.Spawn(c.Def<ThingDef>("MineableSteel"), cell, map);
