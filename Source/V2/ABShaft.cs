@@ -18,6 +18,13 @@ namespace AsAboveSoBelow
         /// <see cref="overhead"/> solutions, which do not use an opening at all.</summary>
         public IntVec3 opening;
 
+        /// <summary>The cell, in the TARGET's band, where the round enters that band: the
+        /// mouth of the last floor it crosses on the way down, or <see cref="opening"/>
+        /// itself on the way up. This is where a launch puts the projectile. For a shot one
+        /// level down it is <see cref="opening"/> translated; across several levels the
+        /// straight line crosses each floor at a different cell, so it is not.</summary>
+        public IntVec3 entry;
+
         /// <summary>Distance the rest of the game should believe. Feeds range checks AND
         /// accuracy, so the two can never disagree.</summary>
         public float distance;
@@ -26,11 +33,7 @@ namespace AsAboveSoBelow
         /// Consumers that only care how far apart the two are use <see cref="Levels"/>.</summary>
         public int bandDelta;
 
-        /// <summary>The two bands this solution was computed for. Carried so a consumer can
-        /// CHECK a parked solution belongs to the shot in front of it - see
-        /// ABCombatRelay.TryTakeSolution, where the band pair is the discriminator that lets
-        /// the caster identity be dropped (a manned turret launches with the MANNING PAWN as
-        /// launcher, not the turret that owns the verb).</summary>
+        /// <summary>The two bands this solution was computed for.</summary>
         public int rootBand;
 
         public int targetBand;
@@ -53,29 +56,31 @@ namespace AsAboveSoBelow
     /// cell maths, and a pawn one level up is literally one Slot (128 to 256 cells) north
     /// behind an impassable gutter. Out of range, no line of sight, no target.
     ///
-    /// ⚠ THIS FILE REPLACES THE "SHAFT" RULE WITH A "BALCONY" RULE, and the difference is
-    /// the whole point of the rewrite. The old rule was: you may hit only what is DIRECTLY
-    /// BENEATH an opening. That is one cell of tolerance plus a 12-cell fudge, so it played
-    /// as "stand on exactly the right tile or nothing happens". The new rule is the one the
-    /// renderer already implies:
+    /// TWO RULES LIVE HERE, AND WHICH ONE APPLIES DEPENDS ON HOW THE THING TRAVELS.
     ///
-    ///     YOU MAY SHOOT WHAT YOU CAN SEE. Your field of fire onto another level is the
-    ///     UNION OF THE CONES under every opening you have line of sight to.
+    /// THE BALLISTIC RULE (<see cref="TrySolve"/>): projectiles. Every level is
+    /// <see cref="StoreyHeight"/> tall and both participants stand <see cref="BodyHeight"/>
+    /// above their own floor, so the shot is a straight line in 3D. That line crosses each
+    /// floor between the two at ONE place, a fixed fraction of the way along the band-local
+    /// line, and that cell (give or take <see cref="CrossingSlack"/>) must be open air. Then:
+    ///   1. line of sight WITHIN THE UPPER BAND from the upper participant to the first
+    ///      crossing,
+    ///   2. for multi-level shots, line of sight within each intermediate band between the
+    ///      crossing that enters it and the crossing that leaves it,
+    ///   3. line of sight WITHIN THE LOWER BAND from the last crossing's mouth to the lower
+    ///      participant.
+    /// Range is the real 3D distance. A shooter standing back from a roof edge therefore
+    /// cannot hit someone at the foot of the wall (the line meets the roof, not the air past
+    /// its edge), and the round enters the target's band partway along its flight rather
+    /// than beside the target.
     ///
-    /// So a colonist standing well back from the lip of a gap can cover the floor below,
-    /// and a wide shaft gives a wide field of fire while an arrow slit gives a narrow one.
-    /// Geometry does the balancing instead of a magic number.
+    /// ⚠ THE OLD BALCONY RULE (search outward from the TARGET's column for any opening the
+    /// shooter could see) made range meaningless from above: the opening it found sat over
+    /// the target, so a projectile launched from there flew 0-12 cells and walls on the
+    /// lower level never intercepted it. It survives only as <see cref="TrySolveArc"/>, for
+    /// jumps and destination abilities, which arc through a hole rather than flying straight.
     ///
-    /// THREE TESTS MAKE UP A SOLUTION, and each is checked in the band it belongs to:
-    ///   1. the opening's COLUMN is open air all the way from the upper band to the lower
-    ///      one (this is what makes multi-level shafts work, and what stops a shot passing
-    ///      through an intervening floor),
-    ///   2. line of sight WITHIN THE UPPER BAND from the upper participant to the opening,
-    ///   3. line of sight WITHIN THE LOWER BAND from the opening's mouth to the lower
-    ///      participant, capped by <see cref="MaxDriftPerLevel"/> so a small hole cannot be
-    ///      used as a sideways window through the floor above.
-    ///
-    /// ⚠⚠ IT IS SYMMETRIC, AND THAT IS DELIBERATE. The mod is downward-only in its
+    /// ⚠⚠ BOTH RULES ARE SYMMETRIC, AND THAT IS DELIBERATE. The mod is downward-only in its
     /// RENDERING (TryResolveVisibleBelow, the see-through click rule, the below view), but
     /// there is no reason for its PHYSICS to be. The same solution serves a colonist firing
     /// down a stairwell and a raider firing back up it, so "upward combat" is not a second
@@ -92,7 +97,7 @@ namespace AsAboveSoBelow
     /// </summary>
     public static class ABShaft
     {
-        /// <summary>How far sideways a shot may drift from the opening, per level dropped.
+        /// <summary>ARC RULE ONLY. How far sideways a leap may drift from the opening, per level dropped.
         /// This is the CONE half-width under a hole, measured from the opening's mouth to
         /// the lower participant - NOT from the shooter to the target. That distinction is
         /// the balcony rule: the shooter may stand as far back from the lip as its weapon
@@ -100,10 +105,24 @@ namespace AsAboveSoBelow
         /// there.</summary>
         public const float MaxDriftPerLevel = 12f;
 
-        /// <summary>Range charged for each level crossed, so a vertical shot is not free.
-        /// Roughly the fiction's height of one storey; small enough that a pistol can still
-        /// fire through a floor, large enough that stacked levels add up.</summary>
+        /// <summary>ARC RULE ONLY. Range charged for each level crossed, so a vertical leap
+        /// is not free. Projectiles use the 3D distance over <see cref="StoreyHeight"/>.</summary>
         public const float VerticalCostPerLevel = 3f;
+
+        /// <summary>Height of one level, floor to floor, in cells. 2.0 is Combat Extended's
+        /// wall height and constructed-roof plane, so a CE round that enters a band at the
+        /// ceiling and one that flies between walls agree about where the ceiling is.</summary>
+        public const float StoreyHeight = 2f;
+
+        /// <summary>Height above its own floor at which a participant fires and is aimed
+        /// at. One number for both ends keeps the crossing fraction a pure function of the
+        /// level count: one level down, the line crosses the floor halfway along.</summary>
+        public const float BodyHeight = 1f;
+
+        /// <summary>How far along the line, either side of the geometric crossing, an open
+        /// cell is still accepted. Covers the cell width and a pawn leaning over a lip; it is
+        /// what lets a one-cell hole be used at all.</summary>
+        public const float CrossingSlack = 1f;
 
         // Counters for `AB2: combat report`. Observe-only, by §36's rule: none of these may
         // ever be read by a decision.
@@ -119,8 +138,11 @@ namespace AsAboveSoBelow
 
         public static int overheadSolves;
 
+        public static int crossings;
+
         public static void ResetCounters()
         {
+            crossings = 0;
             solves = 0;
             cacheHits = 0;
             fastHits = 0;
@@ -131,8 +153,9 @@ namespace AsAboveSoBelow
 
         public static string CounterReport()
         {
-            return "solves=" + solves + " (fastPath=" + fastHits + " lineWalk=" + walks
-                + " overhead=" + overheadSolves + " miss=" + misses + ") cacheHits=" + cacheHits;
+            return "solves=" + solves + " (ballistic=" + crossings + " arcFastPath=" + fastHits
+                + " arcLineWalk=" + walks + " overhead=" + overheadSolves + " miss=" + misses
+                + ") cacheHits=" + cacheHits;
         }
 
         /// <summary>
@@ -188,7 +211,7 @@ namespace AsAboveSoBelow
         /// <summary>Runs the REAL solve with tracing on, bypassing the memo (a cache hit would
         /// return no trace at all). Used by `AB2: why can't this pawn shoot that`.</summary>
         public static string Explain(Map map, IntVec3 root, IntVec3 target, float range,
-            float minRange, bool overheadFire)
+            float minRange, bool overheadFire, bool arc = false)
         {
             System.Text.StringBuilder sb = new System.Text.StringBuilder();
             ABBandMap bands = ABBands.CompOf(map);
@@ -204,7 +227,7 @@ namespace AsAboveSoBelow
             int bandTarg = bands.BandOf(target);
             sb.AppendLine("    root " + root + " band " + bandRoot + ", target " + target
                 + " band " + bandTarg + ", range " + range.ToString("0.0") + ", minRange "
-                + minRange.ToString("0.0") + ", overhead=" + overheadFire);
+                + minRange.ToString("0.0") + ", overhead=" + overheadFire + ", arc=" + arc);
             if (bandRoot == bandTarg)
             {
                 sb.AppendLine("    same band - vanilla handles this, we never look");
@@ -219,7 +242,7 @@ namespace AsAboveSoBelow
             try
             {
                 Solve(map, bands, root, target, bandRoot, bandTarg, range, minRange,
-                    overheadFire, out ABShotSolution sol);
+                    overheadFire, arc, out ABShotSolution sol);
                 sb.AppendLine("    => " + (sol.valid
                     ? "SOLVED via " + (sol.overhead ? "overhead fire" : "opening " + sol.opening)
                         + ", effective distance " + sol.distance.ToString("0.0")
@@ -233,11 +256,28 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// The one entry point. <paramref name="overheadFire"/> selects the map-coordinate
-        /// rule (mortars); everything else goes through the balcony solve.
+        /// The projectile entry point. <paramref name="overheadFire"/> selects the
+        /// map-coordinate rule (mortars); everything else goes through the ballistic solve.
         /// </summary>
         public static bool TrySolve(Map map, IntVec3 root, IntVec3 target, float range,
             float minRange, bool overheadFire, out ABShotSolution sol)
+        {
+            return TrySolveCore(map, root, target, range, minRange, overheadFire, false,
+                out sol);
+        }
+
+        /// <summary>
+        /// The legacy balcony rule, for things that ARC through a hole instead of flying a
+        /// straight line: jumps and destination abilities. See the banner.
+        /// </summary>
+        public static bool TrySolveArc(Map map, IntVec3 root, IntVec3 target, float range,
+            float minRange, out ABShotSolution sol)
+        {
+            return TrySolveCore(map, root, target, range, minRange, false, true, out sol);
+        }
+
+        private static bool TrySolveCore(Map map, IntVec3 root, IntVec3 target, float range,
+            float minRange, bool overheadFire, bool arc, out ABShotSolution sol)
         {
             sol = default(ABShotSolution);
             if (map == null)
@@ -266,7 +306,7 @@ namespace AsAboveSoBelow
                 return false;
             }
 
-            long key = Key(map, root, target, overheadFire);
+            long key = Key(map, root, target, overheadFire, arc);
             int now = Find.TickManager != null ? Find.TickManager.TicksGame : 0;
             if (cache == null)
             {
@@ -283,7 +323,7 @@ namespace AsAboveSoBelow
 
             solves++;
             Solve(map, bands, root, target, bandRoot, bandTarg, range, minRange, overheadFire,
-                out sol);
+                arc, out sol);
             if (!sol.valid)
             {
                 misses++;
@@ -296,12 +336,20 @@ namespace AsAboveSoBelow
             return sol.valid;
         }
 
+        /// <summary>The real 3D distance a projectile covers between two cells on different
+        /// levels: band-local horizontal against <see cref="StoreyHeight"/> per level.</summary>
         public static float CrossBandDistance(ABBandMap bands, IntVec3 root, IntVec3 target)
         {
             int sourceBand = bands.BandOf(root);
             float horizontal = (bands.Translate(target, sourceBand) - root).LengthHorizontal;
             int levels = Mathf.Abs(bands.BandOf(target) - sourceBand);
-            return LevelCharged(horizontal, levels);
+            return Ballistic(horizontal, levels);
+        }
+
+        private static float Ballistic(float horizontal, int levels)
+        {
+            float vertical = StoreyHeight * levels;
+            return Mathf.Sqrt(horizontal * horizontal + vertical * vertical);
         }
 
         private static float LevelCharged(float horizontal, int levels)
@@ -309,16 +357,16 @@ namespace AsAboveSoBelow
             return horizontal + VerticalCostPerLevel * levels;
         }
 
-        private static long Key(Map map, IntVec3 a, IntVec3 b, bool overhead)
+        private static long Key(Map map, IntVec3 a, IntVec3 b, bool overhead, bool arc)
         {
             long ia = map.cellIndices.CellToIndex(a);
             long ib = map.cellIndices.CellToIndex(b);
-            return (ia << 33) | (ib << 1) | (overhead ? 1L : 0L);
+            return (ia << 34) | (ib << 2) | (arc ? 2L : 0L) | (overhead ? 1L : 0L);
         }
 
         private static void Solve(Map map, ABBandMap bands, IntVec3 root, IntVec3 target,
             int bandRoot, int bandTarg, float range, float minRange, bool overheadFire,
-            out ABShotSolution sol)
+            bool arc, out ABShotSolution sol)
         {
             sol = default(ABShotSolution);
             sol.bandDelta = bandTarg - bandRoot;
@@ -357,7 +405,15 @@ namespace AsAboveSoBelow
                 sol.valid = true;
                 sol.overhead = true;
                 sol.opening = IntVec3.Invalid;
+                sol.entry = IntVec3.Invalid;
                 sol.distance = horizontal;
+                return;
+            }
+
+            if (!arc)
+            {
+                SolveBallistic(map, bands, root, target, targetHere, horizontal, range,
+                    minRange, ref sol);
                 return;
             }
 
@@ -406,6 +462,7 @@ namespace AsAboveSoBelow
                 fastHits++;
                 sol.valid = true;
                 sol.opening = direct;
+                sol.entry = bands.Translate(direct, bandTarg);
                 return;
             }
 
@@ -446,6 +503,7 @@ namespace AsAboveSoBelow
                 {
                     sol.valid = true;
                     sol.opening = candidate;
+                    sol.entry = bands.Translate(candidate, bandTarg);
                     return;
                 }
             }
@@ -454,6 +512,212 @@ namespace AsAboveSoBelow
                 Trace("REJECT: no cell on the line from the target's column to the shooter is an "
                     + "open column with sight at both ends (tried " + maxSteps + ")");
             }
+        }
+
+        [System.ThreadStatic]
+        private static IntVec3[] chain;
+
+        /// <summary>
+        /// THE BALLISTIC RULE. See the banner. The participants are reduced to the upper one
+        /// (A) and the lower one (B), and the line A-B is walked in A's band: it meets floor k
+        /// below A (k = 0 is A's own floor) at fraction
+        /// (BodyHeight + k * StoreyHeight) / (levels * StoreyHeight).
+        /// </summary>
+        private static void SolveBallistic(Map map, ABBandMap bands, IntVec3 root,
+            IntVec3 target, IntVec3 targetHere, float horizontal, float range, float minRange,
+            ref ABShotSolution sol)
+        {
+            int levels = Mathf.Abs(sol.bandDelta);
+            float dist = Ballistic(horizontal, levels);
+            if (trace != null)
+            {
+                Trace("levels apart " + levels + ", band-local horizontal "
+                    + horizontal.ToString("0.0") + ", 3D distance " + dist.ToString("0.0")
+                    + " vs range " + range.ToString("0.0"));
+            }
+            if (dist > range || dist < minRange)
+            {
+                if (trace != null)
+                {
+                    Trace(dist > range ? "REJECT: beyond maximum range"
+                        : "REJECT: inside minimum range");
+                }
+                return;
+            }
+            sol.distance = dist;
+
+            bool firingUp = sol.bandDelta > 0;
+            int upperBand = firingUp ? sol.targetBand : sol.rootBand;
+            int lowerBand = firingUp ? sol.rootBand : sol.targetBand;
+            IntVec3 upper = firingUp ? target : root;
+            IntVec3 lower = firingUp ? root : target;
+            IntVec3 lowerHere = bands.Translate(lower, upperBand);
+
+            Vector2 a = new Vector2(upper.x + 0.5f, upper.z + 0.5f);
+            Vector2 b = new Vector2(lowerHere.x + 0.5f, lowerHere.z + 0.5f);
+            float length = (b - a).magnitude;
+            if (length < 0.01f)
+            {
+                if (trace != null)
+                {
+                    Trace("REJECT: the two participants share a column; a straight shot would "
+                        + "have to pass through the upper one's own floor tile");
+                }
+                return;
+            }
+            Vector2 dir = (b - a) / length;
+            float span = levels * StoreyHeight;
+            if (chain == null || chain.Length < levels)
+            {
+                chain = new IntVec3[Mathf.Max(levels, 4)];
+            }
+
+            // Candidates for the FIRST floor, nearest the geometric crossing first. Every
+            // later floor is resolved greedily from the same rule; across one level (the
+            // overwhelming case) there are no later floors.
+            float along0 = length * (BodyHeight / span);
+            if (trace != null)
+            {
+                Trace("upper participant " + upper + " (band " + upperBand + "), lower " + lower
+                    + " (band " + lowerBand + "); line crosses the first floor "
+                    + along0.ToString("0.0") + " of " + length.ToString("0.0") + " cells along");
+            }
+            IntVec3 last = IntVec3.Invalid;
+            for (int i = 0; i <= 8; i++)
+            {
+                float offset = (i + 1) / 2 * (CrossingSlack / 4f) * (i % 2 == 0 ? 1f : -1f);
+                IntVec3 c0 = CellAt(a + dir * (along0 + offset));
+                if (c0 == last)
+                {
+                    continue;
+                }
+                last = c0;
+                if (!FloorOpen(map, bands, c0, upperBand, upperBand))
+                {
+                    continue;
+                }
+                if (c0 != upper && !GenSight.LineOfSight(upper, c0, map, skipFirstCell: true))
+                {
+                    if (trace != null)
+                    {
+                        Trace(c0 + ": open, but no line of sight from " + upper
+                            + " within band " + upperBand);
+                    }
+                    continue;
+                }
+                chain[0] = c0;
+                if (!CompleteChain(map, bands, a, dir, length, levels, span, upperBand,
+                        lower, lowerBand))
+                {
+                    continue;
+                }
+                crossings++;
+                sol.valid = true;
+                sol.opening = c0;
+                sol.entry = firingUp ? c0 : bands.Translate(chain[levels - 1], lowerBand);
+                if (trace != null)
+                {
+                    Trace("ACCEPTED: opening " + c0 + ", round enters band " + sol.targetBand
+                        + " at " + sol.entry);
+                }
+                return;
+            }
+            if (trace != null)
+            {
+                Trace("REJECT: no open cell within " + CrossingSlack.ToString("0.0")
+                    + " of where the line crosses the floor of band " + upperBand
+                    + " with sight lines at both ends");
+            }
+        }
+
+        /// <summary>Floors 1..levels-1 below the first crossing, then the lower leg.
+        /// chain[k] is held in the UPPER band's coordinates.</summary>
+        private static bool CompleteChain(Map map, ABBandMap bands, Vector2 a, Vector2 dir,
+            float length, int levels, float span, int upperBand, IntVec3 lower, int lowerBand)
+        {
+            for (int k = 1; k < levels; k++)
+            {
+                int band = upperBand - k;
+                float along = length * ((BodyHeight + k * StoreyHeight) / span);
+                IntVec3 prev = bands.Translate(chain[k - 1], band);
+                bool found = false;
+                IntVec3 last = IntVec3.Invalid;
+                for (int i = 0; i <= 8 && !found; i++)
+                {
+                    float offset = (i + 1) / 2 * (CrossingSlack / 4f) * (i % 2 == 0 ? 1f : -1f);
+                    IntVec3 ck = CellAt(a + dir * (along + offset));
+                    if (ck == last)
+                    {
+                        continue;
+                    }
+                    last = ck;
+                    IntVec3 here = bands.Translate(ck, band);
+                    if (!FloorOpen(map, bands, here, band, upperBand))
+                    {
+                        continue;
+                    }
+                    if (here != prev && !GenSight.LineOfSight(prev, here, map, skipFirstCell: true))
+                    {
+                        if (trace != null)
+                        {
+                            Trace(here + ": open, but no line of sight from " + prev
+                                + " within band " + band);
+                        }
+                        continue;
+                    }
+                    chain[k] = ck;
+                    found = true;
+                }
+                if (!found)
+                {
+                    if (trace != null)
+                    {
+                        Trace("no open cell where the line crosses the floor of band " + band);
+                    }
+                    return false;
+                }
+            }
+            IntVec3 mouth = bands.Translate(chain[levels - 1], lowerBand);
+            if (mouth != lower && !GenSight.LineOfSight(mouth, lower, map, skipFirstCell: true))
+            {
+                if (trace != null)
+                {
+                    Trace(mouth + ": no line of sight from the crossing's mouth to " + lower
+                        + " within band " + lowerBand);
+                }
+                return false;
+            }
+            return true;
+        }
+
+        private static IntVec3 CellAt(Vector2 p)
+        {
+            return new IntVec3(Mathf.FloorToInt(p.x), 0, Mathf.FloorToInt(p.y));
+        }
+
+        /// <summary>Is <paramref name="cell"/> (already in <paramref name="band"/>'s
+        /// coordinates) an open-air floor tile a round can pass through?</summary>
+        private static bool FloorOpen(Map map, ABBandMap bands, IntVec3 cell, int band,
+            int upperBand)
+        {
+            if (!cell.InBounds(map) || bands.BandOf(cell) != band || bands.InGutter(cell))
+            {
+                if (trace != null)
+                {
+                    Trace(cell + ": off map, wrong band, or in the gutter");
+                }
+                return false;
+            }
+            if (map.terrainGrid.TerrainAt(cell) != ABDefOf.AB_OpenAir)
+            {
+                if (trace != null)
+                {
+                    Trace(cell + ": terrain is " + map.terrainGrid.TerrainAt(cell).defName
+                        + ", not AB_OpenAir - the line meets solid floor here");
+                }
+                return false;
+            }
+            return true;
         }
 
         /// <summary>The three tests, in the cheap-first order that matters: a terrain read,

@@ -61,11 +61,6 @@ public static class Patch_CE_ProjectileRayCast_ABCrossBand
                 ABCECompat.ceOpeningEmergences++;
             }
 
-            if (!r.solved)
-            {
-                ABCECompat.ceLaunchUnsolved++;
-            }
-
             ABCECompat.ceRayCastsRemapped++;
             if (ABV2Debug.LogCombat)
             {

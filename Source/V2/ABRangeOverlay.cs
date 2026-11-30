@@ -30,14 +30,11 @@ namespace AsAboveSoBelow
     /// §ABBandLeap prefixes - and the verb ring calls <c>ABCombatV2.TrySolve</c>, which is
     /// the body of the shoot-line patch.
     ///
-    /// ⚠⚠ BUT IT MUST NOT ASK A QUESTION THAT HAS SIDE EFFECTS, AND ONE OF THEM DOES.
-    /// <c>Verb.CanHitTargetFrom</c> looks like the obvious predicate for the verb ring and is
-    /// the WRONG call: it funnels into <c>Patch_Verb_ABCrossBandShootLine</c>, which ends with
-    /// <c>ABCombatRelay.RecordSolution(...)</c> - it PARKS a solution for the next
-    /// <c>Projectile.Launch</c> to consume. Painting a ring evaluates thousands of cells, so
-    /// it would park thousands of solutions and the next real shot could pick up whichever one
-    /// happened to land in the slot. The ring therefore calls the pure solver underneath the
-    /// patch instead. **An overlay is an observer; observers do not write.**
+    /// ⚠ IT CALLS THE PURE SOLVER, NOT <c>Verb.CanHitTargetFrom</c>. The shoot-line patch
+    /// used to park a solution for the next launch as a side effect, so painting a ring
+    /// could hand a real shot someone else's opening. That slot is gone (each launch now
+    /// solves its own crossing), but the ring still evaluates thousands of cells and has no
+    /// business running the whole verb path for each. **An overlay is an observer.**
     /// </summary>
     public static class ABRangeOverlay
     {

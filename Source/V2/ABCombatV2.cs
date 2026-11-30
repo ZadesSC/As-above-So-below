@@ -341,6 +341,10 @@ namespace AsAboveSoBelow
 
         public static int leanSolves;
 
+        /// <summary>Cross-band launches with no crossing of their own, kept in the
+        /// shooter's band. Observe-only.</summary>
+        public static int unsolvedLaunches;
+
         [ThreadStatic]
         private static List<IntVec3> tmpDests;
 
@@ -349,6 +353,78 @@ namespace AsAboveSoBelow
 
         [ThreadStatic]
         private static List<IntVec3> tmpSources;
+
+        [ThreadStatic]
+        private static List<IntVec3> tmpLaunchSources;
+
+        [ThreadStatic]
+        private static List<IntVec3> tmpLaunchLean;
+
+        [ThreadStatic]
+        private static List<IntVec3> tmpLaunchDests;
+
+        /// <summary>
+        /// THE LAUNCH-TIME SOLVE (issue #11). Re-derives the crossing for THIS round from its
+        /// own origin cell and aim, instead of collecting a solution parked by whichever
+        /// shoot-line query ran last. Same search order as the cast's
+        /// <see cref="SolveWithLeaning"/> (the shooter's cell, then its lean cells, against
+        /// every cell of the target), so for a normal cast it reaches the same pair and hits
+        /// ABShaft's same-tick memo. Range is not re-checked: the cast already did.
+        /// </summary>
+        internal static bool TrySolveForLaunch(Map map, ABBandMap bands, IntVec3 root,
+            LocalTargetInfo aim, out ABShotSolution sol)
+        {
+            sol = default;
+            if (map == null || bands == null || !aim.IsValid || !root.InBounds(map)
+                || !aim.Cell.InBounds(map) || bands.InGutter(root) || bands.InGutter(aim.Cell))
+            {
+                return false;
+            }
+            int rootBand = bands.BandOf(root);
+            int targBand = bands.BandOf(aim.Cell);
+            if (rootBand == targBand)
+            {
+                return false;
+            }
+            if (tmpLaunchSources == null)
+            {
+                tmpLaunchSources = new List<IntVec3>();
+                tmpLaunchLean = new List<IntVec3>();
+                tmpLaunchDests = new List<IntVec3>();
+            }
+            if (tmpLean == null)
+            {
+                tmpLean = new List<IntVec3>(); // FillShootableCells borrows it
+            }
+            List<IntVec3> sources = tmpLaunchSources;
+            sources.Clear();
+            sources.Add(root);
+            LeanCells(root, bands.Translate(aim.Cell, rootBand), map, tmpLaunchLean);
+            for (int i = 0; i < tmpLaunchLean.Count; i++)
+            {
+                IntVec3 c = tmpLaunchLean[i];
+                if (c != root && OnBand(map, bands, c, rootBand) && !sources.Contains(c))
+                {
+                    sources.Add(c);
+                }
+            }
+            for (int j = 0; j < sources.Count; j++)
+            {
+                IntVec3 source = sources[j];
+                FillShootableCells(map, bands, aim, bands.Translate(source, targBand), targBand,
+                    tmpLaunchDests);
+                for (int k = 0; k < tmpLaunchDests.Count; k++)
+                {
+                    if (ABShaft.TrySolve(map, source, tmpLaunchDests[k], float.MaxValue, 0f,
+                            overheadFire: false, out sol))
+                    {
+                        return true;
+                    }
+                }
+            }
+            sol = default;
+            return false;
+        }
 
     }
 
@@ -413,7 +489,6 @@ namespace AsAboveSoBelow
                         ABV2Debug.Combat(string.Concat(array));
                     }
 
-                    ABCombatRelay.RecordSolution(__instance.caster, targ.Cell, sol);
                     resultingLine = new ShootLine(source, dest);
                     if ((source != root && __instance.caster is Pawn) || (dest != targ.Cell && targ.Thing is Pawn))
                     {
@@ -563,7 +638,8 @@ namespace AsAboveSoBelow
             AccessTools.FieldRefAccess<Projectile, int>("ticksToImpact");
 
         private static void Prefix(Projectile __instance, Thing launcher, ref Vector3 origin,
-            LocalTargetInfo usedTarget, out string __state)
+            ref LocalTargetInfo usedTarget, ref LocalTargetInfo intendedTarget,
+            out string __state)
         {
             __state = "vanilla";
             try
@@ -587,42 +663,67 @@ namespace AsAboveSoBelow
                     return;
                 }
                 Vector3 before = origin;
-                // ⚠ THE ROUND COMES OUT OF THE OPENING, NOT OUT OF THE SHOOTER'S COLUMN.
-                // Under the old shaft rule those were the same cell by definition, so
-                // translating the shooter's own column was right by accident. Under the
-                // balcony rule the chosen opening can be metres away, and the shooter's
-                // column in the target's band is frequently solid rock or a wall - so the
-                // muzzle flash appeared inside a wall and the round set off from there.
-                ABCombatRelay.TryTakeSolution(usedTarget.Cell, bandFrom, bandTo,
-                    out ABShotSolution sol);
+                ABShotSolution sol = default;
+                bool overhead = __instance.def?.projectile != null
+                    && __instance.def.projectile.flyOverhead;
                 // ⚠⚠ y IS ZEROED, NOT PRESERVED, AND THE ZERO IS A MEASURED FIX (§41l).
                 // StartingTicksToImpact divides the FULL 3D magnitude of (origin -
                 // destination) by the def speed, and a caster's DrawPos.y is ~8.45 (its
-                // altitude layer) while the destination's y is 0. Vanilla same-band shots
-                // are 15-25 cells horizontal, so that vertical dead weight adds ~5% flight
-                // time - invisible. Our opening-emergence shots fly only the DRIFT
-                // horizontally (0.3-3 cells), so the 8.45 DOMINATED: run #404 measured a
-                // charge rifle crossing 0.9 horizontal cells in 13 ticks - a round visibly
-                // HOVERING at the mouth, reported as "projectiles move slower". The y
+                // altitude layer) while the destination's y is 0. For a short cross-band
+                // flight that dead vertical weight dominated: run #404 measured a charge rifle
+                // crossing 0.9 horizontal cells in 13 ticks, a round visibly HOVERING. The y
                 // component is dead weight everywhere else (ExactPosition Yto0()s both ends
-                // and re-adds def.Altitude; ExactRotation Yto0()s too), so zeroing it makes
-                // flight time equal the horizontal distance the eye actually measures.
-                if (sol.valid && !sol.overhead && sol.opening.IsValid)
+                // and re-adds def.Altitude), so zeroing it makes flight time equal the
+                // horizontal distance the eye actually measures.
+                if (overhead)
                 {
-                    IntVec3 emerge = bands.Translate(sol.opening, bandTo);
-                    origin = new Vector3(emerge.x + 0.5f, 0f, emerge.z + 0.5f);
-                    __state = "opening " + sol.opening;
+                    // MAP COORDINATES: a shell goes up and comes down wherever it was aimed,
+                    // so its own column on the target's level is the honest origin.
+                    float within = origin.z - bandFrom * bands.Slot;
+                    origin = new Vector3(origin.x, 0f, bandTo * bands.Slot + within);
+                    __state = "overhead (shooter's column)";
                 }
                 else
                 {
-                    float within = origin.z - bandFrom * bands.Slot;
-                    origin = new Vector3(origin.x, 0f, bandTo * bands.Slot + within);
-                    __state = "fallback(no parked solution; shooter's column)";
+                    // ⚠ THE ROUND ENTERS THE TARGET'S BAND WHERE ITS OWN LINE CROSSES THE
+                    // FLOOR, solved here for THIS round (issue #11). The aim is the intended
+                    // target, not the used one: a wild miss scatters the destination but the
+                    // round still left along the aimed line.
+                    LocalTargetInfo aim = intendedTarget.IsValid
+                        && bands.BandOf(intendedTarget.Cell) == bandTo
+                        ? intendedTarget : usedTarget;
+                    if (ABCombatV2.TrySolveForLaunch(map, bands, originCell, aim, out sol))
+                    {
+                        origin = new Vector3(sol.entry.x + 0.5f, 0f, sol.entry.z + 0.5f);
+                        __state = "opening " + sol.opening + " entry " + sol.entry;
+                    }
+                    else
+                    {
+                        // ⚠ AN UNSOLVED ROUND NEVER REACHES THE OTHER LEVEL. It used to be
+                        // moved into the target's band at the shooter's column, which let a
+                        // weapon that keeps bursting without line of sight hit through solid
+                        // floor. It now flies in its own band toward the spot over or under
+                        // the target and lands there, on the floor or whatever is in the way.
+                        IntVec3 here = ABCombatV2.ClampIntoBand(map, bands,
+                            bands.Translate(usedTarget.Cell, bandFrom), bandFrom);
+                        usedTarget = new LocalTargetInfo(here);
+                        if (intendedTarget.IsValid
+                            && bands.BandOf(intendedTarget.Cell) != bandFrom)
+                        {
+                            intendedTarget = new LocalTargetInfo(here);
+                        }
+                        ABCombatV2.unsolvedLaunches++;
+                        __state = "unsolved: stays in band " + bandFrom + ", lands at " + here;
+                        ABV2Debug.Combat("projectile " + __instance.def.defName
+                            + " has no crossing to " + aim.Cell + "; " + __state);
+                        return;
+                    }
                 }
                 // Hand the round to the relay, which owns every cross-band projectile's draw.
                 ABCombatRelay.Register(__instance, launcher, bandFrom, bandTo, sol);
                 ABV2Debug.Combat("projectile origin " + before + " (band " + bandFrom + ") -> "
-                    + origin + " (band " + bandTo + ") target " + usedTarget.Cell);
+                    + origin + " (band " + bandTo + ") target " + usedTarget.Cell + " | "
+                    + __state);
             }
             catch (Exception e)
             {
@@ -726,32 +827,29 @@ namespace AsAboveSoBelow
     ///     shooter's own column. Every wild pellet of a burst appeared to fire into the
     ///     ground at the shooter's feet; rapid-fire weapons wild-miss constantly, which is
     ///     exactly the reported shape.
-    /// Translating the SOURCE into the destination's band makes all three steps band-local:
+    /// Moving the SOURCE into the destination's band makes all three steps band-local:
     /// the scatter's Dot rejection regains its intent (it was degenerate against a ±Slot
     /// vector), CellCanSeeCell answers within the target's band, and the blocker walk runs
-    /// from the shooter's COLUMN toward the wild point through the terrain the pellet
-    /// actually flies over. The Source is never read again after this method - TryCastShot
-    /// spawned the projectile from it before the wild branch - so the mutation is contained.
+    /// toward the wild point through the terrain the pellet actually flies over. The source
+    /// used is the cell where the shot line ENTERS the target's band (ABShotSolution.entry,
+    /// the same cell the launch will emerge from), falling back to the shooter's column only
+    /// when there is no crossing. The Source is never read again after this method -
+    /// TryCastShot spawned the projectile from it before the wild branch - so the mutation is
+    /// contained.
     /// </summary>
     [HarmonyPatch(typeof(ShootLine), nameof(ShootLine.ChangeDestToMissWild))]
     public static class Patch_ShootLine_ABMissStaysInBand
     {
-        /// <summary>Prefix-to-postfix carry. <see cref="band"/> is the destination's band
-        /// (-1 = not banded, do nothing); <see cref="cross"/> records whether the shoot
-        /// line SPANNED bands on entry - the discriminator for the §66c rebind, so a
-        /// same-band wild miss can never re-key a concurrent cross-band shooter's parked
-        /// solution.</summary>
+        /// <summary>Prefix-to-postfix carry: the destination's band (-1 = not banded, do
+        /// nothing).</summary>
         public struct MissState
         {
             public int band;
-
-            public bool cross;
         }
 
         private static void Prefix(ref ShootLine __instance, Map map, out MissState __state)
         {
             __state.band = -1;
-            __state.cross = false;
             try
             {
                 if (map == null)
@@ -765,9 +863,11 @@ namespace AsAboveSoBelow
                     IntVec3 src = __instance.Source;
                     if (bands.BandOf(src) != __state.band)
                     {
-                        __state.cross = true;
-                        __instance = new ShootLine(bands.Translate(src, __state.band),
-                            __instance.Dest);
+                        IntVec3 from = ABShaft.TrySolve(map, src, __instance.Dest,
+                                float.MaxValue, 0f, overheadFire: false, out ABShotSolution sol)
+                            ? sol.entry
+                            : bands.Translate(src, __state.band);
+                        __instance = new ShootLine(from, __instance.Dest);
                     }
                 }
             }
@@ -794,14 +894,6 @@ namespace AsAboveSoBelow
                 {
                     __instance = new ShootLine(__instance.Source,
                         ABCombatV2.ClampIntoBand(map, bands, dest, __state.band));
-                }
-                // §66c: the launch will be handed THIS dest, not the intended target cell
-                // the solution was parked under. Re-key the pending record to the final
-                // wild cell - AFTER the clamp, so the key is the cell Launch will actually
-                // present. Cross-band lines only; the relay re-checks tick + band itself.
-                if (__state.cross)
-                {
-                    ABCombatRelay.RebindPendingDest(__state.band, __instance.Dest);
                 }
             }
             catch (Exception e)

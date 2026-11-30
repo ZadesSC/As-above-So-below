@@ -352,8 +352,41 @@ namespace AsAboveSoBelow
             r.bandFrom = num;
             r.bandTo = num2;
             float num3 = (num2 - num) * bands.Slot;
-            r.solved = ABCombatRelay.TryPeekSolutionFor(num, out var sol) && sol.targetBand == num2;
-            r.sol = (r.solved ? sol : default(ABShotSolution));
+            // ⚠ SOLVED HERE, FOR THIS ROUND (issue #11). The crossing used to be read from
+            // a shared slot that any same-tick probe could overwrite.
+            ABShotSolution sol;
+            if (proj.def?.projectile != null && proj.def.projectile.flyOverhead)
+            {
+                // Shells use map coordinates: their own column on the target's level.
+                sol = default(ABShotSolution);
+                sol.valid = true;
+                sol.overhead = true;
+                sol.opening = IntVec3.Invalid;
+                sol.entry = IntVec3.Invalid;
+                sol.rootBand = num;
+                sol.targetBand = num2;
+                sol.bandDelta = num2 - num;
+                r.solved = true;
+            }
+            else
+            {
+                r.solved = ABCombatV2.TrySolveForLaunch(map, bands, c, intended, out sol);
+            }
+            if (!r.solved)
+            {
+                // ⚠ AN UNSOLVED ROUND IS NOT REMAPPED. It used to be moved into the target's
+                // band at the shooter's column, which let a burst kept alive without line of
+                // sight hit through solid floor. It now flies on its own level.
+                ceLaunchUnsolved++;
+                if (ABV2Debug.LogCombat)
+                {
+                    ABV2Debug.Combat("CE " + proj.def?.defName + " from " + c + " (band " + num
+                        + ") has no crossing to " + intended.Cell + " (band " + num2
+                        + "); flies on its own level");
+                }
+                return false;
+            }
+            r.sol = sol;
             Vector3 vector = ((intended.HasThing && intended.Thing.Spawned && intended.Thing.Map == map) ? intended.Thing.TrueCenter() : intended.Cell.ToVector3Shifted());
             Vector2 vector2 = new Vector2(vector.x, vector.z - num3);
             r.oldDist = Mathf.Max(0.5f, (vector2 - origin).magnitude);
@@ -362,7 +395,7 @@ namespace AsAboveSoBelow
             Vector2 newOrigin;
             if (r.viaOpening)
             {
-                IntVec3 intVec = bands.Translate(sol.opening, num2);
+                IntVec3 intVec = sol.entry;
                 newOrigin = new Vector2((float)intVec.x + 0.5f, (float)intVec.z + 0.5f);
             }
             else
@@ -605,7 +638,7 @@ namespace AsAboveSoBelow
                     return result;
                 }
 
-                IntVec3 intVec = ((sol.overhead || !sol.opening.IsValid) ? aBBandMap.Translate(source, num2) : aBBandMap.Translate(sol.opening, num2));
+                IntVec3 intVec = ((sol.overhead || !sol.entry.IsValid) ? aBBandMap.Translate(source, num2) : sol.entry);
                 if (!intVec.InBounds(map))
                 {
                     return result;
@@ -882,7 +915,6 @@ namespace AsAboveSoBelow
                 {
                     targetPos = (targ.HasThing ? targ.Thing.TrueCenter() : targ.Cell.ToVector3Shifted());
                     resultingLine = new ShootLine(source, dest);
-                    ABCombatRelay.RecordSolution(__instance.caster, targ.Cell, sol);
                     ABCECompat.ceShotsSolved++;
                     if ((source != root && __instance.caster is Pawn) || (dest != targ.Cell && targ.Thing is Pawn))
                     {
@@ -1091,11 +1123,12 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// SEAM 3: the origin remap. The parked solution from seam 1 carries the band pair;
-    /// when this launch belongs to it (same tick, origin on the solved root band), the 2D
-    /// origin moves into the TARGET's band and the round flies band-locally where the
-    /// target lives - collisions, suppression and impact all on the correct level. Also
-    /// registers with the relay, which draws it through ceiling holes like any round.
+    /// SEAM 3: the origin remap. TryRemap solves this round's own crossing from its origin
+    /// and intended target; when there is one, the 2D origin moves to where the shot line
+    /// enters the TARGET's band and the round flies the rest of the way band-locally -
+    /// collisions, suppression and impact all on the correct level. An unsolved round is
+    /// left alone on its own level. Also registers with the relay, which draws it through
+    /// ceiling holes like any round.
     /// </summary>
     [HarmonyPatch]
     public static class Patch_CE_ProjectileLaunch_ABCrossBand
@@ -1164,11 +1197,6 @@ namespace AsAboveSoBelow
                     ABCECompat.ceOpeningEmergences++;
                 }
 
-                if (!r.solved)
-                {
-                    ABCECompat.ceLaunchUnsolved++;
-                }
-
                 ABCECompat.ceOriginsRemapped++;
                 ABCombatRelay.Register(__instance, __0, r.bandFrom, r.bandTo, r.sol);
                 if (ABV2Debug.LogCombat)
@@ -1206,7 +1234,7 @@ namespace AsAboveSoBelow
                     string text;
                     if (!r.viaOpening)
                     {
-                        text = (r.solved ? "shooter's column (shell)" : "shooter's column: NO PARKED SOLUTION");
+                        text = "shooter's column (shell)";
                     }
                     else
                     {
