@@ -758,11 +758,13 @@ public sealed class LandingMatrix : LandingCase
         SurfacePlot(36, 44);
         BasementRock(36, 44, "MineableSteel");
         var steelBefore = map.listerThings.ThingsOfDef(ThingDefOf.Steel).Select(t => t.thingIDNumber).ToHashSet();
+        int steelQty0 = map.listerThings.ThingsOfDef(ThingDefOf.Steel).Sum(t => t.stackCount);
         int oreNotPlaced0 = ABLinkLanding.YieldNotPlaced;
         var ladderC = Link("AB2_LadderDown", At(40, Surface));
         // #37: only the 1x1 footprint is carved; its steel is placed as vanilla mining places it.
         var newSteel = map.listerThings.ThingsOfDef(ThingDefOf.Steel).Where(t => !steelBefore.Contains(t.thingIDNumber)).ToList();
-        var steel = newSteel.Sum(t => t.stackCount);
+        // Quantity delta (review): a yield merged into an existing stack adds no new thing, but it adds steel.
+        var steel = map.listerThings.ThingsOfDef(ThingDefOf.Steel).Sum(t => t.stackCount) - steelQty0;
         var perRock = c.Def<ThingDef>("MineableSteel").building.EffectiveMineableYield;
         c.Check("ore: linked into the vein", Linked(ladderC));
         c.Check("ore: carving the 1x1 landing yields full-yield steel for its vein cell",
@@ -1515,10 +1517,12 @@ public sealed class LandingConstruction : LandingCase
     private int _refusedAt;
     private int _loops;
     private float _casketFrameMaterials;
+    private int _steelBefore;
 
     protected override void Arrange(Context c)
     {
         var map = c.Map;
+        _steelBefore = map.listerThings.ThingsOfDef(ThingDefOf.Steel).Sum(t => t.stackCount);
         SurfacePlot(20, 100);
         // Unexplored basement: granite with a steel vein through the first ladder's landing.
         BasementRock(24, 36);
@@ -1645,7 +1649,8 @@ public sealed class LandingConstruction : LandingCase
         c.Check("first ladder: its landing was dug out (footprint only)", At(30, Basement).GetEdifice(map) is Building_ABStairs2);
         // The yield is placed as vanilla mining places it: within its Near reach (12.9) of the dig, else of the near ladder.
         var near = CellRect.CenteredOn(At(30, Basement), 13).Cells.Concat(CellRect.CenteredOn(At(30, Surface), 13).Cells).Distinct().ToList();
-        var steel = CountOf("Steel", near);
+        // Quantity delta (review): pre-existing steel and a yield merged into an existing stack are both handled.
+        var steel = map.listerThings.ThingsOfDef(ThingDefOf.Steel).Sum(t => t.stackCount) - _steelBefore;
         var chunks = CountOf("ChunkGranite", near);
         c.Check("first ladder: the steel vein dropped steel", steel > 0, new { steel, chunks });
         c.Event("first-ladder-yield", new { steel, chunks });
@@ -3967,22 +3972,23 @@ public sealed class LandingYieldOverflow : LandingCase
         return texts;
     }
 
-    /// <summary>A wood log on every standable, item-free cell within 13 of <paramref name="centre"/> on its level (vanilla's
-    /// Near search reaches 12.9), except the given link tiles.</summary>
-    private List<Thing> Saturate(Map map, IntVec3 centre, CellRect skip)
+    /// <summary>Fills every cell vanilla's own Near placement would accept from <paramref name="centre"/> on its level:
+    /// full stacks of wood logs (so nothing merges) placed through GenPlace until it refuses, never on
+    /// <paramref name="skip"/>.</summary>
+    private List<Thing> Saturate(Map map, IntVec3 centre, IEnumerable<IntVec3> skipCells)
     {
         var bands = ABBands.CompOf(map);
         var rect = bands.RectOfBand(bands.BandOf(centre));
+        var skip = new HashSet<IntVec3>(skipCells);
         var logs = new List<Thing>();
-        foreach (var cell in GenRadial.RadialCellsAround(centre, 13.5f, true))
+        for (int k = 0; k < 4000; k++)
         {
-            if (cell.InBounds(map) && rect.Contains(cell) && !bands.InGutter(cell) && !skip.Contains(cell)
-                && cell.Standable(map) && cell.GetFirstItem(map) == null)
-            {
-                var log = ThingMaker.MakeThing(ThingDefOf.WoodLog);
-                log.stackCount = 1;
-                logs.Add(GenSpawn.Spawn(log, cell, map));
-            }
+            var log = ThingMaker.MakeThing(ThingDefOf.WoodLog);
+            log.stackCount = ThingDefOf.WoodLog.stackLimit;
+            if (!GenPlace.TryPlaceThing(log, centre, map, ThingPlaceMode.Near, out Thing placed, null,
+                    cell => rect.Contains(cell) && !bands.InGutter(cell) && !skip.Contains(cell)))
+                break;
+            logs.Add(placed);
         }
         return logs;
     }
@@ -4022,10 +4028,101 @@ public sealed class LandingYieldOverflow : LandingCase
                 && placed.All(t => ABBands.BandOf(map, t.Position) == farBand || ABBands.BandOf(map, t.Position) == nearBand),
                 new { placed = placed.Select(t => t.Position + " band " + ABBands.BandOf(map, t.Position)).ToList() });
 
+            // ---- wipe (review): a modded yield that is impassable with surfaceType None wipes the items under it when
+            // spawned. A shelf beside the near link holds wood with a free slot - vanilla's checks accept that cell - and
+            // every other cell either placement could reach holds an item. The shelf's wood must survive.
+            var boulder = (ThingDef)AccessTools.Method(typeof(object), "MemberwiseClone").Invoke(c.Def<ThingDef>("ChunkGranite"), null);
+            boulder.defName = "AB2Test_ImpassableYield";
+            boulder.passability = Traversability.Impassable;
+            boulder.surfaceType = SurfaceType.None;
+            var shelfDef = DefDatabase<ThingDef>.GetNamedSilentFail("Shelf") ?? throw new Unsupported("no Shelf def");
+            var thing0 = vein.mineableThing;
+            int veinYield = vein.mineableYield;
+            vein.mineableThing = boulder;
+            vein.mineableYield = 1;
+            try
+            {
+                var wipeAt = At(65, Surface);
+                var shelf = ThingMaker.MakeThing(shelfDef, ThingDefOf.WoodLog);
+                shelf.SetFactionDirect(Faction.OfPlayer);
+                GenSpawn.Spawn(shelf, wipeAt + new IntVec3(2, 0, 0), map, Rot4.North);
+                var store = (shelf as IStoreSettingsParent)?.GetStoreSettings();
+                store?.filter.SetAllow(boulder, true);
+                store?.filter.SetAllow(ThingDefOf.WoodLog, true);
+                // Everything vanilla would accept around both placements is filled first, the shelf excluded; then the
+                // shelf gets its wood, one stack per cell, leaving its other slots free.
+                var keepOut = shelf.OccupiedRect().Cells.Concat(new[] { wipeAt }).ToList();
+                var others = Saturate(map, wipeAt, keepOut).Concat(Saturate(map, At(65, Basement), new[] { At(65, Basement) })).ToList();
+                var shelved = shelf.OccupiedRect().Cells.Select(cell =>
+                {
+                    var wood = ThingMaker.MakeThing(ThingDefOf.WoodLog);
+                    wood.stackCount = 5;
+                    return GenSpawn.Spawn(wood, cell, map);
+                }).ToList();
+                var kept = shelved.Concat(others).Select(t => (t, t.Position, t.stackCount)).ToList();
+                int wipeLost0 = ABLinkLanding.YieldNotPlaced;
+                // What vanilla's own spot check says about the yield on each shelf cell (diagnostic).
+                var probe = ThingMaker.MakeThing(boulder);
+                var quality = AccessTools.Method(typeof(GenPlace), "PlaceSpotQualityAt");
+                var shelfQuality = shelf.OccupiedRect().Cells.Select(cell =>
+                {
+                    try
+                    {
+                        var ps = quality.GetParameters();
+                        var args = ps.Select(pi => pi.Name switch
+                        {
+                            "c" => (object)cell, "rot" => Rot4.North, "map" => map, "thing" => probe, "center" => cell,
+                            "allowStacking" => true, _ => pi.HasDefaultValue ? pi.DefaultValue : null
+                        }).ToArray();
+                        return cell + " " + quality.Invoke(null, args);
+                    }
+                    catch (Exception ex) { return cell + " " + ex.GetType().Name; }
+                }).ToList();
+                c.Event("wipe-probe", new { shelfPassability = shelfDef.passability.ToString(), shelfQuality,
+                    wipes = GenSpawn.SpawningWipes(boulder, ThingDefOf.WoodLog), walkable = shelf.Position.Walkable(map) });
+                // The guard itself, directly: a storage cell whose own spot check accepted this yield would lose its wood
+                // (vanilla 1.7's shelf rates it Unusable - see wipe-probe - but a modded storage need not).
+                var spot = AccessTools.Method(typeof(ABLinkLanding), "YieldSpotAllowed");
+                var bandsComp = ABBands.CompOf(map);
+                var surfaceRect = bandsComp.RectOfBand(bandsComp.BandOf(wipeAt));
+                bool Spot(ThingDef d, IntVec3 cell) => (bool)spot.Invoke(null, new object[]
+                    { map, bandsComp, d, cell, surfaceRect, CellRect.SingleCell(At(65, Basement)), CellRect.SingleCell(wipeAt) });
+                var emptyCell = At(65, Surface, Z + 6);
+                foreach (var t in emptyCell.GetThingList(map).Where(t => t.def.category == ThingCategory.Item).ToList()) t.Destroy();
+                c.Check("wipe guard: a shelf cell holding wood is refused for an impassable surfaceType-None yield (it would wipe the wood)",
+                    GenSpawn.SpawningWipes(boulder, ThingDefOf.WoodLog) && !Spot(boulder, shelf.Position));
+                c.Check("wipe guard: the same shelf cell is allowed for an ordinary chunk, and an empty cell for the impassable yield",
+                    Spot(c.Def<ThingDef>("ChunkGranite"), shelf.Position) && Spot(boulder, emptyCell),
+                    new { chunkOnShelf = Spot(c.Def<ThingDef>("ChunkGranite"), shelf.Position), boulderOnEmpty = Spot(boulder, emptyCell) });
+                // Refill the emptied cell so the scenario stays saturated.
+                others.AddRange(Saturate(map, wipeAt, keepOut));
+                var wipeLink = Link("AB2_LadderDown", wipeAt);
+                // By reference: the clone shares ChunkGranite's index, so a def-keyed lister would also return natural chunks.
+                var boulders = map.listerThings.AllThings.Where(t => ReferenceEquals(t.def, boulder)).ToList();
+                c.Event("wipe", new { shelf = shelf.OccupiedRect().ToString(), shelved = shelved.Select(t => t.Position + " x" + t.stackCount + " spawned " + t.Spawned).ToList(),
+                    others = others.Count, boulders = boulders.Select(t => t.Position.ToString()).ToList(), notPlaced = ABLinkLanding.YieldNotPlaced - wipeLost0 });
+                c.Check("wipe: linked, a shelf with wood and free slots beside the near ladder", Linked(wipeLink) && store != null
+                    && shelved.All(t => t.Spawned) && shelf.OccupiedRect().Cells.Any(x => x.GetThingList(map).Count(t => t.def.category == ThingCategory.Item) < 3));
+                c.Check("wipe: the shelf's wood and every other existing item survive (same thing, cell and count)",
+                    kept.All(x => x.t.Spawned && !x.t.Destroyed && x.t.Position == x.Position && x.t.stackCount == x.stackCount),
+                    new { lost = kept.Where(x => !x.t.Spawned || x.t.Destroyed).Select(x => x.t.def.defName + " at " + x.Position).ToList() });
+                c.Check("wipe: the impassable yield was not placed over any item - with no other room it is not spawned",
+                    boulders.All(t => t.Position.GetThingList(map).All(o => o == t || o.def.category != ThingCategory.Item))
+                    && boulders.Count == 0 && ABLinkLanding.YieldNotPlaced - wipeLost0 == 1,
+                    new { boulders = boulders.Select(t => t.Position.ToString()).ToList(), notPlaced = ABLinkLanding.YieldNotPlaced - wipeLost0 });
+                foreach (var t in map.listerThings.AllThings.Where(t => ReferenceEquals(t.def, boulder)).ToList()) t.Destroy();
+                store?.filter.SetAllow(boulder, false);
+            }
+            finally
+            {
+                vein.mineableThing = thing0;
+                vein.mineableYield = veinYield;
+            }
+
             // ---- saturated: every cell either placement could reach already holds an item.
             var nearAt = At(90, Surface);
             var farAt = At(90, Basement);
-            var existing = Saturate(map, nearAt, CellRect.SingleCell(nearAt)).Concat(Saturate(map, farAt, CellRect.SingleCell(farAt))).ToList();
+            var existing = Saturate(map, nearAt, new[] { nearAt }).Concat(Saturate(map, farAt, new[] { farAt })).ToList();
             var snapshot = existing.Select(t => (t, t.Position, t.stackCount)).ToList();
             before = Steel(map).Select(t => t.thingIDNumber).ToHashSet();
             lost0 = ABLinkLanding.YieldNotPlaced;

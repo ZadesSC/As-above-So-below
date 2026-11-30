@@ -772,8 +772,8 @@ namespace AsAboveSoBelow
             IntVec3 nearAt = nearFootprint.Area > 0 ? nearFootprint.CenterCell : IntVec3.Invalid;
             int nearBand = nearAt.IsValid && nearAt.InBounds(map) ? bands.BandOf(nearAt) : -1;
             CellRect nearRect = nearBand >= 0 ? bands.RectOfBand(nearBand) : CellRect.Empty;
-            bool Allowed(IntVec3 c, CellRect rect) => rect.Contains(c) && !bands.InGutter(c)
-                && !footprint.Contains(c) && !nearFootprint.Contains(c) && !c.GetThingList(map).Any(t => t is PlannedLanding);
+            ThingDef yieldDef = b.mineableThing;
+            bool Allowed(IntVec3 c, CellRect rect) => YieldSpotAllowed(map, bands, yieldDef, c, rect, footprint, nearFootprint);
 
             int remaining = Mathf.Max(1, b.EffectiveMineableYield);
             int limit = Mathf.Max(1, b.mineableThing.stackLimit);
@@ -804,6 +804,38 @@ namespace AsAboveSoBelow
                 Messages.Message("AB_NoRoomForYield".Translate(lost, b.mineableThing.label), new TargetInfo(at, map),
                     MessageTypeDefOf.NeutralEvent, historical: false);
             }
+        }
+
+        /// <summary>
+        /// Whether excavation yield may be placed with its origin at <paramref name="c"/>: on the given floor's band, out
+        /// of the gutter, off both link tiles, and - over every cell it would occupy - on no planned landing and over
+        /// nothing it would WIPE. A modded yield that is impassable with surfaceType None wipes the items under it
+        /// (GenSpawn.SpawningWipes), and GenPlace spawns with WipeMode.Vanish, so a storage cell whose own spot check
+        /// accepts it would lose its items (#40 review).
+        /// </summary>
+        internal static bool YieldSpotAllowed(Map map, ABBandMap bands, ThingDef yieldDef, IntVec3 c, CellRect rect,
+            CellRect footprint, CellRect nearFootprint)
+        {
+            if (!rect.Contains(c) || bands.InGutter(c) || footprint.Contains(c) || nearFootprint.Contains(c))
+            {
+                return false;
+            }
+            foreach (IntVec3 cell in GenAdj.OccupiedRect(c, Rot4.North, yieldDef.size))
+            {
+                if (!cell.InBounds(map))
+                {
+                    return false;
+                }
+                List<Thing> things = cell.GetThingList(map);
+                for (int i = 0; i < things.Count; i++)
+                {
+                    if (things[i] is PlannedLanding || GenSpawn.SpawningWipes(yieldDef, things[i].def))
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
         }
 
         /// <summary>Units of excavation yield that found no room and were not spawned, as vanilla mining (runtime only;
