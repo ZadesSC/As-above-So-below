@@ -526,11 +526,15 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
         // round launched anyway meets the floor on the shooter's level; where it accepts, the
         // real cast hits.
         CrossLevelSol downedLegal = default;
-        bool downedAccepted = false;
+        bool downedAccepted = false, downedAtFire = false;
         steps.Add(Shot("downed", cc =>
         {
-            if (!farTarget.Downed)
-                HealthUtility.DamageUntilDowned(farTarget, allowBleedingWounds: false);
+            // A fresh pawn, downed here (one already hurt by the shots above could die of it).
+            IntVec3 at = farTarget.PositionHeld;
+            CrossLevelFireShow.Park(farTarget, new IntVec3(108, 0, 20));
+            farTarget = CrossLevelFireShow.SpawnClean(cc, "far-target-downed", at);
+            HealthUtility.DamageUntilDowned(farTarget, allowBleedingWounds: false);
+            downedAtFire = farTarget.Downed && !farTarget.Dead;
             downedLegal = LegalSolve(edgeShooter.equipment.PrimaryEq.PrimaryVerb, EdgeShooterCell, farTarget);
             downedAccepted = downedLegal.valid;
             return downedAccepted ? Cast(cc.Map, edgeShooter.equipment.PrimaryEq.PrimaryVerb, farTarget, true) : DirectLaunch(cc.Map, edgeShooter, farTarget);
@@ -538,9 +542,9 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
         {
             var imp = CeRecorder.ImpactOf(round);
             int jumps = CeRecorder.Jumps(round);
-            cc.Event("downed-target", new { downed = farTarget.Downed, accepted = downedAccepted, legal = downedLegal.ToString() });
+            cc.Event("downed-target", new { downedAtFire, accepted = downedAccepted, legal = downedLegal.ToString() });
             cc.Check("downed target: legality agrees with the round - refused and a launched round stops at the floor above, or accepted and the cast hits",
-                farTarget.Downed && (downedAccepted ? imp.hit == farTarget : (jumps == 0 && imp.hit != farTarget)),
+                downedAtFire && (downedAccepted ? imp.hit == farTarget : (jumps == 0 && imp.hit != farTarget)),
                 new { accepted = downedAccepted, legal = downedLegal.ToString(), hit = imp.hit?.LabelShort, jumps, samples = CeRecorder.Path(round) });
         }));
         for (int i = 0; i < 3; i++)
