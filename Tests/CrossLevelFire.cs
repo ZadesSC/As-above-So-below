@@ -316,7 +316,7 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
     private static Sol Solve(Map map, IntVec3 root, IntVec3 target, float range)
     {
         var args = new object[] { map, root, target, range, 0f, false, null };
-        AccessTools.Method(Shaft, "TrySolve").Invoke(null, args);
+        AccessTools.GetDeclaredMethods(Shaft).First(m => m.Name == "TrySolve" && m.GetParameters().Length == 7).Invoke(null, args);
         return Read(args[6]);
     }
 

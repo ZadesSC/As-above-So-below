@@ -340,9 +340,11 @@ namespace AsAboveSoBelow
             }
             else
             {
+                ABCombatV2.ShotHeights(verb, intended, out float rootHeight, out float targetHeight);
                 r.solved = ABCombatV2.TrySolveForLaunch(map, bands, c, originCell, intended,
                     props != null && props.mustCastOnOpenGround,
-                    (verb?.caster ?? fLauncher?.GetValue(proj) as Thing) is Pawn, out sol);
+                    (verb?.caster ?? fLauncher?.GetValue(proj) as Thing) is Pawn,
+                    rootHeight, targetHeight, out sol);
             }
             if (!r.solved)
             {
@@ -459,6 +461,70 @@ namespace AsAboveSoBelow
             }
 
             return box.size.sqrMagnitude > 0f;
+        }
+
+        private static PropertyInfo pShotHeight;
+
+        private static ConstructorInfo cCollisionVertical;
+
+        private static PropertyInfo pCvMax;
+
+        private static FieldInfo fCvHeightRange;
+
+        private static bool heightsResolved;
+
+        /// <summary>
+        /// The heights a CE verb's round really flies between: the verb's ShotHeight (CE's
+        /// CollisionVertical(caster).shotHeight - 0.46 for a drafted, crouching human) and the
+        /// height CE's GetTargetHeight aims at on the target: for a pawn the average of its
+        /// bottom (0.45) and middle (0.85) body regions, i.e. 0.65 of its height; for any other
+        /// thing the middle of its height range; for a bare cell, the ground. Cover and armour
+        /// can move CE's aim within the body; that variation is inside CrossingSlack at the
+        /// ranges CE weapons reach.
+        /// </summary>
+        internal static bool TryShotHeights(Verb verb, LocalTargetInfo targ, ref float rootHeight, ref float targetHeight)
+        {
+            if (!heightsResolved)
+            {
+                heightsResolved = true;
+                Type cv = AccessTools.TypeByName("CombatExtended.CollisionVertical");
+                pShotHeight = VerbCE == null ? null : AccessTools.Property(VerbCE, "ShotHeight");
+                cCollisionVertical = cv == null ? null : AccessTools.Constructor(cv, new[] { typeof(Thing) });
+                pCvMax = cv == null ? null : AccessTools.Property(cv, "Max");
+                fCvHeightRange = cv == null ? null : AccessTools.Field(cv, "heightRange");
+                if (pShotHeight != null && pShotHeight.PropertyType != typeof(float)) pShotHeight = null;
+                if (fCvHeightRange != null && fCvHeightRange.FieldType != typeof(FloatRange)) fCvHeightRange = null;
+            }
+            if (pShotHeight == null || cCollisionVertical == null || pCvMax == null || verb?.caster == null)
+            {
+                return false;
+            }
+            try
+            {
+                rootHeight = (float)pShotHeight.GetValue(verb);
+                Thing t = targ.Thing;
+                if (t == null)
+                {
+                    targetHeight = 0f;
+                }
+                else
+                {
+                    object cv = cCollisionVertical.Invoke(new object[] { t });
+                    if (t is Pawn)
+                    {
+                        targetHeight = (float)pCvMax.GetValue(cv) * 0.65f;
+                    }
+                    else
+                    {
+                        targetHeight = fCvHeightRange != null ? ((FloatRange)fCvHeightRange.GetValue(cv)).Average : (float)pCvMax.GetValue(cv) * 0.5f;
+                    }
+                }
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         internal static float MinCollisionFor(float targetDistance)
@@ -1171,7 +1237,8 @@ namespace AsAboveSoBelow
                 }
 
                 Verb verb = ABCombatV2.LaunchVerb(__0, __2);
-                if (ABCombatV2.LaunchIsOverhead(__instance.def, verb, verb?.verbProps) || !ABCEFlight.Armed)
+                if (ABCombatV2.LaunchIsOverhead(__instance.def, verb, verb?.verbProps) || !ABCEFlight.Armed
+                    || ABCEFlight.IsGuided(__instance))
                 {
                     LaunchByMapCoordinates(__instance, __0, map, bands, ref __1, verb);
                     return;
@@ -1222,6 +1289,7 @@ namespace AsAboveSoBelow
             ABCECompat.fMinCollision.SetValue(proj, ABCECompat.MinCollisionFor(r.newDist));
             if (!(proj.def?.projectile?.flyOverhead ?? false))
             {
+                // Verb-overhead and guided rounds: placed by map coordinates, never crossing.
                 ABCEFlight.MarkMapCoordinates(proj);
             }
             ABCECompat.ceOriginsRemapped++;

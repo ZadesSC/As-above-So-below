@@ -272,6 +272,7 @@ namespace AsAboveSoBelow
             }
 
             bool mustCastOnOpenGround = verb.verbProps.mustCastOnOpenGround;
+            ShotHeights(verb, targ, out float rootHeight, out float targetHeight);
             for (int j = 0; j < list.Count; j++)
             {
                 IntVec3 intVec3 = list[j];
@@ -279,7 +280,7 @@ namespace AsAboveSoBelow
                 for (int k = 0; k < tmpDests.Count; k++)
                 {
                     IntVec3 intVec4 = tmpDests[k];
-                    if ((!mustCastOnOpenGround || (intVec4.Standable(map) && !map.thingGrid.CellContains(intVec4, ThingCategory.Pawn))) && ABShaft.TrySolve(map, intVec3, intVec4, float.MaxValue, 0f, overheadFire: false, out var sol2))
+                    if ((!mustCastOnOpenGround || (intVec4.Standable(map) && !map.thingGrid.CellContains(intVec4, ThingCategory.Pawn))) && ABShaft.TrySolve(map, intVec3, intVec4, float.MaxValue, 0f, overheadFire: false, rootHeight, targetHeight, out var sol2))
                     {
                         sol2.distance = num3;
                         sol = sol2;
@@ -384,7 +385,7 @@ namespace AsAboveSoBelow
         /// </summary>
         internal static bool TrySolveForLaunch(Map map, ABBandMap bands, IntVec3 spawn,
             IntVec3 originCell, LocalTargetInfo aim, bool mustCastOnOpenGround, bool lean,
-            out ABShotSolution sol)
+            float rootHeight, float targetHeight, out ABShotSolution sol)
         {
             sol = default;
             if (map == null || bands == null || !aim.IsValid || !aim.Cell.InBounds(map)
@@ -451,7 +452,7 @@ namespace AsAboveSoBelow
                         continue;
                     }
                     if (ABShaft.TrySolve(map, source, dest, float.MaxValue, 0f,
-                            overheadFire: false, out sol))
+                            overheadFire: false, rootHeight, targetHeight, out sol))
                     {
                         return true;
                     }
@@ -459,6 +460,24 @@ namespace AsAboveSoBelow
             }
             sol = default;
             return false;
+        }
+
+        /// <summary>
+        /// The heights above their own floors that a shot leaves from and is aimed at, for the
+        /// ballistic legality solve. Combat Extended verbs fly the real line between the
+        /// shooter's muzzle and the point CE aims at on the target (ABCECompat.TryShotHeights),
+        /// so legality must put the crossing where that line does. Everything else keeps
+        /// ABShaft.BodyHeight for both ends (vanilla is phase 3).
+        /// </summary>
+        internal static void ShotHeights(Verb verb, LocalTargetInfo targ, out float rootHeight,
+            out float targetHeight)
+        {
+            rootHeight = ABShaft.BodyHeight;
+            targetHeight = ABShaft.BodyHeight;
+            if (verb != null && ABCECompat.Active && ABCECompat.VerbCE.IsInstanceOfType(verb))
+            {
+                ABCECompat.TryShotHeights(verb, targ, ref rootHeight, ref targetHeight);
+            }
         }
 
         /// <summary>The cell a launch is solved from: the round's spawn cell when it has one,
@@ -836,7 +855,8 @@ namespace AsAboveSoBelow
                         ? intendedTarget : usedTarget;
                     if (ABCombatV2.TrySolveForLaunch(map, bands, root, originCell, aim,
                             verb?.verbProps != null && verb.verbProps.mustCastOnOpenGround,
-                            (verb?.caster ?? launcher) is Pawn, out sol))
+                            (verb?.caster ?? launcher) is Pawn, ABShaft.BodyHeight, ABShaft.BodyHeight,
+                            out sol))
                     {
                         origin = new Vector3(sol.entry.x + 0.5f, 0f, sol.entry.z + 0.5f);
                         __state = "opening " + sol.opening + " entry " + sol.entry;

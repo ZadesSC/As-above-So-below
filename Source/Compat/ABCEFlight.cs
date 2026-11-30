@@ -37,8 +37,19 @@ namespace AsAboveSoBelow
     /// once it goes negative). Every one of these fields is saved by ProjectileCE.ExposeData,
     /// so a round saved mid-flight reloads on whichever side of the floor it was.
     ///
-    /// Shot LEGALITY is still decided up front by ABShaft (targeter, AI, range); only the
-    /// flight is physical now. A legal shot can therefore still meet the floor if dispersion
+    /// ONE CROSSING PER TICK, AND WHY THAT IS ENOUGH. Each tick is tested once for a downward
+    /// crossing (ImpactSomething) and once for an upward one (the Tick postfix), against
+    /// where the path met the plane that tick. To pass two floor planes in one tick a round
+    /// must move two cells vertically per tick: a rifle round at about 2.8 cells a tick would
+    /// have to fly steeper than about 35 degrees. Should it happen, the second plane is
+    /// caught on the next tick, at that tick's crossing point.
+    ///
+    /// The drawn sprite of a lerped round sits 0.84 x height north of its true cell (CE's
+    /// ExactPosToDrawPos), so it shifts by about 1.7 cells at a crossing. Cosmetic; left as is.
+    ///
+    /// Shot LEGALITY is still decided up front by ABShaft (targeter, AI, range), now from the
+    /// same heights the round flies between (ABCombatV2.ShotHeights); only the flight is
+    /// physical. A legal shot can therefore still meet the floor if dispersion
     /// carries it off the opening, and a burst that keeps firing without a shoot line just
     /// flies and hits whatever its path meets.
     /// </summary>
@@ -69,6 +80,8 @@ namespace AsAboveSoBelow
         private static PropertyInfo pExactPosition;
         private static PropertyInfo pTrajectoryWorker;
         private static MethodInfo mImpact;
+        private static MethodInfo mCheckForCollisionBetween;
+        private static AccessTools.FieldRef<Thing, Vector3> refExact;
         private static Type tLerped;
 
         /// <summary>True when every field and method the crossing touches was found with the
@@ -81,10 +94,12 @@ namespace AsAboveSoBelow
         public static int ceilingHits;
         public static int launched;
         public static int destinationsRepaired;
+        public static int swept;
 
         public static void ResetCounters()
         {
             destinationsRepaired = 0;
+            swept = 0;
             crossedDown = 0;
             crossedUp = 0;
             ceilingHits = 0;
@@ -95,7 +110,7 @@ namespace AsAboveSoBelow
         {
             return "CE flight: launched=" + launched + " crossedDown=" + crossedDown
                 + " crossedUp=" + crossedUp + " ceilingHits=" + ceilingHits
-                + " destinationsRepaired=" + destinationsRepaired
+                + " destinationsRepaired=" + destinationsRepaired + " sweptAfterCrossing=" + swept
                 + (Armed ? "" : " | ⚠ flight seams NOT ARMED (rounds stop at the floor)");
         }
 
@@ -111,6 +126,64 @@ namespace AsAboveSoBelow
                 mapCoordinateRounds.Remove(proj);
                 mapCoordinateRounds.Add(proj, null);
             }
+        }
+
+        /// <summary>Saves and restores the map-coordinate mark with the round, so a reloaded
+        /// overhead-fire or guided round does not start crossing floors in the band it was
+        /// placed in.</summary>
+        internal static void ScribeMark(Thing proj)
+        {
+            bool marked = proj != null && mapCoordinateRounds.TryGetValue(proj, out _);
+            Scribe_Values.Look(ref marked, "ab_mapCoordinates", false);
+            if (Scribe.mode == LoadSaveMode.LoadingVars && marked)
+            {
+                MarkMapCoordinates(proj);
+            }
+        }
+
+        private static PropertyInfo pGuided;
+        private static FieldInfo fHoming;
+
+        /// <summary>
+        /// ⚠ GUIDED AND HOMING ROUNDS STEER AT MAP COORDINATES. CE's homing and smart-rocket
+        /// workers turn toward intendedTarget's DrawPos (or cell) every tick; flown in the
+        /// shooter's band that point is a whole Slot away in z and the round would turn toward
+        /// the gutter. They keep phase 1's launch-time remap into the target's band, where
+        /// their steering is right.
+        /// </summary>
+        internal static bool IsGuided(Thing proj)
+        {
+            Resolve();
+            if (proj == null || ABCECompat.ProjectileCE == null)
+            {
+                return false;
+            }
+            if (fHoming == null)
+            {
+                fHoming = AccessTools.Field(ABCECompat.ProjectileCE, "homingAcceleration");
+                Type worker = AccessTools.TypeByName("CombatExtended.BaseTrajectoryWorker");
+                pGuided = worker == null ? null : AccessTools.Property(worker, "GuidedProjectile");
+            }
+            if (fHoming != null && fHoming.FieldType == typeof(float) && (float)fHoming.GetValue(proj) > 0f)
+            {
+                return true;
+            }
+            object w = pTrajectoryWorker?.GetValue(proj);
+            return w != null && pGuided != null && (bool)pGuided.GetValue(w);
+        }
+
+        /// <summary>Same, from a projectile def, for the aim (before the round exists).</summary>
+        internal static bool IsGuidedDef(ThingDef def)
+        {
+            object props = def?.projectile;
+            if (props == null)
+            {
+                return false;
+            }
+            PropertyInfo pw = AccessTools.Property(props.GetType(), "TrajectoryWorker");
+            object w = pw?.GetValue(props);
+            PropertyInfo pg = w == null ? null : AccessTools.Property(w.GetType(), "GuidedProjectile");
+            return pg != null && (bool)pg.GetValue(w);
         }
 
         internal static void Resolve()
@@ -148,6 +221,19 @@ namespace AsAboveSoBelow
             pExactPosition = AccessTools.Property(p, "ExactPosition");
             pTrajectoryWorker = AccessTools.Property(p, "TrajectoryWorker");
             mImpact = AccessTools.Method(p, "Impact", new[] { typeof(Thing) });
+            mCheckForCollisionBetween = AccessTools.Method(p, "CheckForCollisionBetween", Type.EmptyTypes);
+            if (mCheckForCollisionBetween != null && mCheckForCollisionBetween.ReturnType != typeof(bool))
+            {
+                mCheckForCollisionBetween = null;
+            }
+            try
+            {
+                refExact = fExact == null ? null : AccessTools.FieldRefAccess<Thing, Vector3>(fExact);
+            }
+            catch (Exception)
+            {
+                refExact = null;
+            }
             tLerped = AccessTools.TypeByName("CombatExtended.LerpedTrajectoryWorker");
             Armed = fExact != null && fLastPos != null && fOrigin != null && fOriginIV3 != null
                 && fDestination != null && fShotHeight != null && fShotSpeed != null
@@ -156,7 +242,14 @@ namespace AsAboveSoBelow
                 && fFlightTicks != null && fPredicted != null && fVelocity != null
                 && fLanded != null && fGlobalTarget != null && pExactPosition != null
                 && pExactPosition.PropertyType == typeof(Vector3) && pExactPosition.CanWrite
-                && pTrajectoryWorker != null && mImpact != null && tLerped != null;
+                && pTrajectoryWorker != null && mImpact != null && tLerped != null
+                && mCheckForCollisionBetween != null;
+        }
+
+        /// <summary>exactPosition without boxing where the runtime allows a field ref.</summary>
+        private static Vector3 ReadExact(Thing proj)
+        {
+            return refExact != null ? refExact(proj) : (Vector3)fExact.GetValue(proj);
         }
 
         private static FieldInfo Field(Type t, string name, Type expected)
@@ -198,7 +291,13 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            Vector3 exact = (Vector3)fExact.GetValue(proj);
+            Vector3 exact = ReadExact(proj);
+            if (exact.y > 0f)
+            {
+                // A lerped round whose flight time ran out a hair above the floor: CE impacts it
+                // where it is, as it always has. Only a round at or under the plane crosses.
+                return false;
+            }
             Vector3 last = (Vector3)fLastPos.GetValue(proj);
             // ⚠ WHERE THE PATH MET THE FLOOR, NOT WHERE THE TICK ENDED. A rifle round covers
             // about three cells a tick, so the end-of-tick position can be two cells past the
@@ -229,8 +328,8 @@ namespace AsAboveSoBelow
                 }
                 return false;
             }
-            Shift(proj, map, bands, -1, cell);
             crossedDown++;
+            Shift(proj, map, bands, -1, cell, meet);
             return true;
         }
 
@@ -238,18 +337,24 @@ namespace AsAboveSoBelow
         /// floor. Open air there: it moves up. Anything else: it stops at that ceiling.</summary>
         internal static void TryCrossUp(Thing proj)
         {
-            if (proj == null || proj.Destroyed || !Eligible(proj, out Map map, out ABBandMap bands))
-            {
-                return;
-            }
-            Vector3 exact = (Vector3)fExact.GetValue(proj);
+            // Cheapest test first: this runs after every tick of every CE round on the map.
             float storey = ABShaft.StoreyHeight;
-            if (exact.y < storey)
+            if (proj == null || ReadExact(proj).y < storey || proj.Destroyed
+                || !Eligible(proj, out Map map, out ABBandMap bands))
             {
                 return;
             }
+            Vector3 exact = ReadExact(proj);
             // Where the path passed the ceiling plane this tick (see TryCrossDown).
             Vector3 last = (Vector3)fLastPos.GetValue(proj);
+            if (exact.y <= last.y)
+            {
+                // ⚠ ONLY A RISING ROUND MEETS A CEILING. A round that has just crossed DOWN sits
+                // at exactly one storey (CE rounds heights to 3 decimals, so 0.000 + 2 = 2.000)
+                // with its LastPos on the plane; without this it would bounce straight back up
+                // through an open cell, or be stopped as a false ceiling hit under a solid one.
+                return;
+            }
             Vector3 meet = exact;
             if (last.y < storey)
             {
@@ -275,8 +380,8 @@ namespace AsAboveSoBelow
             }
             if (map.terrainGrid.TerrainAt(above) == ABDefOf.AB_OpenAir)
             {
-                Shift(proj, map, bands, +1, above);
                 crossedUp++;
+                Shift(proj, map, bands, +1, above, meet);
                 return;
             }
             exact = meet;
@@ -343,14 +448,20 @@ namespace AsAboveSoBelow
             }
         }
 
-        /// <summary>Move a round one band: <paramref name="dir"/> -1 = down, +1 = up.
-        /// <paramref name="upperCell"/> is the open cell it passes, in the upper band.</summary>
-        private static void Shift(Thing proj, Map map, ABBandMap bands, int dir, IntVec3 upperCell)
+        /// <summary>
+        /// Move a round one band: <paramref name="dir"/> -1 = down, +1 = up.
+        /// <paramref name="upperCell"/> is the open cell it passes, in the upper band;
+        /// <paramref name="meet"/> is the point where its path met the floor plane this tick,
+        /// in the band it is leaving.
+        /// </summary>
+        private static void Shift(Thing proj, Map map, ABBandMap bands, int dir, IntVec3 upperCell,
+            Vector3 meet)
         {
             float dz = dir * bands.Slot;
             float dy = -dir * ABShaft.StoreyHeight;
-            Vector3 exact = (Vector3)fExact.GetValue(proj);
+            Vector3 exact = ReadExact(proj);
             Vector3 moved = new Vector3(exact.x, exact.y + dy, exact.z + dz);
+            Vector3 entered = new Vector3(meet.x, meet.y + dy, meet.z + dz);
             Vector2 origin = (Vector2)fOrigin.GetValue(proj) + new Vector2(0f, dz);
             fOrigin.SetValue(proj, origin);
             fOriginIV3.SetValue(proj, (IntVec3)fOriginIV3.GetValue(proj) + new IntVec3(0, 0, (int)dz));
@@ -358,13 +469,15 @@ namespace AsAboveSoBelow
             float shotHeight = (float)fShotHeight.GetValue(proj) + dy;
             fShotHeight.SetValue(proj, shotHeight);
             fPredicted.SetValue(proj, null);
-            // The next tick's collision segment starts here, at the crossing, in the new band.
-            // Starting it at the previous tick's position would sweep the new band's cells
-            // under the floor the round has only just passed through.
-            fLastPos.SetValue(proj, moved);
             fLastShotLine?.SetValue(proj, -1);
             pExactPosition.SetValue(proj, moved); // also moves Position (and the thing grid)
-
+            // ⚠ THE REST OF THIS TICK IS SWEPT IN THE NEW BAND. CheckForCollisionBetween already
+            // ran this tick from LastPos to the end-of-tick point - in the band the round left.
+            // The stretch from the floor plane to the end of the tick lies in the band it
+            // entered and has not been checked there: a target, a wall or a shield inside it
+            // would otherwise be flown through. So the segment restarts at the crossing point,
+            // one band over, and CE's own sweep runs on the remainder now.
+            fLastPos.SetValue(proj, entered);
             int flightTicks = (int)fFlightTicks.GetValue(proj);
             object worker = pTrajectoryWorker.GetValue(proj);
             if (tLerped.IsInstanceOfType(worker))
@@ -378,7 +491,10 @@ namespace AsAboveSoBelow
                     float starting = seconds * 60f;
                     fStartingTicks.SetValue(proj, starting);
                     fDestination.SetValue(proj, destination);
-                    fTicksToImpact.SetValue(proj, Mathf.Max(1, Mathf.CeilToInt(starting) - flightTicks));
+                    if ((int)fTicksToImpact.GetValue(proj) >= 0)
+                    {
+                        fTicksToImpact.SetValue(proj, Mathf.Max(1, Mathf.CeilToInt(starting) - flightTicks));
+                    }
                 }
             }
             else
@@ -387,23 +503,36 @@ namespace AsAboveSoBelow
                 Vector3 vel = (Vector3)fVelocity.GetValue(proj);
                 float g = (float)fGravityPerHeight.GetValue(proj) / 3600f;
                 int left = (int)fTicksToImpact.GetValue(proj);
-                if (g > 0f && moved.y > 0f)
+                // ⚠ ONLY A LIVE FUSE IS EXTENDED. A thrown round (ProjectileCE.Throw) never sets
+                // ticksToImpact; it goes negative on the first tick and CE never sweeps it for
+                // collisions. Raising it here would switch collisions on in mid-air.
+                if (left >= 0 && g > 0f && moved.y > 0f)
                 {
                     float t = (vel.y + Mathf.Sqrt(Mathf.Max(0f, vel.y * vel.y + 2f * g * moved.y))) / g;
                     left = Mathf.Max(left, Mathf.CeilToInt(t) + 2);
+                    fTicksToImpact.SetValue(proj, Mathf.Max(left, 1));
                 }
-                fTicksToImpact.SetValue(proj, Mathf.Max(left, 1));
             }
 
             int upperBand = bands.BandOf(upperCell);
             Thing launcher = fLauncher?.GetValue(proj) as Thing;
-            ABCombatRelay.MarkCrossing(map, upperCell, upperBand, upperBand - 1, launcher);
+            if (ABCombatRelay.Handles(proj))
+            {
+                // Chevrons for shots aimed across floors only; a same-floor lob or a fragment
+                // that pops through the sky is drawn, not announced.
+                ABCombatRelay.MarkCrossing(map, upperCell, upperBand, upperBand - 1, launcher);
+            }
             if (ABV2Debug.LogCombat)
             {
                 ABV2Debug.Combat("CE " + proj.def.defName + " crosses " + (dir < 0 ? "down" : "up")
                     + " at " + upperCell + " (band " + upperBand + "): " + exact.ToString("F2")
                     + " -> " + moved.ToString("F2") + ", shotHeight " + shotHeight.ToString("F2")
                     + ", ticksToImpact " + fTicksToImpact.GetValue(proj));
+            }
+            if (mCheckForCollisionBetween != null && (entered - moved).sqrMagnitude > 0.0001f)
+            {
+                swept++;
+                mCheckForCollisionBetween.Invoke(proj, null);
             }
         }
     }
@@ -429,6 +558,7 @@ namespace AsAboveSoBelow
         {
             try
             {
+                ABCEFlight.ScribeMark(__instance);
                 ABCEFlight.RepairAfterLoad(__instance);
             }
             catch (Exception e)
@@ -569,7 +699,8 @@ namespace AsAboveSoBelow
                 }
                 ThingDef proj = pProjectile.GetValue(__instance) as ThingDef;
                 if (proj?.projectile == null || (bool)fIsInstant.GetValue(proj.projectile)
-                    || ABCombatV2.LaunchIsOverhead(proj, __instance, __instance.verbProps))
+                    || ABCombatV2.LaunchIsOverhead(proj, __instance, __instance.verbProps)
+                    || ABCEFlight.IsGuidedDef(proj))
                 {
                     return;
                 }

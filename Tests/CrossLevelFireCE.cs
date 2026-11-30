@@ -56,6 +56,8 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
     private Pawn controlShooter, controlTarget, blockShooter, blockTarget, blocker;
     private Pawn upShooter, upTarget, ceilingShooter, ceilingTarget, longShooter, longTarget;
     private Pawn blockControlShooter, blockControlTarget, blockControlBlocker;
+    private Pawn refuseShooter, refuseTarget, acceptShooter, acceptTarget, upTarget2, upTarget3, interleaveTarget;
+    private readonly List<Pawn> agreeTargets = new List<Pawn>();
     private Thing mortar;
     private int nearH, farH;
     private float pistolRange;
@@ -85,7 +87,9 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
 
     public override void Setup(Context c)
     {
-        foreach (var cell in new CellRect(2, 2, 124, 19))
+        // Band 0: open ground up to the room's south wall line (z 21), which generation can
+        // leave as rock at some columns.
+        foreach (var cell in new CellRect(2, 2, 124, 20))
         {
             foreach (var thing in cell.GetThingList(c.Map).ToArray())
             {
@@ -97,7 +101,11 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
             c.Map.fogGrid.Unfog(cell);
         }
         var openAir = c.Def<TerrainDef>("AB_OpenAir");
-        foreach (var cell in new CellRect(2, 64 + 2, 124, 20))
+        // Band 1: open air south of the roof, plus the two rows beside the roof (outside
+        // x 52..75), where generated rock would block sight along the long diagonal shots.
+        var openRect = new CellRect(2, 64 + 2, 124, 20).Cells
+            .Concat(new CellRect(2, 86, 124, 2).Cells.Where(cc => cc.x < 52 || cc.x > 75));
+        foreach (var cell in openRect)
         {
             foreach (var thing in cell.GetThingList(c.Map).ToArray())
             {
@@ -126,13 +134,23 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
         blockControlShooter = c.SpawnPawn("block-control-shooter", "Colonist", new IntVec3(70, 0, 2), Faction.OfPlayer);
         blockControlTarget = c.SpawnPawn("block-control-target", "Colonist", new IntVec3(70, 0, 12), Faction.OfPlayer);
         blockControlBlocker = c.SpawnPawn("block-control-blocker", "Colonist", new IntVec3(70, 0, 10), Faction.OfPlayer);
+        refuseShooter = c.SpawnPawn("refuse-shooter", "Colonist", new IntVec3(63, 0, 89), Faction.OfPlayer);
+        refuseTarget = c.SpawnPawn("refuse-target", "Colonist", new IntVec3(63, 0, 15), Faction.OfPlayer);
+        acceptShooter = c.SpawnPawn("accept-shooter", "Colonist", new IntVec3(61, 0, 86), Faction.OfPlayer);
+        acceptTarget = c.SpawnPawn("accept-target", "Colonist", new IntVec3(61, 0, 12), Faction.OfPlayer);
+        upTarget2 = c.SpawnPawn("up-target-2", "Colonist", new IntVec3(65, 0, 86), Faction.OfPlayer);
+        upTarget3 = c.SpawnPawn("up-target-3", "Colonist", new IntVec3(69, 0, 86), Faction.OfPlayer);
+        // Its own target: the far target has taken three rounds by then and may be dead.
+        interleaveTarget = c.SpawnPawn("interleave-target", "Colonist", new IntVec3(57, 0, 12), Faction.OfPlayer);
+        foreach (var at in new[] { new IntVec3(74, 0, 12), new IntVec3(84, 0, 10), new IntVec3(96, 0, 10), new IntVec3(108, 0, 10) })
+            agreeTargets.Add(c.SpawnPawn("agree-target-" + at.x, "Colonist", at, Faction.OfPlayer));
         upShooter = c.SpawnPawn("up-shooter", "Colonist", UpShooterCell, Faction.OfPlayer);
         upTarget = c.SpawnPawn("up-target", "Colonist", UpTargetCell, Faction.OfPlayer);
         ceilingShooter = c.SpawnPawn("ceiling-shooter", "Colonist", CeilingShooterCell, Faction.OfPlayer);
         ceilingTarget = c.SpawnPawn("ceiling-target", "Colonist", CeilingTargetCell, Faction.OfPlayer);
         longShooter = c.SpawnPawn("long-shooter", "Colonist", LongShooterCell, Faction.OfPlayer);
         longTarget = c.SpawnPawn("long-target", "Colonist", LongTargetCell, Faction.OfPlayer);
-        foreach (var shooter in new[] { edgeShooter, backShooter, decoyShooter, controlShooter, blockShooter, blockControlShooter, upShooter, ceilingShooter, longShooter })
+        foreach (var shooter in new[] { edgeShooter, backShooter, decoyShooter, controlShooter, blockShooter, blockControlShooter, upShooter, ceilingShooter, longShooter, refuseShooter, acceptShooter })
             Arm(c, shooter, "Gun_AssaultRifle");
         Arm(c, pistolShooter, "Gun_Autopistol");
 
@@ -160,6 +178,14 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
 
         foreach (var p in c.Map.mapPawns.AllPawnsSpawned.Where(p => p.drafter != null))
             p.drafter.Drafted = true;
+        // The two blockers STAND: a drafted CE pawn crouches (its combat wait is a crouch job,
+        // 0.61 high), and a round from the floor above passes over a crouching pawn.
+        foreach (var p in new[] { blocker, blockControlBlocker })
+        {
+            p.drafter.Drafted = false;
+            var wait = JobMaker.MakeJob(JobDefOf.Wait, 60000);
+            p.jobs.StartJob(wait, Verse.AI.JobCondition.InterruptForced);
+        }
 
         c.Check("every shooter is capable of violence",
             new[] { edgeShooter, backShooter, decoyShooter, pistolShooter, controlShooter, blockShooter, upShooter, ceilingShooter, longShooter }
@@ -225,35 +251,88 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
     /// target's real height (one storey per band below or above), with no dispersion. Used
     /// where the mod refuses the cast (no line), to see what the round itself would do.
     /// </summary>
-    private static Thing DirectLaunch(Map map, Pawn launcher, Pawn target)
+    private static Thing DirectLaunch(Map map, Pawn launcher, Pawn target) =>
+        DirectLaunchFrom(map, launcher, launcher.Position, new LocalTargetInfo(target), null, null);
+
+    /// <summary>
+    /// ProjectileCE.Launch from any cell, at a pawn or a cell, aimed the way CE aims: from the
+    /// verb's ShotHeight at the point CE's GetTargetHeight picks on the target (0.65 of a
+    /// pawn's height; the ground for a cell), one storey lower or higher per band. Optional
+    /// projectile def and elevation override for lobs.
+    /// </summary>
+    private static Thing DirectLaunchFrom(Map map, Pawn launcher, IntVec3 from, LocalTargetInfo target, ThingDef projOverride, float? angleOverride)
     {
         var bands = Bands(map);
-        int fromBand = BandOf(bands, launcher.Position);
-        int toBand = BandOf(bands, target.Position);
-        var verb = launcher.equipment.PrimaryEq.PrimaryVerb;
-        var projDef = (ThingDef)AccessTools.Property(verb.GetType(), "Projectile").GetValue(verb);
+        int fromBand = BandOf(bands, from);
+        int toBand = BandOf(bands, target.Cell);
+        // The launcher's own rifle; if it has lost it (one run's back shooter had no primary
+        // by then), any armed rifleman's verb stands in for the projectile and heights.
+        var eq = launcher.equipment?.PrimaryEq ?? map.mapPawns.AllPawnsSpawned
+            .Select(x => x.equipment?.PrimaryEq).First(x => x != null && x.parent.def.defName == "Gun_AssaultRifle");
+        var verb = eq.PrimaryVerb;
+        var projDef = projOverride ?? (ThingDef)AccessTools.Property(verb.GetType(), "Projectile").GetValue(verb);
         object props = projDef.projectile;
         object worker = AccessTools.Property(props.GetType(), "TrajectoryWorker").GetValue(props);
-        Vector3 src = launcher.TrueCenter();
-        Vector3 tgt = target.TrueCenter() + new Vector3(0f, 0f, (fromBand - toBand) * Slot);
-        // CE's own heights: the verb's shot height, and the middle of the target's body (a
-        // drafted CE pawn crouches, so a fixed height flies over it).
+        Vector3 src = from.ToVector3Shifted();
+        Vector3 tgt = (target.HasThing ? target.Thing.TrueCenter() : target.Cell.ToVector3Shifted()) + new Vector3(0f, 0f, (fromBand - toBand) * Slot);
         float shotHeight = (float)AccessTools.Property(verb.GetType(), "ShotHeight").GetValue(verb);
-        object vertical = Activator.CreateInstance(AccessTools.TypeByName("CombatExtended.CollisionVertical"), new object[] { target });
-        float targetHeight = (float)AccessTools.Property(vertical.GetType(), "MiddleHeight").GetValue(vertical);
         var source = new Vector3(src.x, shotHeight, src.z);
-        var aim = new Vector3(tgt.x, targetHeight + (toBand - fromBand) * 2f, tgt.z);
-        var shotAngleMethod = AccessTools.Method(worker.GetType(), "ShotAngle");
-        float angle = (float)shotAngleMethod.Invoke(worker, new object[] { props, source, aim, null });
+        var aim = new Vector3(tgt.x, AimHeight(target) + (toBand - fromBand) * 2f, tgt.z);
+        float angle = angleOverride ?? (float)AccessTools.Method(worker.GetType(), "ShotAngle").Invoke(worker, new object[] { props, source, aim, null });
         Vector2 d = new Vector2(aim.x - source.x, aim.z - source.z);
         float rotation = (-90f + Mathf.Rad2Deg * Mathf.Atan2(d.y, d.x)) % 360f;
         var round = (Thing)ThingMaker.MakeThing(projDef);
-        GenSpawn.Spawn(round, launcher.Position, map);
-        AccessTools.Field(ProjectileCE, "intendedTarget").SetValue(round, new LocalTargetInfo(target));
+        GenSpawn.Spawn(round, from, map);
+        AccessTools.Field(ProjectileCE, "intendedTarget").SetValue(round, target);
         var launch = AccessTools.GetDeclaredMethods(ProjectileCE).First(m => m.Name == "Launch" && m.GetParameters().Length == 8);
-        launch.Invoke(round, new object[] { launcher, new Vector2(source.x, source.z), angle, rotation, shotHeight, projDef.projectile.speed, launcher.equipment.Primary, -1f });
+        launch.Invoke(round, new object[] { launcher, new Vector2(source.x, source.z), angle, rotation, shotHeight, projDef.projectile.speed, eq.parent, -1f });
         CeRecorder.Track(round);
         return round;
+    }
+
+    /// <summary>Where CE aims on a target: 0.65 of a pawn's collision height (the average of
+    /// its bottom and middle regions), the middle of a thing's height range, the ground for
+    /// a cell.</summary>
+    private static float AimHeight(LocalTargetInfo target)
+    {
+        if (!target.HasThing)
+            return 0f;
+        object vertical = Activator.CreateInstance(AccessTools.TypeByName("CombatExtended.CollisionVertical"), new object[] { target.Thing });
+        float max = (float)AccessTools.Property(vertical.GetType(), "Max").GetValue(vertical);
+        return target.Thing is Pawn ? max * 0.65f : max * 0.5f;
+    }
+
+    /// <summary>The lerped flight a launched round will fly, tick by tick, from its own
+    /// fields (CE's LerpedTrajectoryWorker.GetPositionAtTick).</summary>
+    private static Vector3 Predict(Thing round, int tick)
+    {
+        var st = CeState.Of(round);
+        Vector2 xz = Vector2.LerpUnclamped(st.origin, st.destination, tick / st.starting);
+        float sec = tick / 60f;
+        float y = (float)Math.Round(st.shotHeight + st.shotSpeed * Mathf.Sin(st.shotAngle) * sec - st.gravity * sec * sec / 2f, 3);
+        return new Vector3(xz.x, y, xz.y);
+    }
+
+    /// <summary>The first plane crossing of a just-launched round (down through height 0, or
+    /// up through one storey), as the point P where its path meets the plane and the
+    /// end-of-tick point E, both in the band it leaves. False if none in 200 ticks.</summary>
+    private static bool PredictCrossing(Thing round, bool up, out Vector3 meet, out Vector3 end)
+    {
+        meet = end = Vector3.zero;
+        Vector3 prev = Predict(round, 0);
+        for (int n = 1; n < 200; n++)
+        {
+            Vector3 cur = Predict(round, n);
+            float plane = up ? 2f : 0f;
+            if (up ? (prev.y < plane && cur.y >= plane) : (prev.y > plane && cur.y <= plane))
+            {
+                meet = Vector3.Lerp(prev, cur, (plane - prev.y) / (cur.y - prev.y));
+                end = cur;
+                return true;
+            }
+            prev = cur;
+        }
+        return false;
     }
 
     private static MapComponent Bands(Map map) => map.components.Single(AccessTools.TypeByName("AsAboveSoBelow.ABBandMap").IsInstanceOfType);
@@ -408,10 +487,10 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
             float sameHeight = HeightAt(round, 10.5f);
             float crossTop = TopOf(blocker), sameTop = TopOf(blockControlBlocker);
             var detail = new { crossFloorHit = imp.hit?.LabelShort, crossHeight, crossTop, blocker = blocker.LabelShort, sameFloorHit = ctl.hit?.LabelShort, sameHeight, sameTop, sameFloorBlocker = blockControlBlocker.LabelShort };
-            cc.Check("cover: on the same floor, a pawn in the path below the top of its body stops the round",
-                round != null && (ctl.hit == blockControlBlocker) == (sameHeight < sameTop), detail);
-            cc.Check("cover: from the floor above, a pawn on the lower leg stops the round exactly when the round passes it below the top of its body",
-                blockRound != null && (imp.hit == blocker) == (crossHeight < crossTop), detail);
+            cc.Check("cover: on the same floor, a standing pawn 2 cells in front of the target stops the round",
+                round != null && ctl.hit == blockControlBlocker, detail);
+            cc.Check("cover: from the floor above, a standing pawn on the lower leg, 2 cells in front of the target, stops the round",
+                blockRound != null && imp.hit == blocker, detail);
         }));
         steps.Add(Shot("wall", cc => DirectLaunch(cc.Map, rig.WallShooter, rig.WallTarget), (cc, name, round) =>
         {
@@ -426,8 +505,8 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
             var path = CeRecorder.Samples(round);
             // Height over the sandbags' cell, from the sampled path (lower band).
             float heightOverSandbags = path.Where(p => p.z < Slot).OrderBy(p => Mathf.Abs(p.z - (CrossLevelFireRig.SandbagCell.z + 0.5f))).Select(p => p.y).DefaultIfEmpty(-1f).First();
-            cc.Check("cover: sandbags 0.55 high under a round passing at about 1.2 do not stop it; the target is hit",
-                round != null && imp.hit == rig.SandbagTarget && rig.Sandbag.HitPoints == rig.Sandbag.MaxHitPoints,
+            cc.Check("cover: sandbags (0.55 high) do not stop a round passing over them higher than that; the target is hit",
+                round != null && imp.hit == rig.SandbagTarget && rig.Sandbag.HitPoints == rig.Sandbag.MaxHitPoints && heightOverSandbags > 0.55f,
                 new { hit = imp.hit?.LabelShort ?? imp.hit?.def.defName, heightNearSandbags = heightOverSandbags, sandbagHp = rig.Sandbag.HitPoints, samples = CeRecorder.Path(round) });
         }));
 
@@ -475,6 +554,196 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
                 new { crossing = cross.ToString(), hole = CrossLevelFireRig.TurretHole.ToString(), hit = imp.hit?.LabelShort ?? imp.hit?.def.defName, at = imp.at.ToString("F2"), samples = CeRecorder.Path(round) });
         }));
 
+        // 9. Legality agrees with the real CE line.
+        steps.Add(cc =>
+        {
+            var refuseVerb = refuseShooter.equipment.PrimaryEq.PrimaryVerb;
+            var legal = LegalSolve(refuseVerb, refuseShooter.Position, refuseTarget);
+            var old = CrossLevelSol.Solve(cc.Map, refuseShooter.Position, refuseTarget.Position, 100f);
+            bool refused = Cast(cc.Map, refuseVerb, refuseTarget, true) == null;
+            cc.Check("legality: 3 cells back from the edge at a target 10 out, the real CE line meets the roof, so the shot is refused (the old halfway rule accepted it)",
+                !legal.valid && old.valid && refused, new { legal = legal.ToString(), oldHalfway = old.ToString(), refused });
+            return true;
+        });
+        // Legality is asked BEFORE the shot: once hit, the target lies down and CE aims lower.
+        CrossLevelSol acceptLegal = default;
+        steps.Add(Shot("accept", cc =>
+        {
+            acceptLegal = LegalSolve(acceptShooter.equipment.PrimaryEq.PrimaryVerb, acceptShooter.Position, acceptTarget);
+            return Cast(cc.Map, acceptShooter.equipment.PrimaryEq.PrimaryVerb, acceptTarget, true);
+        }, (cc, name, round) =>
+        {
+            var legal = acceptLegal;
+            var imp = CeRecorder.ImpactOf(round);
+            var cross = CeRecorder.CrossingCell(round);
+            cc.Check("legality: from the roof edge the same shot is accepted, and the round crosses where legality said and hits",
+                legal.valid && round != null && imp.hit == acceptTarget && Cheb(cross, legal.opening) <= 1,
+                new { legal = legal.ToString(), crossing = cross.ToString(), hit = imp.hit?.LabelShort, samples = CeRecorder.Path(round) });
+        }));
+        foreach (var at in agreeTargets.Concat(new[] { longTarget }))
+        {
+            Pawn target = at;
+            CrossLevelSol agreeLegal = default;
+            steps.Add(Shot("agree-" + target.Position.x, cc =>
+            {
+                agreeLegal = LegalSolve(longShooter.equipment.PrimaryEq.PrimaryVerb, longShooter.Position, target, ignoreRange: true);
+                var r = Cast(cc.Map, longShooter.equipment.PrimaryEq.PrimaryVerb, target, true);
+                return r ?? DirectLaunch(cc.Map, longShooter, target);
+            }, (cc, name, round) =>
+            {
+                var legal = agreeLegal;
+                var cross = CeRecorder.CrossingCell(round);
+                float range = (target.Position + new IntVec3(0, 0, Slot) - longShooter.Position).LengthHorizontal;
+                cc.Check("legality: at " + range.ToString("0") + " cells the solved crossing is where the CE round actually crossed (within a cell)",
+                    legal.valid && cross.IsValid && Cheb(cross, legal.opening) <= 1,
+                    new { range, legal = legal.ToString(), crossing = cross.ToString(), samples = CeRecorder.Path(round) });
+            }));
+        }
+
+        // 10. The rest of the crossing tick is swept in the new band.
+        foreach (int x in new[] { 52, 75 })
+        {
+            int column = x;
+            Thing gapWall = null;
+            string gapInfo = "";
+            steps.Add(Shot("gap-wall-" + column, cc =>
+            {
+                // Find a range at which the stretch from the floor plane to the end of the
+                // crossing tick is at least a cell long, and put a wall in the middle of it.
+                for (int d = 6; d <= 19; d++)
+                {
+                    var target = new LocalTargetInfo(new IntVec3(column, 0, 22 - d));
+                    var r = DirectLaunchFrom(cc.Map, backShooter, new IntVec3(column, 0, 86), target, null, null);
+                    if (PredictCrossing(r, false, out Vector3 p, out Vector3 e) && new Vector2(e.x - p.x, e.z - p.z).magnitude >= 1.2f
+                        && cc.Map.terrainGrid.TerrainAt(p.ToIntVec3()).defName == "AB_OpenAir")
+                    {
+                        Vector3 mid = (p + e) / 2f;
+                        var cell = new IntVec3(Mathf.FloorToInt(mid.x), 0, Mathf.FloorToInt(mid.z) - Slot);
+                        if (cell.InBounds(cc.Map) && cell.z >= 2 && cell.GetEdifice(cc.Map) == null)
+                        {
+                            gapWall = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), cell, cc.Map);
+                            gapInfo = "range " + d + ", meets the plane at " + p.ToString("F2") + ", tick ends at " + e.ToString("F2") + ", wall at " + cell;
+                            return r;
+                        }
+                    }
+                    r.Destroy();
+                }
+                return null;
+            }, (cc, name, round) =>
+            {
+                var imp = CeRecorder.ImpactOf(round);
+                cc.Check("sweep: a wall between the floor plane and the end of the crossing tick stops the round (x " + column + ")",
+                    round != null && gapWall != null && imp.hit == gapWall,
+                    new { gapInfo, hit = imp.hit?.LabelShort ?? imp.hit?.def.defName, at = imp.at.ToString("F2"), samples = CeRecorder.Path(round) });
+            }));
+        }
+        foreach (var t in new[] { upTarget2, upTarget3 })
+        {
+            Pawn target = t;
+            string gapInfo = "";
+            steps.Add(Shot("gap-up-" + target.Position.x, cc =>
+            {
+                // Firing up: a range at which the target stands between where the path meets
+                // the ceiling plane and the end of that tick.
+                var order = target == upTarget2 ? Enumerable.Range(6, 15).Reverse() : Enumerable.Range(6, 15);
+                foreach (int z0 in order)
+                {
+                    var r = DirectLaunchFrom(cc.Map, upShooter, new IntVec3(target.Position.x, 0, z0), new LocalTargetInfo(target), null, null);
+                    if (PredictCrossing(r, true, out Vector3 p, out Vector3 e))
+                    {
+                        float tz = target.Position.z - Slot + 0.5f;
+                        bool clear = Enumerable.Range(z0, Mathf.CeilToInt(p.z) - z0 + 1)
+                            .All(z => new IntVec3(target.Position.x, 0, z).GetEdifice(cc.Map) == null);
+                        if (clear && p.z < tz - 0.3f && e.z > tz + 0.3f)
+                        {
+                            gapInfo = "shooter z " + z0 + ", meets the ceiling plane at " + p.ToString("F2") + ", tick ends at " + e.ToString("F2") + ", target at local z " + tz;
+                            return r;
+                        }
+                    }
+                    r.Destroy();
+                }
+                return null;
+            }, (cc, name, round) =>
+            {
+                var imp = CeRecorder.ImpactOf(round);
+                cc.Check("sweep: firing up, a target standing inside the first tick after the crossing is hit (" + target.LabelShort + ")",
+                    round != null && imp.hit == target, new { gapInfo, hit = imp.hit?.LabelShort, at = imp.at.ToString("F2"), samples = CeRecorder.Path(round) });
+            }));
+        }
+
+        // 11. Exactly one storey after a downward crossing: no bounce back up, no false ceiling.
+        steps.Add(cc =>
+        {
+            var up = AccessTools.Method(Flight, "TryCrossUp");
+            var exact = AccessTools.Property(ProjectileCE, "ExactPosition");
+            var last = AccessTools.Field(ProjectileCE, "LastPos");
+            var results = new List<string>();
+            bool ok = true;
+            var specs = new[]
+            {
+                new { cell = new IntVec3(57, 0, 20), lastY = 2f, y = 2f, expectUp = false },
+                new { cell = new IntVec3(72, 0, 30), lastY = 2f, y = 2f, expectUp = false },
+                new { cell = new IntVec3(57, 0, 20), lastY = 1.9f, y = 2.1f, expectUp = true },
+            };
+            foreach (var spec in specs)
+            {
+                var r = DirectLaunchFrom(cc.Map, upShooter, spec.cell, new LocalTargetInfo(upTarget2), null, null);
+                var at = new Vector3(spec.cell.x + 0.5f, spec.y, spec.cell.z + 0.5f);
+                exact.SetValue(r, at);
+                last.SetValue(r, new Vector3(at.x, spec.lastY, at.z));
+                up.Invoke(null, new object[] { r });
+                bool alive = r.Spawned;
+                bool movedUp = alive && r.Position.z >= Slot;
+                results.Add(spec.cell + " last " + spec.lastY + " now " + spec.y + ": alive " + alive + ", up " + movedUp);
+                ok &= alive && movedUp == spec.expectUp;
+                if (r.Spawned) r.Destroy();
+            }
+            cc.Check("boundary: a round sitting at exactly one storey after crossing down is neither sent back up (open air) nor stopped as a ceiling hit (roof); a rising one still crosses up",
+                ok, new { results });
+            return true;
+        });
+
+        // 12. A same-floor lob that rises past one storey under open sky is still drawn while
+        //     it is in the band above (the relay finds it; nothing registered it).
+        {
+            Thing lob = null;
+            int relayBefore = 0, relayWhileAbove = 0, frames = 0;
+            steps.Add(cc =>
+            {
+                if (lob == null)
+                {
+                    CrossLevelFireShow.ViewLevel(cc.Map, 0);
+                    var def = DefDatabase<ThingDef>.GetNamedSilentFail("Bullet_40x46mmGrenade_HE");
+                    if (def == null)
+                    {
+                        cc.Check("lob: CE's 40mm HE grenade is available", false);
+                        return true;
+                    }
+                    object props = def.projectile;
+                    float g = (float)AccessTools.Property(props.GetType(), "GravityPerWidth").GetValue(props);
+                    float v = def.projectile.speed;
+                    float angle = Mathf.Asin(Mathf.Sqrt(2f * g * 2.6f) / v);
+                    float range = v * v * Mathf.Sin(2f * angle) / g;
+                    var aimCell = new IntVec3(Mathf.Min(122, 20 + Mathf.RoundToInt(range)), 0, 4);
+                    lob = DirectLaunchFrom(cc.Map, controlShooter, new IntVec3(20, 0, 4), new LocalTargetInfo(aimCell), def, angle);
+                    relayBefore = RelayDraws();
+                    return false;
+                }
+                if (lob.Spawned && lob.Position.z >= Slot)
+                    relayWhileAbove = RelayDraws() - relayBefore;
+                if (lob.Spawned && ++frames < 600)
+                    return false;
+                var jumps = CeRecorder.JumpList(lob);
+                var imp = CeRecorder.ImpactOf(lob);
+                cc.Check("lob: a same-floor 40mm grenade rising past one storey goes up into the band above and back down, and lands on its own floor",
+                    jumps.Count == 2 && jumps[0] > 0 && jumps[1] < 0 && imp.recorded && imp.at.z < Slot,
+                    new { jumps, impact = imp.at.ToString("F2"), samples = CeRecorder.Path(lob).Take(40).ToArray() });
+                cc.Check("lob: while it is in the band above, the relay draws it for the viewed floor below",
+                    relayWhileAbove > 0, new { relayWhileAbove });
+                return true;
+            });
+        }
+
         // 7. A mortar shell keeps map coordinates and lands on the aimed level.
         steps.Add(Shot("mortar", cc => Cast(cc.Map, MortarVerb, new LocalTargetInfo(MortarAimCell), false), (cc, name, round) =>
         {
@@ -511,9 +780,7 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
 
         // 8. Save/reload mid-flight: round A has crossed, round B has not, when the runner
         //    saves (this is the last step; see AdvanceNative).
-        //    B and C are saved one tick into their flight, not on the tick they were launched:
-        //    one run lost a round saved at FlightTicks 0, standing in its shooter's cell, on
-        //    reload (not investigated; see the PR's known limits).
+        //    B (cross-floor) and C (same floor) are saved on the tick they were launched.
         Thing roundA = null, roundB = null, roundC = null;
         int waited = 0;
         steps.Add(cc =>
@@ -529,10 +796,9 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
                     return false;
                 roundB = DirectLaunch(cc.Map, longShooter, longTarget);
                 roundC = DirectLaunch(cc.Map, controlShooter, controlTarget);
-                return false;
             }
-            if (CeRecorder.Samples(roundB).Count < 2 && roundB.Spawned && ++waited < 400)
-                return false;
+            // Saved on the very tick B and C were launched (FlightTicks 0), C on the same floor
+            // as a control: finding 6 of the review.
             cc.Event("save-rounds", new { aCrossed = CeRecorder.Jumps(roundA), aSpawned = roundA.Spawned, a = CeRecorder.Path(roundA), bSpawned = roundB.Spawned, cSpawned = roundC.Spawned });
             // What ProjectileCE.ExposeData writes for the crossed round, and whether the
             // flight those saved values describe puts the round where it is.
@@ -550,6 +816,29 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
     }
 
     private Func<Context, bool> ShowStep(CrossLevelShot shot) => cc => shot.Advance(cc);
+
+    private static int Cheb(IntVec3 a, IntVec3 b) => a.IsValid && b.IsValid ? Math.Max(Math.Abs(a.x - b.x), Math.Abs(a.z - b.z)) : 99;
+
+    private static int RelayDraws() => (int)AccessTools.Field(AccessTools.TypeByName("AsAboveSoBelow.ABCombatRelay"), "relayDraws").GetValue(null);
+
+    /// <summary>The mod's verb-aware legality solve (ABCombatV2.TrySolve), as the targeter,
+    /// AI, turrets and the shoot line ask it.</summary>
+    private static CrossLevelSol LegalSolve(Verb verb, IntVec3 root, Pawn target, bool ignoreRange = false)
+    {
+        var m = AccessTools.GetDeclaredMethods(AccessTools.TypeByName("AsAboveSoBelow.ABCombatV2"))
+            .First(x => x.Name == "TrySolve" && x.GetParameters().Length == 5);
+        var args = new object[] { verb, root, new LocalTargetInfo(target), null, ignoreRange };
+        bool ok = (bool)m.Invoke(null, args);
+        var boxed = args[3];
+        var t = boxed.GetType();
+        return new CrossLevelSol
+        {
+            valid = ok && (bool)t.GetField("valid").GetValue(boxed),
+            opening = (IntVec3)t.GetField("opening").GetValue(boxed),
+            entry = (IntVec3)t.GetField("entry").GetValue(boxed),
+            distance = (float)t.GetField("distance").GetValue(boxed)
+        };
+    }
 
     private void CheckHit(Context c, string name, Thing round, Pawn target, string label, bool flightChecks)
     {
@@ -626,7 +915,7 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
         interleaveRan = false;
         try
         {
-            return Cast(c.Map, edgeShooter.equipment.PrimaryEq.PrimaryVerb, farTarget, true);
+            return Cast(c.Map, edgeShooter.equipment.PrimaryEq.PrimaryVerb, interleaveTarget, true);
         }
         finally
         {
@@ -670,7 +959,7 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
 
         // 8. The two rounds saved mid-flight.
         var rounds = c.Map.listerThings.AllThings.Where(t => ProjectileCE.IsInstanceOfType(t) && t.Spawned).ToList();
-        c.Event("vanished-rounds", new { CeRecorder.Vanished });
+        c.Event("vanished-rounds", new { CeRecorder.Vanished, CeRecorder.LoadTrace });
         c.Event("reloaded-rounds", new
         {
             tick = Find.TickManager.TicksGame,
@@ -846,6 +1135,9 @@ public static class CeRecorder
             harmony.Patch(AccessTools.DeclaredMethod(report, name), prefix: new HarmonyMethod(typeof(CeRecorder), nameof(ZeroVec)));
         harmony.Patch(AccessTools.DeclaredMethod(report, "GetRandDist"), prefix: new HarmonyMethod(typeof(CeRecorder), nameof(ExactDist)));
         harmony.Patch(AccessTools.Method(typeof(Thing), nameof(Thing.DeSpawn)), prefix: new HarmonyMethod(typeof(CeRecorder), nameof(DespawnPrefix)));
+        harmony.Patch(AccessTools.Method(typeof(Thing), nameof(Thing.Destroy)), prefix: new HarmonyMethod(typeof(CeRecorder), nameof(DestroyPrefix)));
+        harmony.Patch(AccessTools.DeclaredMethod(p, "ExposeData", Type.EmptyTypes), postfix: new HarmonyMethod(typeof(CeRecorder), nameof(ExposePostfix)));
+        harmony.Patch(AccessTools.Method(typeof(ThingWithComps), nameof(ThingWithComps.SpawnSetup)), postfix: new HarmonyMethod(typeof(CeRecorder), nameof(SpawnPostfix)));
         Type verb = AccessTools.TypeByName("CombatExtended.Verb_LaunchProjectileCE");
         foreach (var name in new[] { "GetSwayVec", "GetRecoilVec" })
             harmony.Patch(AccessTools.DeclaredMethod(verb, name), prefix: new HarmonyMethod(typeof(CeRecorder), nameof(Skip)));
@@ -875,6 +1167,28 @@ public static class CeRecorder
 
     public static bool WatchVanish;
 
+    /// <summary>Load-time trace of CE rounds: which were read from the save, which were
+    /// spawned, which were destroyed while unspawned.</summary>
+    public static readonly List<string> LoadTrace = new List<string>();
+
+    private static void ExposePostfix(Thing __instance)
+    {
+        if (WatchVanish && Scribe.mode != LoadSaveMode.Saving && LoadTrace.Count < 60)
+            LoadTrace.Add(Scribe.mode + " " + __instance.ThingID + " pos " + __instance.Position);
+    }
+
+    private static void SpawnPostfix(ThingWithComps __instance)
+    {
+        if (WatchVanish && __instance.def.projectile != null && __instance.GetType().FullName.StartsWith("CombatExtended.") && LoadTrace.Count < 60)
+            LoadTrace.Add("Spawned " + __instance.ThingID + " pos " + __instance.Position + " tick " + Find.TickManager.TicksGame);
+    }
+
+    private static void DestroyPrefix(Thing __instance)
+    {
+        if (WatchVanish && __instance.def.projectile != null && __instance.GetType().FullName.StartsWith("CombatExtended.") && !__instance.Spawned && Vanished.Count < 20)
+            Vanished.Add("DESTROYED-UNSPAWNED " + __instance.ThingID + ": " + Environment.StackTrace);
+    }
+
     private static void DespawnPrefix(Thing __instance)
     {
         if (WatchVanish && __instance != null && __instance.GetType().FullName.StartsWith("CombatExtended.") && __instance.def.projectile != null
@@ -899,6 +1213,9 @@ public static class CeRecorder
     {
         if (samples.ContainsKey(__instance) && !impacts.ContainsKey(__instance))
             impacts[__instance] = new Impact { recorded = true, hit = hitThing, at = (Vector3)pExact.GetValue(__instance) };
+        else if (WatchVanish && Vanished.Count < 20)
+            Vanished.Add("IMPACT " + __instance.ThingID + "@" + __instance.Position + " tick " + Find.TickManager.TicksGame + " hit " + (hitThing?.ThingID ?? "nothing")
+                + " exact " + ((Vector3)pExact.GetValue(__instance)).ToString("F2") + ": " + Environment.StackTrace);
     }
 
     public static List<Vector3> Samples(Thing round) =>

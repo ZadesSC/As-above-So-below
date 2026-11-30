@@ -260,10 +260,67 @@ namespace AsAboveSoBelow
             DrawMarkers(map, bands, viewBand);
         }
 
+        [ThreadStatic]
+        private static HashSet<Thing> drawnThisPass;
+
+        /// <summary>
+        /// ⚠ COMBAT EXTENDED ROUNDS ABOVE THE VIEWED BAND ARE FOUND, NOT REMEMBERED. Any CE
+        /// round can rise into the band above (ABCEFlight): a same-floor lob, a grenade, a
+        /// fragment, or a round reloaded mid-flight that the relay never registered. Nothing
+        /// else draws a round in a band ABOVE the viewed one (the see-below pass looks down
+        /// only), so they are picked up here each frame from the map's projectile list and
+        /// drawn through the same open-column rule as registered rounds.
+        /// </summary>
+        private static void DrawUnregisteredAbove(Map map, ABBandMap bands, int viewBand)
+        {
+            Type ce = ABCECompat.ProjectileCE;
+            if (ce == null || viewBand >= bands.bandCount - 1)
+            {
+                return;
+            }
+            List<Thing> all = map.listerThings.ThingsInGroup(ThingRequestGroup.Projectile);
+            for (int i = 0; i < all.Count; i++)
+            {
+                Thing t = all[i];
+                if (t == null || !t.Spawned || !ce.IsInstanceOfType(t)
+                    || (drawnThisPass != null && drawnThisPass.Contains(t)))
+                {
+                    continue;
+                }
+                IntVec3 now = t.Position;
+                if (!now.InBounds(map) || bands.InGutter(now))
+                {
+                    continue;
+                }
+                int band = bands.BandOf(now);
+                if (band > viewBand)
+                {
+                    TryDrawFromAbove(map, bands, t, band, viewBand);
+                }
+            }
+        }
+
+        private static void TryDrawFromAbove(Map map, ABBandMap bands, Thing proj, int band, int viewBand)
+        {
+            Vector3 loc = proj.DrawPos;
+            IntVec3 cell = loc.ToIntVec3();
+            if (!cell.InBounds(map) || bands.BandOf(cell) != band || bands.InGutter(cell))
+            {
+                return;
+            }
+            if (!ABShaft.ColumnOpen(map, bands, cell, band, viewBand))
+            {
+                return;
+            }
+            DrawAt(proj, new Vector3(loc.x, loc.y, loc.z + (viewBand - band) * bands.Slot));
+        }
+
         private static void DrawProjectiles(Map map, ABBandMap bands, int viewBand)
         {
+            (drawnThisPass ?? (drawnThisPass = new HashSet<Thing>())).Clear();
             if (!live.TryGetValue(map, out List<Live> list) || list.Count == 0)
             {
+                DrawUnregisteredAbove(map, bands, viewBand);
                 return;
             }
             int slot = bands.Slot;
@@ -287,6 +344,7 @@ namespace AsAboveSoBelow
                 {
                     e.band = bands.BandOf(now);
                 }
+                drawnThisPass.Add(e.proj);
                 if (e.band == viewBand)
                 {
                     continue; // it is in the viewed band; vanilla draws it natively (cases B, D)
@@ -345,6 +403,7 @@ namespace AsAboveSoBelow
                     list.RemoveAt(i);
                 }
             }
+            DrawUnregisteredAbove(map, bands, viewBand);
         }
 
         /// <summary>All three phases, for the reason spelled out in

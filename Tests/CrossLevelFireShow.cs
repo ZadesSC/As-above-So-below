@@ -240,7 +240,7 @@ public struct CrossLevelSol
     public static CrossLevelSol Solve(Map map, IntVec3 root, IntVec3 target, float range)
     {
         var args = new object[] { map, root, target, range, 0f, false, null };
-        AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABShaft"), "TrySolve").Invoke(null, args);
+        AccessTools.GetDeclaredMethods(AccessTools.TypeByName("AsAboveSoBelow.ABShaft")).First(m => m.Name == "TrySolve" && m.GetParameters().Length == 7).Invoke(null, args);
         var boxed = args[6];
         var t = boxed.GetType();
         return new CrossLevelSol
