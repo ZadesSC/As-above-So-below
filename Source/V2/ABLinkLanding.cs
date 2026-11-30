@@ -820,7 +820,7 @@ namespace AsAboveSoBelow
             CellRect footprint, CellRect nearFootprint)
         {
             // Every cell the yield would occupy - not just its origin - must be on the floor's band, out of the gutter,
-            // off both link tiles, on no planned landing and over nothing it would wipe. At the placing rotation; and
+            // off both link tiles and any other link's, on no planned landing and over nothing it would wipe. At the placing rotation; and
             // since GenSpawn replaces that rotation with a random one for a def with randomizeRotationOnSpawn, at all four
             // for such a def when it is not 1x1.
             bool random = yieldDef.randomizeRotationOnSpawn && (yieldDef.size.x != 1 || yieldDef.size.z != 1);
@@ -852,7 +852,10 @@ namespace AsAboveSoBelow
                 List<Thing> things = cell.GetThingList(map);
                 for (int i = 0; i < things.Count; i++)
                 {
-                    if (things[i] is PlannedLanding || GenSpawn.SpawningWipes(yieldDef, things[i].def))
+                    // Any link's tile - not only this link's: a second link carved beside a first must not drop its
+                    // yield into the first one's doorway.
+                    if (things[i] is PlannedLanding || things[i] is Building_ABStairs2
+                        || GenSpawn.SpawningWipes(yieldDef, things[i].def))
                     {
                         return false;
                     }
