@@ -3624,10 +3624,8 @@ public sealed class ShamblerForbiddenLink : LandingCase
         GenSpawn.Spawn(target, At(50, Surface, Z + 3), map);
         var enemy = Find.FactionManager.AllFactions.FirstOrDefault(f => f.HostileTo(Faction.OfPlayer) && f.def.humanlikeFaction && !f.Hidden)
             ?? throw new Unsupported("no hostile humanlike faction");
-        var shambler = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Villager, enemy,
-            forceGenerateNewPawn: true, canGeneratePawnRelations: false));
-        GenSpawn.Spawn(shambler, Far(ladder).Position + new IntVec3(4, 0, -2), map);
-        Speed(TimeSpeed.Paused);
+        var shamblerAt = At(46, Basement);
+        Pawn shambler = null;
 
         _h = new Harmony("aasb.test.shambler-forbidden-link");
         _h.Patch(AccessTools.Method(typeof(Building_Door), nameof(Building_Door.CanPhysicallyPass)),
@@ -3640,11 +3638,24 @@ public sealed class ShamblerForbiddenLink : LandingCase
 
         Do(() =>
         {
+            // Spawned in the same step it is asked in, paused, so nothing has ticked it in between.
+            Speed(TimeSpeed.Paused);
+            shambler = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Villager, enemy,
+                forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+            GenSpawn.Spawn(shambler, shamblerAt, map);
             ABShamblerCrossLevel.ResetForNewGame();
             ABShamblerCrossLevel.ResetCounters();
+            var inputs = new
+            {
+                broken = ABShamblerCrossLevel.broken, spawned = shambler.Spawned, targetSpawned = target.Spawned,
+                sameMap = shambler.Map == target.Map, shamblerBand = ABBands.BandOf(map, shambler.Position),
+                targetBand = ABBands.BandOf(map, target.Position), at = shambler.Position.ToString(),
+                faction = shambler.Faction?.Name
+            };
+            c.Event("shambler-inputs", inputs);
             bool answered = ABShamblerCrossLevel.TryAnswer(shambler, target, out Job job, out bool drop);
             c.Check("control: with the ladder passable, the shambler is sent to attack across levels",
-                answered && job?.def == JobDefOf.AttackMelee && !drop, new { answered, job = job?.def?.defName, drop });
+                answered && job?.def == JobDefOf.AttackMelee && !drop, new { answered, job = job?.def?.defName, drop, inputs });
 
             s_link = ladder;
             s_denied = shambler;
