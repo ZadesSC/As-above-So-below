@@ -61,7 +61,10 @@ public sealed class CrossLevelFire3CEScenario : Rwtf.Scenario
 
     private static readonly IntVec3 ShieldShotShooterCell = new IntVec3(180, 0, 2);
     private static readonly IntVec3 ShieldShotTargetCell = new IntVec3(180, 0, 2 * Slot + 23);
-    private static readonly IntVec3 GroundShieldCell = new IntVec3(180, 0, 15); // edge at z 10.6, inside the crossing tick (meet about 9.8, tick ends about 10.75)
+    // Edge at z 11.6: past both the meet point (about 10.6) and the end of the crossing tick
+    // (about 10.75), so this real shot is a sanity case; the hand-set probe above is the
+    // discriminating one (a real tick phase cannot be relied on to end between the two).
+    private static readonly IntVec3 GroundShieldCell = new IntVec3(180, 0, 16);
     private static readonly IntVec3 DiagonalShooterCell = new IntVec3(140, 0, 3);
     private static readonly IntVec3 DiagonalTargetCell = new IntVec3(152, 0, 2 * Slot + 23);
     private Pawn shieldShotTarget, diagonalTarget;
