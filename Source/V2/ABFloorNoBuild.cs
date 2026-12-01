@@ -18,7 +18,7 @@ namespace AsAboveSoBelow
     ///     so its width is per floor too.
     ///   * The RECT test (`CellRect.InNoBuildEdgeArea`) does its own arithmetic against the
     ///     map size (and so does Change Map Edge Limit's version), so it is reassigned: a rect
-    ///     within one floor is in the strip when one of its corners is (the cell test, which
+    ///     within one floor is in the strip when its min or max corner is (the cell test, which
     ///     already knows the width); a rect that spans floors is always refused.
     ///   * The dashed LINES are drawn from the map size, one box around the whole stack. They
     ///     are drawn here as one box per floor, at the width the cell test reports, probed
@@ -148,9 +148,9 @@ namespace AsAboveSoBelow
                     __result = true;
                     return;
                 }
-                __result = min.InNoBuildEdgeArea(map) || max.InNoBuildEdgeArea(map)
-                    || new IntVec3(__instance.minX, 0, __instance.maxZ).InNoBuildEdgeArea(map)
-                    || new IntVec3(__instance.maxX, 0, __instance.minZ).InNoBuildEdgeArea(map);
+                // Within one floor the strip is a frame, so a rect reaches into it exactly
+                // when its min or max corner does.
+                __result = min.InNoBuildEdgeArea(map) || max.InNoBuildEdgeArea(map);
             }
             catch (Exception e)
             {

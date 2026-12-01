@@ -215,8 +215,34 @@ namespace AsAboveSoBelow
         private static readonly AccessTools.FieldRef<District, int> EdgeRegionCount =
             AccessTools.FieldRefAccess<District, int>("numRegionsTouchingMapEdge");
 
-        private static readonly AccessTools.FieldRef<Room, bool> RoomStatsAndRoleDirty =
-            AccessTools.FieldRefAccess<Room, bool>("statsAndRoleDirty");
+        private static AccessTools.FieldRef<Room, bool> roomStatsAndRoleDirty;
+
+        private static bool roomDirtyResolved;
+
+        /// <summary>`Room.statsAndRoleDirty`, bound on first use inside a try, so a renamed
+        /// field costs only the immediate role refresh (logged once), not the class holding
+        /// the edge logic. Null when it can't be bound.</summary>
+        private static AccessTools.FieldRef<Room, bool> RoomStatsAndRoleDirty
+        {
+            get
+            {
+                if (!roomDirtyResolved)
+                {
+                    roomDirtyResolved = true;
+                    try
+                    {
+                        roomStatsAndRoleDirty = AccessTools.FieldRefAccess<Room, bool>("statsAndRoleDirty");
+                    }
+                    catch (Exception e)
+                    {
+                        roomStatsAndRoleDirty = null;
+                        Log.ErrorOnce(ABLog.Tag + " V2: could not bind Room.statsAndRoleDirty (rooms whose"
+                            + " edge flag flips update their role on the next room rebuild): " + e, 447120959);
+                    }
+                }
+                return roomStatsAndRoleDirty;
+            }
+        }
 
         private static readonly List<Room> flippedRooms = new List<Room>();
 
@@ -236,35 +262,45 @@ namespace AsAboveSoBelow
                 return 0;
             }
             int flipped = 0;
-            foreach (Region r in map.regionGrid.AllRegions_NoRebuild_InvalidAllowed)
+            try
             {
-                if (r == null || !r.valid)
+                foreach (Region r in map.regionGrid.AllRegions_NoRebuild_InvalidAllowed)
                 {
-                    continue;
-                }
-                bool want = RegionEdgeFlag(bands, map, r);
-                if (r.touchesMapEdge == want)
-                {
-                    continue;
-                }
-                r.touchesMapEdge = want;
-                District d = r.District;
-                if (d != null)
-                {
-                    EdgeRegionCount(d) += want ? 1 : -1;
-                    Room room = d.Room;
-                    if (room != null && !flippedRooms.Contains(room))
+                    if (r == null || !r.valid)
                     {
-                        flippedRooms.Add(room);
+                        continue;
+                    }
+                    bool want = RegionEdgeFlag(bands, map, r);
+                    if (r.touchesMapEdge == want)
+                    {
+                        continue;
+                    }
+                    r.touchesMapEdge = want;
+                    District d = r.District;
+                    if (d != null)
+                    {
+                        EdgeRegionCount(d) += want ? 1 : -1;
+                        Room room = d.Room;
+                        if (room != null && !flippedRooms.Contains(room))
+                        {
+                            flippedRooms.Add(room);
+                        }
+                    }
+                    flipped++;
+                }
+                AccessTools.FieldRef<Room, bool> dirty = RoomStatsAndRoleDirty;
+                if (dirty != null)
+                {
+                    for (int i = 0; i < flippedRooms.Count; i++)
+                    {
+                        dirty(flippedRooms[i]) = true;
                     }
                 }
-                flipped++;
             }
-            for (int i = 0; i < flippedRooms.Count; i++)
+            finally
             {
-                RoomStatsAndRoleDirty(flippedRooms[i]) = true;
+                flippedRooms.Clear();
             }
-            flippedRooms.Clear();
             if (flipped > 0)
             {
                 map.reachability.ClearCache();

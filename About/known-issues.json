@@ -84,6 +84,42 @@
       "title": "Basement is always plain rock - no caverns",
       "explanation": "Living cavern basements require the Biomes! Caverns mod (and its Biomes! Core framework). Without it the basement is always solid mineable rock, and the cavern settings are hidden.",
       "fix": "Install Biomes! Caverns and start a new colony, then pick a cavern type (or Random) in the mod settings before generating."
+    },
+    {
+      "id": "asb2-sealed-pawns-stay",
+      "title": "A raider or visitor walled in on another level never leaves",
+      "explanation": "A pawn that wants to leave walks to the nearest map edge it can reach, taking stairs to another level if it must. When nothing is walkable it digs out as on an ordinary map: to an open, unroofed edge of its own level, or, when its level has none, through to a staircase on its level that it may use and from whose far end an edge can be walked to. A pawn with neither stays where it is, as it would sealed inside a mountain on an ordinary map. Typical cases are raiders walled into a rock-roofed basement room with no stairs, and an animal that cannot use the only ladder. Digging a route that crosses several levels is planned (issue #23).",
+      "fix": "Open a way out: mine a path to the stairs or to an open edge of that level, or deal with the pawns where they are."
+    },
+    {
+      "id": "asb2-animals-stuck-behind-stairs",
+      "title": "Manhunters or predators arrive on a level and stay there",
+      "explanation": "Animals can walk in on any level's edge that has open, unroofed ground and a route to your colony. That route may run through stairs, but predators and enraged animals cannot use stairs. A manhunter pack or a hunting predator that arrives on a level joined to your colony only by stairs stays on that level. The odds follow that edge's share of all open edge cells, so a small dug-out basement mouth or sky ridge is rarely picked. Vanilla has the same gap when the only route is through a closed door.",
+      "fix": "Expected for now. Wall off or roof the open edge on that level if you do not want arrivals there, or set Map edges to Ground floor only in the mod settings."
+    },
+    {
+      "id": "asb2-no-build-strip",
+      "title": "Cannot build, smooth or plan near a level's edge",
+      "explanation": "Every level has vanilla's no-build strip along its own edge, including the rows beside the gaps between levels: 10 cells for buildings and 5 for zones, in both Map edges settings. As on an ordinary map it blocks new buildings, smoothing, plans, deep-drill lumps, monument markers and gravship landing inside it. Buildings already standing there from older versions of the mod stay, but a building or a staircase in the strip that is destroyed cannot be rebuilt in the same place.",
+      "fix": "Build at least 10 cells in from each level's edge (the dashed lines show the strip). To narrow or remove it, use Change Map Edge Limit, whose widths apply to every level."
+    },
+    {
+      "id": "asb2-edge-rooms-outdoors",
+      "title": "A basement or sky room at a level's edge counts as outdoors",
+      "explanation": "Every level's own edge is a map edge, and a room touching a map edge is outdoors, as on an ordinary map. In existing saves, a room dug or built up to the row where a level meets the gap to the next one now reads as outdoors after loading: it takes the outdoor temperature for its level and loses its room role, so a bedroom there is no longer a bedroom. Under Ground floor only, only the ground level's edges count, plus the outer edges of the whole stack, which are map edges in vanilla too.",
+      "fix": "Leave the rock along the level's edge row in place when digging. A wall can't be placed there because the row is inside the no-build strip, so wall the room off at least 10 cells in from the edge (or the width set in Change Map Edge Limit), or narrow the strip with Change Map Edge Limit first and then wall off the edge row."
+    },
+    {
+      "id": "asb2-ground-only-no-exit",
+      "title": "Ground floor only: a pawn on another level with no stairs wanders and never leaves",
+      "explanation": "With Map edges set to Ground floor only, a pawn on another level leaves by taking stairs to the ground level. A basement or sky pawn whose area reaches an outer edge of the whole stack (its left or right side, for example) but has no stairs gets no exit: that edge still counts as a map edge for vanilla, so the pawn is never told to dig, and the exit search finds no ground-level edge. It wanders on its level without errors.",
+      "fix": "Set Map edges to All floors, connect the area to stairs, or deal with the pawn where it is."
+    },
+    {
+      "id": "asb2-targeted-raid-plateau",
+      "title": "A raid aimed at a target can arrive on an isolated sky plateau",
+      "explanation": "When a raid that targets something in your colony cannot find a normal arrival spot, vanilla falls back to any open, unroofed, walkable edge cell without checking that it leads anywhere. On a stacked map that can be the edge of a sky plateau with no stairs to the rest of the colony. The raiders then wait there or dig out the vanilla way. It is rare: it needs a targeted raid whose first search fails.",
+      "fix": "Expected (vanilla behaviour on a wider set of edges). Set Map edges to Ground floor only to rule it out."
     }
   ]
 }
