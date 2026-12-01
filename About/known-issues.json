@@ -107,11 +107,11 @@
       "id": "asb2-edge-rooms-outdoors",
       "title": "A basement or sky room at a level's edge counts as outdoors",
       "explanation": "Every level's own edge is a map edge, and a room touching a map edge is outdoors, as on an ordinary map. In existing saves, a room dug or built up to the row where a level meets the gap to the next one now reads as outdoors after loading: it takes the outdoor temperature for its level and loses its room role, so a bedroom there is no longer a bedroom. Under Ground floor only, only the ground level's edges count, plus the outer edges of the whole stack, which are map edges in vanilla too.",
-      "fix": "Keep one wall or rock cell between the room and the level's edge row: build a wall on that row, or move the room in by one cell."
+      "fix": "Leave the rock along the level's edge row in place when digging. A wall can't be placed there because the row is inside the no-build strip, so wall the room off at least 10 cells in from the edge (or the width set in Change Map Edge Limit), or narrow the strip with Change Map Edge Limit first and then wall off the edge row."
     },
     {
       "id": "asb2-ground-only-no-exit",
-      "title": "Ground floor only: a pawn on a lower level with no stairs wanders and never leaves",
+      "title": "Ground floor only: a pawn on another level with no stairs wanders and never leaves",
       "explanation": "With Map edges set to Ground floor only, a pawn on another level leaves by taking stairs to the ground level. A basement or sky pawn whose area reaches an outer edge of the whole stack (its left or right side, for example) but has no stairs gets no exit: that edge still counts as a map edge for vanilla, so the pawn is never told to dig, and the exit search finds no ground-level edge. It wanders on its level without errors.",
       "fix": "Set Map edges to All floors, connect the area to stairs, or deal with the pawn where it is."
     },
