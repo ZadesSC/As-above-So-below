@@ -19,7 +19,7 @@ public static class Patch_CE_ProjectileRayCast_ABCrossBand
         foreach (MethodInfo declaredMethod in AccessTools.GetDeclaredMethods(projectileCE))
         {
             ParameterInfo[] parameters = declaredMethod.GetParameters();
-            if (declaredMethod.Name == "RayCast" && parameters.Length >= 6 && parameters[0].ParameterType == typeof(Thing) && parameters[2].ParameterType == typeof(Vector2) && parameters[3].ParameterType == typeof(float) && parameters[4].ParameterType == typeof(float) && parameters[5].ParameterType == typeof(float))
+            if (declaredMethod.Name == "RayCast" && parameters.Length >= 6 && parameters[0].ParameterType == typeof(Thing) && parameters[1].ParameterType == typeof(VerbProperties) && parameters[2].ParameterType == typeof(Vector2) && parameters[3].ParameterType == typeof(float) && parameters[4].ParameterType == typeof(float) && parameters[5].ParameterType == typeof(float))
             {
                 return declaredMethod;
             }
@@ -33,7 +33,7 @@ public static class Patch_CE_ProjectileRayCast_ABCrossBand
         return TargetMethod() != null && ABCECompat.fIntendedTarget != null;
     }
 
-    private static void Prefix(Thing __instance, Thing __0, ref Vector2 __2, ref float __3, ref float __4, ref float __5)
+    private static void Prefix(Thing __instance, Thing __0, VerbProperties __1, ref Vector2 __2, ref float __3, ref float __4, ref float __5)
     {
         try
         {
@@ -50,7 +50,7 @@ public static class Patch_CE_ProjectileRayCast_ABCrossBand
             }
 
             Vector2 vector = __2;
-            if (!ABCECompat.TryRemap(__instance, map, aBBandMap, ref __2, ref __3, ref __4, ref __5, 0f, instant: true, out var r))
+            if (!ABCECompat.TryRemap(__instance, map, aBBandMap, ref __2, ref __3, ref __4, ref __5, 0f, instant: true, null, __1, out var r))
             {
                 return;
             }
@@ -59,11 +59,6 @@ public static class Patch_CE_ProjectileRayCast_ABCrossBand
             {
                 ABCECompat.fIgnoreRoof?.SetValue(__instance, true);
                 ABCECompat.ceOpeningEmergences++;
-            }
-
-            if (!r.solved)
-            {
-                ABCECompat.ceLaunchUnsolved++;
             }
 
             ABCECompat.ceRayCastsRemapped++;

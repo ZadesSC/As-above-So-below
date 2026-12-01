@@ -82,8 +82,8 @@ namespace AsAboveSoBelow
                 // over a ceiling the way a shell arcs over a wall. Minimum range is zero for
                 // every jump verb in the game, and passing it explicitly keeps that assumption
                 // visible rather than inherited.
-                __result = ABShaft.TrySolve(pawn.Map, root, targ.Cell, range, 0f,
-                    overheadFire: false, out ABShotSolution sol);
+                __result = ABShaft.TrySolveArc(pawn.Map, root, targ.Cell, range, 0f,
+                    out ABShotSolution sol);
                 if (__result)
                 {
                     ABV2Debug.Combat("jump solution " + pawn.LabelShortCap + " " + root + " -> "

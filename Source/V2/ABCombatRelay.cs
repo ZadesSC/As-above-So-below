@@ -134,150 +134,12 @@ namespace AsAboveSoBelow
                 + " markerDraws=" + markerDraws;
         }
 
-        /// <summary>
-        /// THE SHOT SOLUTION HANDOFF.
-        ///
-        /// <c>Verb_LaunchProjectile.TryCastShot</c> calls TryFindShootLineFromTo and then
-        /// Launch inside one call stack, but Launch is handed only an origin vector - the
-        /// opening the solver chose is gone by then. Rather than solve twice, the shoot-line
-        /// patch parks its answer here and Launch collects it.
-        ///
-        /// ⚠ [ThreadStatic] plus a target/tick/band-pair triple check, not a plain static. A
-        /// stale solution applied to the wrong shot would put a muzzle flash in a wall, and
-        /// the failure would be invisible in a log. If the triple does not match we simply
-        /// have no opening and fall back to the shooter's own column, which is what shipped.
-        ///
-        /// ⚠⚠ THE CASTER IS DELIBERATELY *NOT* PART OF THE CHECK, AND THAT IS NOT LAZINESS.
-        /// The verb's caster is the TURRET, but Verb_LaunchProjectile.TryCastShot launches
-        /// with `manningPawn` as the launcher whenever a CompMannable has someone on it - so a
-        /// manned mortar records under the turret and collects under the pawn, and an identity
-        /// check would silently never match on exactly the weapon class the user asked about.
-        /// The band pair plus the target cell plus the tick is a tight enough triple: the only
-        /// collision it admits is two shooters firing at the same cell from the same band pair
-        /// in the same tick, who would share an opening anyway.
-        /// </summary>
-        [ThreadStatic]
-        private static Thing lastCaster;
-
-        [ThreadStatic]
-        private static IntVec3 lastTargetCell;
-
-        [ThreadStatic]
-        private static int lastTick;
-
-        [ThreadStatic]
-        private static ABShotSolution lastSolution;
-
-        public static void RecordSolution(Thing caster, IntVec3 targetCell, ABShotSolution sol)
-        {
-            lastCaster = caster;
-            lastTargetCell = targetCell;
-            lastTick = Find.TickManager != null ? Find.TickManager.TicksGame : 0;
-            lastSolution = sol;
-        }
-
-        /// <summary>
-        /// §66c: re-key the pending solution to a wild miss's FINAL destination.
-        ///
-        /// TryCastShot records under the INTENDED target cell; a failed accuracy roll then
-        /// rewrites the shoot line's Dest (a scatter PLUS a blocker walk that can drag the
-        /// cell many cells toward the shooter's column, §41), and Launch is handed only the
-        /// rewritten cell. The 20-cell near-match below was built for the scatter, and the
-        /// field run §66c still caught a wild miss falling back to the shooter's-column
-        /// origin. The wild-miss patch sits INSIDE the cast stack at the exact moment the
-        /// final cell exists, so it re-keys the pending record instead of hoping a radius
-        /// covers whatever the walk did.
-        ///
-        /// Guarded on tick freshness and the destination band, the same discriminators
-        /// TryTakeSolution itself trusts, so a stale or foreign record can never be re-keyed
-        /// onto someone else's shot.
-        /// </summary>
-        public static void RebindPendingDest(int destBand, IntVec3 newDest)
-        {
-            int now = Find.TickManager != null ? Find.TickManager.TicksGame : 0;
-            if (lastSolution.valid && lastTick == now && lastSolution.targetBand == destBand)
-            {
-                lastTargetCell = newDest;
-            }
-        }
-
-        public static bool TryTakeSolution(IntVec3 targetCell, int bandFrom, int bandTo,
-            out ABShotSolution sol)
-        {
-            sol = lastSolution;
-            int now = Find.TickManager != null ? Find.TickManager.TicksGame : 0;
-            if (!sol.valid || now != lastTick || sol.rootBand != bandFrom
-                || sol.targetBand != bandTo)
-            {
-                // §66c NARRATION (rule 15). The field fallback said "no parked solution"
-                // without saying WHICH guard declined, and the logs rotated before the
-                // question could be asked. Name the condition, so the next occurrence is a
-                // diagnosis instead of a mystery. Launch-frequency path: gated, cheap.
-                if (ABV2Debug.LogCombat)
-                {
-                    ABV2Debug.Combat("parked solution declined: " + (!sol.valid
-                        ? "no valid record"
-                        : now != lastTick
-                            ? "stale tick (recorded " + lastTick + ", now " + now + ")"
-                            : sol.rootBand != bandFrom
-                                ? "rootBand " + sol.rootBand + " vs launch " + bandFrom
-                                : "targetBand " + sol.targetBand + " vs launch " + bandTo));
-                }
-                sol = default(ABShotSolution);
-                return false;
-            }
-            // ⚠ NEAR-MATCH ON THE CELL, NOT EQUALITY. A wild or forced miss launches at a
-            // cell SCATTERED around the solved target, so an exact-cell check silently
-            // dropped the parked solution for every missed shot - and a rapid-fire burst is
-            // mostly misses, so most pellets fell back to "emerge at the shooter's column"
-            // instead of coming out of the opening the shot was solved through. Same tick,
-            // same band pair, within scatter range of the solved cell = the same shot. The
-            // 15-cell tolerance comfortably covers vanilla's wild scatter and mortar
-            // forced-miss radii; a genuine second shooter colliding inside all four of those
-            // conditions would share the opening anyway.
-            // ⚠ 20 CELLS, RAISED FROM 15 ON MEASUREMENT (run #405): an LMG's wild scatter at
-            // long range lands ~17 cells from the solved cell, and both logged fallbacks that
-            // run were exactly this - pellets that lost their opening to a cap one size too
-            // small. A QUANTISED PARAMETER HAS FEWER LEGAL VALUES THAN IT LOOKS: the only
-            // meaningful settings here are "covers vanilla's worst scatter" and "does not",
-            // and 15 was the second one.
-            if (targetCell != lastTargetCell)
-            {
-                IntVec3 d = targetCell - lastTargetCell;
-                if (d.LengthHorizontalSquared > 400f)
-                {
-                    if (ABV2Debug.LogCombat)
-                    {
-                        ABV2Debug.Combat("parked solution declined: launch cell " + targetCell
-                            + " is " + d.LengthHorizontal.ToString("0.0")
-                            + " cells from recorded " + lastTargetCell
-                            + " (cap 20) - rebind missed?");
-                    }
-                    sol = default(ABShotSolution);
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        /// <summary>
-        /// Peek the parked solution for a launch that knows only its ORIGIN band - Combat
-        /// Extended's Launch signature carries no target cell to near-match on. Same tick +
-        /// matching root band is the discriminator; CE casts record and launch inside one
-        /// TryCastShot stack (pellets included), so the parked record is always this cast's.
-        /// </summary>
-        public static bool TryPeekSolutionFor(int rootBand, out ABShotSolution sol)
-        {
-            sol = lastSolution;
-            int now = Find.TickManager != null ? Find.TickManager.TicksGame : 0;
-            if (!sol.valid || now != lastTick || sol.rootBand != rootBand
-                || sol.rootBand == sol.targetBand)
-            {
-                sol = default(ABShotSolution);
-                return false;
-            }
-            return true;
-        }
+        // ⚠ THERE IS NO SHOT-SOLUTION HANDOFF ANY MORE (issue #11). The shoot-line patch
+        // used to park its solution in one [ThreadStatic] slot for Launch to collect, keyed
+        // on nothing that identified the shot, so any probe in between could hand one
+        // shooter's opening to another. Each launch now re-solves its own crossing from its
+        // own origin and aim (ABCombatV2.TrySolveForLaunch); ABShaft's same-tick memo makes
+        // that a cache hit for the cast that has just solved it.
 
         /// <summary>Is this projectile one the relay has taken responsibility for drawing?
         /// Read by the see-below realtime pass so the two never both draw it.</summary>
@@ -306,6 +168,50 @@ namespace AsAboveSoBelow
         /// <summary>The launcher is passed in rather than read off the projectile:
         /// <c>Projectile.launcher</c> is protected, and the Launch prefix has it to hand
         /// anyway.</summary>
+        /// <summary>Is a registered cross-band round on screen? It is when its starting or final
+        /// band is the one being viewed (it is drawn there for its whole flight, natively, then
+        /// by the relay) and where it is, seen in that band, is inside the camera's view. Such a
+        /// round must tick every tick rather than in vanilla's off-camera steps, which only test
+        /// its map cell against the view.</summary>
+        public static bool WatchedFrom(Thing t)
+        {
+            Map map = t?.Map;
+            if (map == null || Find.CurrentMap != map)
+            {
+                return false;
+            }
+            if (!live.TryGetValue(map, out List<Live> list) || list.Count == 0)
+            {
+                return false;
+            }
+            int view = ABBandView.CurrentBand(map);
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].proj == t)
+                {
+                    if (list[i].fromBand != view && list[i].band != view)
+                    {
+                        return false;
+                    }
+                    // On screen: where it is, seen in the viewed band, is inside the camera's
+                    // view (vanilla's own test, made band-aware).
+                    ABBandMap bands = ABBands.CompOf(map);
+                    if (bands == null || !bands.Banded)
+                    {
+                        return false;
+                    }
+                    IntVec3 cell = t.Position;
+                    if (!cell.InBounds(map) || bands.InGutter(cell))
+                    {
+                        return true;
+                    }
+                    IntVec3 seen = bands.Translate(cell, view);
+                    return Find.CameraDriver.CurrentViewRect.ExpandedBy(3).Contains(seen);
+                }
+            }
+            return false;
+        }
+
         public static void Register(Thing proj, Thing launcher, int fromBand, int toBand,
             ABShotSolution sol)
         {
@@ -319,6 +225,12 @@ namespace AsAboveSoBelow
                 return;
             }
             List<Live> list = live.GetValue(map, _ => new List<Live>());
+            // The draw pass prunes only the viewed map, and ABVanillaFlight scans this list
+            // every tick for each planned round, so keep it short here as well.
+            if (list.Count >= 16)
+            {
+                list.RemoveAll(l => l.proj == null || l.proj.Destroyed || !l.proj.Spawned);
+            }
             list.Add(new Live
             {
                 proj = proj,
@@ -332,9 +244,47 @@ namespace AsAboveSoBelow
             {
                 bool incoming = launcher != null && Faction.OfPlayerSilentFail != null
                     && launcher.HostileTo(Faction.OfPlayer);
-                MarkOpening(map, sol.opening, Mathf.Max(fromBand, toBand),
-                    Mathf.Min(fromBand, toBand), incoming);
+                if (sol.floors != null)
+                {
+                    // ⚠ One marker per floor, at that floor's own crossing, seen from the band
+                    // above and the band below it: across several levels the line does not
+                    // cross every floor at the opening's column (Fable #41 review, finding 4).
+                    for (int k = 0; k < sol.floors.Length; k++)
+                    {
+                        int floorBand = BandOfOrNone(map, sol.floors[k]);
+                        if (floorBand > 0)
+                        {
+                            MarkOpening(map, sol.floors[k], floorBand, floorBand - 1, incoming);
+                        }
+                    }
+                }
+                else
+                {
+                    MarkOpening(map, sol.opening, Mathf.Max(fromBand, toBand),
+                        Mathf.Min(fromBand, toBand), incoming);
+                }
             }
+        }
+
+        private static int BandOfOrNone(Map map, IntVec3 c)
+        {
+            ABBandMap bands = ABBands.CompOf(map);
+            return bands == null || !c.InBounds(map) || bands.InGutter(c) ? -1 : bands.BandOf(c);
+        }
+
+        /// <summary>A Combat Extended round has just crossed a floor at
+        /// <paramref name="upperCell"/> (ABCEFlight): mark it the way a solved opening is
+        /// marked at launch.</summary>
+        public static void MarkCrossing(Map map, IntVec3 upperCell, int upperBand, int lowerBand,
+            Thing launcher)
+        {
+            if (map == null)
+            {
+                return;
+            }
+            bool incoming = launcher != null && Faction.OfPlayerSilentFail != null
+                && launcher.HostileTo(Faction.OfPlayer);
+            MarkOpening(map, upperCell, upperBand, lowerBand, incoming);
         }
 
         private static void MarkOpening(Map map, IntVec3 opening, int upperBand, int lowerBand,
@@ -383,10 +333,79 @@ namespace AsAboveSoBelow
             DrawMarkers(map, bands, viewBand);
         }
 
+        [ThreadStatic]
+        private static HashSet<Thing> drawnThisPass;
+
+        /// <summary>
+        /// ⚠ COMBAT EXTENDED ROUNDS ABOVE THE VIEWED BAND ARE FOUND, NOT REMEMBERED. Any CE
+        /// round can rise into the band above (ABCEFlight): a same-floor lob, a grenade, a
+        /// fragment, or a round reloaded mid-flight that the relay never registered. Nothing
+        /// else draws a round in a band ABOVE the viewed one (the see-below pass looks down
+        /// only), so they are picked up here each frame from the map's projectile list and
+        /// drawn through the same open-column rule as registered rounds.
+        /// </summary>
+        private static void DrawUnregisteredAbove(Map map, ABBandMap bands, int viewBand)
+        {
+            Type ce = ABCECompat.ProjectileCE;
+            if (ce == null || viewBand >= bands.bandCount - 1)
+            {
+                return;
+            }
+            List<Thing> all = map.listerThings.ThingsInGroup(ThingRequestGroup.Projectile);
+            for (int i = 0; i < all.Count; i++)
+            {
+                Thing t = all[i];
+                if (t == null || !t.Spawned || !ce.IsInstanceOfType(t)
+                    || (drawnThisPass != null && drawnThisPass.Contains(t)))
+                {
+                    continue;
+                }
+                // One round that throws must not abort the pass (and the markers) every frame.
+                try
+                {
+                    IntVec3 now = t.Position;
+                    if (!now.InBounds(map) || bands.InGutter(now))
+                    {
+                        continue;
+                    }
+                    int band = bands.BandOf(now);
+                    if (band > viewBand)
+                    {
+                        TryDrawFromAbove(map, bands, t, band, viewBand);
+                    }
+                }
+                catch (Exception e)
+                {
+                    Log.ErrorOnce(ABLog.Tag + " drawing a projectile from above threw ("
+                        + t.def?.defName + "): " + e, 0x7E1A4 ^ (t.def?.shortHash ?? 0));
+                }
+            }
+        }
+
+        private static void TryDrawFromAbove(Map map, ABBandMap bands, Thing proj, int band, int viewBand)
+        {
+            // ⚠ The column is tested at the round's true cell (Position): a lerped CE round's
+            // DrawPos sits up to 1.7 cells north of it (its height is drawn as z). It is
+            // drawn at DrawPos.
+            Vector3 loc = proj.DrawPos;
+            IntVec3 cell = proj.Position;
+            if (!cell.InBounds(map) || bands.BandOf(cell) != band || bands.InGutter(cell))
+            {
+                return;
+            }
+            if (!ABShaft.ColumnOpen(map, bands, cell, band, viewBand))
+            {
+                return;
+            }
+            DrawAt(proj, new Vector3(loc.x, loc.y, loc.z + (viewBand - band) * bands.Slot));
+        }
+
         private static void DrawProjectiles(Map map, ABBandMap bands, int viewBand)
         {
+            (drawnThisPass ?? (drawnThisPass = new HashSet<Thing>())).Clear();
             if (!live.TryGetValue(map, out List<Live> list) || list.Count == 0)
             {
+                DrawUnregisteredAbove(map, bands, viewBand);
                 return;
             }
             int slot = bands.Slot;
@@ -401,6 +420,16 @@ namespace AsAboveSoBelow
                     list.RemoveAt(i);
                     continue;
                 }
+                // ⚠ THE BAND IS READ FROM WHERE THE ROUND IS NOW, not fixed at launch: a
+                // Combat Extended round starts in the shooter's band and moves one band each
+                // time it crosses a floor (ABCEFlight). A remapped round is already in its
+                // target's band, so for those this is the band they were registered with.
+                IntVec3 now = e.proj.Position;
+                if (now.InBounds(map) && !bands.InGutter(now))
+                {
+                    e.band = bands.BandOf(now);
+                }
+                drawnThisPass.Add(e.proj);
                 if (e.band == viewBand)
                 {
                     continue; // it is in the viewed band; vanilla draws it natively (cases B, D)
@@ -417,7 +446,7 @@ namespace AsAboveSoBelow
                         // under its CURRENT cell is open air all the way down to the view.
                         // Works for overhead fire too (a mortar shell arcing up through the
                         // gap), which the old mouth-only rule skipped for want of an opening.
-                        IntVec3 cell = loc.ToIntVec3();
+                        IntVec3 cell = e.proj.Position; // true cell, see TryDrawFromAbove
                         if (!cell.InBounds(map) || bands.BandOf(cell) != e.band
                             || bands.InGutter(cell))
                         {
@@ -459,6 +488,7 @@ namespace AsAboveSoBelow
                     list.RemoveAt(i);
                 }
             }
+            DrawUnregisteredAbove(map, bands, viewBand);
         }
 
         /// <summary>All three phases, for the reason spelled out in
