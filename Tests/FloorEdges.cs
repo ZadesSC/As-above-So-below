@@ -569,11 +569,15 @@ public abstract class FloorEdgesCase : Rwtf.Scenario
 
     /// <summary>Runner hygiene before its save/reload: a world or map pawn can hold a relation to a generated relative
     /// that was never saved (faction or world generation), which the reload reports as a warning and the run as
-    /// invalid (seen with no test pawn involved). Drop only those relations.</summary>
+    /// invalid (seen with no test pawn involved). Drop only those relations.
+    /// UNPROVEN MITIGATION: it has never been seen to drop anything (every run so far logged 0), so a pass may only
+    /// mean the warning didn't occur. Any drop is logged with both pawns' names, so a relation to a pawn that should
+    /// have been saved (e.g. one that left the map) can't pass silently.</summary>
     private static void DropDanglingRelations(Context c)
     {
         var pawns = Find.WorldPawns.AllPawnsAliveOrDead.Concat(Find.Maps.SelectMany(m => m.mapPawns.AllPawns)).Distinct().ToList();
         int dropped = 0;
+        var names = new List<string>();
         foreach (var p in pawns)
         {
             if (p.relations == null)
@@ -585,10 +589,14 @@ public abstract class FloorEdgesCase : Rwtf.Scenario
                 {
                     p.relations.RemoveDirectRelation(rel);
                     dropped++;
+                    names.Add(p.LabelShortCap + " -> " + (other == null ? "null" : other.LabelShortCap + " (" + other.ThingID + ")")
+                        + " [" + rel.def?.defName + "]");
                 }
             }
         }
-        c.Event("dangling-relations-dropped", new { dropped });
+        if (dropped > 0)
+            Log.Message("[AASB test] dropped " + dropped + " dangling relation(s) before the reload: " + string.Join("; ", names));
+        c.Event("dangling-relations-dropped", new { dropped, names });
     }
 
     public override void Teardown(Context c)
