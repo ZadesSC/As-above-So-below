@@ -9,31 +9,19 @@ using Verse;
 namespace AsAboveSoBelow
 {
     /// <summary>
-    /// ARRIVING AND LEAVING VIA OTHER LEVELS - raids over the ridge, visitors down the
-    /// tunnel, and the config that governs both.
+    /// ARRIVING VIA OTHER LEVELS - raids over the ridge, visitors down the tunnel, and the
+    /// config that governs it.
     ///
-    /// ⚠ WHAT WAS TRUE BEFORE THIS FILE, because half the job is bringing EXISTING behaviour
-    /// under control rather than adding new behaviour:
-    ///   * ARRIVALS were surface-only BY ACCIDENT, not by rule. Every walk-in funnels through
-    ///     RCellFinder.TryFindRandomPawnEntryCell, whose validator demands standable +
-    ///     CanReachColony edge cells - sky-band edges are open air and the basement edge is
-    ///     solid rock, so the surface always won. Carve a tunnel to the map edge, though, and
-    ///     nothing in vanilla would ever USE it.
-    ///   * DEPARTURES already leaked across levels. TryFindBestExitSpot projects the pawn's
-    ///     position to the nearest edge IN RAW STACK COORDINATES and validates with
-    ///     CanReach - so a visitor who wandered upstairs already left via the sky band's
-    ///     edge, uncontrolled and unconfigurable.
+    /// Leaving is no longer handled here: every floor's edge is a map edge and the exit
+    /// finders are ABFloorEdges' (issue #44). The arrival half below is replaced in the
+    /// next phase of that work.
     ///
-    /// THE SHAPE: one entry chokepoint, two exit chokepoints, and a [ThreadStatic] category
-    /// latch around the call sites that know WHO is arriving (the finder itself does not).
-    /// Unlatched callers - Anomaly emergences, creep joiners, sappers' PassAllDestroyable
-    /// fallback - stay vanilla by construction: participation is an allowlist.
+    /// THE SHAPE: one entry chokepoint and a [ThreadStatic] category latch around the call
+    /// sites that know WHO is arriving (the finder itself does not). Unlatched callers -
+    /// Anomaly emergences, creep joiners, sappers' PassAllDestroyable fallback - stay
+    /// vanilla by construction: participation is an allowlist.
     ///
-    /// ⚠⚠ EVERY PATH OUT OF THIS FILE FALLS BACK TO VANILLA. An incident that cannot find an
-    /// off-surface entry cell arrives on the surface; a pawn whose allowed exits are all
-    /// unreachable keeps the exit vanilla chose, even if its band is disallowed. Flavor must
-    /// never break a raid or trap a pawn on the map - the fallback is load-bearing, the same
-    /// way the §41c deny rule's inverse is.
+    /// An incident that cannot find an off-surface entry cell arrives on the surface.
     ///
     /// ⚠ BAND CHOICE IS CAPACITY-PROPORTIONAL (user's call): each eligible band's weight is
     /// its count of standable, unfogged edge cells, surface included. Mountain worlds trend
@@ -56,23 +44,16 @@ namespace AsAboveSoBelow
 
         public static int arrivalFallbacks;
 
-        public static int exitsRedirected;
-
-        public static int exitsKeptDisallowed;
-
         public static void ResetCounters()
         {
             offSurfaceArrivals = 0;
             arrivalFallbacks = 0;
-            exitsRedirected = 0;
-            exitsKeptDisallowed = 0;
         }
 
         public static string CounterReport()
         {
             return "arrivals: offSurface=" + offSurfaceArrivals + " fellBack="
-                + arrivalFallbacks + " | exits: redirected=" + exitsRedirected
-                + " keptDisallowed=" + exitsKeptDisallowed;
+                + arrivalFallbacks;
         }
 
         /// <summary>The category the CURRENT entry-cell search is being run for. Null means
@@ -91,15 +72,6 @@ namespace AsAboveSoBelow
             return player != null && f.HostileTo(player) ? Category.Raider : Category.Friendly;
         }
 
-        internal static Category ClassifyPawn(Pawn p)
-        {
-            if (p.Faction == null || p.RaceProps == null || p.RaceProps.Animal)
-            {
-                return Category.Animal;
-            }
-            return ClassifyFaction(p.Faction);
-        }
-
         internal static bool ArriveAllowed(Category c, bool upper)
         {
             ABSettings s = ABMod.Settings;
@@ -112,21 +84,6 @@ namespace AsAboveSoBelow
                 case Category.Raider: return upper ? s.raiderArriveUpper : s.raiderArriveLower;
                 case Category.Animal: return upper ? s.animalArriveUpper : s.animalArriveLower;
                 default: return upper ? s.friendlyArriveUpper : s.friendlyArriveLower;
-            }
-        }
-
-        internal static bool LeaveAllowed(Category c, bool upper)
-        {
-            ABSettings s = ABMod.Settings;
-            if (s == null || !s.crossLevelTravel)
-            {
-                return false;
-            }
-            switch (c)
-            {
-                case Category.Raider: return upper ? s.raiderLeaveUpper : s.raiderLeaveLower;
-                case Category.Animal: return upper ? s.animalLeaveUpper : s.animalLeaveLower;
-                default: return upper ? s.friendlyLeaveUpper : s.friendlyLeaveLower;
             }
         }
 
@@ -231,26 +188,6 @@ namespace AsAboveSoBelow
             return total;
         }
 
-        /// <summary>Bands this pawn may exit from, nearest-to-its-own first. The surface is
-        /// always allowed - forbidding every exit would trap pawns on the map, and the
-        /// fallback in the postfix guards even that.</summary>
-        internal static void AllowedExitBands(ABBandMap bands, Category cat, int pawnBand,
-            List<int> outBands)
-        {
-            outBands.Clear();
-            int surface = bands.surfaceBand;
-            for (int b = 0; b < bands.bandCount; b++)
-            {
-                if (b == surface
-                    || (b > surface && LeaveAllowed(cat, upper: true))
-                    || (b < surface && LeaveAllowed(cat, upper: false)))
-                {
-                    outBands.Add(b);
-                }
-            }
-            int Key(int b) => Mathf.Abs(b - pawnBand) * 16 + Mathf.Abs(b - surface);
-            outBands.Sort((a, b2) => Key(a).CompareTo(Key(b2)));
-        }
     }
 
     /// <summary>
@@ -311,109 +248,6 @@ namespace AsAboveSoBelow
                 ABGuard.Disable(ABGuard.Movement, e, "V2 cross-level arrival");
             }
             return true;
-        }
-    }
-
-    /// <summary>
-    /// EXIT CHOKEPOINT ONE: the "best" exit, used by fleeing raiders, departing guests and
-    /// trade caravans. Vanilla's answer lands on whatever band the pawn stands on; when that
-    /// band's exits are disallowed for this category, redirect to the nearest allowed band
-    /// the pawn can actually reach - and when nothing allowed is reachable, keep vanilla's
-    /// answer, because a disallowed exit beats a pawn trapped on the map forever.
-    /// </summary>
-    [HarmonyPatch(typeof(RCellFinder), nameof(RCellFinder.TryFindBestExitSpot))]
-    public static class Patch_RCellFinder_ABBandExitBest
-    {
-        private static void Postfix(Pawn pawn, ref IntVec3 spot, TraverseMode mode,
-            bool canBash, ref bool __result)
-        {
-            ABBandExits.Redirect(pawn, ref spot, mode, canBash, ref __result);
-        }
-    }
-
-    /// <summary>EXIT CHOKEPOINT TWO: the "random" exit, used by roaming and panicking
-    /// animals and a handful of mental states. Same rule, same fallback.</summary>
-    [HarmonyPatch(typeof(RCellFinder), nameof(RCellFinder.TryFindRandomExitSpot))]
-    public static class Patch_RCellFinder_ABBandExitRandom
-    {
-        private static void Postfix(Pawn pawn, ref IntVec3 spot, TraverseMode mode,
-            ref bool __result)
-        {
-            ABBandExits.Redirect(pawn, ref spot, mode, canBash: false, ref __result);
-        }
-    }
-
-    internal static class ABBandExits
-    {
-        [ThreadStatic]
-        private static List<int> scratch;
-
-        internal static void Redirect(Pawn pawn, ref IntVec3 spot, TraverseMode mode,
-            bool canBash, ref bool __result)
-        {
-            try
-            {
-                if (!__result || pawn == null || !pawn.Spawned)
-                {
-                    return;
-                }
-                // ⚠ NEVER TOUCH PLAYER PAWNS. Colonists leaving with a caravan, slaves in a
-                // rebellion, player animals being released - their exit semantics belong to
-                // the player and to vanilla, not to the NPC travel toggles.
-                if (pawn.Faction == Faction.OfPlayerSilentFail)
-                {
-                    return;
-                }
-                ABSettings s = ABMod.Settings;
-                if (s == null || !s.crossLevelTravel)
-                {
-                    return;
-                }
-                Map map = pawn.Map;
-                ABBandMap bands = ABBands.CompOf(map);
-                if (bands == null || !bands.Banded)
-                {
-                    return;
-                }
-                ABBandArrivals.Category cat = ABBandArrivals.ClassifyPawn(pawn);
-                int surface = bands.surfaceBand;
-                int spotBand = bands.BandOf(spot);
-                bool allowed = spotBand == surface
-                    || (spotBand > surface && ABBandArrivals.LeaveAllowed(cat, upper: true))
-                    || (spotBand < surface && ABBandArrivals.LeaveAllowed(cat, upper: false));
-                if (allowed)
-                {
-                    return;
-                }
-                if (scratch == null)
-                {
-                    scratch = new List<int>();
-                }
-                ABBandArrivals.AllowedExitBands(bands, cat,
-                    bands.BandOf(pawn.Position), scratch);
-                for (int i = 0; i < scratch.Count; i++)
-                {
-                    int b = scratch[i];
-                    if (CellFinder.TryFindRandomEdgeCellWith(
-                        (IntVec3 c) => bands.BandOf(c) == b && !bands.InGutter(c)
-                            && c.Standable(map) && !c.Fogged(map)
-                            && pawn.CanReach(c, Verse.AI.PathEndMode.OnCell, Danger.Deadly,
-                                canBash, canBashFences: false, mode),
-                        map, 0f, out IntVec3 found))
-                    {
-                        spot = found;
-                        ABBandArrivals.exitsRedirected++;
-                        return;
-                    }
-                }
-                // Nothing allowed is reachable. Keep vanilla's spot: a pawn that leaves via
-                // a disallowed level is a flavor miss; a pawn that can never leave is a bug.
-                ABBandArrivals.exitsKeptDisallowed++;
-            }
-            catch (Exception e)
-            {
-                ABGuard.Disable(ABGuard.Movement, e, "V2 cross-level exit");
-            }
         }
     }
 

@@ -359,13 +359,10 @@ namespace AsAboveSoBelow
     /// <summary>
     /// Map-edge semantics.
     ///
-    /// RegionMaker sets touchesMapEdge only at z==0 and z==Size.z-1, which on a banded map
-    /// are the BASEMENT's bottom row and the SKY's top row. Left alone, raids, caravan
-    /// exits and wandering animals would try to enter through the basement floor, and the
-    /// surface band would only be enterable from its x edges.
-    ///
-    /// These patches redirect edge-cell selection to the surface band's own perimeter,
-    /// which is what "the edge of the world" means to the player.
+    /// Vanilla's edge-cell pickers sample the edge of the whole stack: the basement's bottom
+    /// row, the sky's top row and every level's x sides. These patches redirect edge-cell
+    /// selection to the surface band's own perimeter. (Which cells and regions count as an
+    /// edge at all is ABFloorEdges' business: every level's perimeter.)
     /// </summary>
     public static class ABBandEdges
     {

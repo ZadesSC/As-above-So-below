@@ -81,9 +81,9 @@
     },
     {
       "id": "asb2-world-exit-edges",
-      "title": "Leaving the map / Walk The World prompts only on the surface level",
-      "explanation": "On a stacked colony the edge of the world is the SURFACE level's own perimeter, all four sides - including the sides that border the seam between levels. The outer edges of basements and sky levels are deliberately not world exits: walking to an underground map edge is not standing at the edge of the world. Mods that use the exit grid (such as Walk The World) follow this automatically; their green edge highlight may not paint the seam-side rows, but walking a pawn there still triggers the prompt.",
-      "fix": "Send pawns to any edge of the SURFACE level to leave the map or trigger travel prompts. To depart from another level, take the stairs to the surface first."
+      "title": "Walk The World's exit border shows only on the surface level",
+      "explanation": "On a stacked colony every level's own perimeter is a map edge, including the rows where a level meets the gap to the next one: visitors, traders and fleeing raiders leave from an edge they can reach, taking stairs if they must. Mods that draw or use the exit grid (such as Walk The World) still mark only the surface level's perimeter, and their green highlight may not paint the seam-side rows.",
+      "fix": "To trigger Walk The World's travel prompt, send pawns to an edge of the SURFACE level. Leaving pawns are not affected."
     },
     {
       "id": "asb2-caverns-need-mod",
