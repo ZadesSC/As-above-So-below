@@ -558,6 +558,7 @@ public abstract class FloorEdgesCase : Rwtf.Scenario
     {
         foreach (var p in made)
             p.relations?.ClearAllRelations();
+        DropDanglingRelations(c);
         c.Check("all steps ran", step >= steps.Count, new { step, of = steps.Count });
         c.Check("no step timed out", TimedOut.Count == 0, new { TimedOut });
         c.Check("every screenshot was written", MissingShots.Count == 0, new { missing = MissingShots });
@@ -565,6 +566,30 @@ public abstract class FloorEdgesCase : Rwtf.Scenario
     }
 
     protected abstract void Verify(Context c);
+
+    /// <summary>Runner hygiene before its save/reload: a world or map pawn can hold a relation to a generated relative
+    /// that was never saved (faction or world generation), which the reload reports as a warning and the run as
+    /// invalid (seen with no test pawn involved). Drop only those relations.</summary>
+    private static void DropDanglingRelations(Context c)
+    {
+        var pawns = Find.WorldPawns.AllPawnsAliveOrDead.Concat(Find.Maps.SelectMany(m => m.mapPawns.AllPawns)).Distinct().ToList();
+        int dropped = 0;
+        foreach (var p in pawns)
+        {
+            if (p.relations == null)
+                continue;
+            foreach (var rel in p.relations.DirectRelations.ToList())
+            {
+                Pawn other = rel.otherPawn;
+                if (other == null || (!other.Spawned && !other.IsWorldPawn() && other.ParentHolder == null) || other.Discarded)
+                {
+                    p.relations.RemoveDirectRelation(rel);
+                    dropped++;
+                }
+            }
+        }
+        c.Event("dangling-relations-dropped", new { dropped });
+    }
 
     public override void Teardown(Context c)
     {
