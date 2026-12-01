@@ -135,7 +135,32 @@ public static class Patch_ShotReport_ABBandLocalDistance
             return LineHasSmoke(map, bands.Translate(source, toBand2), dest);
         }
 
-        return LineHasSmoke(map, source, bands.Translate(sol.opening, toBand)) || LineHasSmoke(map, bands.Translate(sol.opening, toBand2), dest);
+        // ⚠ ACROSS SEVERAL LEVELS THE LEGS ARE NOT ONE COLUMN (Fable #41 review, finding 4):
+        // the round crosses each floor at its own cell. Walk every leg in its own band, from
+        // the upper participant down: to floor 0's cell, from there (one band down) to floor
+        // 1's, ..., and from the last floor's cell to the lower participant.
+        int levels = Math.Max(1, sol.Levels);
+        bool up = sol.FiringUp;
+        IntVec3 upper = up ? dest : source;
+        IntVec3 lower = up ? source : dest;
+        IntVec3 from = upper;
+        for (int k = 0; k < levels; k++)
+        {
+            IntVec3 floorCell = sol.FloorCell(k);
+            if (!floorCell.IsValid)
+            {
+                // Unknown middle floors (a one-level solution): fall back to the opening's
+                // column and the recorded entry.
+                IntVec3 entry = sol.entry.IsValid ? sol.entry : bands.Translate(sol.opening, toBand2);
+                return LineHasSmoke(map, source, bands.Translate(sol.opening, toBand)) || LineHasSmoke(map, entry, dest);
+            }
+            if (LineHasSmoke(map, from, bands.Translate(floorCell, bands.BandOf(from))))
+            {
+                return true;
+            }
+            from = bands.Translate(floorCell, bands.BandOf(floorCell) - 1);
+        }
+        return LineHasSmoke(map, from, lower);
     }
 
     private static bool LineHasSmoke(Map map, IntVec3 from, IntVec3 to)
