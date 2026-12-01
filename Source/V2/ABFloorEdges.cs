@@ -42,6 +42,9 @@ namespace AsAboveSoBelow
     ///   * The two exit finders search regions outward from the pawn, through stairs, for
     ///     the nearest offered edge it can reach.
     ///   * Arrivals: vanilla's edge-cell pickers pick on the offered edges (ABFloorEdgeCells).
+    ///   * A leaver's exit direction (which way a new caravan sets off) is read on its floor.
+    ///   * The exit grid, when a mod turns it on, rings each offered floor (ABFloorExitGrid);
+    ///     the no-build strip and its lines are per floor (ABFloorNoBuild).
     ///   * The mode is the "Map edges" setting; changing it re-flags live maps in place.
     /// </summary>
     public static class ABFloorEdges
@@ -89,6 +92,9 @@ namespace AsAboveSoBelow
                 try
                 {
                     flipped += RefreshRegionFlags(maps[i]);
+                    // The exit grid (on when a mod such as Just Leave Already turns it on) rings the
+                    // offered floors; rebuild it on next use.
+                    maps[i].exitMapGrid?.Notify_LOSBlockerSpawned();
                 }
                 catch (Exception e)
                 {
@@ -209,11 +215,19 @@ namespace AsAboveSoBelow
         private static readonly AccessTools.FieldRef<District, int> EdgeRegionCount =
             AccessTools.FieldRefAccess<District, int>("numRegionsTouchingMapEdge");
 
+        private static readonly AccessTools.FieldRef<Room, bool> RoomStatsAndRoleDirty =
+            AccessTools.FieldRefAccess<Room, bool>("statsAndRoleDirty");
+
+        private static readonly List<Room> flippedRooms = new List<Room>();
+
         /// <summary>Re-derive every live region's flag after a mode change, in place.
         /// Not a region rebuild: `RebuildAllRegionsAndRooms` would throw away every room's
         /// temperature. Each flipped region moves its district's edge count by one, which
-        /// is what `District.AddRegion`/`RemoveRegion` would have done. Returns the number
-        /// of regions flipped.</summary>
+        /// is what `District.AddRegion`/`RemoveRegion` would have done. The rooms holding a
+        /// flipped region have their cached stats and role marked dirty, so a room that starts
+        /// or stops touching the map edge reads its new role (bedroom, or none) at once;
+        /// everything else a room derives from the edge (outdoor temperature, proper room) is
+        /// read live. Returns the number of regions flipped.</summary>
         public static int RefreshRegionFlags(Map map)
         {
             ABBandMap bands = ABBands.CompOf(map);
@@ -238,9 +252,19 @@ namespace AsAboveSoBelow
                 if (d != null)
                 {
                     EdgeRegionCount(d) += want ? 1 : -1;
+                    Room room = d.Room;
+                    if (room != null && !flippedRooms.Contains(room))
+                    {
+                        flippedRooms.Add(room);
+                    }
                 }
                 flipped++;
             }
+            for (int i = 0; i < flippedRooms.Count; i++)
+            {
+                RoomStatsAndRoleDirty(flippedRooms[i]) = true;
+            }
+            flippedRooms.Clear();
             if (flipped > 0)
             {
                 map.reachability.ClearCache();
@@ -335,7 +359,7 @@ namespace AsAboveSoBelow
             found.Clear();
             IntVec3 best = IntVec3.Invalid;
             RegionTraverser.BreadthFirstTraverse(start,
-                (Region from, Region r) => r.Allows(tp, false) && CanCrossInto(pawn, bands, from, r),
+                (Region prev, Region r) => r.Allows(tp, false) && CanCrossInto(pawn, bands, prev, r),
                 (Region r) =>
                 {
                     if (!r.touchesMapEdge)
@@ -493,27 +517,45 @@ namespace AsAboveSoBelow
             Map map = pawn.Map;
             int band = bands.BandOf(pawn.Position);
             List<ABNativePortals.Link> links = ABNativePortals.LinksFor(map);
-            int bestDist = int.MaxValue;
-            for (int i = 0; i < links.Count; i++)
+            // Cheap tests first (floor, the stair pather's own permission test), then the
+            // candidates nearest-first, so the dig reachability and the far-side search run
+            // only until one qualifies. Packed as distance << 20 | index: sorting longs
+            // needs no comparer.
+            List<long> order = SimplePool<List<long>>.Get();
+            try
             {
-                ABNativePortals.Link link = links[i];
-                if (link.Near == null || link.Far == null || bands.InGutter(link.Entry)
-                    || bands.BandOf(link.Entry) != band)
+                order.Clear();
+                for (int i = 0; i < links.Count && i < (1 << 20); i++)
                 {
-                    continue;
+                    ABNativePortals.Link link = links[i];
+                    if (link.Near == null || link.Far == null || bands.InGutter(link.Entry)
+                        || bands.BandOf(link.Entry) != band
+                        || !ABNativePortals.CanCarry(pawn, link.Near, link.Far))
+                    {
+                        continue;
+                    }
+                    long d = (link.Entry - pawn.Position).LengthHorizontalSquared;
+                    order.Add((d << 20) | (long)i);
                 }
-                int d = (link.Entry - pawn.Position).LengthHorizontalSquared;
-                if (d >= bestDist || !ABNativePortals.CanCarry(pawn, link.Near, link.Far)
-                    || !pawn.CanReach(link.Entry, PathEndMode.OnCell, Danger.Deadly, false, false, mode)
-                    || !TryFindExit(pawn, bands, Danger.Deadly, false, TraverseMode.ByPawn, firstOnly: true,
-                        out _, from: link.Exit))
+                order.Sort();
+                for (int k = 0; k < order.Count; k++)
                 {
-                    continue;
+                    ABNativePortals.Link link = links[(int)(order[k] & ((1 << 20) - 1))];
+                    if (pawn.CanReach(link.Entry, PathEndMode.OnCell, Danger.Deadly, false, false, mode)
+                        && TryFindExit(pawn, bands, Danger.Deadly, false, TraverseMode.ByPawn, firstOnly: true,
+                            out _, from: link.Exit))
+                    {
+                        spot = link.Entry;
+                        return true;
+                    }
                 }
-                bestDist = d;
-                spot = link.Entry;
+                return false;
             }
-            return spot.IsValid;
+            finally
+            {
+                order.Clear();
+                SimplePool<List<long>>.Return(order);
+            }
         }
     }
 
@@ -671,6 +713,48 @@ namespace AsAboveSoBelow
                 Log.ErrorOnce(ABLog.Tag + " V2: floor-edge random exit search threw (vanilla used): " + e,
                     447120934);
                 return true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The direction a pawn leaves in, read on its own floor. Vanilla's leave-the-map jobs
+    /// (Goto, Flee, TakeAndExitMap) pass `CellRect.WholeMap(map).GetClosestEdge(position)`,
+    /// which on a banded map measures the stack: a colonist leaving through the basement's
+    /// top row (its north side) is nearer the stack's south edge, and a new caravan sets off
+    /// toward the world tile to the south. Rebased only when the caller passed exactly that
+    /// whole-map answer and the pawn may join or form a caravan, so a direction a caller
+    /// chose on purpose is kept. Overrides of the virtual `ExitMap` that do not call this
+    /// one are not covered.
+    /// </summary>
+    [HarmonyPatch(typeof(Pawn), nameof(Pawn.ExitMap))]
+    public static class Patch_Pawn_ABFloorExitDir
+    {
+        private static void Prefix(Pawn __instance, bool allowedToJoinOrCreateCaravan, ref Rot4 exitDir)
+        {
+            if (!allowedToJoinOrCreateCaravan || __instance == null || !__instance.Spawned)
+            {
+                return;
+            }
+            try
+            {
+                Map map = __instance.Map;
+                ABBandMap bands = ABBands.CompOf(map);
+                if (bands == null || !bands.Banded)
+                {
+                    return;
+                }
+                IntVec3 pos = __instance.Position;
+                if (exitDir != CellRect.WholeMap(map).GetClosestEdge(pos))
+                {
+                    return;
+                }
+                IntVec3 onFloor = ABFloorEdgeCells.OntoFloor(bands, pos, out _, out CellRect floor);
+                exitDir = floor.GetClosestEdge(onFloor);
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " V2: floor-edge exit direction threw (vanilla's kept): " + e, 447120950);
             }
         }
     }

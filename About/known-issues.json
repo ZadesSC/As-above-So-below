@@ -80,12 +80,6 @@
       "fix": "Working as designed. Insect-proofing and lighting strategies from mountain bases apply unchanged. An openable shaft or skylight is a possible future feature, not a current one."
     },
     {
-      "id": "asb2-world-exit-edges",
-      "title": "Walk The World's exit border shows only on the surface level",
-      "explanation": "On a stacked colony every level's own perimeter is a map edge, including the rows where a level meets the gap to the next one: visitors, traders and fleeing raiders leave from an edge they can reach, taking stairs if they must. Mods that draw or use the exit grid (such as Walk The World) still mark only the surface level's perimeter, and their green highlight may not paint the seam-side rows.",
-      "fix": "To trigger Walk The World's travel prompt, send pawns to an edge of the SURFACE level. Leaving pawns are not affected."
-    },
-    {
       "id": "asb2-caverns-need-mod",
       "title": "Basement is always plain rock - no caverns",
       "explanation": "Living cavern basements require the Biomes! Caverns mod (and its Biomes! Core framework). Without it the basement is always solid mineable rock, and the cavern settings are hidden.",
