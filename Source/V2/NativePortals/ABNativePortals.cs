@@ -94,6 +94,9 @@ internal static class ABNativePortals
 
     private static Geometry GraphFor(Map map) => graphs.GetValue(map, BuildGraph);
 
+    /// <summary>Every stair crossing on the map (one per direction). Read only.</summary>
+    internal static List<Link> LinksFor(Map map) => GraphFor(map).Links;
+
     private static Geometry BuildGraph(Map map)
     {
         var geometry = new Geometry();

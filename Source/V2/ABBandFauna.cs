@@ -16,9 +16,9 @@ namespace AsAboveSoBelow
     /// needs and pathfinding.
     ///
     /// ⚠ AND IT IS A GAMEPLAY BUG BEFORE IT IS A PERFORMANCE BUG. Ambient wildlife enters
-    /// through `RCellFinder.TryFindRandomPawnEntryCell`, and off-surface arrival is a
-    /// per-category SETTING (`animalArriveUpper` / `animalArriveLower`) whose lower default
-    /// is OFF. So on default settings the 4x herd is competing for 1x of usable land.
+    /// through `RCellFinder.TryFindRandomPawnEntryCell`, which needs open, unroofed ground
+    /// at a floor edge with a route to the colony; most basement and sky floors have little
+    /// or none. So the 4x herd mostly competes for 1x of usable land.
     ///
     /// ⚠ WHY THE PLANT SPAWNER NEEDS NO EQUIVALENT, which is the instructive contrast.
     /// `WildPlantSpawner` accumulates `GetDesiredPlantsCountAt`, which is FERTILITY WEIGHTED:
@@ -95,45 +95,6 @@ namespace AsAboveSoBelow
                 Log.ErrorOnce(ABLog.Tag + " V2: animal ecosystem cap threw: " + e,
                     762195938);
             }
-        }
-    }
-
-    /// <summary>
-    /// §60.2 AMBIENT WILDLIFE NOW HONOURS THE SAME PER-LEVEL SETTING THE ANIMAL INCIDENTS DO.
-    ///
-    /// `ABBandArrivals` latches `Category.Animal` around five INCIDENT workers (herd
-    /// migration, thrumbo passes, alphabeavers, farm animals, manhunter packs), so those
-    /// already respect `animalArriveUpper` / `animalArriveLower`. But the ambient ecosystem
-    /// tick - the one that actually maintains the resident wildlife population - calls the
-    /// same entry finder UNLATCHED, so it stayed surface-only no matter what the settings
-    /// said. That is an inconsistency the player cannot see or explain: the toggle visibly
-    /// works for a thrumbo and silently does nothing for the deer that live there.
-    ///
-    /// ⚠ THE LATCH IS AN ALLOWLIST AND THIS IS AN ADDITION TO IT, not a change of rule. All
-    /// the existing safety still applies at the chokepoint: the chosen band must have
-    /// standable, unfogged, colony-reachable edge cells or the search falls back to vanilla's
-    /// surface behaviour. Vanilla's own `extraValidator` (`CanReachMapEdge`) is ANDed in, not
-    /// replaced.
-    ///
-    /// ⚠ COST: this method is called once per map per tick, so the patch is two Harmony
-    /// dispatches per tick (~sub-microsecond) for a body that is one ThreadStatic write. The
-    /// latch cannot be moved anywhere cheaper: vanilla calls the entry finder from inside the
-    /// `if` CONDITION of the tick method, so there is no inner call site to wrap.
-    /// </summary>
-    [HarmonyPatch(typeof(WildAnimalSpawner),
-        nameof(WildAnimalSpawner.WildAnimalSpawnerTick))]
-    public static class Patch_WildAnimalSpawner_ABArrivalLatch
-    {
-        private static void Prefix()
-        {
-            ABBandArrivals.current = ABBandArrivals.Category.Animal;
-        }
-
-        /// <summary>§18a: prefix state releases in a Finalizer, so a throw anywhere inside
-        /// the spawn cannot leave the latch armed for the next unrelated entry search.</summary>
-        private static void Finalizer()
-        {
-            ABBandArrivals.current = null;
         }
     }
 }

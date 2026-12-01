@@ -50,7 +50,6 @@ namespace AsAboveSoBelow
             stringBuilder.AppendLine("  " + ABBandLeapAI.CounterReport());
             stringBuilder.AppendLine("  " + ABCombatAbilities.CounterReport());
             stringBuilder.AppendLine("  " + ABBandSenses.CounterReport());
-            stringBuilder.AppendLine("  " + ABBandArrivals.CounterReport());
             stringBuilder.AppendLine("  defend-base anchors moved onto the pawns' level: " + Patch_LordMaker_ABDefendBaseAnchor.anchorsMoved);
             stringBuilder.AppendLine(VanillaGravshipCompat.CounterReport());
             stringBuilder.AppendLine("  " + ABCECompat.CounterReport());
@@ -84,7 +83,6 @@ namespace AsAboveSoBelow
             ABBandLeapAI.ResetCounters();
             ABCombatAbilities.ResetCounters();
             ABBandSenses.ResetCounters();
-            ABBandArrivals.ResetCounters();
             ABCECompat.ResetCounters();
             ABCEFlight.ResetCounters();
             ABVanillaFlight.ResetCounters();
