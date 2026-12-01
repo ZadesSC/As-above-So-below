@@ -47,6 +47,17 @@ using Verse.AI.Group;
 //                             errors or job spam.
 //   aasb.floor-edges.settings A mod config that still carries the removed keys loads without a warning; the setting
 //                             switches the live map in place; screenshots of the settings tab.
+//   aasb.floor-edges.exit-grid  PR2, needs Just Leave Already (its exit grid on the home map): the exit grid rings every
+//                             offered floor at JLA's width, the overlay equals the verdict, the mode re-rings the live map;
+//                             drafted colonists ordered onto the basement mouth and the seam gap form a caravan, heading
+//                             north from the mouth (the floor's side); with JLA's home switch off the same order is a
+//                             plain move.
+//   aasb.floor-edges.no-build PR2, stock: vanilla's 10/5-cell strips on every floor (cell, rect and blueprint tests and
+//                             the probed line widths); a drafted move onto a seam with no exit grid never makes an exit
+//                             order (the old colonist-deletion bug); a visitor leaving the basement mouth leaves north;
+//                             a group with a leave-near-a-point duty leaves through the seam.
+//   aasb.floor-edges.no-build-cmel  PR2, needs Change Map Edge Limit: its widths (4/2) apply per floor and its
+//                             whole-stack lines are not drawn.
 //
 // Map: 192 x 192, three floors of 62 rows in 64-row slots. Floor 0 (z 0..61) is a solid rock basement with pockets,
 // floor 1 (z 64..125) the ground floor, floor 2 (z 128..189) open sky.
@@ -311,6 +322,7 @@ public abstract class FloorEdgesCase : Rwtf.Scenario
         public bool ExitFlag;
         public int Tick;
         public string Carried;
+        public Rot4 Dir;
     }
 
     public static readonly Dictionary<int, ExitRecord> Exits = new Dictionary<int, ExitRecord>();
@@ -355,8 +367,9 @@ public abstract class FloorEdgesCase : Rwtf.Scenario
         priorPause = Prefs.PauseOnLoad;
         Prefs.PauseOnLoad = false;
         harmony = new Harmony("aasb.test.floor-edges." + Id);
+        // Last, so the recorded direction is the one ExitMap goes on with (after the mod's floor rebase).
         harmony.Patch(AccessTools.Method(typeof(Pawn), nameof(Pawn.ExitMap)),
-            prefix: new HarmonyMethod(typeof(FloorEdgesCase), nameof(ExitPrefix)));
+            prefix: new HarmonyMethod(typeof(FloorEdgesCase), nameof(ExitPrefix)) { priority = Priority.Last });
         harmony.Patch(AccessTools.Method(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.StartJob)),
             postfix: new HarmonyMethod(typeof(FloorEdgesCase), nameof(StartJobPostfix)));
         harmony.Patch(AccessTools.PropertyGetter(typeof(UI), nameof(UI.MousePositionOnUI)),
@@ -368,7 +381,7 @@ public abstract class FloorEdgesCase : Rwtf.Scenario
 
     protected abstract void Arrange(Context c);
 
-    private static void ExitPrefix(Pawn __instance)
+    private static void ExitPrefix(Pawn __instance, Rot4 exitDir)
     {
         if (__instance == null || !__instance.Spawned || Exits.ContainsKey(__instance.thingIDNumber))
             return;
@@ -379,6 +392,7 @@ public abstract class FloorEdgesCase : Rwtf.Scenario
             ExitFlag = __instance.CurJob?.exitMapOnArrival ?? false,
             Tick = Find.TickManager.TicksGame,
             Carried = __instance.carryTracker?.CarriedThing?.def.defName,
+            Dir = exitDir,
         };
     }
 
@@ -639,6 +653,7 @@ public abstract class FloorEdgesCase : Rwtf.Scenario
         {
             pawn = p.LabelShort, spawned = p.Spawned, dead = p.Dead, position = p.Spawned ? p.Position.ToString() : null,
             exited = Exits.ContainsKey(p.thingIDNumber), cell = r.Cell.ToString(), job = r.Job, exitFlag = r.ExitFlag,
+            dir = r.Dir.IsValid ? r.Dir.ToStringHuman() : null,
             tick = r.Tick, carried = r.Carried, jobStarts = JobStarts.TryGetValue(p.thingIDNumber, out int n) ? n : 0,
         };
     }
@@ -908,6 +923,9 @@ public sealed class FloorEdgesDigScenario : FloorEdgesCase
         c.Check("dig to stairs: the raider climbed the ladder and left from a ground-floor edge (the gap or the opened west side)",
             stairDigger != null && Left(stairDigger) && ABBands.BandOf(Map, Exits[stairDigger.thingIDNumber].Cell) == 1
             && ABFloorEdges.IsFloorEdge(ABBands.CompOf(Map), Map, Exits[stairDigger.thingIDNumber].Cell), Describe(stairDigger));
+        c.Check("dig to stairs: the raider did not churn through jobs (fewer than 40 job starts)",
+            stairDigger != null && JobStarts.TryGetValue(stairDigger.thingIDNumber, out int stairJobs) && stairJobs < 40,
+            Describe(stairDigger));
         c.Check("the sealed basement pack animal never left", sealedIn != null && !Exits.ContainsKey(sealedIn.thingIDNumber),
             Describe(sealedIn));
         c.Check("the sealed basement pack animal did not spam jobs (under one start per 20 ticks)",
@@ -1029,6 +1047,11 @@ public sealed class FloorEdgesRoomsScenario : FloorEdgesCase
     private static readonly AccessTools.FieldRef<District, int> EdgeCount =
         AccessTools.FieldRefAccess<District, int>("numRegionsTouchingMapEdge");
 
+    private static readonly AccessTools.FieldRef<Room, bool> StatsAndRoleDirty =
+        AccessTools.FieldRefAccess<Room, bool>("statsAndRoleDirty");
+
+    private static bool RoleDirty(Room r) => r != null && StatsAndRoleDirty(r);
+
     private bool DistrictCountsConsistent(out object detail)
     {
         var bad = new List<string>();
@@ -1059,9 +1082,21 @@ public sealed class FloorEdgesRoomsScenario : FloorEdgesCase
     {
         var visitor = MakePawn(Friendly(), new IntVec3(22, 0, 22));
         var before = Snapshot();
+        // Read every room's role, so each starts clean; the flip must dirty exactly the rooms it touched.
+        foreach (var room in Map.regionGrid.AllRooms)
+            _ = room.Role;
+        Room seamRoom = SeamRoomCell.GetRoom(Map);
+        Room innerRoom = InnerRoomCell.GetRoom(Map);
+        Room roomB = RoomB.GetRoom(Map);
+        bool cleanBefore = !RoleDirty(seamRoom) && !RoleDirty(innerRoom) && !RoleDirty(roomB);
 
         ABFloorEdges.Mode = ABEdgeMode.GroundFloorOnly;
         int flipped = ABFloorEdges.RefreshRegionFlags(Map);
+        var dirty = new { cleanBefore, seam = RoleDirty(seamRoom), inner = RoleDirty(innerRoom), roomB = RoleDirty(roomB),
+            seamRoom = seamRoom?.ID, innerRoom = innerRoom?.ID, roomBId = roomB?.ID };
+        c.Event("mode-rooms-dirty", dirty);
+        c.Check("ground floor only: the room holding a flipped region (the basement seam pocket's) has its stats and role marked dirty; rooms with no flipped region (an inner basement pocket, the ground floor bedroom) do not",
+            cleanBefore && RoleDirty(seamRoom) && !RoleDirty(innerRoom) && !RoleDirty(roomB), dirty);
         bool consistent = DistrictCountsConsistent(out object detail);
         var groundOnly = Snapshot();
         c.Event("mode-ground-only", new { flipped, detail, flags = Str(groundOnly) });
@@ -1135,6 +1170,14 @@ public sealed class FloorEdgesVanillaScenario : FloorEdgesCase
             }
             c.Check("every region's edge flag is vanilla's (on the map boundary)", bad.Count == 0, bad.Take(10).ToArray());
             c.Check("OnEdge is vanilla's", new IntVec3(0, 0, 50).OnEdge(Map) && !new IntVec3(50, 0, 50).OnEdge(Map));
+            c.Check("the no-build strip is vanilla's (10 cells from the map edge, cell and rect tests)",
+                new IntVec3(9, 0, 50).InNoBuildEdgeArea(Map) && !new IntVec3(10, 0, 50).InNoBuildEdgeArea(Map)
+                && new CellRect(9, 40, 3, 3).InNoBuildEdgeArea(Map) && !new CellRect(10, 40, 3, 3).InNoBuildEdgeArea(Map)
+                && new CellRect(40, 88, 3, 3).InNoBuildEdgeArea(Map));
+            c.Check("an edge cell near the map centre: none (vanilla's early-out); near the edge: one on the edge",
+                !CellFinder.TryFindRandomEdgeCellNearWith(Map.Center, 12f, Map, x => true, out _)
+                && CellFinder.TryFindRandomEdgeCellNearWith(new IntVec3(50, 0, 5), 12f, Map, x => true, out IntVec3 nearEdge)
+                && nearEdge.OnEdge(Map));
             var friendly = Friendly();
             var cells = new List<IntVec3>();
             foreach (var cell in GenRadial.RadialCellsAround(Map.Center, 12f, true))
@@ -1902,5 +1945,591 @@ public sealed class FloorEdgesSettingsScenario : FloorEdgesCase
     protected override void Verify(Context c)
     {
         c.Check("settings photographs taken in media runs", !Media || Shots.Count == 2, new { Shots });
+    }
+}
+
+// ---- PR2: the exit grid, the no-build strip, exit direction, leaving near a point ----
+
+/// <summary>Reflection access to Just Leave Already and Change Map Edge Limit, so this adapter builds without them.</summary>
+public static class EdgeMods
+{
+    public const string Jla = "Timuttie.JustLeaveAlready.fork.mitasamodel";
+    public const string Cmel = "kapitanoczywisty.changemapedge";
+
+    public static object JlaSettings() =>
+        AccessTools.Field(AccessTools.TypeByName("LeaveTheMap.LeaveTheMapMod"), "settings").GetValue(null);
+
+    public static object GetJla(string field) => AccessTools.Field(JlaSettings().GetType(), field).GetValue(JlaSettings());
+
+    public static void SetJla(string field, object value) =>
+        AccessTools.Field(JlaSettings().GetType(), field).SetValue(JlaSettings(), value);
+
+    public static object CmelSettings()
+    {
+        var t = AccessTools.TypeByName("ChangeMapEdge.ChangeMapEdge");
+        var mod = AccessTools.Field(t, "Instance").GetValue(null);
+        return AccessTools.Field(t, "settings").GetValue(mod);
+    }
+
+    public static int GetCmel(string field) => (int)AccessTools.Field(CmelSettings().GetType(), field).GetValue(CmelSettings());
+
+    public static void SetCmel(string field, int value) =>
+        AccessTools.Field(CmelSettings().GetType(), field).SetValue(CmelSettings(), value);
+}
+
+/// <summary>Shared pieces of the PR2 cases: colonists, drafted move orders, exit-grid and no-build census.</summary>
+public abstract class FloorEdgesPr2Case : FloorEdgesArrivalCase
+{
+    public override string[] RequiredDefs => new[] { "AB2_LadderUp", "Granite", "Muffalo", "Silver", "Wall", "Steel" };
+
+    protected Pawn Colonist(IntVec3 cell)
+    {
+        var p = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+            forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+        p.relations?.ClearAllRelations();
+        if (p.health != null)
+        {
+            foreach (var hediff in p.health.hediffSet.hediffs.Where(h => h.def.isBad).ToList())
+                p.health.RemoveHediff(hediff);
+        }
+        Track(p);
+        GenSpawn.Spawn(p, cell, Map);
+        p.drafter.Drafted = true;
+        return p;
+    }
+
+    /// <summary>The player's drafted "Go here" on a cell, through vanilla's own float-menu action. Returns the job's
+    /// exitMapOnArrival.</summary>
+    protected bool Order(Pawn p, IntVec3 cell)
+    {
+        FloatMenuOptionProvider_DraftedMove.PawnGotoAction(cell, p, cell);
+        return p.CurJob != null && p.CurJobDef == JobDefOf.Goto && p.CurJob.exitMapOnArrival;
+    }
+
+    protected bool Exit(IntVec3 c) => Map.exitMapGrid.IsExitCell(c);
+
+    /// <summary>Log a cell rect's screen box for the next screenshot (drawn on it afterwards). A step: run it after the
+    /// View it belongs to.</summary>
+    protected void ShotBox(string shot, string label, CellRect rect) => Do(() =>
+    {
+        if (!Media)
+            return;
+        var cam = Find.Camera;
+        Vector3 a = cam.WorldToScreenPoint(new Vector3(rect.minX, 0f, rect.minZ));
+        Vector3 b = cam.WorldToScreenPoint(new Vector3(rect.maxX + 1, 0f, rect.maxZ + 1));
+        Ctx.Event("shot-box", new { shot, label, x0 = a.x, y0 = Screen.height - a.y, x1 = b.x, y1 = Screen.height - b.y });
+    });
+
+    /// <summary>Wait for game ticks to pass (MapUsesExitGrid is cached per tick).</summary>
+    protected void WaitTicks(int n)
+    {
+        int until = -1;
+        Do(() => until = Find.TickManager.TicksGame + n);
+        Until("ticks", () => Find.TickManager.TicksGame >= until, 600);
+    }
+
+    protected void RebuildExitGrid()
+    {
+        Map.exitMapGrid.Notify_LOSBlockerSpawned();
+        _ = Map.exitMapGrid.Grid;
+    }
+
+    /// <summary>Exit cells per floor, in gutters, and deeper than <paramref name="width"/> from their floor's edge.</summary>
+    protected Dictionary<string, int> ExitCensus(int width)
+    {
+        var bands = ABBands.CompOf(Map);
+        var d = new Dictionary<string, int> { { "band0", 0 }, { "band1", 0 }, { "band2", 0 }, { "gutter", 0 }, { "interior", 0 } };
+        BoolGrid grid = Map.exitMapGrid.Grid;
+        if (grid == null)
+        {
+            d["noGrid"] = 1;
+            return d;
+        }
+        foreach (var c in grid.ActiveCells)
+        {
+            if (bands.InGutter(c))
+            {
+                d["gutter"]++;
+                continue;
+            }
+            int b = bands.BandOf(c);
+            d["band" + b]++;
+            CellRect r = bands.RectOfBand(b);
+            int depth = Math.Min(Math.Min(c.x - r.minX, r.maxX - c.x), Math.Min(c.z - r.minZ, r.maxZ - c.z));
+            if (depth >= width)
+                d["interior"]++;
+        }
+        return d;
+    }
+
+    /// <summary>The overlay draws what the verdict says: GetCellBool equals IsExitCell (minus fog) on every cell.</summary>
+    protected bool OverlayMatchesVerdict(out object detail)
+    {
+        var bad = new List<string>();
+        int n = Map.cellIndices.NumGridCells;
+        for (int i = 0; i < n; i++)
+        {
+            IntVec3 c = Map.cellIndices.IndexToCell(i);
+            bool want = Exit(c) && !Map.fogGrid.IsFogged(i);
+            if (Map.exitMapGrid.GetCellBool(i) != want)
+                bad.Add(c.ToString());
+        }
+        detail = new { mismatches = bad.Count, sample = bad.Take(10).ToArray() };
+        return bad.Count == 0;
+    }
+
+    /// <summary>Per-floor strip checks: the cell test at <paramref name="build"/> and <paramref name="zone"/> cells in from
+    /// each floor's four sides, the rect test inside one floor and across a gutter, and the blueprint refusal.</summary>
+    protected void StripChecks(Context c, int build, int zone, string label)
+    {
+        var bands = ABBands.CompOf(Map);
+        var bad = new List<string>();
+        for (int b = 0; b < bands.bandCount; b++)
+        {
+            CellRect r = bands.RectOfBand(b);
+            int midX = (r.minX + r.maxX) / 2;
+            int midZ = (r.minZ + r.maxZ) / 2;
+            foreach (var (inside, outside) in new[]
+            {
+                (new IntVec3(midX, 0, r.minZ + build - 1), new IntVec3(midX, 0, r.minZ + build)),
+                (new IntVec3(midX, 0, r.maxZ - build + 1), new IntVec3(midX, 0, r.maxZ - build)),
+                (new IntVec3(r.minX + build - 1, 0, midZ), new IntVec3(r.minX + build, 0, midZ)),
+                (new IntVec3(r.maxX - build + 1, 0, midZ), new IntVec3(r.maxX - build, 0, midZ)),
+            })
+            {
+                if (!inside.InNoBuildEdgeArea(Map))
+                    bad.Add("build: not in strip " + inside);
+                if (outside.InNoBuildEdgeArea(Map))
+                    bad.Add("build: in strip " + outside);
+            }
+            if (!new IntVec3(midX, 0, r.minZ + zone - 1).InNoZoneEdgeArea(Map) || new IntVec3(midX, 0, r.minZ + zone).InNoZoneEdgeArea(Map))
+                bad.Add("zone: band " + b);
+            // The rect test: a 3x3 just inside the strip line, the same just outside it.
+            var inRect = new CellRect(midX, r.minZ + build - 1, 3, 3);
+            var outRect = new CellRect(midX, r.minZ + build, 3, 3);
+            if (!inRect.InNoBuildEdgeArea(Map))
+                bad.Add("rect: not in strip " + inRect);
+            if (outRect.InNoBuildEdgeArea(Map))
+                bad.Add("rect: in strip " + outRect);
+            // The blueprint: refused for the edge inside, not for the edge outside.
+            string edge = "TooCloseToMapEdge".Translate();
+            var inside2 = new IntVec3(midX + 10, 0, r.minZ + build - 1);
+            var outside2 = new IntVec3(midX + 10, 0, r.minZ + build);
+            string inReason = GenConstruct.CanPlaceBlueprintAt(ThingDefOf.Wall, inside2, Rot4.North, Map, stuffDef: ThingDefOf.Steel).Reason;
+            string outReason = GenConstruct.CanPlaceBlueprintAt(ThingDefOf.Wall, outside2, Rot4.North, Map, stuffDef: ThingDefOf.Steel).Reason;
+            if (inReason != edge)
+                bad.Add("blueprint: not refused for the edge at " + inside2 + " (" + inReason + ")");
+            if (outReason == edge)
+                bad.Add("blueprint: refused for the edge at " + outside2);
+        }
+        // A rect across the gutter between the basement and the ground floor, well inside both x sides.
+        var across = CellRect.FromLimits(90, 55, 92, 70);
+        if (!across.InNoBuildEdgeArea(Map))
+            bad.Add("rect across floors allowed");
+        // A rect deep inside the ground floor.
+        if (CellRect.FromLimits(90, 90, 94, 94).InNoBuildEdgeArea(Map))
+            bad.Add("rect inside the ground floor refused");
+        c.Check(label + ": every floor has its own strip, " + build + " cells for buildings and " + zone
+            + " for zones, on all four sides; the rect test and blueprints agree; a rect across floors is refused",
+            bad.Count == 0, bad.Take(20).ToArray());
+        int probedBuild = ABFloorNoBuild.ProbeWidth(Map, bands, false);
+        int probedZone = ABFloorNoBuild.ProbeWidth(Map, bands, true);
+        c.Check(label + ": the dashed lines are drawn at the probed widths (" + build + ", " + zone + ")",
+            probedBuild == build && probedZone == zone, new { probedBuild, probedZone });
+    }
+
+    /// <summary>Photograph the no-build lines on every floor, with a wall ghost refused inside the ground floor's strip
+    /// and accepted outside it.</summary>
+    protected void StripMedia(string prefix, int build)
+    {
+        Do(() =>
+        {
+            if (Media)
+                Find.DesignatorManager.Select(BuildCopyCommandUtility.FindAllowedDesignator(ThingDefOf.Wall, false));
+        });
+        foreach (var (band, centre) in new[] { (1, new IntVec3(40, 0, 95)), (0, new IntVec3(40, 0, 31)), (2, new IntVec3(40, 0, 159)) })
+        {
+            View(centre, 36f);
+            Do(() => Point(centre));
+            Shot(prefix + "-lines-floor" + band);
+        }
+        View(new IntVec3(60, 0, 64 + build), 9f);
+        Do(() => Point(new IntVec3(60, 0, 64 + build - 1)));
+        Shot(prefix + "-blueprint-refused");
+        Do(() => Point(new IntVec3(60, 0, 64 + build + 1)));
+        Shot(prefix + "-blueprint-allowed");
+        Do(() =>
+        {
+            ReleaseMouse();
+            Find.DesignatorManager.Deselect();
+        });
+    }
+}
+
+/// <summary>Just Leave Already on: an exit grid on the home map. Rings on every floor, the width from JLA's setting,
+/// the overlay matching the verdict, Ground-floor-only rings, drafted colonists forming caravans from the basement mouth
+/// and the ground floor's seam (with the exit direction read on the floor), and no exit cells when JLA's home-map
+/// switch is off.</summary>
+public sealed class FloorEdgesExitGridScenario : FloorEdgesPr2Case
+{
+    private object priorHome;
+    private object priorSize;
+    private object priorEnabled;
+    private Pawn mouthColonist;
+    private Pawn gapColonist;
+    private Pawn guardColonist;
+    private bool mouthFlag;
+    private bool gapFlag;
+    private bool guardFlag;
+    private IntVec3 guardTarget = new IntVec3(101, 0, FloorEdgesFixture.GroundMinZ);
+    private Harmony dirHarmony;
+    private static readonly List<(Rot4 dir, PlanetTile tile)> directionTiles = new List<(Rot4, PlanetTile)>();
+
+    public override string Id => "aasb.floor-edges.exit-grid";
+    public override string Intent =>
+        "Just Leave Already: the exit grid rings every offered floor at JLA's width; drafted colonists form caravans from floor edges heading the floor's way; no exit cells when the grid is off";
+    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2", EdgeMods.Jla };
+
+    private static void DirectionPostfix(Rot4 exitDir, PlanetTile __result) => directionTiles.Add((exitDir, __result));
+
+    protected override void Arrange(Context c)
+    {
+        Do(() =>
+        {
+            directionTiles.Clear();
+            dirHarmony = new Harmony("aasb.test.floor-edges.exit-grid-dir");
+            dirHarmony.Patch(AccessTools.Method(typeof(CaravanExitMapUtility), "FindRandomStartingTileBasedOnExitDir",
+                    new[] { typeof(PlanetTile), typeof(Rot4) }),
+                postfix: new HarmonyMethod(typeof(FloorEdgesExitGridScenario), nameof(DirectionPostfix)));
+            priorHome = EdgeMods.GetJla("AllowLeaveAtHome");
+            priorSize = EdgeMods.GetJla("ExitGridSize");
+            priorEnabled = EdgeMods.GetJla("ExitGridSizeEnabled");
+            EdgeMods.SetJla("AllowLeaveAtHome", true);
+            EdgeMods.SetJla("ExitGridSizeEnabled", true);
+            EdgeMods.SetJla("ExitGridSize", 2);
+            ABFloorEdges.ApplyMode(ABEdgeMode.AllFloors);
+            ArrivalRoutes.Build(c);
+        });
+        WaitTicks(3);
+        Do(() =>
+        {
+            RebuildExitGrid();
+            var census = ExitCensus(2);
+            c.Event("exit-grid-width-2", census);
+            c.Check("JLA turns the exit grid on for the home map", Map.exitMapGrid.MapUsesExitGrid);
+            c.Check("the ring width is JLA's ExitGridSize (2)", ABFloorExitGrid.RingWidth() == 2);
+            c.Check("width 2: the ground floor's seam gap is an exit two rows deep",
+                Exit(new IntVec3(102, 0, 64)) && Exit(new IntVec3(102, 0, 65)) && !Exit(new IntVec3(102, 0, 66)));
+            c.Check("width 2: the basement mouth's seam row is an exit two rows deep",
+                Exit(new IntVec3(114, 0, 61)) && Exit(new IntVec3(114, 0, 60)) && !Exit(new IntVec3(114, 0, 59)));
+            c.Check("width 2: the sky ridge's seam row is an exit two rows deep",
+                Exit(new IntVec3(150, 0, 128)) && Exit(new IntVec3(150, 0, 129)) && !Exit(new IntVec3(150, 0, 130)));
+            c.Check("width 2: every floor has exit cells, no gutter cell and no cell deeper than the ring is one",
+                census["band0"] > 0 && census["band1"] > 0 && census["band2"] > 0 && census["gutter"] == 0
+                && census["interior"] == 0 && !census.ContainsKey("noGrid"), census);
+            c.Check("rock is never an exit (the ground floor's granite x side)", !Exit(new IntVec3(0, 0, 100)) && !Exit(new IntVec3(1, 0, 100)));
+            c.Check("the green overlay is exactly the exit cells", OverlayMatchesVerdict(out object overlay), overlay);
+
+            EdgeMods.SetJla("ExitGridSize", 4);
+            RebuildExitGrid();
+            var census4 = ExitCensus(4);
+            c.Event("exit-grid-width-4", census4);
+            c.Check("width 4 (JLA's setting changed): the ring follows",
+                ABFloorExitGrid.RingWidth() == 4 && Exit(new IntVec3(102, 0, 67)) && !Exit(new IntVec3(102, 0, 68))
+                && Exit(new IntVec3(114, 0, 58)) && !Exit(new IntVec3(114, 0, 57)) && census4["interior"] == 0
+                && census4["gutter"] == 0, census4);
+            EdgeMods.SetJla("ExitGridSize", 2);
+
+            ABFloorEdges.ApplyMode(ABEdgeMode.GroundFloorOnly);
+            _ = Map.exitMapGrid.Grid;
+            var ground = ExitCensus(2);
+            c.Event("exit-grid-ground-only", ground);
+            c.Check("ground floor only: the mode change rebuilds the grid; only the ground floor has a ring",
+                ground["band0"] == 0 && ground["band2"] == 0 && ground["band1"] > 0 && Exit(new IntVec3(102, 0, 64))
+                && !Exit(new IntVec3(114, 0, 61)) && !Exit(new IntVec3(150, 0, 128)), ground);
+            ABFloorEdges.ApplyMode(ABEdgeMode.AllFloors);
+            _ = Map.exitMapGrid.Grid;
+            c.Check("all floors again: the rings come back", Exit(new IntVec3(114, 0, 61)) && Exit(new IntVec3(150, 0, 128)));
+        });
+        View(new IntVec3(102, 0, 67), 7f);
+        ShotBox("exit-grid-ground", "ground floor: seam gap, exit ring 2 deep", CellRect.FromLimits(100, 64, 104, 65));
+        Shot("exit-grid-ground");
+        View(new IntVec3(114, 0, 58), 7f);
+        ShotBox("exit-grid-basement", "basement: dug mouth, exit ring 2 deep", CellRect.FromLimits(110, 60, 118, 61));
+        Shot("exit-grid-basement");
+        View(new IntVec3(150, 0, 131), 8f);
+        ShotBox("exit-grid-sky", "sky: ridge's edge, exit ring 2 deep", CellRect.FromLimits(140, 128, 175, 129));
+        Shot("exit-grid-sky");
+
+        // A drafted colonist in the basement mouth ordered onto its seam row: north on its floor, south on the stack.
+        Do(() =>
+        {
+            mouthColonist = Colonist(new IntVec3(114, 0, 54));
+            mouthFlag = Order(mouthColonist, new IntVec3(114, 0, ArrivalRoutes.BasementTop));
+        });
+        View(new IntVec3(114, 0, 57), 9f);
+        Do(() => StartVideo("caravan-mouth", 4, ("basement's top edge", new IntVec3(114, 0, ArrivalRoutes.BasementTop))));
+        Until("the mouth colonist left", () => Left(mouthColonist), 3000);
+        Hold(30);
+        Do(StopVideo);
+        Do(() =>
+        {
+            if (!Media)
+                return;
+            var caravan = Find.WorldObjects.Caravans.FirstOrDefault(cv => cv.ContainsPawn(mouthColonist));
+            if (caravan != null)
+                CameraJumper.TryJumpAndSelect(caravan, CameraJumper.MovementMode.Cut);
+            var driver = Find.WorldCameraDriver;
+            driver.altitude = WorldCameraDriver.MinAltitude;
+            AccessTools.Field(typeof(WorldCameraDriver), "desiredAltitude").SetValue(driver, WorldCameraDriver.MinAltitude);
+            driver.JumpTo(Map.Tile);
+        });
+        Hold(30);
+        Do(() =>
+        {
+            if (!Media || directionTiles.Count == 0)
+                return;
+            Vector2 home = GenWorldUI.WorldToUIPosition(Find.WorldGrid.GetTileCenter(Map.Tile)) * Prefs.UIScale;
+            Vector2 dest = GenWorldUI.WorldToUIPosition(Find.WorldGrid.GetTileCenter(directionTiles[0].tile)) * Prefs.UIScale;
+            c.Event("world-marks", new { screen = new[] { Screen.width, Screen.height }, home = new[] { home.x, home.y },
+                dest = new[] { dest.x, dest.y }, dir = directionTiles[0].dir.ToStringHuman() });
+        });
+        Shot("caravan-world-direction");
+        Do(() =>
+        {
+            CameraJumper.TryHideWorld();
+            Find.Selector.ClearSelection();
+        });
+        Hold(10);
+
+        // The same order onto the ground floor's seam gap: the colonist joins the caravan.
+        Do(() =>
+        {
+            gapColonist = Colonist(new IntVec3(102, 0, 78));
+            gapFlag = Order(gapColonist, new IntVec3(102, 0, FloorEdgesFixture.GroundMinZ));
+        });
+        View(new IntVec3(102, 0, 71), 12f);
+        Do(() => StartVideo("caravan-gap", 4, ("ground floor's seam gap", new IntVec3(102, 0, FloorEdgesFixture.GroundMinZ))));
+        Until("the gap colonist left", () => Left(gapColonist), 3000);
+        Hold(30);
+        Do(StopVideo);
+
+        // JLA's home-map switch off: no grid, so a move onto the gap is a plain move.
+        Do(() => EdgeMods.SetJla("AllowLeaveAtHome", false));
+        WaitTicks(3);
+        Do(() =>
+        {
+            c.Check("JLA's home switch off: the exit grid is off and the gap is no exit cell",
+                !Map.exitMapGrid.MapUsesExitGrid && !Exit(guardTarget) && Map.exitMapGrid.Grid == null);
+            guardColonist = Colonist(new IntVec3(101, 0, 78));
+            guardFlag = Order(guardColonist, guardTarget);
+        });
+        Until("the guard colonist reached the gap", () => guardColonist.Spawned && guardColonist.Position == guardTarget, 2000);
+        Hold(300);
+        Do(() =>
+        {
+            c.Event("guard", Describe(guardColonist));
+            Dismiss(new[] { guardColonist });
+        });
+    }
+
+    protected override void Verify(Context c)
+    {
+        Caravan Of(Pawn p) => p == null ? null : Find.WorldObjects.Caravans.FirstOrDefault(cv => cv.ContainsPawn(p));
+        c.Check("the drafted move onto the basement mouth's seam row is an exit order", mouthFlag);
+        // Goto leaves on the first exit cell it steps on, so on the ring's inner row (width 2) as often as the edge.
+        c.Check("the mouth colonist left from the mouth's exit ring and formed a caravan",
+            mouthColonist != null && Left(mouthColonist) && ArrivalRoutes.Mouth.Contains(Exits[mouthColonist.thingIDNumber].Cell)
+            && Exits[mouthColonist.thingIDNumber].Cell.z >= ArrivalRoutes.BasementTop - 1 && Of(mouthColonist) != null,
+            Describe(mouthColonist));
+        c.Check("its exit direction is its floor's: north (the stack's nearest edge is south)",
+            mouthColonist != null && Exits.TryGetValue(mouthColonist.thingIDNumber, out var r) && r.Dir == Rot4.North
+            && CellRect.WholeMap(Map).GetClosestEdge(r.Cell) == Rot4.South, Describe(mouthColonist));
+        var tiles = directionTiles.Select(t => new { dir = t.dir.ToStringHuman(), tile = t.tile.ToString(),
+            rot = Find.WorldGrid.GetRotFromTo(Map.Tile, t.tile).ToStringHuman() }).ToArray();
+        c.Event("caravan-direction-tiles", tiles);
+        c.Check("the new caravan sets off toward a world tile to the north",
+            directionTiles.Count > 0 && directionTiles[0].dir == Rot4.North
+            && Find.WorldGrid.GetRotFromTo(Map.Tile, directionTiles[0].tile) == Rot4.North, tiles);
+        c.Check("the drafted move onto the ground floor's seam gap is an exit order", gapFlag);
+        c.Check("the gap colonist left from the gap's exit ring into a caravan", gapColonist != null && Left(gapColonist)
+            && OnGap(Exits[gapColonist.thingIDNumber].Cell - (Exits[gapColonist.thingIDNumber].Cell.z == FloorEdgesFixture.GroundMinZ + 1 ? IntVec3.North : IntVec3.Zero))
+            && Of(gapColonist) != null, new { pawn = Describe(gapColonist), caravan = Of(gapColonist)?.Label,
+                mouthCaravan = Of(mouthColonist)?.Label });
+        c.Check("grid off: the same drafted move is a plain move; the colonist stood on the gap 300 ticks and stayed",
+            !guardFlag && guardColonist != null && !Exits.ContainsKey(guardColonist.thingIDNumber), Describe(guardColonist));
+        c.Check("exit-grid photographs taken in media runs", !Media || Shots.Count == 4, new { Shots });
+    }
+
+    public override void Teardown(Context c)
+    {
+        try
+        {
+            if (priorHome != null)
+                EdgeMods.SetJla("AllowLeaveAtHome", priorHome);
+            if (priorSize != null)
+                EdgeMods.SetJla("ExitGridSize", priorSize);
+            if (priorEnabled != null)
+                EdgeMods.SetJla("ExitGridSizeEnabled", priorEnabled);
+        }
+        catch
+        {
+        }
+        dirHarmony?.UnpatchAll(dirHarmony.Id);
+        base.Teardown(c);
+    }
+}
+
+/// <summary>Stock install (no exit-grid mod): the no-build strip on every floor at vanilla's width, the drafted-move
+/// guard, the exit direction of a visitor leaving through the basement mouth, and leaving near a point.</summary>
+public sealed class FloorEdgesNoBuildScenario : FloorEdgesPr2Case
+{
+    private Pawn guardColonist;
+    private bool guardFlag;
+    private IntVec3 guardTarget = new IntVec3(102, 0, FloorEdgesFixture.GroundMinZ);
+    private Pawn mouthVisitor;
+    private List<Pawn> nearGroup;
+    private static readonly IntVec3 NearPoint = new IntVec3(102, 0, 72);
+
+    public override string Id => "aasb.floor-edges.no-build";
+    public override string Intent =>
+        "No exit-grid mod: every floor has vanilla's no-build strip; a drafted move onto a seam never makes an exit order; a visitor leaving the basement mouth leaves northward; pawns leaving near a point use a seam";
+
+    protected override void Arrange(Context c)
+    {
+        Do(() =>
+        {
+            ABFloorEdges.ApplyMode(ABEdgeMode.AllFloors);
+            ArrivalRoutes.Build(c);
+            StripChecks(c, 10, 5, "vanilla");
+            c.Check("vanilla's own edge cells are in the strip too (nothing suppresses it any more)",
+                new IntVec3(100, 0, 64).InNoBuildEdgeArea(Map) && new IntVec3(0, 0, 100).InNoBuildEdgeArea(Map));
+        });
+        StripMedia("vanilla", 10);
+
+        // The guard: no exit grid on a home map, so a drafted move onto a seam never sets exitMapOnArrival.
+        Do(() =>
+        {
+            c.Check("premise: the exit grid is off and the gap is not an exit cell",
+                !Map.exitMapGrid.MapUsesExitGrid && !Exit(guardTarget) && guardTarget.OnEdge(Map));
+            guardColonist = Colonist(new IntVec3(102, 0, 80));
+            guardFlag = Order(guardColonist, guardTarget);
+        });
+        View(new IntVec3(102, 0, 72), 10f);
+        Do(() => StartVideo("guard", 6, ("seam gap (a floor edge)", guardTarget)));
+        Until("the guard colonist reached the gap", () => guardColonist.Spawned && guardColonist.Position == guardTarget, 2000);
+        Hold(300);
+        Do(StopVideo);
+        Do(() =>
+        {
+            c.Event("guard", Describe(guardColonist));
+            Dismiss(new[] { guardColonist });
+        });
+
+        // Leaving near a point and through the basement mouth.
+        Do(() =>
+        {
+            bool near = CellFinder.TryFindRandomEdgeCellNearWith(NearPoint, 12f, Map, x => x.Standable(Map), out IntVec3 nearCell);
+            bool far = CellFinder.TryFindRandomEdgeCellNearWith(new IntVec3(60, 0, 100), 12f, Map, x => x.Standable(Map), out _);
+            bool mouth = CellFinder.TryFindRandomEdgeCellNearWith(new IntVec3(114, 0, 56), 8f, Map, x => x.Standable(Map), out IntVec3 mouthCell);
+            var detail = new { near, nearCell = nearCell.ToString(), far, mouth, mouthCell = mouthCell.ToString() };
+            c.Event("edge-near", detail);
+            c.Check("an edge cell near a point: the seam gap within 12 of a point above it (vanilla gave up: the circle misses the stack's boundary)",
+                near && OnGap(nearCell), detail);
+            c.Check("an edge cell near a point: none 12 cells from no edge; the mouth's seam row near a point in the mouth",
+                !far && mouth && ArrivalRoutes.OnMouthEdge(mouthCell), detail);
+            ABFloorEdges.ApplyMode(ABEdgeMode.GroundFloorOnly);
+            bool mouthGround = CellFinder.TryFindRandomEdgeCellNearWith(new IntVec3(114, 0, 56), 8f, Map, x => x.Standable(Map), out _);
+            bool gapGround = CellFinder.TryFindRandomEdgeCellNearWith(NearPoint, 12f, Map, x => x.Standable(Map), out _);
+            ABFloorEdges.ApplyMode(ABEdgeMode.AllFloors);
+            c.Check("ground floor only: none near the basement mouth, the gap still", !mouthGround && gapGround,
+                new { mouthGround, gapGround });
+
+            var friendly = Friendly();
+            nearGroup = Group(friendly, new LordJob_ExitMapNear(NearPoint, LocomotionUrgency.Jog, 12f),
+                new IntVec3(80, 0, 100), new IntVec3(81, 0, 100));
+            mouthVisitor = MakePawn(friendly, new IntVec3(114, 0, 55));
+            LordMaker.MakeNewLord(friendly, new LordJob_ExitMapBest(LocomotionUrgency.Jog), Map, new[] { mouthVisitor });
+        });
+        View(new IntVec3(104, 0, 70), 22f);
+        Do(() => StartVideo("leave-near", 6, ("seam gap", guardTarget), ("duty point", NearPoint)));
+        Until("the near group and the mouth visitor left", () => nearGroup.All(Left) && Left(mouthVisitor), 5000);
+        Do(StopVideo);
+        Do(() => Dismiss(nearGroup.Concat(new[] { mouthVisitor })));
+    }
+
+    protected override void Verify(Context c)
+    {
+        c.Check("guard: a drafted move onto the seam gap with no exit grid is not an exit order", !guardFlag);
+        c.Check("guard: the colonist stood on the seam gap for 300 ticks and is still on the map",
+            guardColonist != null && !Exits.ContainsKey(guardColonist.thingIDNumber), Describe(guardColonist));
+        c.Check("leaving near a point: the group left through the seam gap", nearGroup != null
+            && nearGroup.All(p => Left(p) && OnGap(Exits[p.thingIDNumber].Cell)), nearGroup?.Select(Describe).ToArray());
+        c.Check("a visitor leaving through the basement mouth's top row leaves north (its floor's side), not south (the stack's)",
+            mouthVisitor != null && Left(mouthVisitor) && ArrivalRoutes.OnMouthEdge(Exits[mouthVisitor.thingIDNumber].Cell)
+            && Exits[mouthVisitor.thingIDNumber].Dir == Rot4.North, Describe(mouthVisitor));
+        c.Check("no-build photographs taken in media runs", !Media || Shots.Count == 5, new { Shots });
+    }
+}
+
+/// <summary>Change Map Edge Limit: its widths apply per floor, its whole-stack lines are not drawn, and its rect test is
+/// overridden per floor.</summary>
+public sealed class FloorEdgesNoBuildCmelScenario : FloorEdgesPr2Case
+{
+    private int priorBuild = -1;
+    private int priorZone = -1;
+    private Harmony countHarmony;
+    private static int cmelDraws;
+
+    public override string Id => "aasb.floor-edges.no-build-cmel";
+    public override string Intent =>
+        "Change Map Edge Limit at 4 and 2: every floor's strip and dashed lines use its widths, and its whole-stack box is not drawn";
+    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2", EdgeMods.Cmel };
+
+    private static void CountCmel() => cmelDraws++;
+
+    protected override void Arrange(Context c)
+    {
+        Do(() =>
+        {
+            priorBuild = EdgeMods.GetCmel("noBuildEdge");
+            priorZone = EdgeMods.GetCmel("noZoneEdge");
+            EdgeMods.SetCmel("noBuildEdge", 4);
+            EdgeMods.SetCmel("noZoneEdge", 2);
+            ABFloorEdges.ApplyMode(ABEdgeMode.AllFloors);
+            ArrivalRoutes.Build(c);
+            StripChecks(c, 4, 2, "Change Map Edge Limit");
+            countHarmony = new Harmony("aasb.test.floor-edges.cmel-count");
+            foreach (var name in new[] { "DrawNoBuildEdgeLines_Prefix", "DrawNoZoneEdgeLines_Prefix" })
+                countHarmony.Patch(AccessTools.Method(AccessTools.TypeByName("ChangeMapEdge.ChangeMapEdgeHarmony"), name),
+                    prefix: new HarmonyMethod(typeof(FloorEdgesNoBuildCmelScenario), nameof(CountCmel)));
+            cmelDraws = 0;
+            GenDraw.DrawNoBuildEdgeLines();
+            GenDraw.DrawNoZoneEdgeLines();
+            c.Check("on a banded map Change Map Edge Limit's own line prefixes do not run (our per-floor lines go first)",
+                cmelDraws == 0, new { cmelDraws });
+        });
+        StripMedia("cmel", 4);
+    }
+
+    protected override void Verify(Context c)
+    {
+        c.Check("CMEL photographs taken in media runs", !Media || Shots.Count == 5, new { Shots });
+    }
+
+    public override void Teardown(Context c)
+    {
+        try
+        {
+            if (priorBuild >= 0)
+                EdgeMods.SetCmel("noBuildEdge", priorBuild);
+            if (priorZone >= 0)
+                EdgeMods.SetCmel("noZoneEdge", priorZone);
+        }
+        catch
+        {
+        }
+        countHarmony?.UnpatchAll(countHarmony.Id);
+        base.Teardown(c);
     }
 }

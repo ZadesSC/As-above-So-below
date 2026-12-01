@@ -26,6 +26,7 @@ namespace AsAboveSoBelow
     /// (vanilla's `OnEdge(map, dir)` measures the stack and is the wrong way round for this).
     ///
     /// A few vanilla callers do their own edge geometry and are patched here too:
+    /// `TryFindRandomEdgeCellNearWith` (gave up unless the circle met the stack's boundary),
     /// `TryFindEdgeCellFromPositionAvoidingColony` (walks to the stack's edge),
     /// `TryFindTravelDestFrom` (opposite side of the stack) and the walk-in arrival modes'
     /// facing (towards the stack's centre).
@@ -245,6 +246,7 @@ namespace AsAboveSoBelow
             IntVec3 start = OntoFloor(bands, position, out int band, out CellRect floor);
             List<IntVec3> spots = SimplePool<List<IntVec3>>.Get();
             List<IntVec3> cells = SimplePool<List<IntVec3>>.Get();
+            List<long> order = SimplePool<List<long>>.Get();
             try
             {
                 spots.Clear();
@@ -274,18 +276,25 @@ namespace AsAboveSoBelow
                 }
                 cells.Clear();
                 AddOfferedEdgeCells(bands, null, cells);
+                // Own floor first, then floors further away; within a floor, nearest the hit.
+                // Packed as key << 20 | index so a plain sort of longs orders them (no comparer).
                 int slot = bands.Slot;
-                cells.SortBy(c =>
+                order.Clear();
+                for (int i = 0; i < cells.Count && i < (1 << 20); i++)
                 {
+                    IntVec3 c = cells[i];
                     int b = c.z / slot;
-                    int far = b == band ? 0 : 1 + Math.Abs(b - band);
-                    return far * 10000000 + (bands.Translate(c, band) - hit).LengthHorizontalSquared;
-                });
-                for (int i = 0; i < cells.Count; i++)
+                    long far = b == band ? 0 : 1 + Math.Abs(b - band);
+                    long key = far * 10000000L + (bands.Translate(c, band) - hit).LengthHorizontalSquared;
+                    order.Add((key << 20) | (long)i);
+                }
+                order.Sort();
+                for (int k = 0; k < order.Count; k++)
                 {
-                    if (predicate(cells[i]))
+                    IntVec3 c = cells[(int)(order[k] & ((1 << 20) - 1))];
+                    if (predicate(c))
                     {
-                        result = cells[i];
+                        result = c;
                         return true;
                     }
                 }
@@ -295,7 +304,83 @@ namespace AsAboveSoBelow
             {
                 spots.Clear();
                 cells.Clear();
+                order.Clear();
                 SimplePool<List<IntVec3>>.Return(spots);
+                SimplePool<List<IntVec3>>.Return(cells);
+                SimplePool<List<long>>.Return(order);
+            }
+        }
+
+        // ---- an edge cell near a point (leaving near a duty target) ----------------
+
+        /// <summary>
+        /// Banded `CellFinder.TryFindRandomEdgeCellNearWith`: a random offered edge cell within
+        /// <paramref name="radius"/> of <paramref name="near"/> that passes the validator. Vanilla
+        /// gives up at once when the circle does not reach the stack's own boundary, which
+        /// rules out every seam row. Here the candidates are the perimeter of the floor
+        /// <paramref name="near"/> is on (a gutter cell counts as its floor's), if the mode
+        /// offers it: a cell straight across the gutter is on another floor, a stair trip away,
+        /// and not "near".
+        /// </summary>
+        internal static bool TryFindRandomOfferedEdgeCellNear(Map map, ABBandMap bands, IntVec3 near, float radius,
+            Predicate<IntVec3> validator, out IntVec3 spot)
+        {
+            spot = IntVec3.Invalid;
+            OntoFloor(bands, near, out int band, out CellRect floor);
+            if (!ABFloorEdges.FloorOffered(bands, band))
+            {
+                return false;
+            }
+            CellRect box = CellRect.CenteredOn(near, Mathf.CeilToInt(radius)).ClipInsideRect(floor);
+            if (box.IsEmpty)
+            {
+                return false;
+            }
+            List<IntVec3> cells = SimplePool<List<IntVec3>>.Get();
+            try
+            {
+                cells.Clear();
+                for (int x = box.minX; x <= box.maxX; x++)
+                {
+                    if (box.minZ == floor.minZ)
+                    {
+                        cells.Add(new IntVec3(x, 0, floor.minZ));
+                    }
+                    if (box.maxZ == floor.maxZ && floor.maxZ != floor.minZ)
+                    {
+                        cells.Add(new IntVec3(x, 0, floor.maxZ));
+                    }
+                }
+                for (int z = box.minZ; z <= box.maxZ; z++)
+                {
+                    if (z == floor.minZ || z == floor.maxZ)
+                    {
+                        continue; // corners are already in
+                    }
+                    if (box.minX == floor.minX)
+                    {
+                        cells.Add(new IntVec3(floor.minX, 0, z));
+                    }
+                    if (box.maxX == floor.maxX && floor.maxX != floor.minX)
+                    {
+                        cells.Add(new IntVec3(floor.maxX, 0, z));
+                    }
+                }
+                cells.Shuffle();
+                for (int i = 0; i < cells.Count; i++)
+                {
+                    IntVec3 c = cells[i];
+                    if (c.InHorDistOf(near, radius) && (validator == null || validator(c)))
+                    {
+                        spot = c;
+                        return true;
+                    }
+                }
+                return false;
+            }
+            finally
+            {
+                cells.Clear();
                 SimplePool<List<IntVec3>>.Return(cells);
             }
         }
@@ -503,6 +588,35 @@ namespace AsAboveSoBelow
     }
 
     // ---- callers with their own edge geometry ----------------------------------------
+
+    /// <summary>Leaving near a point (JobGiver_ExitMapNearDutyTarget, by way of
+    /// `RCellFinder.TryFindExitSpotNear`): vanilla's early-out for a circle that misses the
+    /// stack's boundary blocked every seam. Search the offered edge of the point's floor.</summary>
+    [HarmonyPatch(typeof(CellFinder), nameof(CellFinder.TryFindRandomEdgeCellNearWith))]
+    public static class Patch_CellFinder_ABFloorEdgeCellNear
+    {
+        private static bool Prefix(IntVec3 near, float radius, Map map, Predicate<IntVec3> validator, ref IntVec3 spot,
+            ref bool __result)
+        {
+            try
+            {
+                ABBandMap bands = ABBands.CompOf(map);
+                if (bands == null || !bands.Banded)
+                {
+                    return true;
+                }
+                __result = ABFloorEdgeCells.TryFindRandomOfferedEdgeCellNear(map, bands, near, radius, validator,
+                    out spot);
+                return false;
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " V2: floor-edge TryFindRandomEdgeCellNearWith threw (vanilla used): " + e,
+                    447120951);
+                return true;
+            }
+        }
+    }
 
     /// <summary>Raids aimed at a target (EdgeWalkIn with attack targets) and anything else
     /// that asks for the edge cell "behind" a point, away from the colony.</summary>
