@@ -12,8 +12,8 @@ namespace AsAboveSoBelow
     /// Vanilla's ExitMapGrid marks a two-cell ring around CellRect.WholeMap, which on a
     /// banded map lands on the deepest basement's floor rows, the sky band's top rows and
     /// the x-edges of every level - while the surface band's north and south boundaries
-    /// (the seams) get nothing. ABBandEdges already redirects vanilla's edge-CELL pickers
-    /// to the surface perimeter; this is the matching geometry for the exit GRID.
+    /// (the seams) get nothing. (Vanilla's edge-CELL pickers now use every offered floor's
+    /// perimeter, see ABFloorEdgeCells; this exit GRID is still the surface's alone.)
     ///
     /// One definition, two consumers: the IsExitCell verdict and the green overlay. They
     /// MUST agree - a ring the player can see but not use, or use but not see, is worse

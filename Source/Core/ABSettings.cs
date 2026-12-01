@@ -284,38 +284,15 @@ namespace AsAboveSoBelow
         /// <summary>How many passes of Biomes! Caverns' stalagmite scatterer to run.</summary>
         public float cavernFormations = 1f;
 
-        // ---- cross-level travel (arrivals and departures) -------------------
-        // Read at DECISION time only (an arrival being resolved, an exit being picked),
-        // never cached into map state - which is what makes every one of these safe to
-        // flip mid-save. Defaults per the user's call: UPPER routes on, LOWER routes off,
-        // for every category - ridge paths are the default fiction, tunnel raids are the
-        // opt-in spice.
+        // ---- map edges (arrivals and departures) ------------------------------
+        // Which floors' edges are map edges on a banded map: every floor (the default) or
+        // the ground floor only. One setting for entries and exits alike. Applied the
+        // moment it changes (ABFloorEdges.ApplyMode re-flags the live regions in place),
+        // so it is safe to flip mid-save. Replaces the old master switch and its twelve
+        // per-category arrive/leave toggles; configs that still carry those keys load
+        // fine, the keys are simply not read any more.
 
-        public bool crossLevelTravel = true;
-
-        public bool raiderArriveUpper = true;
-
-        public bool raiderArriveLower;
-
-        public bool raiderLeaveUpper = true;
-
-        public bool raiderLeaveLower;
-
-        public bool friendlyArriveUpper = true;
-
-        public bool friendlyArriveLower;
-
-        public bool friendlyLeaveUpper = true;
-
-        public bool friendlyLeaveLower;
-
-        public bool animalArriveUpper = true;
-
-        public bool animalArriveLower;
-
-        public bool animalLeaveUpper = true;
-
-        public bool animalLeaveLower;
+        public ABEdgeMode edgeMode = ABEdgeMode.AllFloors;
 
         // --------------------------------------------------------------------
 
@@ -373,19 +350,7 @@ namespace AsAboveSoBelow
             Scribe_Values.Look(ref cavernOpenness, "cavernOpenness", 0.3f);
             Scribe_Values.Look(ref cavernChamberFreq, "cavernChamberFreq", 0.02f);
             Scribe_Values.Look(ref cavernFormations, "cavernFormations", 1f);
-            Scribe_Values.Look(ref crossLevelTravel, "crossLevelTravel", true);
-            Scribe_Values.Look(ref raiderArriveUpper, "raiderArriveUpper", true);
-            Scribe_Values.Look(ref raiderArriveLower, "raiderArriveLower", false);
-            Scribe_Values.Look(ref raiderLeaveUpper, "raiderLeaveUpper", true);
-            Scribe_Values.Look(ref raiderLeaveLower, "raiderLeaveLower", false);
-            Scribe_Values.Look(ref friendlyArriveUpper, "friendlyArriveUpper", true);
-            Scribe_Values.Look(ref friendlyArriveLower, "friendlyArriveLower", false);
-            Scribe_Values.Look(ref friendlyLeaveUpper, "friendlyLeaveUpper", true);
-            Scribe_Values.Look(ref friendlyLeaveLower, "friendlyLeaveLower", false);
-            Scribe_Values.Look(ref animalArriveUpper, "animalArriveUpper", true);
-            Scribe_Values.Look(ref animalArriveLower, "animalArriveLower", false);
-            Scribe_Values.Look(ref animalLeaveUpper, "animalLeaveUpper", true);
-            Scribe_Values.Look(ref animalLeaveLower, "animalLeaveLower", false);
+            Scribe_Values.Look(ref edgeMode, "edgeMode", ABEdgeMode.AllFloors);
             Scribe_Values.Look(ref depthFalloff, "depthFalloff", true);
             Scribe_Values.Look(ref depthFalloffPerLevel, "depthFalloffPerLevel",
                 ABDepthView.DefaultFalloff);
@@ -963,59 +928,33 @@ namespace AsAboveSoBelow
         // ---- diagnostics tab -------------------------------------------------
 
         /// <summary>
-        /// Cross-level travel for NPCs: who may arrive on, and leave via, levels other than
-        /// the surface. Twelve toggles plus a master switch, per the user's spec - "a robust
-        /// set of toggles" - arranged as three category blocks so the rows read as sentences:
-        /// raiders / arrive via upper levels / arrive via lower levels / leave via...
-        ///
-        /// ⚠ EVERY ONE OF THESE IS READ AT DECISION TIME, so flipping them mid-save is safe
-        /// and takes effect on the next arrival or departure. The proportional band choice
-        /// itself has no slider on purpose: weights come from each level's standable edge
-        /// capacity, so terrain does the tuning (user's call).
+        /// Map edges: which floors' edges raiders, visitors, traders and animals may walk in
+        /// and out by. One choice for entries and exits alike. Clicking applies it at once
+        /// to every loaded map (no region rebuild, so room temperatures survive).
         /// </summary>
         private void DoArrivals(Listing_Standard list)
         {
-            list.CheckboxLabeled("AB_ArrivalsMaster".Translate(), ref crossLevelTravel,
-                "AB_ArrivalsMasterTip".Translate());
+            Text.Font = GameFont.Medium;
+            list.Label("AB_EdgeModeHeading".Translate());
+            Text.Font = GameFont.Small;
+            if (list.RadioButton("AB_EdgeModeAll".Translate(),
+                    edgeMode == ABEdgeMode.AllFloors, 8f, "AB_EdgeModeAllTip".Translate())
+                && edgeMode != ABEdgeMode.AllFloors)
+            {
+                ABFloorEdges.ApplyMode(ABEdgeMode.AllFloors);
+            }
+            if (list.RadioButton("AB_EdgeModeGround".Translate(),
+                    edgeMode == ABEdgeMode.GroundFloorOnly, 8f, "AB_EdgeModeGroundTip".Translate())
+                && edgeMode != ABEdgeMode.GroundFloorOnly)
+            {
+                ABFloorEdges.ApplyMode(ABEdgeMode.GroundFloorOnly);
+            }
+            list.Gap(6f);
             Text.Font = GameFont.Tiny;
             GUI.color = Color.gray;
-            list.Label("AB_ArrivalsNote".Translate());
+            list.Label("AB_EdgeModeNote".Translate());
             GUI.color = Color.white;
             Text.Font = GameFont.Small;
-            list.GapLine();
-
-            if (!crossLevelTravel)
-            {
-                return; // the twelve below are inert; hiding them says so better than text
-            }
-
-            DoArrivalCategory(list, "AB_CatRaiders",
-                ref raiderArriveUpper, ref raiderArriveLower,
-                ref raiderLeaveUpper, ref raiderLeaveLower);
-            DoArrivalCategory(list, "AB_CatFriendlies",
-                ref friendlyArriveUpper, ref friendlyArriveLower,
-                ref friendlyLeaveUpper, ref friendlyLeaveLower);
-            DoArrivalCategory(list, "AB_CatAnimals",
-                ref animalArriveUpper, ref animalArriveLower,
-                ref animalLeaveUpper, ref animalLeaveLower);
-        }
-
-        private static void DoArrivalCategory(Listing_Standard list, string headerKey,
-            ref bool arriveUpper, ref bool arriveLower, ref bool leaveUpper,
-            ref bool leaveLower)
-        {
-            Text.Font = GameFont.Medium;
-            list.Label(headerKey.Translate());
-            Text.Font = GameFont.Small;
-            list.CheckboxLabeled("AB_ArriveUpper".Translate(), ref arriveUpper,
-                "AB_ArriveUpperTip".Translate());
-            list.CheckboxLabeled("AB_ArriveLower".Translate(), ref arriveLower,
-                "AB_ArriveLowerTip".Translate());
-            list.CheckboxLabeled("AB_LeaveUpper".Translate(), ref leaveUpper,
-                "AB_LeaveUpperTip".Translate());
-            list.CheckboxLabeled("AB_LeaveLower".Translate(), ref leaveLower,
-                "AB_LeaveLowerTip".Translate());
-            list.GapLine();
         }
 
         private void DoDiagnostics(Listing_Standard list)

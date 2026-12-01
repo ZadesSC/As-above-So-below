@@ -42,9 +42,9 @@ Colonists cross levels on their own for hauling, construction, meals, rest, clea
 
 [h1]✦ Visitors Use The Levels Too[/h1]
 [list]
-[*][b]Raiders, visitors, traders and animals can arrive and leave by other levels[/b]: over the high ground, or up out of the deep, by routes that genuinely connect to your colony.
-[*][b]Per category toggles[/b] in a new Arrivals settings tab decide who may use them. Upper levels on and lower levels off by default, and the master switch turns the whole thing off.
-[*][b]Never a trap[/b]: anyone who can arrive by a route can also leave by one, so a visit cannot strand a caravan in your basement.
+[*][b]Every level's edge is a map edge[/b]: raiders, visitors, traders and animals arrive over a ridge, or up out of a tunnel mouth you dug to a basement's edge, by routes that genuinely connect to your colony.
+[*][b]One setting[/b] in the Map edges tab: all floors (the default) or ground floor only, for arrivals and departures alike.
+[*][b]Never a trap[/b]: leaving pawns head for the nearest edge they can reach, taking the stairs if they must.
 [/list]
 
 [h1]✦ The Sky Levels[/h1]

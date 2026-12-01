@@ -173,21 +173,13 @@ You can turn this back off at any time; existing colonies keep the size they wer
   <AB_VerboseLoggingTip>Write detailed diagnostic messages to the log. Only useful when hunting a bug.</AB_VerboseLoggingTip>
 
 
-  <AB_TabArrivals>Arrivals</AB_TabArrivals>
-  <AB_ArrivalsMaster>Cross-level arrivals and departures</AB_ArrivalsMaster>
-  <AB_ArrivalsMasterTip>Master switch. When enabled, raiders, visitors, traders and animals can walk onto and off the map via levels other than the surface, governed by the toggles below. When disabled, everyone arrives and leaves on the surface, as before. Safe to change mid-game; it applies from the next arrival or departure.</AB_ArrivalsMasterTip>
-  <AB_ArrivalsNote>A level can only host arrivals if it has open ground at the map edge and a connected route to your colony. How often a level is used scales with how much walkable map edge it has, so mountain ridges and dug-out tunnels matter more the bigger they are.</AB_ArrivalsNote>
-  <AB_CatRaiders>Raiders</AB_CatRaiders>
-  <AB_CatFriendlies>Visitors, traders and allies</AB_CatFriendlies>
-  <AB_CatAnimals>Wild animals</AB_CatAnimals>
-  <AB_ArriveUpper>May arrive via upper levels</AB_ArriveUpper>
-  <AB_ArriveUpperTip>Groups can walk in over ridge routes and high ledges, appearing at the map edge of a level above the surface.</AB_ArriveUpperTip>
-  <AB_ArriveLower>May arrive via lower levels</AB_ArriveLower>
-  <AB_ArriveLowerTip>Groups can emerge from tunnel mouths, appearing at the map edge of a level below the surface. Note that raiders arriving underground bypass surface defenses entirely.</AB_ArriveLowerTip>
-  <AB_LeaveUpper>May leave via upper levels</AB_LeaveUpper>
-  <AB_LeaveUpperTip>Departing or fleeing groups may exit off the map edge of a level above the surface if that is their nearest reachable way out.</AB_LeaveUpperTip>
-  <AB_LeaveLower>May leave via lower levels</AB_LeaveLower>
-  <AB_LeaveLowerTip>Departing or fleeing groups may exit off the map edge of a level below the surface if that is their nearest reachable way out.</AB_LeaveLowerTip>
+  <AB_TabArrivals>Map edges</AB_TabArrivals>
+  <AB_EdgeModeHeading>Where groups arrive and leave</AB_EdgeModeHeading>
+  <AB_EdgeModeAll>All floors (default)</AB_EdgeModeAll>
+  <AB_EdgeModeAllTip>Every floor's outer edge is a map edge, including the rows where a floor meets the gap to the next one. Raiders, visitors, traders and animals can walk in on any floor's edge that has open, unroofed ground connected to your colony, and leaving pawns head for the nearest edge they can reach, taking stairs if they must. Underground floors behave like a mountain: rock roof keeps arrivals out unless you dig an open mouth to the edge.</AB_EdgeModeAllTip>
+  <AB_EdgeModeGround>Ground floor only</AB_EdgeModeGround>
+  <AB_EdgeModeGroundTip>Only the ground floor's edges are used for arriving and leaving. Pawns on other floors take the stairs to the ground floor to leave. A pawn on another floor with no stairs down or up to the ground floor has no way out.</AB_EdgeModeGroundTip>
+  <AB_EdgeModeNote>Takes effect immediately, in the current game too. Arrivals still need open ground at the edge and a route to your colony, so a sealed or disconnected floor never hosts one.</AB_EdgeModeNote>
 
   <!-- Diagnostics tab: subsystem health readout (the V1 panel's V2 return) -->
   <AB_GuardHealthTitle>Subsystem health</AB_GuardHealthTitle>
