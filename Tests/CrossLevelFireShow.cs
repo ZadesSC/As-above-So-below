@@ -27,6 +27,43 @@ public static class CrossLevelFireShow
     /// <summary>Generated colonists are sometimes incapable of violence, and the game logs an
     /// error when such a pawn's shooting accuracy is read. Give a shooter peaceable-free
     /// backstories and drop any trait that forbids violence.</summary>
+    /// <summary>
+    /// A colonist placed for a test: the cell is made standable first (generation is not the
+    /// same every run, and a cell can come up as water, rock or a wall), and the pawn has no
+    /// relations, so the save does not reference generated relatives that are never saved
+    /// ("Could not resolve reference ... DirectPawnRelation" on load).
+    /// </summary>
+    public static Pawn SpawnClean(Context c, string name, IntVec3 cell)
+    {
+        Map map = c.Map;
+        if (cell.InBounds(map) && !cell.Standable(map))
+        {
+            foreach (var t in cell.GetThingList(map).ToArray())
+            {
+                if (t is Pawn) continue;
+                if (t.def.destroyable) t.Destroy();
+                else t.DeSpawn();
+            }
+            var terrain = map.terrainGrid.TerrainAt(cell);
+            if (terrain == null || terrain.passability == Traversability.Impassable || terrain.IsWater || terrain.defName == "AB_OpenAir")
+                map.terrainGrid.SetTerrain(cell, c.Def<TerrainDef>("Gravel"));
+        }
+        var p = c.SpawnPawn(name, "Colonist", cell, Faction.OfPlayer);
+        p.relations?.ClearAllRelations();
+        return p;
+    }
+
+    /// <summary>Move a (possibly downed) test pawn out of the way. rwtf captures every named
+    /// subject at each boundary, so it must stay spawned.</summary>
+    public static void Park(Pawn p, IntVec3 cell)
+    {
+        if (!p.Spawned)
+            return;
+        Map map = p.Map;
+        p.DeSpawn();
+        GenSpawn.Spawn(p, cell, map);
+    }
+
     public static void MakeAbleToShoot(Pawn pawn)
     {
         if (!pawn.WorkTagIsDisabled(WorkTags.Violent))
@@ -373,16 +410,16 @@ public sealed class CrossLevelFireRig
 
         Turret = GenSpawn.Spawn(ThingMaker.MakeThing(c.Def<ThingDef>("Turret_Autocannon")), TurretCell, c.Map, Rot4.North);
         Turret.SetFaction(Faction.OfPlayer);
-        TurretTarget = c.SpawnPawn("turret-target", "Colonist", TurretTargetCell, Faction.OfPlayer);
+        TurretTarget = CrossLevelFireShow.SpawnClean(c, "turret-target", TurretTargetCell);
 
-        SandbagShooter = c.SpawnPawn("sandbag-shooter", "Colonist", SandbagShooterCell, Faction.OfPlayer);
-        SandbagTarget = c.SpawnPawn("sandbag-target", "Colonist", SandbagTargetCell, Faction.OfPlayer);
+        SandbagShooter = CrossLevelFireShow.SpawnClean(c, "sandbag-shooter", SandbagShooterCell);
+        SandbagTarget = CrossLevelFireShow.SpawnClean(c, "sandbag-target", SandbagTargetCell);
         var sandbagDef = c.Def<ThingDef>("Sandbags");
         Sandbag = GenSpawn.Spawn(ThingMaker.MakeThing(sandbagDef, sandbagDef.MadeFromStuff ? GenStuff.DefaultStuffFor(sandbagDef) : null), SandbagCell, c.Map);
         Sandbag.SetFaction(Faction.OfPlayer);
 
-        WallShooter = c.SpawnPawn("wall-shooter", "Colonist", WallShooterCell, Faction.OfPlayer);
-        WallTarget = c.SpawnPawn("wall-target", "Colonist", WallTargetCell, Faction.OfPlayer);
+        WallShooter = CrossLevelFireShow.SpawnClean(c, "wall-shooter", WallShooterCell);
+        WallTarget = CrossLevelFireShow.SpawnClean(c, "wall-target", WallTargetCell);
         Wall = GenSpawn.Spawn(ThingMaker.MakeThing(c.Def<ThingDef>("Wall"), ThingDefOf.Steel), WallCell, c.Map);
         Wall.SetFaction(Faction.OfPlayer);
 

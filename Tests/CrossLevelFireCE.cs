@@ -158,42 +158,42 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
         }
         c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
 
-        edgeShooter = c.SpawnPawn("edge-shooter", "Colonist", EdgeShooterCell, Faction.OfPlayer);
-        farTarget = c.SpawnPawn("far-target", "Colonist", FarTargetCell, Faction.OfPlayer);
-        backShooter = c.SpawnPawn("back-shooter", "Colonist", BackShooterCell, Faction.OfPlayer);
-        wallFootTarget = c.SpawnPawn("wall-foot-target", "Colonist", WallFootTargetCell, Faction.OfPlayer);
-        decoyShooter = c.SpawnPawn("decoy-shooter", "Colonist", DecoyShooterCell, Faction.OfPlayer);
-        decoyTarget = c.SpawnPawn("decoy-target", "Colonist", DecoyTargetCell, Faction.OfPlayer);
-        pistolShooter = c.SpawnPawn("pistol-shooter", "Colonist", PistolShooterCell, Faction.OfPlayer);
-        controlShooter = c.SpawnPawn("control-shooter", "Colonist", ControlShooterCell, Faction.OfPlayer);
-        controlTarget = c.SpawnPawn("control-target", "Colonist", ControlTargetCell, Faction.OfPlayer);
-        blockShooter = c.SpawnPawn("block-shooter", "Colonist", BlockShooterCell, Faction.OfPlayer);
-        blockTarget = c.SpawnPawn("block-target", "Colonist", BlockTargetCell, Faction.OfPlayer);
-        blocker = c.SpawnPawn("blocker", "Colonist", BlockerCell, Faction.OfPlayer);
-        blockControlShooter = c.SpawnPawn("block-control-shooter", "Colonist", new IntVec3(70, 0, 2), Faction.OfPlayer);
-        blockControlTarget = c.SpawnPawn("block-control-target", "Colonist", new IntVec3(70, 0, 12), Faction.OfPlayer);
-        blockControlBlocker = c.SpawnPawn("block-control-blocker", "Colonist", new IntVec3(70, 0, 10), Faction.OfPlayer);
-        refuseShooter = c.SpawnPawn("refuse-shooter", "Colonist", new IntVec3(63, 0, 89), Faction.OfPlayer);
-        refuseTarget = c.SpawnPawn("refuse-target", "Colonist", new IntVec3(63, 0, 15), Faction.OfPlayer);
-        acceptShooter = c.SpawnPawn("accept-shooter", "Colonist", new IntVec3(61, 0, 86), Faction.OfPlayer);
-        acceptTarget = c.SpawnPawn("accept-target", "Colonist", new IntVec3(61, 0, 12), Faction.OfPlayer);
-        upTarget2 = c.SpawnPawn("up-target-2", "Colonist", new IntVec3(65, 0, 86), Faction.OfPlayer);
-        upTarget3 = c.SpawnPawn("up-target-3", "Colonist", new IntVec3(69, 0, 86), Faction.OfPlayer);
+        edgeShooter = CrossLevelFireShow.SpawnClean(c, "edge-shooter", EdgeShooterCell);
+        farTarget = CrossLevelFireShow.SpawnClean(c, "far-target", FarTargetCell);
+        backShooter = CrossLevelFireShow.SpawnClean(c, "back-shooter", BackShooterCell);
+        wallFootTarget = CrossLevelFireShow.SpawnClean(c, "wall-foot-target", WallFootTargetCell);
+        decoyShooter = CrossLevelFireShow.SpawnClean(c, "decoy-shooter", DecoyShooterCell);
+        decoyTarget = CrossLevelFireShow.SpawnClean(c, "decoy-target", DecoyTargetCell);
+        pistolShooter = CrossLevelFireShow.SpawnClean(c, "pistol-shooter", PistolShooterCell);
+        controlShooter = CrossLevelFireShow.SpawnClean(c, "control-shooter", ControlShooterCell);
+        controlTarget = CrossLevelFireShow.SpawnClean(c, "control-target", ControlTargetCell);
+        blockShooter = CrossLevelFireShow.SpawnClean(c, "block-shooter", BlockShooterCell);
+        blockTarget = CrossLevelFireShow.SpawnClean(c, "block-target", BlockTargetCell);
+        blocker = CrossLevelFireShow.SpawnClean(c, "blocker", BlockerCell);
+        blockControlShooter = CrossLevelFireShow.SpawnClean(c, "block-control-shooter", new IntVec3(70, 0, 2));
+        blockControlTarget = CrossLevelFireShow.SpawnClean(c, "block-control-target", new IntVec3(70, 0, 12));
+        blockControlBlocker = CrossLevelFireShow.SpawnClean(c, "block-control-blocker", new IntVec3(70, 0, 10));
+        refuseShooter = CrossLevelFireShow.SpawnClean(c, "refuse-shooter", new IntVec3(63, 0, 89));
+        refuseTarget = CrossLevelFireShow.SpawnClean(c, "refuse-target", new IntVec3(63, 0, 15));
+        acceptShooter = CrossLevelFireShow.SpawnClean(c, "accept-shooter", new IntVec3(61, 0, 86));
+        acceptTarget = CrossLevelFireShow.SpawnClean(c, "accept-target", new IntVec3(61, 0, 12));
+        upTarget2 = CrossLevelFireShow.SpawnClean(c, "up-target-2", new IntVec3(65, 0, 86));
+        upTarget3 = CrossLevelFireShow.SpawnClean(c, "up-target-3", new IntVec3(69, 0, 86));
         // Its own target: the far target has taken three rounds by then and may be dead.
-        interleaveTarget = c.SpawnPawn("interleave-target", "Colonist", new IntVec3(57, 0, 12), Faction.OfPlayer);
+        interleaveTarget = CrossLevelFireShow.SpawnClean(c, "interleave-target", new IntVec3(57, 0, 12));
         foreach (var at in new[] { new IntVec3(74, 0, 12), new IntVec3(84, 0, 10), new IntVec3(96, 0, 10), new IntVec3(108, 0, 10) })
-            agreeTargets.Add(c.SpawnPawn("agree-target-" + at.x, "Colonist", at, Faction.OfPlayer));
-        upShooter = c.SpawnPawn("up-shooter", "Colonist", UpShooterCell, Faction.OfPlayer);
-        upTarget = c.SpawnPawn("up-target", "Colonist", UpTargetCell, Faction.OfPlayer);
-        ceilingShooter = c.SpawnPawn("ceiling-shooter", "Colonist", CeilingShooterCell, Faction.OfPlayer);
-        ceilingTarget = c.SpawnPawn("ceiling-target", "Colonist", CeilingTargetCell, Faction.OfPlayer);
-        longShooter = c.SpawnPawn("long-shooter", "Colonist", LongShooterCell, Faction.OfPlayer);
-        longTarget = c.SpawnPawn("long-target", "Colonist", LongTargetCell, Faction.OfPlayer);
-        stanceShooter = c.SpawnPawn("stance-shooter", "Colonist", new IntVec3(StanceX, 0, 86), Faction.OfPlayer);
-        stanceTarget = c.SpawnPawn("stance-target", "Colonist", new IntVec3(StanceX, 0, 4), Faction.OfPlayer);
-        ringProbe = c.SpawnPawn("ring-probe", "Colonist", RingProbePark, Faction.OfPlayer);
-        homingShooter = c.SpawnPawn("homing-shooter", "Colonist", new IntVec3(54, 0, 86), Faction.OfPlayer);
-        homingTarget = c.SpawnPawn("homing-target", "Colonist", new IntVec3(54, 0, 10), Faction.OfPlayer);
+            agreeTargets.Add(CrossLevelFireShow.SpawnClean(c, "agree-target-" + at.x, at));
+        upShooter = CrossLevelFireShow.SpawnClean(c, "up-shooter", UpShooterCell);
+        upTarget = CrossLevelFireShow.SpawnClean(c, "up-target", UpTargetCell);
+        ceilingShooter = CrossLevelFireShow.SpawnClean(c, "ceiling-shooter", CeilingShooterCell);
+        ceilingTarget = CrossLevelFireShow.SpawnClean(c, "ceiling-target", CeilingTargetCell);
+        longShooter = CrossLevelFireShow.SpawnClean(c, "long-shooter", LongShooterCell);
+        longTarget = CrossLevelFireShow.SpawnClean(c, "long-target", LongTargetCell);
+        stanceShooter = CrossLevelFireShow.SpawnClean(c, "stance-shooter", new IntVec3(StanceX, 0, 86));
+        stanceTarget = CrossLevelFireShow.SpawnClean(c, "stance-target", new IntVec3(StanceX, 0, 4));
+        ringProbe = CrossLevelFireShow.SpawnClean(c, "ring-probe", RingProbePark);
+        homingShooter = CrossLevelFireShow.SpawnClean(c, "homing-shooter", new IntVec3(54, 0, 86));
+        homingTarget = CrossLevelFireShow.SpawnClean(c, "homing-target", new IntVec3(54, 0, 10));
         // The roof lip: a ledge of floor in the band above (x 21..29, z 78..85) over a natural
         // thin rock roof in the band below, open air before it; one standing target 3 to 4
         // cells onto it per column, placed so that the round meets the ceiling plane within
@@ -205,7 +205,7 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
             c.Map.roofGrid.SetRoof(new IntVec3(cell.x, 0, cell.z - Slot), RoofDefOf.RoofRockThin);
         }
         for (int i = 0; i < LipColumns.Length; i++)
-            lipTargets[i] = c.SpawnPawn("lip-target-" + i, "Colonist", new IntVec3(LipColumns[i], 0, LipTargetZ[i]), Faction.OfPlayer);
+            lipTargets[i] = CrossLevelFireShow.SpawnClean(c, "lip-target-" + i, new IntVec3(LipColumns[i], 0, LipTargetZ[i]));
         c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
         foreach (var shooter in new[] { edgeShooter, backShooter, decoyShooter, controlShooter, blockShooter, blockControlShooter, upShooter, ceilingShooter, longShooter, refuseShooter, acceptShooter, stanceShooter, homingShooter })
             Arm(c, shooter, "Gun_AssaultRifle");
@@ -222,8 +222,8 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
         int localZ = PistolShooterCell.z - Slot;
         if (localZ - farH >= 2)
         {
-            pistolNear = c.SpawnPawn("pistol-near", "Colonist", new IntVec3(PistolShooterCell.x, 0, localZ - nearH), Faction.OfPlayer);
-            pistolFar = c.SpawnPawn("pistol-far", "Colonist", new IntVec3(PistolShooterCell.x, 0, localZ - farH), Faction.OfPlayer);
+            pistolNear = CrossLevelFireShow.SpawnClean(c, "pistol-near", new IntVec3(PistolShooterCell.x, 0, localZ - nearH));
+            pistolFar = CrossLevelFireShow.SpawnClean(c, "pistol-far", new IntVec3(PistolShooterCell.x, 0, localZ - farH));
         }
 
         var mortarDef = c.Def<ThingDef>("Turret_Mortar");
@@ -503,12 +503,50 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
         Map map = c.Map;
 
         // 1 + 2. Zeroed rounds down one floor, and the same-floor control. Every one must hit.
+        // ⚠ A FRESH STANDING TARGET PER SHOT: a pawn downed by an earlier round lies down, CE
+        // aims lower at it, and its line meets the floor nearer the shooter - so the same cell
+        // can be refused (correctly; see the downed-target check below).
         for (int i = 0; i < 3; i++)
         {
             int n = i;
-            steps.Add(Shot("down-" + n, cc => Cast(cc.Map, edgeShooter.equipment.PrimaryEq.PrimaryVerb, farTarget, true),
+            steps.Add(Shot("down-" + n, cc =>
+            {
+                if (farTarget.Dead || farTarget.Downed || farTarget.GetPosture() != PawnPosture.Standing)
+                {
+                    IntVec3 at = farTarget.PositionHeld;
+                    CrossLevelFireShow.Park(farTarget, new IntVec3(100 + n * 2, 0, 20)); // a test subject stays spawned
+                    farTarget = CrossLevelFireShow.SpawnClean(cc, "far-target-" + n, at);
+                    farTarget.drafter.Drafted = true;
+                }
+                return Cast(cc.Map, edgeShooter.equipment.PrimaryEq.PrimaryVerb, farTarget, true);
+            },
                 (cc, name, round) => CheckHit(cc, name, round, farTarget, "a zeroed CE round fired down one floor hits the target", n == 0)));
         }
+        // A downed target: legality is asked for the pawn lying there. Where it refuses, a
+        // round launched anyway meets the floor on the shooter's level; where it accepts, the
+        // real cast hits.
+        CrossLevelSol downedLegal = default;
+        bool downedAccepted = false, downedAtFire = false;
+        steps.Add(Shot("downed", cc =>
+        {
+            // A fresh pawn, downed here (one already hurt by the shots above could die of it).
+            IntVec3 at = farTarget.PositionHeld;
+            CrossLevelFireShow.Park(farTarget, new IntVec3(108, 0, 20));
+            farTarget = CrossLevelFireShow.SpawnClean(cc, "far-target-downed", at);
+            HealthUtility.DamageUntilDowned(farTarget, allowBleedingWounds: false);
+            downedAtFire = farTarget.Downed && !farTarget.Dead;
+            downedLegal = LegalSolve(edgeShooter.equipment.PrimaryEq.PrimaryVerb, EdgeShooterCell, farTarget);
+            downedAccepted = downedLegal.valid;
+            return downedAccepted ? Cast(cc.Map, edgeShooter.equipment.PrimaryEq.PrimaryVerb, farTarget, true) : DirectLaunch(cc.Map, edgeShooter, farTarget);
+        }, (cc, name, round) =>
+        {
+            var imp = CeRecorder.ImpactOf(round);
+            int jumps = CeRecorder.Jumps(round);
+            cc.Event("downed-target", new { downedAtFire, accepted = downedAccepted, legal = downedLegal.ToString() });
+            cc.Check("downed target: legality agrees with the round - refused and a launched round stops at the floor above, or accepted and the cast hits",
+                downedAtFire && (downedAccepted ? imp.hit == farTarget : (jumps == 0 && imp.hit != farTarget)),
+                new { accepted = downedAccepted, legal = downedLegal.ToString(), hit = imp.hit?.LabelShort, jumps, samples = CeRecorder.Path(round) });
+        }));
         for (int i = 0; i < 3; i++)
         {
             steps.Add(Shot("control-" + i, cc => Cast(cc.Map, controlShooter.equipment.PrimaryEq.PrimaryVerb, controlTarget, true),
@@ -795,7 +833,7 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
                 return false;
             }
             Teleport(ringProbe, RingProbePark, drafted: false);
-            var heights = AccessTools.Method(combat, "ShotHeights");
+            var heights = AccessTools.GetDeclaredMethods(combat).First(m => m.Name == "ShotHeights" && m.GetParameters().Length == 5);
             var hargs = new object[] { verb, new LocalTargetInfo(new IntVec3(RingX, 0, 6)), 0f, 0f, false };
             heights.Invoke(null, hargs);
             cc.Check("ring: the range ring agrees with clicking a standing pawn for every roof cell and target cell tried, firing down",

@@ -485,7 +485,7 @@ namespace AsAboveSoBelow
         /// ranges CE weapons reach.
         /// </summary>
         internal static bool TryShotHeights(Verb verb, LocalTargetInfo targ, ref float rootHeight, ref float targetHeight,
-            bool nominalStandingTarget = false)
+            bool nominalStandingTarget = false, IntVec3? rootCell = null)
         {
             if (!heightsResolved)
             {
@@ -511,7 +511,7 @@ namespace AsAboveSoBelow
             {
                 // ⚠ Locals first: a throw part-way must not leave a CE root height paired
                 // with the default target height.
-                float root = FiringShotHeight(verb);
+                float root = FiringShotHeight(verb, rootCell ?? IntVec3.Invalid);
                 float target;
                 Thing t = targ.Thing;
                 if (t == null)
@@ -571,28 +571,50 @@ namespace AsAboveSoBelow
         /// same both ways and cancels. A hunter fires from its hunt job, standing, so it keeps
         /// what it has.
         /// </summary>
-        private static float FiringShotHeight(Verb verb)
+        private static float FiringShotHeight(Verb verb, IntVec3 root)
         {
             float now = (float)pShotHeight.GetValue(verb);
             if (!(verb.caster is Pawn pawn) || mIsCrouching == null || mBodyFactors == null
                 || !pawn.RaceProps.Humanlike || pawn.Downed || !pawn.Spawned
-                || (bool)mIsCrouching.Invoke(null, new object[] { pawn })
                 || pawn.CurJobDef == JobDefOf.Hunt)
+            {
+                return now;
+            }
+            bool crouching = (bool)mIsCrouching.Invoke(null, new object[] { pawn });
+            // ⚠ THE COVER BESIDE THE CELL BEING ASKED ABOUT (Fable #45 review L4): the cast
+            // position finder asks about cells the pawn is not standing on, and sandbags beside
+            // that cell, not beside this one, decide how low it crouches there.
+            IntVec3 at = root.IsValid && root.InBounds(pawn.Map) ? root : pawn.Position;
+            if (crouching && at == pawn.Position)
             {
                 return now;
             }
             float h = ((Vector2)mBodyFactors.Invoke(null, new object[] { pawn })).y;
             float flying = pawn.Flying ? 1f : 0f;
+            float standing = crouching ? now + (h - Crouched(pawn, pawn.Position, h, flying)) : now;
+            float result = standing - (h - Crouched(pawn, at, h, flying));
+            if (Mathf.Abs(result - now) > 0.0001f)
+            {
+                firingStanceAdjusted++;
+            }
+            return result;
+        }
+
+        /// <summary>CE's crouched height for a pawn of height <paramref name="h"/> at
+        /// <paramref name="cell"/> (CollisionVertical.CalculateHeightRange): max(0.45 of it, the
+        /// tallest partial cover beside the cell) + 0.01 + 0.15 of it, at most its height.</summary>
+        private static float Crouched(Pawn pawn, IntVec3 cell, float h, float flying)
+        {
             float crouch = 0.45f * h;
             Map map = pawn.Map;
-            foreach (IntVec3 c in GenAdjFast.AdjacentCells8Way(pawn.Position))
+            foreach (IntVec3 c in GenAdjFast.AdjacentCells8Way(cell))
             {
                 if (!c.InBounds(map))
                 {
                     continue;
                 }
                 Thing cover = c.GetCover(map);
-                if (cover != null && cover.def.Fillage == FillCategory.Partial && cover.def.category != ThingCategory.Plant)
+                if (cover != null && cover != pawn && cover.def.Fillage == FillCategory.Partial && cover.def.category != ThingCategory.Plant)
                 {
                     float top = (float)pCvMax.GetValue(cCollisionVertical.Invoke(new object[] { cover })) - flying;
                     if (top > crouch)
@@ -601,9 +623,7 @@ namespace AsAboveSoBelow
                     }
                 }
             }
-            float crouched = Mathf.Min(h, crouch + 0.01f + h * 0.14999998f);
-            firingStanceAdjusted++;
-            return now - (h - crouched);
+            return Mathf.Min(h, crouch + 0.01f + h * 0.14999998f);
         }
 
         internal static float MinCollisionFor(float targetDistance)

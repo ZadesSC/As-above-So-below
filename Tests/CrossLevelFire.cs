@@ -100,12 +100,12 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         c.Event("upper-strip-terrain-before", before);
         c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
 
-        edgeShooter = c.SpawnPawn("edge-shooter", "Colonist", EdgeShooterCell, Faction.OfPlayer);
-        farTarget = c.SpawnPawn("far-target", "Colonist", FarTargetCell, Faction.OfPlayer);
-        backShooter = c.SpawnPawn("back-shooter", "Colonist", BackShooterCell, Faction.OfPlayer);
-        wallFootTarget = c.SpawnPawn("wall-foot-target", "Colonist", WallFootTargetCell, Faction.OfPlayer);
-        decoyShooter = c.SpawnPawn("decoy-shooter", "Colonist", DecoyShooterCell, Faction.OfPlayer);
-        decoyTarget = c.SpawnPawn("decoy-target", "Colonist", DecoyTargetCell, Faction.OfPlayer);
+        edgeShooter = CrossLevelFireShow.SpawnClean(c, "edge-shooter", EdgeShooterCell);
+        farTarget = CrossLevelFireShow.SpawnClean(c, "far-target", FarTargetCell);
+        backShooter = CrossLevelFireShow.SpawnClean(c, "back-shooter", BackShooterCell);
+        wallFootTarget = CrossLevelFireShow.SpawnClean(c, "wall-foot-target", WallFootTargetCell);
+        decoyShooter = CrossLevelFireShow.SpawnClean(c, "decoy-shooter", DecoyShooterCell);
+        decoyTarget = CrossLevelFireShow.SpawnClean(c, "decoy-target", DecoyTargetCell);
         foreach (var p in new[] { edgeShooter, farTarget, backShooter, wallFootTarget, decoyShooter, decoyTarget })
             p.drafter.Drafted = true;
         foreach (var shooter in new[] { decoyShooter, edgeShooter, backShooter })
@@ -151,7 +151,7 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         }
         Pawn Armed(string name, IntVec3 at, string gun = "Gun_AssaultRifle")
         {
-            var p = c.SpawnPawn(name, "Colonist", at, Faction.OfPlayer);
+            var p = CrossLevelFireShow.SpawnClean(c, name, at);
             CrossLevelFireShow.MakeAbleToShoot(p);
             p.equipment.AddEquipment((ThingWithComps)ThingMaker.MakeThing(c.Def<ThingDef>(gun)));
             p.drafter.Drafted = true;
@@ -159,7 +159,7 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         }
         Pawn Plain(string name, IntVec3 at)
         {
-            var p = c.SpawnPawn(name, "Colonist", at, Faction.OfPlayer);
+            var p = CrossLevelFireShow.SpawnClean(c, name, at);
             p.drafter.Drafted = true;
             return p;
         }
@@ -705,9 +705,8 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
             if (turretDownTarget.Dead || turretDownTarget.Downed || turretDownTarget.GetPosture() != PawnPosture.Standing)
             {
                 IntVec3 at = turretDownTarget.Position;
-                if (turretDownTarget.Spawned)
-                    turretDownTarget.DeSpawn();
-                turretDownTarget = cc.SpawnPawn("turret-target-fresh", "Colonist", at, Faction.OfPlayer);
+                CrossLevelFireShow.Park(turretDownTarget, new IntVec3(110, 0, 20)); // a test subject stays spawned
+                turretDownTarget = CrossLevelFireShow.SpawnClean(cc, "turret-target-fresh", at);
                 turretDownTarget.drafter.Drafted = true;
             }
             return TurretLaunch(cc, rig.Turret, turretDownTarget);

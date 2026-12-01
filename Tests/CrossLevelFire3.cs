@@ -113,6 +113,10 @@ public static class ThreeLevel
                 Clear(cell, cell.x >= SolidX0 && cell.x <= SolidX1 ? floor : openAir);
             foreach (var cell in new CellRect(2, 2 * Slot + 2, 188, 20))
                 Clear(cell, openAir);
+            // Band 1 under band 2's strip (band-local 22..25): cleared to plain floor, so what
+            // stands beneath the strip's edge is the same every run (Fable #45 F1).
+            foreach (var cell in new CellRect(2, Slot + 22, 188, 4))
+                Clear(cell, floor);
             foreach (var cell in new CellRect(2, 2 * Slot + 22, 188, 4))
                 Clear(cell, floor);
         }
@@ -274,8 +278,8 @@ public sealed class CrossLevelFire3Scenario : Rwtf.Scenario
     {
         VRec.Install();
         ThreeLevel.Layout(c);
-        Pawn Shooter(string name, IntVec3 at) { var p = c.SpawnPawn(name, "Colonist", at, Faction.OfPlayer); ThreeLevel.MakeShooter(c, p, "Gun_AssaultRifle"); return p; }
-        Pawn Target(string name, IntVec3 at) { var p = c.SpawnPawn(name, "Colonist", at, Faction.OfPlayer); p.drafter.Drafted = true; return p; }
+        Pawn Shooter(string name, IntVec3 at) { var p = CrossLevelFireShow.SpawnClean(c, name, at); ThreeLevel.MakeShooter(c, p, "Gun_AssaultRifle"); return p; }
+        Pawn Target(string name, IntVec3 at) { var p = CrossLevelFireShow.SpawnClean(c, name, at); p.drafter.Drafted = true; return p; }
         downShooter = Shooter("down-shooter", DownShooterCell);
         downTarget = Target("down-target", DownTargetCell);
         upShooter = Shooter("up-shooter", UpShooterCell);

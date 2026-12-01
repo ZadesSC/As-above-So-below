@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
@@ -104,6 +105,7 @@ namespace AsAboveSoBelow
             destinationRepairsFailed = 0;
             sweepErrors = 0;
             cellsPastUpCrossing = 0;
+            interceptsClipped = 0;
             swept = 0;
             crossedDown = 0;
             crossedUp = 0;
@@ -116,7 +118,7 @@ namespace AsAboveSoBelow
             return "CE flight: launched=" + launched + " crossedDown=" + crossedDown
                 + " crossedUp=" + crossedUp + " ceilingHits=" + ceilingHits
                 + " destinationsRepaired=" + destinationsRepaired + " destinationRepairsFailed=" + destinationRepairsFailed
-                + " sweptAfterCrossing=" + swept + " sweepErrors=" + sweepErrors + " cellsPastUpCrossing=" + cellsPastUpCrossing
+                + " sweptAfterCrossing=" + swept + " sweepErrors=" + sweepErrors + " cellsPastUpCrossing=" + cellsPastUpCrossing + " interceptsClipped=" + interceptsClipped
                 + (Armed ? "" : " | ⚠ flight seams NOT ARMED (rounds stop at the floor)");
         }
 
@@ -184,6 +186,10 @@ namespace AsAboveSoBelow
         /// traits just before Launch, so the def says nothing. Such a round is guided, takes
         /// the map-coordinate remap, and must not be aimed one storey off.
         /// </summary>
+        private static readonly Dictionary<Type, PropertyInfo> traitsProps = new Dictionary<Type, PropertyInfo>();
+
+        private static readonly Dictionary<Type, FieldInfo> homingFields = new Dictionary<Type, FieldInfo>();
+
         internal static bool HasHomingTrait(Verb verb)
         {
             ThingWithComps eq = verb?.EquipmentSource;
@@ -199,14 +205,31 @@ namespace AsAboveSoBelow
                 {
                     continue;
                 }
-                if (!(AccessTools.Property(comp.GetType(), "TraitsListForReading")?.GetValue(comp) is System.Collections.IEnumerable traits))
+                if (!traitsProps.TryGetValue(comp.GetType(), out PropertyInfo pTraits))
+                {
+                    pTraits = AccessTools.Property(comp.GetType(), "TraitsListForReading");
+                    traitsProps[comp.GetType()] = pTraits;
+                }
+                if (!(pTraits?.GetValue(comp) is System.Collections.IEnumerable traits))
                 {
                     return false;
                 }
                 foreach (object trait in traits)
                 {
-                    FieldInfo f = trait == null ? null : AccessTools.Field(trait.GetType(), "homingAcceleration");
-                    if (f != null && f.FieldType == typeof(float) && (float)f.GetValue(trait) > 0f)
+                    if (trait == null)
+                    {
+                        continue;
+                    }
+                    if (!homingFields.TryGetValue(trait.GetType(), out FieldInfo f))
+                    {
+                        f = AccessTools.Field(trait.GetType(), "homingAcceleration");
+                        if (f != null && f.FieldType != typeof(float))
+                        {
+                            f = null;
+                        }
+                        homingFields[trait.GetType()] = f;
+                    }
+                    if (f != null && (float)f.GetValue(trait) > 0f)
                     {
                         return true;
                     }
@@ -384,46 +407,14 @@ namespace AsAboveSoBelow
         internal static void TryCrossUp(Thing proj)
         {
             // Cheapest test first: this runs after every tick of every CE round on the map.
-            float storey = ABShaft.StoreyHeight;
-            if (proj == null || ReadExact(proj).y < storey || proj.Destroyed
-                || !Eligible(proj, out Map map, out ABBandMap bands))
+            if (proj == null || ReadExact(proj).y < ABShaft.StoreyHeight || proj.Destroyed
+                || !UpCrossingThisTick(proj, out Map map, out ABBandMap bands, out Vector3 meet,
+                    out IntVec3 cell, out IntVec3 above))
             {
                 return;
             }
-            Vector3 exact = ReadExact(proj);
-            // Where the path passed the ceiling plane this tick (see TryCrossDown).
-            Vector3 last = (Vector3)fLastPos.GetValue(proj);
-            if (exact.y <= last.y)
-            {
-                // ⚠ ONLY A RISING ROUND MEETS A CEILING. A round that has just crossed DOWN sits
-                // at exactly one storey (CE rounds heights to 3 decimals, so 0.000 + 2 = 2.000)
-                // with its LastPos on the plane; without this it would bounce straight back up
-                // through an open cell, or be stopped as a false ceiling hit under a solid one.
-                return;
-            }
-            Vector3 meet = exact;
-            if (last.y < storey)
-            {
-                meet = Vector3.Lerp(last, exact, (storey - last.y) / (exact.y - last.y));
-            }
-            IntVec3 cell = meet.ToIntVec3();
-            IntVec3 end = exact.ToIntVec3();
-            if (!cell.InBounds(map) || bands.InGutter(cell) || !end.InBounds(map) || bands.InGutter(end))
-            {
-                return;
-            }
+            Vector3 exact;
             int band = bands.BandOf(cell);
-            if (!bands.BandExists(band + 1) || bands.BandOf(end) != band)
-            {
-                return; // the top band has open sky above it
-            }
-            IntVec3 above = bands.Translate(cell, band + 1);
-            IntVec3 endAbove = bands.Translate(end, band + 1);
-            if (!above.InBounds(map) || bands.InGutter(above) || !endAbove.InBounds(map)
-                || bands.InGutter(endAbove))
-            {
-                return;
-            }
             if (map.terrainGrid.TerrainAt(above) == ABDefOf.AB_OpenAir)
             {
                 crossedUp++;
@@ -446,70 +437,219 @@ namespace AsAboveSoBelow
             mImpact.Invoke(proj, new object[] { null });
         }
 
-        public static int cellsPastUpCrossing;
-
         /// <summary>
-        /// ⚠ THE PART OF AN UP-CROSSING TICK PAST THE CEILING PLANE BELONGS TO THE BAND ABOVE.
-        /// CE sweeps the whole tick (LastPos to ExactPosition) in the band the round is still
-        /// in before <see cref="TryCrossUp"/> moves it, so a round that passes the plane over
-        /// open air and runs on into a cell beyond can be stopped by whatever stands there in
-        /// the LOWER band - a natural rock wall under the next floor, a roof's box - though it
-        /// is already above that floor. Found by the three-level CE test: an upward round
-        /// crossing at band-local 20.9 was impacted by band 1's rock at 22 at height 2.27,
-        /// short of the target standing on band 2 at 22. True for a cell CE is about to check
-        /// that lies past the meet point of an open-air up-crossing this tick; the crossing's
-        /// own sweep checks that segment in the band above (<see cref="Shift"/>).
+        /// THE ONE ANSWER TO "DOES THIS TICK CROSS UP, AND WHERE" (Fable #45 review L1), shared
+        /// by <see cref="TryCrossUp"/>, the cell skip and the shield clip, so that they can
+        /// never disagree about a tick. True when the round rose to the ceiling plane this tick
+        /// and the band above can take it: the meet point (or, for a round already above the
+        /// plane, the end of the tick) and the end of the tick are in the same band, in bounds
+        /// and out of the gutter, with a band above. <paramref name="above"/> is the meet
+        /// cell in that band; it is open air for a crossing and anything else for a ceiling.
         /// </summary>
-        internal static bool CellPastUpCrossing(Thing proj, IntVec3 cell)
+        internal static bool UpCrossingThisTick(Thing proj, out Map map, out ABBandMap bands,
+            out Vector3 meet, out IntVec3 cell, out IntVec3 above)
         {
+            meet = Vector3.zero;
+            cell = above = IntVec3.Invalid;
+            bands = null;
+            map = null;
             float storey = ABShaft.StoreyHeight;
             Vector3 exact = ReadExact(proj);
-            if (exact.y < storey || !Eligible(proj, out Map map, out ABBandMap bands))
+            if (exact.y < storey || !Eligible(proj, out map, out bands))
             {
                 return false;
             }
             Vector3 last = (Vector3)fLastPos.GetValue(proj);
-            if (last.y >= storey || exact.y <= last.y)
+            if (exact.y <= last.y)
+            {
+                // ⚠ ONLY A RISING ROUND MEETS A CEILING. A round that has just crossed DOWN sits
+                // at exactly one storey (CE rounds heights to 3 decimals, so 0.000 + 2 = 2.000)
+                // with its LastPos on the plane; without this it would bounce straight back up
+                // through an open cell, or be stopped as a false ceiling hit under a solid one.
+                return false;
+            }
+            meet = last.y < storey ? Vector3.Lerp(last, exact, (storey - last.y) / (exact.y - last.y)) : exact;
+            cell = meet.ToIntVec3();
+            IntVec3 end = exact.ToIntVec3();
+            if (!cell.InBounds(map) || bands.InGutter(cell) || !end.InBounds(map) || bands.InGutter(end))
             {
                 return false;
             }
-            Vector3 meet = Vector3.Lerp(last, exact, (storey - last.y) / (exact.y - last.y));
-            IntVec3 meetCell = meet.ToIntVec3();
-            if (meetCell == cell || !meetCell.InBounds(map) || bands.InGutter(meetCell) || !cell.InBounds(map))
+            int band = bands.BandOf(cell);
+            if (!bands.BandExists(band + 1) || bands.BandOf(end) != band)
+            {
+                return false; // the top band has open sky above it
+            }
+            above = bands.Translate(cell, band + 1);
+            IntVec3 endAbove = bands.Translate(end, band + 1);
+            return above.InBounds(map) && !bands.InGutter(above) && endAbove.InBounds(map) && !bands.InGutter(endAbove);
+        }
+
+        /// <summary>The same for a downward crossing: the round fell to the floor plane this
+        /// tick over open air with a band below, as <see cref="TryCrossDown"/> will cross it.</summary>
+        internal static bool DownCrossingThisTick(Thing proj, out Vector3 meet)
+        {
+            meet = Vector3.zero;
+            Vector3 exact = ReadExact(proj);
+            if (exact.y > 0f || !Eligible(proj, out Map map, out ABBandMap bands))
             {
                 return false;
             }
-            int band = bands.BandOf(meetCell);
-            if (!bands.BandExists(band + 1) || bands.InGutter(cell) || bands.BandOf(cell) != band)
+            Vector3 last = (Vector3)fLastPos.GetValue(proj);
+            if (last.y <= 0f)
             {
                 return false;
             }
-            IntVec3 above = bands.Translate(meetCell, band + 1);
-            if (!above.InBounds(map) || bands.InGutter(above) || map.terrainGrid.TerrainAt(above) != ABDefOf.AB_OpenAir)
-            {
-                return false; // a ceiling: TryCrossUp stops it there, as CE would
-            }
-            // Past the meet point along this tick's path: the line enters this cell above the plane.
-            Vector3 dir = (exact - last).Yto0();
-            Vector3 toCell = (cell.ToVector3Shifted() - meet).Yto0();
-            if (Vector3.Dot(dir, toCell) <= 0f)
+            meet = Vector3.Lerp(last, exact, last.y / (last.y - exact.y));
+            IntVec3 cell = meet.ToIntVec3();
+            IntVec3 end = exact.ToIntVec3();
+            if (!cell.InBounds(map) || bands.InGutter(cell) || !end.InBounds(map) || bands.InGutter(end))
             {
                 return false;
             }
-            // The cell's near edge along the path must be past the meet point too.
-            Vector2 d2 = new Vector2(dir.x, dir.z).normalized;
-            Vector2 m2 = new Vector2(meet.x, meet.z);
-            float near = float.MaxValue;
-            foreach (Vector2 corner in new[] { new Vector2(cell.x, cell.z), new Vector2(cell.x + 1, cell.z), new Vector2(cell.x, cell.z + 1), new Vector2(cell.x + 1, cell.z + 1) })
-            {
-                near = Mathf.Min(near, Vector2.Dot(corner - m2, d2));
-            }
-            if (near < 0f)
+            int band = bands.BandOf(cell);
+            IntVec3 below = band > 0 ? bands.Translate(end, band - 1) : IntVec3.Invalid;
+            return map.terrainGrid.TerrainAt(cell) == ABDefOf.AB_OpenAir && bands.BandExists(band - 1)
+                && bands.BandOf(end) == band && below.InBounds(map) && !bands.InGutter(below);
+        }
+
+        public static int cellsPastUpCrossing;
+
+        public static int interceptsClipped;
+
+        /// <summary>
+        /// ⚠ THE PART OF AN UP-CROSSING TICK PAST THE CEILING PLANE BELONGS TO THE BAND ABOVE.
+        /// CE sweeps the whole tick (LastPos to ExactPosition) in the band the round is still
+        /// in before <see cref="TryCrossUp"/> moves it. ProjectileCE.CheckCellForCollision only
+        /// looks into a cell whose cover reaches the lower of the two heights (a wall or rock,
+        /// about 2 high), and above 2 nothing in that cell's box can be hit but its ROOF, whose
+        /// box starts at 2: so a round that has passed the plane over open air and runs on over
+        /// a lower-band cell holding both a wall and a roof is impacted at that roof's face,
+        /// though it is already above that floor. Seen once in game (p4c3-F1: an upward round
+        /// impacted with no hit thing at height 2.27 entering band 1's (70, 86), under band 2's
+        /// floor); what stood there was not recorded. Reproduced deterministically by the
+        /// three-level CE test, which sets the tick by hand. True for a cell CE is about to
+        /// check that the tick's path ENTERS past the meet point of an open-air up-crossing;
+        /// the crossing's own sweep checks that stretch in the band above (<see cref="Shift"/>).
+        /// </summary>
+        internal static bool CellPastUpCrossing(Thing proj, IntVec3 cell)
+        {
+            if (!UpCrossingThisTick(proj, out Map map, out ABBandMap bands, out Vector3 meet,
+                    out IntVec3 meetCell, out IntVec3 above))
             {
                 return false;
+            }
+            Vector3 last = (Vector3)fLastPos.GetValue(proj);
+            Vector3 exact = ReadExact(proj);
+            if (last.y >= ABShaft.StoreyHeight || meetCell == cell || !cell.InBounds(map)
+                || bands.InGutter(cell) || bands.BandOf(cell) != bands.BandOf(meetCell)
+                || map.terrainGrid.TerrainAt(above) != ABDefOf.AB_OpenAir)
+            {
+                return false; // no open-air crossing (a ceiling: TryCrossUp stops it, as CE would)
+            }
+            float tMeet = (ABShaft.StoreyHeight - last.y) / (exact.y - last.y);
+            // ⚠ WHERE THE PATH ENTERS THE CELL, not where its corners lie (Fable #45 review F2):
+            // on an oblique path the next cell is entered through a side edge while one of its
+            // corners is still behind the meet point. Slab test on the cell's square.
+            Vector2 a = new Vector2(last.x, last.z);
+            Vector2 d = new Vector2(exact.x - last.x, exact.z - last.z);
+            if (SegmentEntry(a, d, cell, out float tEnter))
+            {
+                if (tEnter + 0.0001f < tMeet)
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                // Never entered (CE also checks the cells next to the line): past the meet only
+                // if the whole cell lies ahead of it along the path.
+                Vector2 dn = d.normalized;
+                Vector2 m2 = new Vector2(meet.x, meet.z);
+                float near = float.MaxValue;
+                foreach (Vector2 corner in new[] { new Vector2(cell.x, cell.z), new Vector2(cell.x + 1, cell.z), new Vector2(cell.x, cell.z + 1), new Vector2(cell.x + 1, cell.z + 1) })
+                {
+                    near = Mathf.Min(near, Vector2.Dot(corner - m2, dn));
+                }
+                if (near < 0f)
+                {
+                    return false;
+                }
             }
             cellsPastUpCrossing++;
             return true;
+        }
+
+        /// <summary>Where the segment a + t*d (t in 0..1) first enters the unit square of
+        /// <paramref name="cell"/>; false if it never does.</summary>
+        internal static bool SegmentEntry(Vector2 a, Vector2 d, IntVec3 cell, out float tEnter)
+        {
+            float t0 = 0f, t1 = 1f;
+            tEnter = 0f;
+            if (!Slab(a.x, d.x, cell.x, cell.x + 1, ref t0, ref t1) || !Slab(a.y, d.y, cell.z, cell.z + 1, ref t0, ref t1))
+            {
+                return false;
+            }
+            tEnter = t0;
+            return true;
+        }
+
+        private static bool Slab(float p, float dp, float lo, float hi, ref float t0, ref float t1)
+        {
+            if (Mathf.Abs(dp) < 1e-6f)
+            {
+                return p >= lo && p <= hi;
+            }
+            float ta = (lo - p) / dp, tb = (hi - p) / dp;
+            if (ta > tb)
+            {
+                float x = ta; ta = tb; tb = x;
+            }
+            t0 = Mathf.Max(t0, ta);
+            t1 = Mathf.Min(t1, tb);
+            return t0 <= t1;
+        }
+
+        /// <summary>
+        /// THE SHIELD CHECK OF A CROSSING TICK STOPS AT THE PLANE (Fable #45 review L2). CE's
+        /// CheckIntercept runs first in CheckForCollisionBetween, in 2D, from LastPos to
+        /// ExactPosition, in the band the round is leaving. On a crossing tick the stretch
+        /// past the meet point is in the other band: a shield there in the band being left
+        /// would stop a round already on the other side of the floor. So for a crossing tick
+        /// the check is made against the meet point; the crossing's own sweep then checks the
+        /// rest of the tick in the band entered (<see cref="Shift"/>). Returns the end of tick
+        /// to restore, or null when the tick does not cross.
+        /// </summary>
+        internal static Vector3? ClipInterceptToCrossing(Thing proj)
+        {
+            Vector3 meet;
+            if (UpCrossingThisTick(proj, out Map map, out ABBandMap bands, out meet, out IntVec3 cell, out IntVec3 above))
+            {
+                Vector3 last = (Vector3)fLastPos.GetValue(proj);
+                if (last.y >= ABShaft.StoreyHeight || map.terrainGrid.TerrainAt(above) != ABDefOf.AB_OpenAir)
+                {
+                    return null;
+                }
+            }
+            else if (!DownCrossingThisTick(proj, out meet))
+            {
+                return null;
+            }
+            Vector3 exact = ReadExact(proj);
+            fExact.SetValue(proj, meet);
+            return exact;
+        }
+
+        internal static void RestoreIntercept(Thing proj, Vector3 exact, bool intercepted)
+        {
+            if (intercepted)
+            {
+                interceptsClipped++; // stopped before the plane; CE has set the intercept point
+            }
+            else
+            {
+                fExact.SetValue(proj, exact);
+            }
         }
 
         /// <summary>CE's lerped flight from the round's current launch fields: seconds until it
@@ -735,6 +875,56 @@ namespace AsAboveSoBelow
                 Log.ErrorOnce(ABLog.Tag + " CE up-crossing cell check threw: " + e, 0x1F7A3);
             }
             return true;
+        }
+    }
+
+    /// <summary>The shield check of a crossing tick stops at the plane: see
+    /// <see cref="ABCEFlight.ClipInterceptToCrossing"/>.</summary>
+    [HarmonyPatch]
+    public static class Patch_CE_CheckIntercept_ABCrossingTick
+    {
+        private static MethodBase TargetMethod()
+        {
+            Type p = ABCECompat.ProjectileCE;
+            return p == null ? null : AccessTools.GetDeclaredMethods(p).FirstOrDefault(m => m.Name == "CheckIntercept"
+                && m.ReturnType == typeof(bool) && m.GetParameters().Length >= 2
+                && m.GetParameters()[1].ParameterType == typeof(CompProjectileInterceptor));
+        }
+
+        private static bool Prepare()
+        {
+            ABCEFlight.Resolve();
+            return TargetMethod() != null && ABCEFlight.Armed;
+        }
+
+        private static void Prefix(Thing __instance, out Vector3? __state)
+        {
+            __state = null;
+            try
+            {
+                __state = ABCEFlight.ClipInterceptToCrossing(__instance);
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " CE crossing-tick shield clip threw: " + e, 0x1F7A4);
+            }
+        }
+
+        private static void Postfix(Thing __instance, bool __result, Vector3? __state)
+        {
+            if (__state.HasValue)
+            {
+                ABCEFlight.RestoreIntercept(__instance, __state.Value, __result);
+            }
+        }
+
+        private static Exception Finalizer(Exception __exception, Thing __instance, Vector3? __state)
+        {
+            if (__exception != null && __state.HasValue)
+            {
+                ABCEFlight.RestoreIntercept(__instance, __state.Value, false);
+            }
+            return __exception;
         }
     }
 

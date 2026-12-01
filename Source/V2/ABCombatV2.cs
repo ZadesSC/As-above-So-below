@@ -285,7 +285,7 @@ namespace AsAboveSoBelow
             }
 
             bool mustCastOnOpenGround = verb.verbProps.mustCastOnOpenGround;
-            ShotHeights(verb, targ, out float rootHeight, out float targetHeight, nominalStandingTarget);
+            ShotHeights(verb, targ, root, out float rootHeight, out float targetHeight, nominalStandingTarget);
             for (int j = 0; j < list.Count; j++)
             {
                 IntVec3 intVec3 = list[j];
@@ -491,11 +491,20 @@ namespace AsAboveSoBelow
         internal static void ShotHeights(Verb verb, LocalTargetInfo targ, out float rootHeight,
             out float targetHeight, bool nominalStandingTarget = false)
         {
+            ShotHeights(verb, targ, IntVec3.Invalid, out rootHeight, out targetHeight, nominalStandingTarget);
+        }
+
+        /// <summary>The same, for a shot from <paramref name="root"/> (CE reads the cover
+        /// beside that cell for the crouched muzzle height).</summary>
+        internal static void ShotHeights(Verb verb, LocalTargetInfo targ, IntVec3 root, out float rootHeight,
+            out float targetHeight, bool nominalStandingTarget = false)
+        {
             rootHeight = ABShaft.BodyHeight;
             targetHeight = ABShaft.BodyHeight;
             if (verb != null && ABCECompat.Active && ABCECompat.VerbCE.IsInstanceOfType(verb))
             {
-                ABCECompat.TryShotHeights(verb, targ, ref rootHeight, ref targetHeight, nominalStandingTarget);
+                ABCECompat.TryShotHeights(verb, targ, ref rootHeight, ref targetHeight, nominalStandingTarget,
+                    root.IsValid ? root : IntVec3.Invalid);
             }
         }
 
