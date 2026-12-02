@@ -1321,6 +1321,7 @@ public sealed class SkyLandingRaidCentreScenario : SkyLandingCase
     private readonly List<Pawn> aimed = new List<Pawn>();
     private readonly List<Pawn> fogDrop = new List<Pawn>();
     private IncidentParms centreParms, aimedParms;
+    private IntVec3[] centreColonyPositions;
     private int centreFrom, aimedFrom, fogFrom;
     private bool centreLordAndReach, aimedLord, centreLetter, aimedLetter;
     private readonly SL2.LogWatch watch = new SL2.LogWatch();
@@ -1502,6 +1503,8 @@ public sealed class SkyLandingRaidCentreScenario : SkyLandingCase
                 faction = Hostile(), points = 300f, raidArrivalMode = PawnsArrivalModeDefOf.CenterDrop,
                 raidStrategy = RaidStrategyDefOf.ImmediateAttack,
             };
+            centreColonyPositions = colonists.Select(p => p.Position).ToArray();
+            c.Event("centre-raid-colony-at-launch", centreColonyPositions.Select(p => p.ToString()).ToArray());
             Fire("RaidEnemy", centreParms);
             c.Event("centre-raid-pods", Spawned(centreFrom));
             centreLetter = LetterTargetsPods(centreFrom);
@@ -1628,11 +1631,13 @@ public sealed class SkyLandingRaidCentreScenario : SkyLandingCase
     {
         watch.Stop();
         var pods = Rec.Spawns.Skip(centreFrom).Take(aimedFrom - centreFrom).ToList();
-        var podCells = pods.Select(s => s.cell + " " + SL.Where(Map, s.cell) + " d" + NearestColony(s.cell)).ToArray();
+        int DistanceAtLaunch(IntVec3 cell) => centreColonyPositions.Min(p => SL2.ColumnDistance(p, cell));
+        var podCells = pods.Select(s => s.cell + " " + SL.Where(Map, s.cell) + " d" + DistanceAtLaunch(s.cell)).ToArray();
+        int centreDistance = centreParms.spawnCenter.IsValid ? DistanceAtLaunch(centreParms.spawnCenter) : int.MaxValue;
         c.Check("the centre-drop raid stayed a centre drop, with its centre on the ground above the colony",
             centreParms.raidArrivalMode == PawnsArrivalModeDefOf.CenterDrop && centreParms.spawnCenter.IsValid
-            && SL.Where(Map, centreParms.spawnCenter) == "ground" && NearestColony(centreParms.spawnCenter) <= 30,
-            new { mode = centreParms.raidArrivalMode?.defName, centre = centreParms.spawnCenter.ToString() });
+            && SL.Where(Map, centreParms.spawnCenter) == "ground" && centreDistance <= 30,
+            new { mode = centreParms.raidArrivalMode?.defName, centre = centreParms.spawnCenter.ToString(), centreDistance });
         c.Check("its pods landed on the ground floor near the centre, not at a random cell",
             pods.Count > 0 && pods.All(s => SL.Where(Map, s.cell) == "ground" && SL2.ColumnDistance(s.cell, centreParms.spawnCenter) <= 20), podCells);
         c.Check("its raiders came out on the ground above the colony, under a raid lord, with a route down to the colonists",
