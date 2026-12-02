@@ -56,16 +56,17 @@ namespace AsAboveSoBelow
 
         internal static IntVec3 Resolve(Map map, ABBandMap bands, IntVec3 c, Rot4 rot, IntVec2 size, bool canRoofPunch)
         {
-            for (int band = bands.bandCount - 1; band > bands.surfaceBand; band--)
+            for (int band = bands.bandCount - 1; band >= bands.surfaceBand; band--)
             {
                 IntVec3 center = OnBand(bands, c, band);
-                foreach (IntVec3 surface in GenAdj.OccupiedRect(center, rot, size))
+                foreach (IntVec3 cell in GenAdj.OccupiedRect(center, rot, size))
                 {
-                    IntVec3 below = surface - new IntVec3(0, 0, bands.Slot);
-                    if (!surface.InBounds(map) || bands.BandOf(surface) != band || bands.InGutter(surface)
-                        || !CanCrossSurface(map, surface, below, canRoofPunch))
+                    if (!cell.InBounds(map) || bands.BandOf(cell) != band || bands.InGutter(cell)
+                        || !CanCrossRoofLayer(map, bands, cell, canRoofPunch))
                     {
-                        return center;
+                        // A blocked ceiling leaves the surface above it as the landing.
+                        // Above the highest storey there is no surface on this map.
+                        return band == bands.bandCount - 1 ? IntVec3.Invalid : OnBand(bands, c, band + 1);
                     }
                 }
             }
@@ -74,7 +75,7 @@ namespace AsAboveSoBelow
 
         internal static bool IsLanding(Map map, ABBandMap bands, IntVec3 c, bool canRoofPunch)
         {
-            return HasLandingSurface(map, bands, c) && CanCrossRoofLayer(map, bands, c, canRoofPunch)
+            return HasLandingSurface(map, bands, c)
                 && Resolve(map, bands, c, Rot4.North, IntVec2.One, canRoofPunch) == c;
         }
 
@@ -98,6 +99,10 @@ namespace AsAboveSoBelow
         private static bool LandingFits(Map map, ABBandMap bands, IntVec3 center, Rot4 rot, IntVec2 size,
             bool canRoofPunch, bool crossedLandingRoof = false)
         {
+            if (!center.IsValid)
+            {
+                return false;
+            }
             int band = bands.BandOf(center);
             foreach (IntVec3 c in GenAdj.OccupiedRect(center, rot, size))
             {
@@ -137,8 +142,6 @@ namespace AsAboveSoBelow
             return CellFinder.TryFindRandomCell(map, IsOpen, out IntVec3 fallback) ? fallback : IntVec3.Invalid;
         }
 
-        // Vanilla's reward/return pod helper uses the same incoming def as combat pods.
-        // Hold its caller's permission through the finder, vanilla fallback and actual spawn.
         [ThreadStatic]
         private static bool forbidRoofPunch;
 
@@ -152,21 +155,95 @@ namespace AsAboveSoBelow
         private static readonly ConditionalWeakTable<DropPodIncoming, Flight> flights =
             new ConditionalWeakTable<DropPodIncoming, Flight>();
 
-        [HarmonyPatch(typeof(DropPodUtility), nameof(DropPodUtility.DropThingGroupsNear))]
-        private static class CarryPermission
+        // Orbital purchases and ransom returns both use the no-punch TradeDropSpot
+        // finder before calling this helper, including its emergency random-cell path.
+        [HarmonyPatch(typeof(TradeUtility), nameof(TradeUtility.SpawnDropPod))]
+        private static class CarryTradePermission
         {
-            private static void Prefix(Map map, bool canRoofPunch, out bool __state)
+            private static void Prefix(out bool __state)
             {
                 __state = forbidRoofPunch;
-                if (!canRoofPunch && BandsWithSky(map) != null)
-                {
-                    forbidRoofPunch = true;
-                }
+                forbidRoofPunch = true;
             }
 
             private static void Finalizer(bool __state)
             {
                 forbidRoofPunch = __state;
+            }
+        }
+
+        [HarmonyPatch]
+        private static class CarryGroupPermission
+        {
+            private static IEnumerable<MethodBase> TargetMethods()
+            {
+                yield return AccessTools.Method(typeof(DropPodUtility), nameof(DropPodUtility.DropThingGroupsNear));
+                yield return AccessTools.Method(typeof(PawnsArrivalModeWorker_SpecificLocationDrop), "DropThingGroupsNear");
+            }
+
+            private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions,
+                ILGenerator generator, MethodBase original)
+            {
+                int permissionArgument = Array.FindIndex(original.GetParameters(), parameter => parameter.Name == "canRoofPunch");
+                LocalBuilder retryFound = generator.DeclareLocal(typeof(bool));
+                MethodInfo spawn = AccessTools.Method(typeof(DropPodUtility), nameof(DropPodUtility.MakeDropPodAt));
+                MethodInfo spawnWithPermission = AccessTools.Method(typeof(CarryGroupPermission), nameof(SpawnWithPermission));
+                int searches = 0;
+                int spawns = 0;
+                foreach (CodeInstruction instruction in instructions)
+                {
+                    if (instruction.operand is MethodInfo search && search.DeclaringType == typeof(DropCellFinder)
+                        && search.Name == nameof(DropCellFinder.TryFindDropSpotNear))
+                    {
+                        searches++;
+                        if (searches == 1)
+                        {
+                            // Clear the result for each group, including when its first search succeeds.
+                            yield return new CodeInstruction(OpCodes.Ldc_I4_0).MoveLabelsFrom(instruction);
+                            yield return new CodeInstruction(OpCodes.Stloc, retryFound);
+                        }
+                        yield return instruction;
+                        if (searches == 2)
+                        {
+                            // Vanilla explicitly retries with punching enabled. Only a successful
+                            // retry confers that permission; random fallback keeps the caller's.
+                            yield return new CodeInstruction(OpCodes.Dup);
+                            yield return new CodeInstruction(OpCodes.Stloc, retryFound);
+                        }
+                    }
+                    else if (instruction.Calls(spawn))
+                    {
+                        spawns++;
+                        yield return new CodeInstruction(OpCodes.Ldarg, permissionArgument).MoveLabelsFrom(instruction);
+                        yield return new CodeInstruction(OpCodes.Ldloc, retryFound);
+                        yield return new CodeInstruction(OpCodes.Or);
+                        instruction.operand = spawnWithPermission;
+                        yield return instruction;
+                    }
+                    else
+                    {
+                        yield return instruction;
+                    }
+                }
+                if (permissionArgument < 0 || searches != 2 || spawns != 1)
+                {
+                    throw new InvalidOperationException($"Unexpected drop-pod search or spawn path in {original.DeclaringType}.{original.Name}");
+                }
+            }
+
+            private static void SpawnWithPermission(IntVec3 c, Map map, ActiveTransporterInfo info, Faction faction,
+                bool canRoofPunch)
+            {
+                bool previous = forbidRoofPunch;
+                forbidRoofPunch |= !canRoofPunch;
+                try
+                {
+                    DropPodUtility.MakeDropPodAt(c, map, info, faction);
+                }
+                finally
+                {
+                    forbidRoofPunch = previous;
+                }
             }
         }
 
@@ -182,16 +259,15 @@ namespace AsAboveSoBelow
                 });
             }
 
-            private static void Prefix(ref IntVec3 center, Map map, ref bool canRoofPunch, IntVec2? size)
+            private static void Prefix(ref IntVec3 center, Map map, bool canRoofPunch, IntVec2? size)
             {
                 ABBandMap bands = BandsWithSky(map);
                 if (bands == null || !center.InBounds(map))
                 {
                     return;
                 }
-                canRoofPunch &= !forbidRoofPunch;
                 IntVec3 resolved = Resolve(map, bands, center, Rot4.North, size ?? IntVec2.One, canRoofPunch);
-                if (ABLandingPolicy.AllowsArrival(map, resolved))
+                if (resolved.IsValid && ABLandingPolicy.AllowsArrival(map, resolved))
                 {
                     center = resolved;
                 }
@@ -338,7 +414,7 @@ namespace AsAboveSoBelow
                     return false;
                 }
                 pod.Position = safe;
-                flight.nextUpperBand = bands.BandOf(safe);
+                flight.nextUpperBand = bands.bandCount - 1;
                 return true;
             }
         }
