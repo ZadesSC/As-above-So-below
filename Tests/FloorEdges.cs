@@ -24,9 +24,8 @@ using Verse.AI.Group;
 //   aasb.floor-edges.dig      A raider walled into a rock ring on the ground floor digs out (vanilla's dig rule)
 //                             and leaves; a raider in a rock-roofed basement pocket with no open edge on its floor
 //                             digs to the ladder in the next pocket, climbs and leaves (dig to the stairs); a raider's
-//                             pack animal in a fully sealed basement pocket, which may not use the ladders, stays put
-//                             without job spam; a raider's animal behind a ladder it cannot use is not sent to dig toward
-//                             the floor above, while a wild animal that can use it walks up. An opened x side keeps
+//                             pack animal in a fully sealed basement pocket stays put without job spam;
+//                             wild and raider animals next to an open ladder can find the floor above. An opened x side keeps
 //                             vanilla's choice for a group standing beside it.
 //   aasb.floor-edges.rooms    A roofed room touching a floor edge is outdoors, the same room one row in is a proper
 //                             room; a basement pocket on the seam row is in an edge district. Flipping the edge mode
@@ -39,7 +38,7 @@ using Verse.AI.Group;
 //                             mouth, the ridge and the ground floor's gap, never on the sealed mouth; the Rot4
 //                             pickers keep to that side of each floor; travellers, a raid aimed at a point and the
 //                             walk-in facing use the floors; real visitor and raid incidents arrive on them. Dig
-//                             carry-overs: a raider's animal with canBash gets an own-floor dig target, a pawn walled
+//                             carry-overs: a raider's animal finds a walkable exit with or without canBash, a pawn walled
 //                             in on the sky ridge gets one, and a raider walled in next to the mouth digs out there.
 //   aasb.floor-edges.ground-only  The same routes in "Ground floor only": switching the mode re-flags the live map,
 //                             every entry is on the ground floor, a ridge visitor takes the ladder down to leave, and
@@ -814,7 +813,7 @@ public sealed class FloorEdgesDigScenario : FloorEdgesCase
 
     public override string Id => "aasb.floor-edges.dig";
     public override string Intent =>
-        "A walled-in raider digs out to an open floor edge; a basement raider with no edge on its floor digs to a ladder, climbs and leaves; a raider's pack animal sealed in the basement stays without job spam; an animal behind a ladder it cannot use gets no off-floor dig target; an open x-side keeps vanilla's exit";
+        "A walled-in raider digs out to an open floor edge; a basement raider with no edge on its floor digs to a ladder, climbs and leaves; a raider's pack animal sealed in the basement stays without job spam; animals can find exits via an open ladder; an open x-side keeps vanilla's exit";
     public override string[] RequiredDefs => new[] { "AB2_LadderUp", "Granite", "Muffalo" };
 
     private int StairWallRock() =>
@@ -837,8 +836,14 @@ public sealed class FloorEdgesDigScenario : FloorEdgesCase
             var hostile = Hostile();
             digger = MakePawn(hostile, new IntVec3(153, 0, 103));
             LordMaker.MakeNewLord(hostile, new LordJob_ExitMapBest(LocomotionUrgency.Jog, canDig: true), Map, new[] { digger });
-            // A raider's pack animal: it may not use the player's ladders (ABStairsPermission), so no stair is a dig
-            // target for it and, with no open edge on its floor, it stays.
+            // The surrounding rock is diggable. Use impassable terrain to isolate this pocket from the ladders.
+            var openAir = c.Def<TerrainDef>("AB_OpenAir");
+            foreach (var cell in FloorEdgesFixture.SealedPocket.ExpandedBy(1).EdgeCells)
+            {
+                FloorEdgesFixture.Clear(Map, cell);
+                Map.roofGrid.SetRoof(cell, null);
+                Map.terrainGrid.SetTerrain(cell, openAir);
+            }
             sealedIn = MakePawn(hostile, new IntVec3(43, 0, 23), c.Def<PawnKindDef>("Muffalo"));
             LordMaker.MakeNewLord(hostile, new LordJob_ExitMapBest(LocomotionUrgency.Jog, canDig: true), Map, new[] { sealedIn });
             sideGroup = Group(Friendly(), new LordJob_ExitMapBest(LocomotionUrgency.Jog),
@@ -851,11 +856,8 @@ public sealed class FloorEdgesDigScenario : FloorEdgesCase
             c.Check("premise: the sealed basement pack animal cannot walk to any edge",
                 !Map.reachability.CanReachMapEdge(sealedIn.Position, TraverseParms.For(sealedIn, Danger.Deadly, TraverseMode.ByPawn, false)));
 
-            // The stair-trip check (plan item 5). Vanilla's dig reachability tries PassDoors first, which crosses
-            // every ladder. A wild animal may use the player's ladder; a raider's animal may not (ABStairsPermission
-            // strips the hostile-through-an-open-door clause for animals), and the native pather then has no link.
             IntVec3 gap = new IntVec3(102, 0, FloorEdgesFixture.GroundMinZ);
-            foreach (var (who, label, canCross) in new[] { (animal, "wild animal", true), (raidAnimal, "raider's animal", false) })
+            foreach (var (who, label) in new[] { (animal, "wild animal"), (raidAnimal, "raider's animal") })
             {
                 bool walk = Map.reachability.CanReachMapEdge(who.Position, TraverseParms.For(who, Danger.Deadly, TraverseMode.ByPawn, false));
                 bool digReach = who.CanReach(gap, PathEndMode.OnCell, Danger.Deadly, false, false, TraverseMode.PassAllDestroyableThings);
@@ -868,20 +870,8 @@ public sealed class FloorEdgesDigScenario : FloorEdgesCase
                 bool ours = RCellFinder.TryFindBestExitSpot(who, out IntVec3 ourSpot, TraverseMode.PassAllDestroyableThings, false);
                 var detail = new { label, walk, digReach, pathFound, vanillaPick, vanillaCell = vanillaCell.ToString(), ours, ourSpot = ourSpot.ToString() };
                 c.Event("stair-trip", detail);
-                c.Check("stair trip, " + label + ": dig reachability reaches the ground floor's seam through the ladder", digReach, detail);
-                if (canCross)
-                {
-                    c.Check("stair trip, " + label + ": it can use the ladder, the pather finds the path, and the finder sends it up by walking",
-                        walk && pathFound && ours && ABBands.BandOf(Map, ourSpot) == 1, detail);
-                }
-                else
-                {
-                    c.Check("stair trip, " + label + ": it cannot use the ladder and the pather finds no path across it",
-                        !walk && !pathFound, detail);
-                    c.Check("stair trip, " + label + ": vanilla's dig rule alone would pick a ground-floor target for it",
-                        vanillaPick && ABBands.BandOf(Map, vanillaCell) == 1, detail);
-                    c.Check("stair trip, " + label + ": the patched finder gives it no off-floor dig target", !ours, detail);
-                }
+                c.Check("stair trip, " + label + ": reachable and offered the upper exit through the open ladder",
+                    walk && digReach && pathFound && ours && ABBands.BandOf(Map, ourSpot) == 1, detail);
             }
             c.Check("the sealed pack animal gets no exit spot in either mode, and no stair to dig to",
                 !RCellFinder.TryFindBestExitSpot(sealedIn, out _, TraverseMode.PassAllDestroyableThings, false)
@@ -889,6 +879,15 @@ public sealed class FloorEdgesDigScenario : FloorEdgesCase
                 && !RCellFinder.TryFindRandomExitSpot(sealedIn, out _, TraverseMode.PassAllDestroyableThings));
             sealedWatchStart = c.Tick;
         });
+        Do(() =>
+        {
+            var order = JobMaker.MakeJob(JobDefOf.Goto,
+                new IntVec3(FloorEdgesFixture.AnimalLadder.x + 2, 0, FloorEdgesFixture.AnimalLadder.z + 64));
+            order.playerForced = true;
+            raidAnimal.jobs.StartJob(order, JobCondition.InterruptForced);
+        });
+        Until("the raider's animal climbed the open ladder",
+            () => raidAnimal.Spawned && ABBands.BandOf(Map, raidAnimal.Position) == 1, 2400);
         View(new IntVec3(128, 0, 88), 28f);
         Do(() => StartVideo("dig", 6, ("rock ring", new IntVec3(153, 0, 107)), ("seam gap", new IntVec3(102, 0, FloorEdgesFixture.GroundMinZ))));
         Until("the digger and the side group left", () => Left(digger) && sideGroup.All(Left), 12000);
@@ -1563,8 +1562,6 @@ public sealed class FloorEdgesArrivalsScenario : FloorEdgesArrivalCase
         {
             var bands = ABBands.CompOf(Map);
             var hostile = Hostile();
-            // A raider's animal behind a ladder it cannot use (see the dig case). With canBash the vanilla gate says
-            // "can walk" (region Allows), the walk search finds nothing; the dig fallback must still run.
             var raidAnimal = MakePawn(hostile, new IntVec3(66, 0, 26), c.Def<PawnKindDef>("Muffalo"));
             bool gate = Map.reachability.CanReachMapEdge(raidAnimal.Position, TraverseParms.For(raidAnimal, Danger.Deadly, TraverseMode.ByPawn, true));
             bool bash = RCellFinder.TryFindBestExitSpot(raidAnimal, out IntVec3 bashSpot, TraverseMode.PassAllDestroyableThings, true);
@@ -1572,11 +1569,11 @@ public sealed class FloorEdgesArrivalsScenario : FloorEdgesArrivalCase
             bool rnd = RCellFinder.TryFindRandomExitSpot(raidAnimal, out IntVec3 rndSpot, TraverseMode.PassAllDestroyableThings);
             var detail = new { gate, bash, bashSpot = bashSpot.ToString(), noBash, noBashSpot = noBashSpot.ToString(), rnd, rndSpot = rndSpot.ToString() };
             c.Event("dig-canbash", detail);
-            c.Check("dig, canBash true: vanilla's gate would say 'can walk' (the premise of the fix)", gate, detail);
-            c.Check("dig, canBash true: the raider's animal still gets an own-floor dig target (the basement mouth)",
-                bash && ArrivalRoutes.OnMouthEdge(bashSpot), detail);
-            c.Check("dig, canBash false and the random finder: the same own-floor target",
-                noBash && ArrivalRoutes.OnMouthEdge(noBashSpot) && rnd && ArrivalRoutes.OnMouthEdge(rndSpot), detail);
+            bool WalkableExit(IntVec3 spot) => ABFloorEdges.IsFloorEdge(bands, Map, spot)
+                && raidAnimal.CanReach(spot, PathEndMode.OnCell, Danger.Deadly);
+            c.Check("an animal with an open ladder gets a walkable exit with or without bashing",
+                gate && bash && WalkableExit(bashSpot) && noBash && WalkableExit(noBashSpot)
+                && rnd && WalkableExit(rndSpot), detail);
             FloorEdgesFixture.Retire(raidAnimal);
 
             // A pawn walled in on the sky ridge gets a dig target on the ridge's own edge.
@@ -1666,21 +1663,26 @@ public sealed class FloorEdgesArrivalsScenario : FloorEdgesArrivalCase
                 new { spawn = parms.spawnCenter.ToString(), pawns = at.Select(x => x.ToString()).ToArray() });
             Dismiss(raiders);
 
-            // Travellers cross to the opposite side of the floor they entered. Openings in the ground floor's top row
-            // (its north side) and its west side, both well over 100 cells from the gap: vanilla's side test sees no
-            // side for the gap (a seam row) and its fallback picks either opening; ours always picks the north one.
+            // The entry is on the ground floor's south side. Its north opening and the basement's north mouth
+            // are both reachable through open connectors. The west opening is reachable but on the wrong side.
             foreach (var cell in CellRect.FromLimits(20, 124, 24, 125).Cells.Concat(CellRect.FromLimits(0, 108, 1, 112).Cells))
                 FloorEdgesFixture.Clear(Map, cell);
             var bands = ABBands.CompOf(Map);
+            var entry = new IntVec3(102, 0, 64);
+            c.Check("the basement's north mouth is reachable from the gap through the open ladder",
+                Map.reachability.CanReach(entry, new IntVec3(114, 0, ArrivalRoutes.BasementTop),
+                    PathEndMode.OnCell, TraverseMode.NoPassClosedDoors, Danger.None));
             var dests = new List<string>();
             bool allNorth = true;
             for (int i = 0; i < 20; i++)
             {
-                bool travel = RCellFinder.TryFindTravelDestFrom(new IntVec3(102, 0, 64), Map, out IntVec3 dest);
-                allNorth &= travel && dest.z == 125 && ABFloorEdgeCells.OnFloorSide(bands, Map, dest, Rot4.North);
+                bool travel = RCellFinder.TryFindTravelDestFrom(entry, Map, out IntVec3 dest);
+                allNorth &= travel && (dest.z == 125 || ArrivalRoutes.OnMouthEdge(dest))
+                    && ABFloorEdgeCells.OnFloorSide(bands, Map, dest, Rot4.North)
+                    && Map.reachability.CanReach(entry, dest, PathEndMode.OnCell, TraverseMode.NoPassClosedDoors, Danger.None);
                 dests.Add(travel ? dest.ToString() : "none");
             }
-            c.Check("all floors: a traveller entering on the gap (the ground floor's bottom row) heads for its top row",
+            c.Check("all floors: a traveller entering on the south side heads for a reachable north edge",
                 allNorth, dests.GroupBy(x => x).ToDictionary(g => g.Key, g => g.Count()));
             FloorEdgesFixture.Retire(colonist);
         });

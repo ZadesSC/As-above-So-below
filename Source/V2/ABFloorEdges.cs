@@ -542,8 +542,8 @@ namespace AsAboveSoBelow
         /// edge is walk-reachable from the far side. The target is the stair's near mouth;
         /// dig reachability and vanilla's dig pathing stay within the floor, so the pawn
         /// breaks through to it, and once there it has a walk route and the ordinary exit
-        /// search takes it up (or down) and out. Pawns no stair will carry (a raider's
-        /// animal at a player ladder) stay, as before. The nearest qualifying stair wins.
+        /// search takes it up (or down) and out. Pawns with no eligible connector stay.
+        /// The nearest qualifying connector wins.
         /// The stair pather itself is not taught to dig (issue #23).
         /// </summary>
         internal static bool TryFindDigToStairs(Pawn pawn, ABBandMap bands, TraverseMode mode,

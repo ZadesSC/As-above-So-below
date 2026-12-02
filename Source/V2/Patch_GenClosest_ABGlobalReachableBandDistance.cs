@@ -10,33 +10,24 @@ namespace AsAboveSoBelow;
 [HarmonyPatch(typeof(GenClosest), "ClosestThing_Global_Reachable")]
 public static class Patch_GenClosest_ABGlobalReachableBandDistance
 {
-    [ThreadStatic]
-    private static ABBandDistance.IslandMemo memo;
+    private const int FloorDistance = 7;
+
     private static bool Prefix(IntVec3 center, Map map, IEnumerable<Thing> searchSet, PathEndMode peMode, TraverseParms traverseParams, float maxDistance, Predicate<Thing> validator, Func<Thing, float> priorityGetter, bool canLookInHaulableSources, ref Thing __result)
     {
         try
         {
-            if (searchSet == null || map == null || !UnityData.IsInMainThread || !ABBands.Banded(map) || ABWormhole.PairCount(map) == 0 || !center.InBounds(map))
+            if (searchSet == null || map == null || !UnityData.IsInMainThread || ABWormhole.PairCount(map) == 0 || !center.InBounds(map))
             {
                 return true;
             }
 
-            // A validator can run another search. Keep its memo separate so
-            // the outer search keeps the same pawn, root and route estimates.
-            memo ??= new ABBandDistance.IslandMemo();
-            ABBandDistance.IslandMemo searchMemo = memo.Active
-                ? new ABBandDistance.IslandMemo()
-                : memo;
-            searchMemo.Begin(map, traverseParams.pawn, center);
-            try
+            ABBandMap bands = ABBands.CompOf(map);
+            if (bands == null || !bands.Banded)
             {
-                __result = Search(center, map, searchSet, peMode, traverseParams, maxDistance, validator, priorityGetter, canLookInHaulableSources, searchMemo);
-            }
-            finally
-            {
-                searchMemo.End();
+                return true;
             }
 
+            __result = Search(center, map, searchSet, peMode, traverseParams, maxDistance, validator, priorityGetter, canLookInHaulableSources, bands);
             return false;
         }
         catch (Exception ex)
@@ -46,12 +37,15 @@ public static class Patch_GenClosest_ABGlobalReachableBandDistance
         }
     }
 
-    private static Thing Search(IntVec3 center, Map map, IEnumerable<Thing> searchSet, PathEndMode peMode, TraverseParms traverseParams, float maxDistance, Predicate<Thing> validator, Func<Thing, float> priorityGetter, bool canLookInHaulableSources, ABBandDistance.IslandMemo memo)
+    private static Thing Search(IntVec3 center, Map map, IEnumerable<Thing> searchSet, PathEndMode peMode, TraverseParms traverseParams, float maxDistance, Predicate<Thing> validator, Func<Thing, float> priorityGetter, bool canLookInHaulableSources, ABBandMap bands)
     {
         Thing bestThing = null;
         float bestPrio = float.MinValue;
         float maxDistanceSquared = maxDistance * maxDistance;
         float closestDistSquared = 2.1474836E+09f;
+        int centerBand = bands.BandOf(center);
+        int slot = bands.Slot;
+        int lastBand = bands.bandCount - 1;
         bool careAboutHaulSourceEnabled = canLookInHaulableSources && traverseParams.pawn != null && traverseParams.pawn.IsColonist;
         if (searchSet is IList<Thing> list)
         {
@@ -87,17 +81,21 @@ public static class Patch_GenClosest_ABGlobalReachableBandDistance
         {
             if (t != null && t.Spawned)
             {
-                IntVec3 positionHeld = t.PositionHeld;
-                float num = ((!memo.TryDistance(positionHeld, manhattan: false, out var length)) ? ((float)(center - positionHeld).LengthHorizontalSquared) : (length * length));
-                if (!(num > maxDistanceSquared) && (priorityGetter != null || !(num >= closestDistSquared)))
+                IntVec3 position = t.PositionHeld;
+                IntVec3 offset = position - center;
+                int floorsApart = position.InBounds(map) ? Math.Min(position.z / slot, lastBand) - centerBand : 0;
+                offset.z -= floorsApart * slot;
+                int vertical = floorsApart * FloorDistance;
+                float distanceSquared = offset.LengthHorizontalSquared + vertical * vertical;
+                if (!(distanceSquared > maxDistanceSquared) && (priorityGetter != null || distanceSquared < closestDistSquared))
                 {
-                    ValidateThing(t, num);
+                    ValidateThing(t, distanceSquared);
                     if (canLookInHaulableSources && t is IHaulSource haulSource && (!careAboutHaulSourceEnabled || haulSource.HaulSourceEnabled))
                     {
                         ThingOwner directlyHeldThings = haulSource.GetDirectlyHeldThings();
                         for (int l = 0; l < directlyHeldThings.Count; l++)
                         {
-                            ValidateThing(directlyHeldThings[l], num);
+                            ValidateThing(directlyHeldThings[l], distanceSquared);
                         }
                     }
                 }
