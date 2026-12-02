@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using RimWorld;
 using UnityEngine;
@@ -135,11 +137,24 @@ namespace AsAboveSoBelow
             return c;
         }
 
+        /// <summary>Set by the skyfaller cell search (`ABSkyLanding`) while it picks a random
+        /// cell for something falling from the sky: the pick is then a uniform column, landed
+        /// by the ray cast, so each floor gets drops in proportion to the area it covers
+        /// rather than a third each.</summary>
+        internal static bool ColumnPick;
+
         /// <summary>`CellFinder.RandomNotEdgeCell` on a banded map, the margin measured from
         /// the picked floor's edge. Invalid when the margin does not fit.</summary>
         internal static IntVec3 RandomNotEdgeCell(Map map, ABBandMap bands, int margin)
         {
             bool any = AnyFloor(map);
+            if (ColumnPick && any)
+            {
+                CellRect ground = bands.RectOfBand(bands.surfaceBand);
+                return MarginFits(ground, margin)
+                    ? ABSkyLanding.Resolve(map, bands, NotEdgeCellIn(ground, margin))
+                    : IntVec3.Invalid;
+            }
             CellRect r = PickRect(bands, any);
             if (!MarginFits(r, margin))
             {
@@ -202,9 +217,12 @@ namespace AsAboveSoBelow
                     return false;
                 }
                 // Not banded yet: a banded map being generated, a Map Preview of one, or an
-                // ordinary map. A stack is always taller than it is wide, so an ordinary map
-                // skips the layout lookup.
-                if (map == null || map.Size.z <= map.Size.x
+                // ordinary map. Outside a real generation, a map no taller than it is wide
+                // skips the layout lookup: a stack of square floors is always taller. A wide
+                // map from a map-size mod can be a stack too, so the shortcut is off while a
+                // real generation is running.
+                if (map == null
+                    || (!ABBandedGeneration.RealGenerationInFlight(map) && map.Size.z <= map.Size.x)
                     || !ABBandedGeneration.TryPendingSurfaceRect(map, out CellRect surface, out _))
                 {
                     return true;
@@ -278,18 +296,16 @@ namespace AsAboveSoBelow
             }
         }
     }
-}
 
-namespace AsAboveSoBelow
-{
-    /// <summary>Ambrosia and boomshroom sprouts never grow in the basement. Their own check asks only for an outdoor
-    /// room, and a basement room on the floor's top row joins the gap's free-air room and, through it, the ground
-    /// floor's outdoor room (issue #57), so without this a sprout could appear under the rock roof. Also covers the
-    /// sprouts' spread around the root cell, which uses the same check.</summary>
+    /// <summary>Ambrosia and boomshroom sprouts never grow in the basement. Their own check
+    /// asks only for an outdoor room, and a basement room on the floor's top row joins the
+    /// gap's free-air room and, through it, the ground floor's outdoor room (issue #57), so
+    /// without this a sprout could appear under the rock roof. Also covers the sprouts'
+    /// spread around the root cell, which uses the same check.</summary>
     [HarmonyPatch]
     internal static class Patch_Sprouts_ABNoBasement
     {
-        private static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        private static IEnumerable<MethodBase> TargetMethods()
         {
             yield return AccessTools.Method(typeof(IncidentWorker_AmbrosiaSprout), "CanSpawnAt");
             yield return AccessTools.Method(typeof(IncidentWorker_BoomshroomSprout), "CanSpawnAt");
