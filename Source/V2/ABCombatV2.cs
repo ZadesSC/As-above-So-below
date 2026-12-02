@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using RimWorld;
 using UnityEngine;
@@ -226,22 +227,22 @@ namespace AsAboveSoBelow
             dest = targ.Cell;
             Thing caster = verb.caster;
             Map map = caster.Map;
-            ABBandMap aBBandMap = ABBands.CompOf(map);
+            ABBandMap bands = ABBands.CompOf(map);
             if (ABShaft.IsOverheadFire(verb))
             {
                 return ABShaft.TrySolve(map, root, targ.Cell, range, minRange, overheadFire: true, out sol);
             }
 
-            if (!root.InBounds(map) || !targ.Cell.InBounds(map) || aBBandMap.InGutter(root) || aBBandMap.InGutter(targ.Cell))
+            if (!root.InBounds(map) || !targ.Cell.InBounds(map) || bands.InGutter(root) || bands.InGutter(targ.Cell))
             {
                 return false;
             }
 
-            int num = aBBandMap.BandOf(root);
-            int num2 = aBBandMap.BandOf(targ.Cell);
-            IntVec3 intVec = (targ.HasThing ? targ.Thing.OccupiedRect() : CellRect.SingleCell(targ.Cell)).ClosestCellTo(aBBandMap.Translate(root, num2));
-            float num3 = ABShaft.CrossBandDistance(aBBandMap, root, intVec);
-            if (num3 > range || num3 < minRange)
+            int rootBand = bands.BandOf(root);
+            int targetBand = bands.BandOf(targ.Cell);
+            IntVec3 closest = (targ.HasThing ? targ.Thing.OccupiedRect() : CellRect.SingleCell(targ.Cell)).ClosestCellTo(bands.Translate(root, targetBand));
+            float distance = ABShaft.CrossBandDistance(bands, root, closest);
+            if (distance > range || distance < minRange)
             {
                 return false;
             }
@@ -253,18 +254,18 @@ namespace AsAboveSoBelow
                 tmpDests = new List<IntVec3>();
             }
 
-            List<IntVec3> list = tmpSources;
-            list.Clear();
+            List<IntVec3> sources = tmpSources;
+            sources.Clear();
             if (caster is Pawn)
             {
-                list.Add(root);
-                LeanCells(root, aBBandMap.Translate(intVec, num), map, tmpLean);
+                sources.Add(root);
+                LeanCells(root, bands.Translate(closest, rootBand), map, tmpLean);
                 for (int i = 0; i < tmpLean.Count; i++)
                 {
-                    IntVec3 intVec2 = tmpLean[i];
-                    if (intVec2 != root && OnBand(map, aBBandMap, intVec2, num) && !list.Contains(intVec2))
+                    IntVec3 leanCell = tmpLean[i];
+                    if (leanCell != root && OnBand(map, bands, leanCell, rootBand) && !sources.Contains(leanCell))
                     {
-                        list.Add(intVec2);
+                        sources.Add(leanCell);
                     }
                 }
             }
@@ -272,38 +273,93 @@ namespace AsAboveSoBelow
             {
                 foreach (IntVec3 item in caster.OccupiedRect())
                 {
-                    if (OnBand(map, aBBandMap, item, num))
+                    if (OnBand(map, bands, item, rootBand))
                     {
-                        list.Add(item);
+                        sources.Add(item);
                     }
                 }
 
-                if (list.Count == 0)
+                if (sources.Count == 0)
                 {
-                    list.Add(root);
+                    sources.Add(root);
                 }
             }
 
             bool mustCastOnOpenGround = verb.verbProps.mustCastOnOpenGround;
             ShotHeights(verb, targ, root, out float rootHeight, out float targetHeight, nominalStandingTarget);
-            for (int j = 0; j < list.Count; j++)
+            foreach (IntVec3 candidate in sources)
             {
-                IntVec3 intVec3 = list[j];
-                FillShootableCells(map, aBBandMap, targ, aBBandMap.Translate(intVec3, num2), num2, tmpDests);
-                for (int k = 0; k < tmpDests.Count; k++)
+                if (TryShotFrom(map, bands, candidate, ABShaft.Center(candidate), targ, targetBand,
+                        mustCastOnOpenGround, rootHeight, targetHeight, false, out sol, out dest))
                 {
-                    IntVec3 intVec4 = tmpDests[k];
-                    if ((!mustCastOnOpenGround || (intVec4.Standable(map) && !map.thingGrid.CellContains(intVec4, ThingCategory.Pawn))) && ABShaft.TrySolve(map, intVec3, intVec4, float.MaxValue, 0f, overheadFire: false, rootHeight, targetHeight, out var sol2))
+                    sol.distance = distance;
+                    source = candidate;
+                    return true;
+                }
+            }
+
+            if (caster is Pawn && rootBand > targetBand && root.Standable(map)
+                && map.terrainGrid.TerrainAt(root) != ABDefOf.AB_OpenAir)
+            {
+                IntVec3 bearing = bands.Translate(closest, rootBand) - root;
+                foreach (IntVec3 offset in ForwardLeanOrder)
+                {
+                    IntVec3 edge = root + offset;
+                    if (offset.x * bearing.x + offset.z * bearing.z <= 0
+                        || !ABShaft.FloorOpen(map, bands, edge, rootBand) || !edge.CanBeSeenOver(map))
                     {
-                        sol2.distance = num3;
-                        sol = sol2;
-                        source = intVec3;
-                        dest = intVec4;
+                        continue;
+                    }
+                    Vector2 muzzle = ABShaft.Center(root) + new Vector2(offset.x, offset.z) * ForwardLeanReach;
+                    if (TryShotFrom(map, bands, root, muzzle, targ, targetBand,
+                            mustCastOnOpenGround, rootHeight, targetHeight, true, out sol, out dest))
+                    {
+                        sol.distance = distance;
+                        source = edge;
                         return true;
                     }
                 }
             }
 
+            dest = targ.Cell;
+            return false;
+        }
+
+        // Match the first four directions considered by vanilla's ShootLeanUtility.
+        private static readonly IntVec3[] ForwardLeanOrder =
+            { IntVec3.East, IntVec3.West, IntVec3.South, IntVec3.North };
+
+        private const float ForwardLeanReach = 0.499f;
+
+        private static bool TryShotFrom(Map map, ABBandMap bands, IntVec3 source, Vector2 muzzle,
+            LocalTargetInfo targ, int targetBand, bool mustCastOnOpenGround, float sourceHeight,
+            float targetHeight, bool forward, out ABShotSolution sol, out IntVec3 dest)
+        {
+            FillShootableCells(map, bands, targ, bands.Translate(source, targetBand), targetBand, tmpDests);
+            foreach (IntVec3 cell in tmpDests)
+            {
+                // A forward lean does not combine with a target's side lean.
+                if (forward && targ.Thing is Pawn && cell != targ.Cell)
+                {
+                    continue;
+                }
+                if (mustCastOnOpenGround && (!cell.Standable(map) || map.thingGrid.CellContains(cell, ThingCategory.Pawn)))
+                {
+                    continue;
+                }
+                bool solved = forward
+                    ? ABShaft.TrySolveRay(map, bands, source, cell, muzzle, ABShaft.Center(cell),
+                        sourceHeight, targetHeight, out sol)
+                    : ABShaft.TrySolve(map, source, cell, float.MaxValue, 0f, false,
+                        sourceHeight, targetHeight, out sol);
+                if (solved)
+                {
+                    dest = cell;
+                    return true;
+                }
+            }
+            sol = default;
+            dest = targ.Cell;
             return false;
         }
 
@@ -385,22 +441,9 @@ namespace AsAboveSoBelow
         private static List<IntVec3> tmpLaunchDests;
 
         /// <summary>
-        /// THE LAUNCH-TIME SOLVE (issue #11). Re-derives the crossing for THIS round instead of
-        /// collecting a solution parked by whichever shoot-line query ran last.
-        ///
-        /// ⚠ THE FIRST SOURCE IS THE ROUND'S SPAWN CELL, NOT ITS ORIGIN VECTOR. Vanilla and CE
-        /// both spawn the projectile at <c>resultingLine.Source</c> - the exact cell the cast
-        /// solved from - before calling Launch, while the origin vector is the caster's draw
-        /// position. For a pawn those agree; for a 2x2 turret the draw position is the far
-        /// corner, and a shot the cast approved through another occupied cell failed here and
-        /// fell onto the turret's own floor. The origin cell and its lean cells are only a
-        /// fallback, for callers that launch without spawning at a shoot line's source.
-        ///
-        /// Target cells are visited exactly as <see cref="SolveWithLeaning"/> visits them
-        /// (<see cref="FillShootableCells"/> from the same source, the same
-        /// mustCastOnOpenGround filter, leaning toward the closest cell of the target), so for
-        /// a normal cast the first pair tried is the cast's own pair and ABShaft's same-tick
-        /// memo answers it. Range is not re-checked: the cast already did.
+        /// Looks up nominal geometry for a launch outside a captured cast. The projectile's
+        /// spawn cell takes priority over its origin cell for this lookup. Flight still uses
+        /// the origin and destination supplied by the caller.
         /// </summary>
         internal static bool TrySolveForLaunch(Map map, ABBandMap bands, IntVec3 spawn,
             IntVec3 originCell, LocalTargetInfo aim, bool mustCastOnOpenGround, bool lean,
@@ -527,31 +570,65 @@ namespace AsAboveSoBelow
             return IntVec3.Invalid;
         }
 
-        /// <summary>
-        /// The verbs whose TryCastShot is running on this thread, innermost last. Pushed and
-        /// popped around the cast (<see cref="Patch_Verb_ABRecordCastingVerb"/>), so it only
-        /// ever describes the call stack it is read from - unlike the shot-solution slot that
-        /// issue #11 removed, nothing outlives the cast.
-        /// </summary>
+        private struct CastingShot
+        {
+            public Verb verb;
+            public LocalTargetInfo target;
+            public ShootLine line;
+            public ABShotSolution solution;
+        }
+
         [ThreadStatic]
-        private static List<Verb> castingVerbs;
+        private static List<CastingShot> castingShots;
 
         internal static void PushCastingVerb(Verb verb)
         {
-            (castingVerbs ?? (castingVerbs = new List<Verb>())).Add(verb);
+            (castingShots ??= new List<CastingShot>()).Add(new CastingShot { verb = verb });
         }
 
         internal static void PopCastingVerb(Verb verb)
         {
-            if (castingVerbs == null)
+            int index = (castingShots?.Count ?? 0) - 1;
+            if (index >= 0 && castingShots[index].verb == verb)
+            {
+                castingShots.RemoveAt(index);
+            }
+        }
+
+        internal static void CaptureCastingLine(Verb verb, IntVec3 root, LocalTargetInfo target,
+            ShootLine line, ABShotSolution solution)
+        {
+            int index = (castingShots?.Count ?? 0) - 1;
+            if (index < 0 || solution.overhead || root != verb.caster.Position || target != verb.CurrentTarget)
             {
                 return;
             }
-            int i = castingVerbs.LastIndexOf(verb);
-            if (i >= 0)
+            CastingShot shot = castingShots[index];
+            if (shot.verb == verb && !shot.solution.valid)
             {
-                castingVerbs.RemoveAt(i);
+                shot.target = target;
+                shot.line = line;
+                shot.solution = solution;
+                castingShots[index] = shot;
             }
+        }
+
+        internal static bool TryCastingLine(Verb verb, out ShootLine line, out ABShotSolution solution)
+        {
+            int index = (castingShots?.Count ?? 0) - 1;
+            if (index >= 0 && verb != null)
+            {
+                CastingShot shot = castingShots[index];
+                if (shot.verb == verb && shot.target == verb.CurrentTarget && shot.solution.valid)
+                {
+                    line = shot.line;
+                    solution = shot.solution;
+                    return true;
+                }
+            }
+            line = default;
+            solution = default;
+            return false;
         }
 
         /// <summary>
@@ -565,9 +642,9 @@ namespace AsAboveSoBelow
         /// </summary>
         internal static Verb LaunchVerb(Thing launcher, Thing equipment)
         {
-            if (castingVerbs != null && castingVerbs.Count > 0)
+            if (castingShots != null && castingShots.Count > 0)
             {
-                return castingVerbs[castingVerbs.Count - 1];
+                return castingShots[castingShots.Count - 1].verb;
             }
             if (equipment is Building_Turret mannedTurret)
             {
@@ -671,6 +748,7 @@ namespace AsAboveSoBelow
                     }
 
                     resultingLine = new ShootLine(source, dest);
+                    ABCombatV2.CaptureCastingLine(__instance, root, targ, resultingLine, sol);
                     if ((source != root && __instance.caster is Pawn) || (dest != targ.Cell && targ.Thing is Pawn))
                     {
                         ABCombatV2.leanSolves++;
@@ -823,13 +901,17 @@ namespace AsAboveSoBelow
             public int bandFrom;
             public int bandTo;
             public bool solved;
+            public bool useAim;
+            public bool beam;
+            public Vector2 beamAim;
+            public IntVec3 beamCell;
             public ABShotSolution sol;
             public Thing launcher;
         }
 
         private static void Prefix(Projectile __instance, Thing launcher, ref Vector3 origin,
-            ref LocalTargetInfo usedTarget, ref LocalTargetInfo intendedTarget, Thing equipment,
-            out LaunchState __state)
+            ref LocalTargetInfo usedTarget, ref LocalTargetInfo intendedTarget,
+            ref ProjectileHitFlags hitFlags, Thing equipment, out LaunchState __state)
         {
             __state = new LaunchState();
             try
@@ -886,43 +968,40 @@ namespace AsAboveSoBelow
                 }
                 else
                 {
-                    // ⚠ THE ROUND FLIES FROM THE REAL SHOOTER (cross-floor ballistics phase 3).
-                    // Phase 1 launched it at the solved crossing on the target's floor; it now
-                    // leaves the muzzle in the shooter's band and moves one band where its
-                    // line crosses each floor (ABVanillaFlight, planned in the postfix, once
-                    // vanilla has set the destination). The solve is still made here for THIS
-                    // round (issue #11), from the intended target: a wild miss scatters the
-                    // destination, but legality was decided on the aimed line.
                     LocalTargetInfo aim = intendedTarget.IsValid
                         && bands.BandOf(intendedTarget.Cell) == bandTo
                         ? intendedTarget : usedTarget;
-                    __state.solved = ABCombatV2.TrySolveForLaunch(map, bands, root, originCell, aim,
-                        verb?.verbProps != null && verb.verbProps.mustCastOnOpenGround,
-                        (verb?.caster ?? launcher) is Pawn, ABShaft.BodyHeight, ABShaft.BodyHeight,
-                        out sol);
+                    if (ABCombatV2.TryCastingLine(verb, out ShootLine line, out sol)
+                        && line.Source == root && aim == verb.CurrentTarget)
+                    {
+                        origin.x = sol.muzzle.x;
+                        origin.z = sol.muzzle.y;
+                        __state.useAim = usedTarget == aim;
+                        __state.solved = true;
+                    }
+                    else
+                    {
+                        __state.solved = ABCombatV2.TrySolveForLaunch(map, bands, root, originCell, aim,
+                            verb?.verbProps != null && verb.verbProps.mustCastOnOpenGround,
+                            (verb?.caster ?? launcher) is Pawn, ABShaft.BodyHeight, ABShaft.BodyHeight,
+                            out sol);
+                    }
                     __state.sol = sol;
                     if (__instance is Beam)
                     {
-                        // ⚠ A BEAM IS NOT FLOWN. Beam.Launch impacts at once and draws from
-                        // origin to destination, so it keeps phase 1's placement: its origin
-                        // at the solved entry on the target's level (or, unsolved, its
-                        // destination over the target on the shooter's level).
-                        if (__state.solved)
+                        Vector2 muzzle = new Vector2(origin.x, origin.z);
+                        Vector3 destination = usedTarget.CenterVector3;
+                        Vector2 beamAim = __state.useAim ? sol.aim : new Vector2(destination.x, destination.z);
+                        ABBeamRay ray = ABBeamRay.Trace(map, bands, root, muzzle, beamAim, bandTo, markFor: launcher);
+                        origin = ABBeamRay.ToWorld(ray.terminal.Start);
+                        __state.beam = true;
+                        __state.beamAim = ray.terminal.End;
+                        __state.beamCell = ray.hitCell;
+                        __state.text = "beam ends at " + ray.hitCell;
+                        if (!ray.reachedAim)
                         {
-                            origin = new Vector3(sol.entry.x + 0.5f, 0f, sol.entry.z + 0.5f);
-                            __state.text = "beam from entry " + sol.entry;
-                            ABCombatRelay.Register(__instance, launcher, bandFrom, bandTo, sol);
-                        }
-                        else
-                        {
-                            IntVec3 here = ABCombatV2.ClampIntoBand(map, bands, usedTarget.Cell, bandFrom);
-                            usedTarget = new LocalTargetInfo(here);
-                            if (intendedTarget.IsValid && bands.BandOf(intendedTarget.Cell) != bandFrom)
-                            {
-                                intendedTarget = new LocalTargetInfo(here);
-                            }
-                            ABCombatV2.unsolvedLaunches++;
-                            __state.text = "beam unsolved, stays in band " + bandFrom;
+                            usedTarget = new LocalTargetInfo(ray.hitCell);
+                            hitFlags = (hitFlags & ~ProjectileHitFlags.IntendedTarget) | ProjectileHitFlags.NonTargetWorld;
                         }
                         return;
                     }
@@ -966,6 +1045,12 @@ namespace AsAboveSoBelow
                 if (__instance == null || !__instance.Spawned)
                 {
                     return;
+                }
+                if (__state != null && __state.beam)
+                {
+                    Vector2 aim = __state.beamAim;
+                    DestinationRef(__instance) = new Vector3(aim.x, 0f, aim.y);
+                    __instance.Position = __state.beamCell;
                 }
                 if (__state != null && __state.flight)
                 {
@@ -1073,10 +1158,9 @@ namespace AsAboveSoBelow
     /// <summary>
     /// Records the verb whose TryCastShot is running, so a launch inside it judges overhead
     /// fire and mustCastOnOpenGround by the verb that actually fired (an ability or a
-    /// secondary verb included) instead of guessing the equipment's primary verb. Vanilla's
-    /// Verb_LaunchProjectile and Combat Extended's Verb_LaunchProjectileCE both spawn and
-    /// launch the round inside their TryCastShot. Popped in a finalizer, so a throwing cast
-    /// cannot leave a stale entry behind.
+    /// secondary verb included) instead of guessing the equipment's primary verb.
+    /// Projectile casts launch inside TryCastShot. Sweeping beams resolve their hit cell there.
+    /// A finalizer clears the scope if a cast throws.
     /// </summary>
     [HarmonyPatch]
     public static class Patch_Verb_ABRecordCastingVerb
@@ -1084,6 +1168,7 @@ namespace AsAboveSoBelow
         private static IEnumerable<MethodBase> TargetMethods()
         {
             yield return AccessTools.DeclaredMethod(typeof(Verb_LaunchProjectile), "TryCastShot");
+            yield return AccessTools.DeclaredMethod(typeof(Verb_ShootBeam), "TryCastShot");
             Type ce = ABCECompat.VerbCE;
             MethodInfo m = ce == null ? null : AccessTools.DeclaredMethod(ce, "TryCastShot", Type.EmptyTypes);
             if (m != null)
@@ -1100,6 +1185,50 @@ namespace AsAboveSoBelow
         private static void Finalizer(Verb __instance)
         {
             ABCombatV2.PopCastingVerb(__instance);
+        }
+    }
+
+    [HarmonyPatch(typeof(Beam), nameof(Beam.Launch))]
+    internal static class Patch_Beam_ABCrossBandMote
+    {
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> input)
+        {
+            MethodInfo makeMote = AccessTools.Method(typeof(MoteMaker), nameof(MoteMaker.MakeInteractionOverlay),
+                new[] { typeof(ThingDef), typeof(TargetInfo), typeof(TargetInfo), typeof(Vector3), typeof(Vector3) });
+            foreach (CodeInstruction item in input)
+            {
+                if (item.Calls(makeMote))
+                {
+                    yield return new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(item).MoveBlocksFrom(item);
+                    yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(
+                        typeof(Patch_Beam_ABCrossBandMote), nameof(DrawBeam)));
+                }
+                else
+                {
+                    yield return item;
+                }
+            }
+        }
+
+        private static MoteDualAttached DrawBeam(ThingDef def, TargetInfo source, TargetInfo target,
+            Vector3 offsetA, Vector3 offsetB, Beam beam)
+        {
+            ABBandMap bands = source.Map == null ? null : ABBands.CompOf(source.Map);
+            if (!ABCombatV2.Enabled || bands == null || !bands.Banded
+                || bands.BandOf(source.Cell) == bands.BandOf(target.Cell))
+            {
+                return MoteMaker.MakeInteractionOverlay(def, source, target, offsetA, offsetB);
+            }
+            Vector3 entry = ABVanillaFlight.OriginRef(beam);
+            Vector3 aim = ABVanillaFlight.DestinationRef(beam);
+            var entryCell = entry.ToIntVec3();
+            if (bands.BandOf(entryCell) != bands.BandOf(beam.Position))
+            {
+                return null;
+            }
+            return MoteMaker.MakeInteractionOverlay(def, new TargetInfo(entryCell, source.Map),
+                new TargetInfo(beam.Position, source.Map), entry - entryCell.ToVector3Shifted(),
+                aim - beam.Position.ToVector3Shifted());
         }
     }
 
@@ -1129,10 +1258,15 @@ namespace AsAboveSoBelow
                     IntVec3 src = __instance.Source;
                     if (bands.BandOf(src) != __state.band)
                     {
-                        IntVec3 from = ABShaft.TrySolve(map, src, __instance.Dest,
-                                float.MaxValue, 0f, overheadFire: false, out ABShotSolution sol)
-                            ? sol.entry
-                            : bands.Translate(src, __state.band);
+                        Verb verb = ABCombatV2.LaunchVerb(null, null);
+                        bool solved = ABCombatV2.TryCastingLine(verb, out ShootLine line, out ABShotSolution sol)
+                            && line.Source == src && line.Dest == __instance.Dest;
+                        if (!solved)
+                        {
+                            solved = ABShaft.TrySolve(map, src, __instance.Dest,
+                                float.MaxValue, 0f, overheadFire: false, out sol);
+                        }
+                        IntVec3 from = solved ? sol.entry : bands.Translate(src, __state.band);
                         __instance = new ShootLine(from, __instance.Dest);
                     }
                 }

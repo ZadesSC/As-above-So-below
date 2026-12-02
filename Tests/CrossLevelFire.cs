@@ -123,7 +123,7 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
             Enumerable.Range(66, 20).All(z => c.Map.terrainGrid.TerrainAt(new IntVec3(58, 0, z)).defName == "AB_OpenAir"
                 && c.Map.terrainGrid.TerrainAt(new IntVec3(68, 0, z)).defName == "AB_OpenAir"));
 
-        // The review round's turret, cover and slack cases (Tests/CrossLevelFireShow.cs).
+        // The review round's turret, cover and floor intersection cases (Tests/CrossLevelFireShow.cs).
         rig.Setup(c, p => p.equipment.AddEquipment((ThingWithComps)ThingMaker.MakeThing(c.Def<ThingDef>("Gun_AssaultRifle"))));
 
         // Phase 3 (real flight). Open ground in band 0 out to x 2..125, open air above it,
@@ -196,7 +196,7 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         upTurret = GenSpawn.Spawn(ThingMaker.MakeThing(c.Def<ThingDef>("Turret_Autocannon")), new IntVec3(116, 0, 4), c.Map, Rot4.North);
         upTurret.SetFaction(Faction.OfPlayer);
         c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
-        Vector3 draw = upTurret.DrawPos;
+        Vector3 draw = upTurret.DrawPos + Vector3.forward;
         foreach (var cand in new CellRect(110, 74, 15, 9).Cells.OrderBy(cc => (cc - upHole).LengthHorizontalSquared))
         {
             var sol = CrossLevelSol.Solve(c.Map, upTurret.Position, cand, 100f);
@@ -210,11 +210,10 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
             {
                 Vector3 tgt = cand.ToVector3Shifted() - new Vector3(-off.x, 0f, Slot - off.y);
                 Vector3 mid = (new Vector3(draw.x, 0f, draw.z) + tgt) / 2f;
-                Vector3 dirv = (tgt - new Vector3(draw.x, 0f, draw.z)).Yto0().normalized;
-                var near = new[] { 0f, -1f, 1f }.Select(s => (mid + dirv * s).ToIntVec3() + new IntVec3(0, 0, Slot)).ToList();
+                var floor = mid.ToIntVec3() + new IntVec3(0, 0, Slot);
                 if (!midCell.IsValid)
-                    midCell = near[0];
-                if (near.Contains(upHole) || Math.Max(Math.Abs(near[0].x - upHole.x), Math.Abs(near[0].z - upHole.z)) > 1)
+                    midCell = floor;
+                if (floor == upHole || Math.Max(Math.Abs(floor.x - upHole.x), Math.Abs(floor.z - upHole.z)) > 1)
                     everyOffset = false;
             }
             if (!everyOffset)
@@ -223,7 +222,7 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
             upTurretInfo = "target " + cand + ", hole " + upHole + ", draw-line crossing " + midCell;
             break;
         }
-        c.Check("the upward turret case found a target whose draw-position line misses the hole by one cell, for every destination offset",
+        c.Check("the upward turret case found a target whose shifted muzzle line misses the hole by one cell, for every destination offset",
             upTurretTarget != null, new { upTurretInfo });
         var mortarDef = c.Def<ThingDef>("Turret_Mortar");
         mortar = GenSpawn.Spawn(ThingMaker.MakeThing(mortarDef, mortarDef.MadeFromStuff ? GenStuff.DefaultStuffFor(mortarDef) : null), new IntVec3(73, 0, 104), c.Map, Rot4.North);
@@ -239,7 +238,7 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
         {
             LogCombat(true);
             Checks(c);
-            rig.SolverChecks(c, slack: true);
+            rig.SolverChecks(c, edgeCases: true);
             shots = Shots();
             rig.BuildShots((verb, target) => CrossLevelFireShow.CastShot(verb, target), "vanilla");
             phase = 1;
@@ -717,18 +716,14 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
             cc.Check("turret: firing down from its draw position, it crosses through the one-cell hole and hits",
                 jumps.Count == 1 && jumps[0] < 0 && imp.hit == turretDownTarget, new { jumps, hit = imp.hit?.LabelShort, fresh = turretDownTarget != rig.TurretTarget, path = VRec.Path(r) });
         }));
-        int slackBefore = 0;
-        steps.Add(Shot("turret-up", cc =>
-        {
-            slackBefore = SlackUsed();
-            return upTurretTarget == null ? null : TurretLaunch(cc, upTurret, upTurretTarget);
-        }, (cc, r) =>
+        steps.Add(Shot("turret-up", cc => upTurretTarget == null ? null
+            : TurretLaunch(cc, upTurret, upTurretTarget, Vector3.forward), (cc, r) =>
         {
             var imp = VRec.ImpactOf(r);
             var jumps = VRec.JumpList(r);
-            cc.Check("turret: firing UP through a one-cell hole that its draw-position line misses by a cell, it is let through by the slack (counted) and hits",
-                r != null && jumps.Count == 1 && jumps[0] > 0 && imp.hit == upTurretTarget && SlackUsed() > slackBefore,
-                new { upTurretInfo, jumps, hit = imp.hit?.LabelShort, slackUsed = SlackUsed() - slackBefore, path = VRec.Path(r) });
+            cc.Check("turret: a direct launch whose actual upward ray misses the hole stops at the ceiling",
+                r != null && jumps.Count == 0 && imp.hit != upTurretTarget,
+                new { upTurretInfo, jumps, hit = imp.hit?.LabelShort, path = VRec.Path(r) });
         }));
 
         // 13. Flight time against the same shot on one floor, at 10 cells and at 2: vanilla's
@@ -789,7 +784,6 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
     private IntVec3 stepWallCell;
     private string upTurretInfo = "";
 
-    private static int SlackUsed() => (int)AccessTools.Field(AccessTools.TypeByName("AsAboveSoBelow.ABVanillaFlight"), "slackUsed").GetValue(null);
 
     /// <summary>Launch a round from the roof edge at a cell <paramref name="dist"/> cells out
     /// on the lower floor, put a wall one cell past (or before) its planned crossing, and step
@@ -828,12 +822,12 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
 
     /// <summary>A turret's round launched as its cast launches it: spawned on its placed cell,
     /// leaving from its draw position.</summary>
-    private static Projectile TurretLaunch(Context c, Thing turret, Pawn target)
+    private static Projectile TurretLaunch(Context c, Thing turret, Pawn target, Vector3 muzzleOffset = default)
     {
         var verb = (Verb)AccessTools.Property(turret.GetType(), "AttackVerb").GetValue(turret);
         var def = (ThingDef)AccessTools.Property(typeof(Verb), "Projectile")?.GetValue(verb) ?? verb.verbProps.defaultProjectile;
         var p = (Projectile)GenSpawn.Spawn(def, turret.Position, c.Map);
-        p.Launch(turret, turret.DrawPos, target, target, ProjectileHitFlags.IntendedTarget, false, ((Building_TurretGun)turret).gun);
+        p.Launch(turret, turret.DrawPos + muzzleOffset, target, target, ProjectileHitFlags.IntendedTarget, false, ((Building_TurretGun)turret).gun);
         VRec.Track(p);
         return p;
     }
