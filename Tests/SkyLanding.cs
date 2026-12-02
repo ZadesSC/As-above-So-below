@@ -1370,30 +1370,34 @@ public sealed class SkyLandingRaidCentreScenario : SkyLandingCase
 
     private void CheckExplicitRadius(Context c)
     {
-        IntVec3 ground = ABSkyLanding.Resolve(Map, SL.Bands(Map), colonists[0].Position);
+        var bands = SL.Bands(Map);
+        IntVec3 ground = ABSkyLanding.Resolve(Map, bands, colonists[0].Position);
         IntVec3 corner = ground + new IntVec3(-10, 0, 10);
-        CellRect limits = CellRect.CenteredOn(ground, 10);
-        var visible = limits.Cells.Where(cell => !cell.Fogged(Map)).ToList();
-        Map.fogGrid.Refog(limits);
+        var limits = Enumerable.Range(bands.surfaceBand, bands.bandCount - bands.surfaceBand)
+            .Select(band => CellRect.CenteredOn(bands.Translate(ground, band), 10)).ToList();
+        var visible = limits.SelectMany(rect => rect.Cells).Where(cell => !cell.Fogged(Map)).ToList();
+        foreach (CellRect rect in limits)
+            Map.fogGrid.Refog(rect);
         try
         {
             Map.fogGrid.Unfog(corner);
             c.Check("the diagonal-only fixture exposes a reachable and legal landing",
                 corner.Standable(Map) && Map.reachability.CanReachColony(corner)
                 && DropCellFinder.CanPhysicallyDropInto(corner, Map, true, true));
-            bool foundCorner = false;
+            var outside = new List<string>();
             Rand.PushState(1210);
             try
             {
                 for (int i = 0; i < 8; i++)
-                    foundCorner |= DropCellFinder.TryFindRaidDropCenterClose(out _, Map, maxRadius: 10);
+                    if (DropCellFinder.TryFindRaidDropCenterClose(out IntVec3 spot, Map, maxRadius: 10))
+                        outside.Add(spot.ToString());
             }
             finally
             {
                 Rand.PopState();
             }
-            c.Check("a diagonal corner outside radius 10 is rejected", !foundCorner,
-                new { anchor = ground.ToString(), corner = corner.ToString() });
+            c.Check("a diagonal corner outside radius 10 is rejected", outside.Count == 0,
+                new { anchor = ground.ToString(), corner = corner.ToString(), found = outside });
 
             CellRect interior = CellRect.CenteredOn(ground + new IntVec3(-4, 0, 5), 1);
             foreach (IntVec3 cell in interior)
@@ -1411,7 +1415,8 @@ public sealed class SkyLandingRaidCentreScenario : SkyLandingCase
         }
         finally
         {
-            Map.fogGrid.Refog(limits);
+            foreach (CellRect rect in limits)
+                Map.fogGrid.Refog(rect);
             foreach (IntVec3 cell in visible)
                 Map.fogGrid.Unfog(cell);
         }
@@ -1597,7 +1602,7 @@ public sealed class SkyLandingRaidCentreScenario : SkyLandingCase
             fogFrom = Rec.Spawns.Count;
             Fire("RaidEnemy", new IncidentParms
             {
-                faction = Hostile(), points = 200f, raidArrivalMode = PawnsArrivalModeDefOf.RandomDrop,
+                faction = Hostile(), points = 500f, raidArrivalMode = PawnsArrivalModeDefOf.RandomDrop,
                 raidStrategy = RaidStrategyDefOf.ImmediateAttack, podOpenDelay = 30,
             });
             Ctx.Event("fog-raid-pods", Spawned(fogFrom));
