@@ -53,7 +53,7 @@ namespace AsAboveSoBelow
         /// number: large enough that the pod clears the screen edge before it would have
         /// touched our floor, small enough that a pod one level down is on screen for most
         /// of its descent.</summary>
-        private const int PassThroughTicksPerLevel = 18;
+        internal const int PassThroughTicksPerLevel = 18;
 
         /// <summary>One layer above WorldClipper, which is where the band curtain and
         /// vanilla's map-edge clipper both draw. Anything at this altitude is over the
