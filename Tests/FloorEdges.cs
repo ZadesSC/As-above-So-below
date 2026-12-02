@@ -78,21 +78,33 @@ public sealed class FloorEdgesFixture : FixtureProvider
     public static readonly IntVec3 VisitorLadder = new IntVec3(24, 0, 24);
     public static readonly IntVec3 AnimalLadder = new IntVec3(64, 0, 24);
 
+    private readonly int bandCount;
+
+    public FloorEdgesFixture() : this(3)
+    {
+    }
+
+    internal FloorEdgesFixture(int bandCount)
+    {
+        this.bandCount = bandCount;
+    }
+
     public override FixtureContract Contract => new FixtureContract
     {
-        Id = "aasb-floor-edges",
+        Id = bandCount == 3 ? "aasb-floor-edges" : "aasb-sky-landing-relay",
         Version = "1",
-        Intent = "3-floor AASB map whose ground floor is sealed except five seam cells (issue #44 shape)",
+        Intent = bandCount + "-floor AASB map whose ground floor is sealed except five seam cells (issue #44 shape)",
         HorizonTicks = 30000,
         Capabilities = new[] { "generated-map", "environment", "save-reload" },
         Interventions = new[]
         {
-            "configured-three-bands", "normal-aasb-band-generation-after-layout", "storyteller-disabled",
+            bandCount == 3 ? "configured-three-bands" : "configured-four-bands",
+            "normal-aasb-band-generation-after-layout", "storyteller-disabled",
             "random-diseases-disabled", "random-mental-states-disabled", "fixed-weather-temperature",
             "ambient-wildlife-disabled", "setup-pawn-world-retirement", "unused-generated-map-retirement",
             "ground-floor-cleared-and-sealed", "solid-basement-with-pockets", "player-ladders",
         },
-        Invariants = new Dictionary<string, double> { { "mapWidth", 192 }, { "bands", 3 }, { "gapCells", 5 } },
+        Invariants = new Dictionary<string, double> { { "mapWidth", bandCount * 64 }, { "bands", bandCount }, { "gapCells", 5 } },
     };
 
     public override void Setup(Context c)
@@ -103,7 +115,7 @@ public sealed class FloorEdgesFixture : FixtureProvider
         multiLevel.SetValue(settings, false);
         try
         {
-            new MapRecipe { Size = 192, Seed = 44044, Biome = "Desert", Weather = "Clear", Temperature = 21 }.Generate(c);
+            new MapRecipe { Size = bandCount * 64, Seed = 44044, Biome = "Desert", Weather = "Clear", Temperature = 21 }.Generate(c);
         }
         finally
         {
@@ -126,7 +138,7 @@ public sealed class FloorEdgesFixture : FixtureProvider
             Retire(pawn);
 
         var bands = ABBands.CompOf(c.Map);
-        bands.Setup(3, 62, 1);
+        bands.Setup(bandCount, 62, 1);
         AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABBandedGeneration"), "Carve")
             .Invoke(null, new object[] { c.Map, bands });
         bands.FinalizeInit();
@@ -227,7 +239,7 @@ public sealed class FloorEdgesFixture : FixtureProvider
             if (new IntVec3(x, 0, GroundMinZ).Standable(c.Map))
                 gap++;
         }
-        var pass = c.Map.Size.x == 192 && bands != null && bands.bandCount == 3 && bands.surfaceBand == 1 && gap == 5;
+        var pass = c.Map.Size.x == bandCount * 64 && bands != null && bands.bandCount == bandCount && bands.surfaceBand == 1 && gap == 5;
         c.Check("fixture " + stage, pass, new { gap });
         c.Event("fixture-validation", new { stage, supported = true, passed = pass, invariants = Contract.Invariants });
     }

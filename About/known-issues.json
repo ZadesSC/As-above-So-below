@@ -120,6 +120,24 @@
       "title": "A raid aimed at a target can arrive on an isolated sky plateau",
       "explanation": "When a raid that targets something in your colony cannot find a normal arrival spot, vanilla falls back to any open, unroofed, walkable edge cell without checking that it leads anywhere. On a stacked map that can be the edge of a sky plateau with no stairs to the rest of the colony. The raiders then wait there or dig out the vanilla way. It is rare: it needs a targeted raid whose first search fails.",
       "fix": "Expected (vanilla behaviour on a wider set of edges). Set Map edges to Ground floor only to rule it out."
+    },
+    {
+      "id": "asb2-drops-on-plateau",
+      "title": "Drop pods or raiders land on a sky plateau your colonists cannot reach",
+      "explanation": "Things falling from the sky come down through open air to the first level that stops them. A drop aimed at a spot under a sky plateau or a mountaintop lands on top of it, even when no stairs lead up there: your own transport pods, raids aimed at a spot, mech clusters, meteorites and ship chunks. Trade goods and randomly placed quest rewards look for reachable landings and prefer the ground level if they cannot find one. Random arrivals such as refugees, resource pods and random-drop raids try reachable spots first and can use an isolated landing if the search does not find one.",
+      "fix": "Build stairs or a ladder up to the plateau, or set Random events and sky arrivals (Map edges tab) to Ground floor only."
+    },
+    {
+      "id": "asb2-rooftop-landing-pad",
+      "title": "A drop pod aimed at a rooftop crashes into the room below or lands beside the building",
+      "explanation": "A bare rooftop counts as the roof of the room under it. Pods that can punch through roofs crash into the room; the others land on open ground outside, as they would beside a one-level building. Only a rooftop you have floored or built on counts as a floor that pods land on.",
+      "fix": "Lay a floor on the part of the rooftop you want to use as a landing pad, or mark a ship landing beacon zone there."
+    },
+    {
+      "id": "asb2-sky-arrivals-not-covered",
+      "title": "Lightning, bombardments, gravships and Vehicle Framework aircraft ignore the levels above",
+      "explanation": "Lightning strikes, orbital bombardments and power beams, Odyssey gravship placement and Vehicle Framework aircraft use their own targeting, which does not know about levels yet: they can strike or land under a sky plateau. A pod or shuttle can also take off from under a plateau. Drop pods, shuttles, meteorites, ship chunks, debris and mech clusters are handled.",
+      "fix": "Expected for now; a fix is planned. Avoid aiming them under a plateau."
     }
   ]
 }
