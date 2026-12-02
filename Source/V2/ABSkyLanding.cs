@@ -17,7 +17,9 @@ namespace AsAboveSoBelow
     /// go elsewhere stays with the vanilla caller's own roof rules.
     ///
     /// With "Ground floor only", or while the map is being generated, every drop lands on the
-    /// ground floor.
+    /// ground floor. During generation the finder patches (the re-bases and the skyfaller
+    /// cell search) stay out of the way entirely, so the band dressing's gensteps see the
+    /// same finders as before; only the gates and the old basement and gap refusals apply.
     ///
     /// Patches: gates make vanilla's validators accept only landings
     /// (`CanPhysicallyDropInto`, `SkyfallerCanLandAt`, `TryFindSkyfallerCell`,
@@ -337,7 +339,7 @@ namespace AsAboveSoBelow
             try
             {
                 ABBandMap bands = ABBands.CompOf(map);
-                if (bands == null || !bands.Banded || skyfaller == null)
+                if (bands == null || !bands.Banded || skyfaller == null || ABRandomFloors.Generating(map))
                 {
                     return;
                 }
@@ -436,7 +438,8 @@ namespace AsAboveSoBelow
             try
             {
                 ABBandMap bands = ABBands.CompOf(map);
-                if (bands == null || !bands.Banded || !center.IsValid || !center.InBounds(map))
+                if (bands == null || !bands.Banded || !center.IsValid || !center.InBounds(map)
+                    || ABRandomFloors.Generating(map))
                 {
                     return;
                 }
@@ -466,7 +469,7 @@ namespace AsAboveSoBelow
             try
             {
                 ABBandMap bands = ABBands.CompOf(map);
-                if (bands == null || !bands.Banded)
+                if (bands == null || !bands.Banded || ABRandomFloors.Generating(map))
                 {
                     return true;
                 }
