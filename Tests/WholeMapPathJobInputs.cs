@@ -18,7 +18,7 @@ public sealed class WholeMapPathJobFixture : FixtureProvider
         {
             var contract = layout.Contract;
             contract.Id = "aasb-whole-map-path-job";
-            contract.Intent = "Whole-map vanilla worker inputs on native and mixed routing maps";
+            contract.Intent = "Whole-map vanilla worker inputs on a native routing map, before and after an elevator is added";
             contract.Interventions = contract.Interventions.Concat(new[] {
                 "second-paired-ladder", "two-floor-partitions-with-controlled-crossings",
                 "spawned-doors-pawns-and-traps", "upper-door-forbidden-then-removed",
@@ -37,7 +37,7 @@ public sealed class WholeMapPathJobScenario : Rwtf.Scenario
 {
     private static readonly IntVec3 Start = new IntVec3(58, 0, 31);
     private static readonly IntVec3 Goal = new IntVec3(75, 0, 31);
-    private static readonly IntVec3 MixedGoal = new IntVec3(59, 0, 33);
+    private static readonly IntVec3 ElevatorGoal = new IntVec3(59, 0, 33);
     private static readonly IntVec3 Gate = new IntVec3(68, 0, 95);
     private static readonly IntVec3 GroundGap = new IntVec3(68, 0, 24);
     private static readonly MethodInfo Prepare = AccessTools.Method(typeof(PathFinder), "ParameterizeDoorBlockedJob");
@@ -46,7 +46,7 @@ public sealed class WholeMapPathJobScenario : Rwtf.Scenario
     private static readonly MethodInfo SetBand = AccessTools.Method(
         AccessTools.TypeByName("AsAboveSoBelow.ABBandView"), "SetBand");
 
-    private enum Stage { Allowed, Forbidden, Removed, Mixed, Finished }
+    private enum Stage { Allowed, Forbidden, Removed, Elevator, Finished }
 
     private static WholeMapPathJobScenario observing;
     private Harmony probe;
@@ -64,7 +64,7 @@ public sealed class WholeMapPathJobScenario : Rwtf.Scenario
     private bool sawInputs, sameLists, hasDoors, hasPawns, hasProviders;
 
     public override string Id => "aasb.whole-map-path-job";
-    public override string Intent => "Inspect vanilla's prepared inputs and route a queued ground-to-ground request around an upper-floor door.";
+    public override string Intent => "Inspect vanilla's prepared inputs and route a queued ground-to-ground request around an upper-floor door; adding an elevator keeps native routing on.";
     public override string ProgressionMode => "native-frames-v1";
     public override string EvidenceLevel => "direct-api";
     public override string[] SupportedGameVersions => new[] { "1.7" };
@@ -189,15 +189,15 @@ public sealed class WholeMapPathJobScenario : Rwtf.Scenario
                 stageTick = c.Tick;
                 return false;
             }
-            if (stage == Stage.Mixed && elevator == null)
+            if (stage == Stage.Elevator && elevator == null)
             {
                 elevator = Spawn(c, c.Def<ThingDef>("AB2_Elevator"), new IntVec3(55, 0, 34));
                 stageTick = c.Tick;
                 return false;
             }
-            IntVec3 goal = stage == Stage.Mixed ? MixedGoal : Goal;
-            bool native = Native(c.Map);
-            c.Check(stage + " uses the intended routing mode", native == (stage != Stage.Mixed));
+            IntVec3 goal = stage == Stage.Elevator ? ElevatorGoal : Goal;
+            // #37: native routing is unconditional on a banded map; an elevator no longer switches it off.
+            c.Check(stage + " uses native routing", Native(c.Map));
             request = c.Map.pathFinder.CreateRequest(Start, goal, goal, walker, null);
             if (stage == Stage.Allowed || stage == Stage.Forbidden)
             {
@@ -221,11 +221,18 @@ public sealed class WholeMapPathJobScenario : Rwtf.Scenario
         bool viaGate = nodes.Contains(Gate);
         bool viaGroundGap = nodes.Contains(GroundGap);
         bool portalRoute = stage == Stage.Allowed || stage == Stage.Removed;
-        bool expectedCrossing = stage == Stage.Mixed || (portalRoute ? viaGate && !viaGroundGap : viaGroundGap && !viaGate);
+        // Elevators are not crossable (#37), so the elevator stage's route must stay local and never touch one.
+        var elevatorCells = stage == Stage.Elevator
+            ? c.Map.listerThings.ThingsOfDef(elevator.def).Select(thing => thing.Position).ToArray()
+            : Array.Empty<IntVec3>();
+        bool viaElevator = nodes.Any(elevatorCells.Contains);
+        bool expectedCrossing = stage == Stage.Elevator
+            ? elevatorCells.Length > 0 && !viaElevator && !viaGate && !viaGroundGap
+            : portalRoute ? viaGate && !viaGroundGap : viaGroundGap && !viaGate;
         c.Check(stage + " queued route reaches the ground goal by the expected crossing",
-            path?.Found == true && path.LastNode == (stage == Stage.Mixed ? MixedGoal : Goal)
+            path?.Found == true && path.LastNode == (stage == Stage.Elevator ? ElevatorGoal : Goal)
             && crossings == (portalRoute ? 2 : 0) && expectedCrossing,
-            new { crossings, viaGate, viaGroundGap, cost = path?.TotalCost });
+            new { crossings, viaGate, viaGroundGap, viaElevator, elevators = elevatorCells.Length, cost = path?.TotalCost });
         c.Event("whole-map-queued-route", new { stage = stage.ToString(), crossings, viaGate, viaGroundGap,
             cost = path?.TotalCost, nodes = nodes.Select(node => node.ToString()).ToArray() });
         request.Dispose();
@@ -277,7 +284,7 @@ public sealed class WholeMapPathJobScenario : Rwtf.Scenario
     public override void Assert(Context c)
     {
         CheckLegacyHookAbsent(c);
-        c.Check("allowed, forbidden, removed and mixed requests were all exercised", stage == Stage.Finished);
+        c.Check("allowed, forbidden, removed and elevator requests were all exercised", stage == Stage.Finished);
     }
 
     public override void AfterReload(Context c) =>
