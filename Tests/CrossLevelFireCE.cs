@@ -230,7 +230,7 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
         mortar = GenSpawn.Spawn(ThingMaker.MakeThing(mortarDef, mortarDef.MadeFromStuff ? GenStuff.DefaultStuffFor(mortarDef) : null), MortarCell, c.Map, Rot4.North);
         mortar.SetFaction(Faction.OfPlayer);
 
-        rig.Setup(c, p => Arm(c, p, "Gun_AssaultRifle"));
+        rig.Setup(c, p => Arm(c, p, "Gun_AssaultRifle"), combatExtended: true);
         Reload(rig.TurretVerb.EquipmentSource);
         Reload(MortarVerb?.EquipmentSource);
 
@@ -440,7 +440,7 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
             c.Check("no force-pausing dialog is left open", !Find.WindowStack.Windows.Any(w => w.forcePause), new { closed });
             SetLogCombat(true);
             Checks(c);
-            rig.SolverChecks(c, slack: false);
+            rig.SolverChecks(c, edgeCases: false);
             BuildSteps(c);
             return false;
         }
@@ -647,8 +647,8 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
                 new { start = path.Count > 0 ? path[0].ToString("F2") : "-", turret = center.ToString("F2") });
             var cross = CeRecorder.CrossingCell(round);
             cc.Check("turret: its zeroed round goes down through the one-cell hole and hits the target",
-                cross == CrossLevelFireRig.TurretHole && imp.hit == rig.TurretTarget,
-                new { crossing = cross.ToString(), hole = CrossLevelFireRig.TurretHole.ToString(), hit = imp.hit?.LabelShort ?? imp.hit?.def.defName, at = imp.at.ToString("F2"), samples = CeRecorder.Path(round) });
+                cross == rig.TurretHole && imp.hit == rig.TurretTarget,
+                new { crossing = cross.ToString(), hole = rig.TurretHole.ToString(), hit = imp.hit?.LabelShort ?? imp.hit?.def.defName, at = imp.at.ToString("F2"), samples = CeRecorder.Path(round) });
         }));
 
         // 9. Legality agrees with the real CE line.
