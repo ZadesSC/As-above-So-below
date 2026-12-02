@@ -15,13 +15,8 @@ namespace AsAboveSoBelow
     /// NOTHING visible, nothing selectable and nothing blocking - only the invisible
     /// carrier that makes the level above connectable at that spot.
     ///
-    /// ⚠ TOGGLING A NETWORK IS SPAWN/DESPAWN, NEVER FLICK (rule 27). A spawned carrier is
-    /// a native member of its host's network: vanilla power registers transmitters in
-    /// SpawnSetup, PipeSystem registers connectors, and every Dubwise CompPipe dirties its
-    /// grid from PostSpawnSetup and PostDeSpawn alike. Spawning and despawning are the two
-    /// operations every host is already forced to handle correctly, so the riser era's
-    /// per-host flick plumbing (Building_ABPowerBreaker, CompABRiserSwitch, PokeRebuild)
-    /// is deleted rather than ported.
+    /// Each carrier registers with its native network on spawn. Dubs Central Heating also
+    /// rebuilds when a heating riser changes, since a shared carrier can stay in place.
     ///
     /// ⚠ CARRIERS ARE SHARED WHERE COLUMNS STACK. Column A on band 0 owns carriers in its
     /// cell c0 and above in c1; a column B stacked on band 1 stands IN c1 and wants the
@@ -43,6 +38,8 @@ namespace AsAboveSoBelow
 
         public ABColumnType ColumnType =>
             def.GetModExtension<ABColumnTypeExt>()?.columnType ?? ABColumnType.Pipe;
+
+        internal bool IsNetworkEnabled(string network) => enabled.Contains(network);
 
         public override void SpawnSetup(Map map, bool respawningAfterLoad)
         {
@@ -77,6 +74,8 @@ namespace AsAboveSoBelow
             {
                 EnsureCarriers();
             }
+            if (IsNetworkEnabled(Patch_DubsPipes_ABRiserLink.DchHeatingNetworkId))
+                Patch_DubsPipes_ABRiserLink.NotifyHeatingRiserChanged(map);
         }
 
         internal static void ReconcileCarriers(Map map)
@@ -126,6 +125,8 @@ namespace AsAboveSoBelow
             RemoveCarriers(map);
             RemoveRoof(map);
             base.DeSpawn(mode);
+            if (IsNetworkEnabled(Patch_DubsPipes_ABRiserLink.DchHeatingNetworkId))
+                Patch_DubsPipes_ABRiserLink.NotifyHeatingRiserChanged(map);
         }
 
         public override void ExposeData()
@@ -224,6 +225,8 @@ namespace AsAboveSoBelow
                     EnsureCarrierAt(Map, up, n);
                 }
             }
+            if (n.id == Patch_DubsPipes_ABRiserLink.DchHeatingNetworkId)
+                Patch_DubsPipes_ABRiserLink.NotifyHeatingRiserChanged(Map);
         }
 
         // ------------------------------------------------------------------- report
