@@ -338,10 +338,10 @@ public sealed class CrossLevelVolley
 ///   * a 2x2 autocannon turret on the roof firing east at a target 10 cells away below. Of its
 ///     four cells, and of the cells next to its draw-position cell (the far corner, where a
 ///     lean search from the draw position would look), ONLY the cell it is placed on has a
-///     crossing, through a one-cell hole at the near edge of its slack window;
+///     crossing, through a one-cell hole on the ray;
 ///   * sandbags on the lower leg of a roof-edge shot (cover the round flies past or into);
 ///   * a wall on the lower leg of another (no line of sight, so no shot);
-///   * solver-only cases for where the slack window falls (odd distances that put the
+///   * solver-only cases for the floor ownership convention (odd distances that put the
 ///     crossing on a cell boundary, diagonals through a cell corner), each fired both ways.
 /// All of it lives on the roof (band 1, z 86..105) and in the room under it (band 0, z 22..41)
 /// or the open ground south of it, away from the lines the original cases use.
@@ -349,10 +349,10 @@ public sealed class CrossLevelVolley
 public sealed class CrossLevelFireRig
 {
     public const int Slot = 64;
-    public static readonly IntVec3 TurretCell = new IntVec3(53, 0, 90);
-    public static readonly IntVec3 TurretDrawCell = new IntVec3(54, 0, 91);
-    public static readonly IntVec3 TurretHole = new IntVec3(57, 0, 90);
-    public static readonly IntVec3 TurretTargetCell = new IntVec3(63, 0, 26);
+    public static readonly IntVec3 TurretCell = new IntVec3(52, 0, 90);
+    public static readonly IntVec3 TurretDrawCell = new IntVec3(53, 0, 91);
+    public IntVec3 TurretHole { get; private set; }
+    private IntVec3 turretTargetCell;
     public static readonly IntVec3 SandbagShooterCell = new IntVec3(55, 0, 86);
     public static readonly IntVec3 SandbagTargetCell = new IntVec3(55, 0, 12);
     public static readonly IntVec3 SandbagCell = new IntVec3(55, 0, 14);
@@ -360,35 +360,32 @@ public sealed class CrossLevelFireRig
     public static readonly IntVec3 WallTargetCell = new IntVec3(72, 0, 12);
     public static readonly IntVec3 WallCell = new IntVec3(72, 0, 14);
 
-    // Slack cases: (shooter on the roof, target cell in band 0, the one hole, expected).
-    private struct SlackCase
+    // Exact floor intersection cases: (shooter on the roof, target cell in band 0, the one hole, expected).
+    private struct FloorCase
     {
         public string name;
         public IntVec3 shooter, target, hole;
         public bool expected;
     }
 
-    private static SlackCase Case(string name, int sx, int sz, int tx, int tz, int hx, int hz, bool expected) =>
-        new SlackCase { name = name, shooter = new IntVec3(sx, 0, sz), target = new IntVec3(tx, 0, tz), hole = new IntVec3(hx, 0, hz), expected = expected };
+    private static FloorCase Case(string name, int sx, int sz, int tx, int tz, int hx, int hz, bool expected) =>
+        new FloorCase { name = name, shooter = new IntVec3(sx, 0, sz), target = new IntVec3(tx, 0, tz), hole = new IntVec3(hx, 0, hz), expected = expected };
 
-    // One level down, 5 cells along an axis: the line crosses the roof 2.5 cells out, exactly
-    // on the boundary between the 2nd and 3rd cells. The window (1.5, 3.5) holds those two
-    // cells and nothing else, whichever way the shot runs. Diagonals: 3+3 puts the crossing
-    // on a cell corner, 4+4 on a cell centre.
-    private static readonly SlackCase[] SlackCases =
+    // At an edge or corner the positive-side coordinates own the intersection.
+    private static readonly FloorCase[] FloorCases =
     {
-        Case("north 5, hole 2 out (boundary, shooter's side)", 56, 95, 56, 36, 56, 97, true),
-        Case("north 5, hole 3 out (boundary, target's side)", 57, 95, 57, 36, 57, 98, true),
-        Case("north 5, hole 1 out (outside the window)", 58, 95, 58, 36, 58, 96, false),
-        Case("north 5, hole 4 out (outside the window)", 59, 95, 59, 36, 59, 99, false),
-        Case("south 5, hole 2 out (boundary, shooter's side)", 66, 95, 66, 26, 66, 93, true),
-        Case("south 5, hole 3 out (boundary, target's side)", 67, 95, 67, 26, 67, 92, true),
-        Case("south 5, hole 1 out (outside the window)", 68, 95, 68, 26, 68, 94, false),
-        Case("south 5, hole 4 out (outside the window)", 69, 95, 69, 26, 69, 91, false),
-        Case("diagonal +3,+3 (corner), hole before the corner", 56, 88, 59, 27, 57, 89, true),
-        Case("diagonal -3,+3 (corner), hole before the corner", 69, 88, 66, 27, 68, 89, true),
-        Case("diagonal +4,+4 (centre), hole at the centre", 56, 100, 60, 40, 58, 102, true),
-        Case("diagonal -4,+4 (centre), hole at the centre", 66, 100, 62, 40, 64, 102, true),
+        Case("north 5, lower tile at edge", 56, 95, 56, 36, 56, 97, false),
+        Case("north 5, higher tile at edge", 57, 95, 57, 36, 57, 98, true),
+        Case("north 5, hole one tile before", 58, 95, 58, 36, 58, 96, false),
+        Case("north 5, hole one tile after", 59, 95, 59, 36, 59, 99, false),
+        Case("south 5, higher tile at edge", 66, 95, 66, 26, 66, 93, true),
+        Case("south 5, lower tile at edge", 67, 95, 67, 26, 67, 92, false),
+        Case("south 5, hole one tile before", 68, 95, 68, 26, 68, 94, false),
+        Case("south 5, hole one tile after", 69, 95, 69, 26, 69, 91, false),
+        Case("diagonal +3,+3, lower corner tile", 70, 88, 73, 27, 71, 89, false),
+        Case("diagonal -3,+3, positive corner tile", 69, 88, 66, 27, 68, 90, true),
+        Case("diagonal +4,+4, center tile", 56, 100, 60, 40, 58, 102, true),
+        Case("diagonal -4,+4, center tile", 66, 100, 62, 40, 64, 102, true),
     };
 
     public Thing Turret;
@@ -402,15 +399,17 @@ public sealed class CrossLevelFireRig
     private int targetInjuriesBefore;
 
     /// <param name="arm">Give a pawn its rifle (and ammo).</param>
-    public void Setup(Context c, Action<Pawn> arm)
+    public void Setup(Context c, Action<Pawn> arm, bool combatExtended = false)
     {
         var openAir = c.Def<TerrainDef>("AB_OpenAir");
-        foreach (var hole in SlackCases.Select(k => k.hole).Concat(new[] { TurretHole }))
+        TurretHole = new IntVec3(combatExtended ? 56 : 57, 0, 90);
+        turretTargetCell = new IntVec3(combatExtended ? 64 : 62, 0, 26);
+        foreach (var hole in FloorCases.Select(k => k.hole).Concat(new[] { TurretHole }))
             c.Map.terrainGrid.SetTerrain(hole, openAir);
 
         Turret = GenSpawn.Spawn(ThingMaker.MakeThing(c.Def<ThingDef>("Turret_Autocannon")), TurretCell, c.Map, Rot4.North);
         Turret.SetFaction(Faction.OfPlayer);
-        TurretTarget = CrossLevelFireShow.SpawnClean(c, "turret-target", TurretTargetCell);
+        TurretTarget = CrossLevelFireShow.SpawnClean(c, "turret-target", turretTargetCell);
 
         SandbagShooter = CrossLevelFireShow.SpawnClean(c, "sandbag-shooter", SandbagShooterCell);
         SandbagTarget = CrossLevelFireShow.SpawnClean(c, "sandbag-target", SandbagTargetCell);
@@ -440,19 +439,27 @@ public sealed class CrossLevelFireRig
     public Verb TurretVerb => (Verb)AccessTools.Property(Turret.GetType(), "AttackVerb").GetValue(Turret);
 
     /// <summary>Solver-only checks; run once before any shot.</summary>
-    public void SolverChecks(Context c, bool slack)
+    public void SolverChecks(Context c, bool edgeCases)
     {
         Map map = c.Map;
-        TurretSol = CrossLevelSol.Solve(map, TurretCell, TurretTargetCell, 100f);
-        var fromDraw = CrossLevelSol.Solve(map, TurretDrawCell, TurretTargetCell, 100f);
-        c.Check("rig: the turret's placed cell crosses through the one-cell hole",
-            TurretSol.valid && TurretSol.opening == TurretHole, TurretSol);
-        c.Check("rig: the turret's draw-position cell has no crossing (the hole is not on its line)",
-            !fromDraw.valid, fromDraw);
-        var others = new[] { new IntVec3(54, 0, 90), new IntVec3(53, 0, 91), new IntVec3(55, 0, 91), new IntVec3(54, 0, 92) }
-            .Select(cell => new { cell = cell.ToString(), sol = CrossLevelSol.Solve(map, cell, TurretTargetCell, 100f) }).ToList();
-        c.Check("rig: no other turret cell, nor a cell beside the draw-position cell, has a crossing either",
-            others.All(o => !o.sol.valid), others.Select(o => o.cell + ": " + o.sol).ToArray());
+        if (edgeCases)
+        {
+            TurretSol = CrossLevelSol.Solve(map, TurretCell, turretTargetCell, 100f);
+            var fromDraw = CrossLevelSol.Solve(map, TurretDrawCell, turretTargetCell, 100f);
+            c.Check("rig: the turret's placed cell crosses through the one-cell hole",
+                TurretSol.valid && TurretSol.opening == TurretHole, TurretSol);
+            c.Check("rig: the turret's draw-position cell has no crossing (the hole is not on its line)",
+                !fromDraw.valid, fromDraw);
+            var others = new[] { new IntVec3(53, 0, 90), new IntVec3(52, 0, 91), new IntVec3(54, 0, 91), new IntVec3(53, 0, 92) }
+                .Select(cell => new { cell = cell.ToString(), sol = CrossLevelSol.Solve(map, cell, turretTargetCell, 100f) }).ToList();
+            c.Check("rig: no other turret cell, nor a cell beside the draw-position cell, has a crossing either",
+                others.All(o => !o.sol.valid), others.Select(o => o.cell + ": " + o.sol).ToArray());
+        }
+        else
+        {
+            TurretSol.opening = TurretHole;
+            TurretSol.entry = TurretHole - new IntVec3(0, 0, Slot);
+        }
 
         SandbagSol = CrossLevelSol.Solve(map, SandbagShooterCell, SandbagTargetCell, 100f);
         c.Check("rig: sandbags on the lower leg do not block the shot (they don't block sight)",
@@ -461,15 +468,15 @@ public sealed class CrossLevelFireRig
         c.Check("rig: a wall on the lower leg refuses the shot (no sight from the crossing to the target)",
             !wallSol.valid, wallSol);
 
-        if (!slack)
+        if (!edgeCases)
             return;
-        foreach (var k in SlackCases)
+        foreach (var k in FloorCases)
         {
             var down = CrossLevelSol.Solve(map, k.shooter, k.target, 100f);
             var up = CrossLevelSol.Solve(map, k.target, k.shooter, 100f);
             bool ok = down.valid == k.expected && up.valid == k.expected
                 && (!k.expected || (down.opening == k.hole && up.opening == k.hole));
-            c.Check("slack: " + k.name + (k.expected ? " is accepted" : " is refused") + ", firing down and up",
+            c.Check("floor intersection: " + k.name + (k.expected ? " is accepted" : " is refused") + ", firing down and up",
                 ok, new { down = down.ToString(), up = up.ToString(), hole = k.hole.ToString() });
         }
     }

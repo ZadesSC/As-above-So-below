@@ -375,9 +375,9 @@ namespace AsAboveSoBelow
             Vector3 meet = exact;
             if (last.y > 0f && exact.y <= 0f)
             {
-                meet = Vector3.Lerp(last, exact, last.y / (last.y - exact.y));
+                meet = MeetPlane(last, exact, 0f);
             }
-            IntVec3 cell = meet.ToIntVec3();
+            IntVec3 cell = ABShaft.FloorCellAt(new Vector2(meet.x, meet.z));
             IntVec3 end = exact.ToIntVec3();
             if (!cell.InBounds(map) || bands.InGutter(cell) || !end.InBounds(map) || bands.InGutter(end))
             {
@@ -389,11 +389,10 @@ namespace AsAboveSoBelow
             if (!open || !bands.BandExists(band - 1) || bands.BandOf(end) != band
                 || !below.InBounds(map) || bands.InGutter(below))
             {
-                if (!open && map.terrainGrid.TerrainAt(end) == ABDefOf.AB_OpenAir)
+                if (!open && band > 0)
                 {
-                    // The tick ended over open air but the path met solid floor first: impact
-                    // there, not in mid-air over the hole.
                     pExactPosition.SetValue(proj, meet);
+                    proj.Position = cell;
                 }
                 return false;
             }
@@ -468,8 +467,8 @@ namespace AsAboveSoBelow
                 // through an open cell, or be stopped as a false ceiling hit under a solid one.
                 return false;
             }
-            meet = last.y < storey ? Vector3.Lerp(last, exact, (storey - last.y) / (exact.y - last.y)) : exact;
-            cell = meet.ToIntVec3();
+            meet = last.y < storey ? MeetPlane(exact, last, storey) : exact;
+            cell = ABShaft.FloorCellAt(new Vector2(meet.x, meet.z));
             IntVec3 end = exact.ToIntVec3();
             if (!cell.InBounds(map) || bands.InGutter(cell) || !end.InBounds(map) || bands.InGutter(end))
             {
@@ -500,8 +499,8 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            meet = Vector3.Lerp(last, exact, last.y / (last.y - exact.y));
-            IntVec3 cell = meet.ToIntVec3();
+            meet = MeetPlane(last, exact, 0f);
+            IntVec3 cell = ABShaft.FloorCellAt(new Vector2(meet.x, meet.z));
             IntVec3 end = exact.ToIntVec3();
             if (!cell.InBounds(map) || bands.InGutter(cell) || !end.InBounds(map) || bands.InGutter(end))
             {
@@ -511,6 +510,14 @@ namespace AsAboveSoBelow
             IntVec3 below = band > 0 ? bands.Translate(end, band - 1) : IntVec3.Invalid;
             return map.terrainGrid.TerrainAt(cell) == ABDefOf.AB_OpenAir && bands.BandExists(band - 1)
                 && bands.BandOf(end) == band && below.InBounds(map) && !bands.InGutter(below);
+        }
+
+        private static Vector3 MeetPlane(Vector3 upper, Vector3 lower, float height)
+        {
+            double fraction = ((double)upper.y - height) / ((double)upper.y - lower.y);
+            Vector2 point = ABShaft.AlongRay(new Vector2(upper.x, upper.z),
+                new Vector2(lower.x, lower.z), fraction);
+            return new Vector3(point.x, height, point.y);
         }
 
         public static int cellsPastUpCrossing;
@@ -992,8 +999,8 @@ namespace AsAboveSoBelow
     /// <c>ShotAngle(source, targetPos)</c>, after the band-local bearing seam has moved the
     /// target into the shooter's band. Lowering (or raising) the target by one storey per
     /// band makes <c>TryFindShotAngle</c> aim at where the target really is, so the round's
-    /// own arc crosses the floor between them. Overhead fire (map coordinates) and instant
-    /// rounds (remapped at the ray cast) are left alone.
+    /// own arc crosses the floor between them. Instant shots use a straight ray at the same
+    /// height difference. Overhead and guided shots keep their map-coordinate aim.
     /// </summary>
     [HarmonyPatch]
     public static class Patch_CE_ShotAngle_ABStoreyHeight
@@ -1031,45 +1038,51 @@ namespace AsAboveSoBelow
                 && fIsInstant != null && fIsInstant.FieldType == typeof(bool);
         }
 
-        private static void Prefix(Verb __instance, ref Vector3 __1)
+        private static bool Prefix(Verb __instance, Vector3 __0, ref Vector3 __1, ref float __result)
         {
             try
             {
                 Thing caster = __instance?.caster;
                 if (caster == null || !caster.Spawned || !ABCombatV2.Enabled)
                 {
-                    return;
+                    return true;
                 }
                 LocalTargetInfo targ = __instance.CurrentTarget;
                 if (!targ.IsValid)
                 {
-                    return;
+                    return true;
                 }
                 ABBandMap bands = ABBands.CompOf(caster.Map);
                 if (bands == null || !bands.Banded || !targ.Cell.InBounds(caster.Map)
                     || bands.InGutter(targ.Cell))
                 {
-                    return;
+                    return true;
                 }
                 int casterBand = bands.BandOf(caster.Position);
                 int targBand = bands.BandOf(targ.Cell);
                 if (casterBand == targBand)
                 {
-                    return;
+                    return true;
                 }
                 ThingDef proj = pProjectile.GetValue(__instance) as ThingDef;
-                if (proj?.projectile == null || (bool)fIsInstant.GetValue(proj.projectile)
+                if (proj?.projectile == null
                     || ABCombatV2.LaunchIsOverhead(proj, __instance, __instance.verbProps)
                     || ABCEFlight.IsGuidedDef(proj) || ABCEFlight.HasHomingTrait(__instance))
                 {
-                    return;
+                    return true;
                 }
-                __1 = new Vector3(__1.x, __1.y + (targBand - casterBand) * ABShaft.StoreyHeight, __1.z);
+                __1.y += (targBand - casterBand) * ABShaft.StoreyHeight;
+                if ((bool)fIsInstant.GetValue(proj.projectile))
+                {
+                    __result = Mathf.Atan2(__1.y - __0.y, (__1 - __0).Yto0().magnitude);
+                    return false;
+                }
             }
             catch (Exception e)
             {
                 ABGuard.Disable(ABGuard.Combat, e, "CE cross-floor aim height");
             }
+            return true;
         }
     }
 }
