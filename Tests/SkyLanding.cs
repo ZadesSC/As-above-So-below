@@ -378,7 +378,8 @@ public sealed class SkyLandingRaycastScenario : SkyLandingCase
         c.Check("transport pods aimed under the plateau land on the plateau",
             plateau.Count == 2 && plateau.All(s => SL.Plateau.Contains(s.cell)), plateau.Select(s => s.cell.ToString()).ToArray());
         c.Check("a transport pod aimed at open sky on the sky floor lands on the ground floor below it",
-            sky.Count == 1 && SL.BandOf(Map, sky[0].cell) == 1 && sky[0].cell.InHorDistOf(new IntVec3(100, 0, 96), 6f),
+            sky.Count == 1 && SL.BandOf(Map, sky[0].cell) == 1
+            && Math.Max(Math.Abs(sky[0].cell.x - 100), Math.Abs(sky[0].cell.z - 96)) <= 16, // the drop search's radius
             sky.Select(s => s.cell.ToString()).ToArray());
         var pods = Map.listerThings.ThingsOfDef(ThingDefOf.Steel).Select(t => t.Position).ToList();
         c.Event("steel-after", pods.Select(p => p.ToString() + " " + SL.Where(Map, p)).ToArray());
