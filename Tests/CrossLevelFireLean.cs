@@ -35,6 +35,11 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
     private Pawn cornerTarget;
     private Pawn beamShooter;
     private Pawn beamTarget;
+    private Pawn airSideTarget;
+    private bool scatterBeam;
+    private IntVec3 beamImpactCell;
+    private Vector3 beamVisualEnd;
+    private bool beamVisualSeen;
     private Verb verb;
     private PawnLeaner leaner;
     private int stage, frames, startedAt;
@@ -66,6 +71,7 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
         cornerShooter.drafter.Drafted = true;
         cornerShooter.jobs.StartJob(JobMaker.MakeJob(JobDefOf.Wait_Combat, 60000), JobCondition.InterruptForced);
         cornerTarget = CrossLevelFireShow.SpawnClean(c, "corner-target", new IntVec3(70, 0, 30));
+        airSideTarget = CrossLevelFireShow.SpawnClean(c, "air-side-target", new IntVec3(71, 0, 32));
         shooter.skills.GetSkill(SkillDefOf.Shooting).Level = 20;
         shooter.drafter.Drafted = true;
         shooter.jobs.StartJob(JobMaker.MakeJob(JobDefOf.Wait_Combat, 60000), JobCondition.InterruptForced);
@@ -73,7 +79,7 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
         beamTarget = CrossLevelFireShow.SpawnClean(c, "beam-target", Target + IntVec3.East * 3);
         beamShooter.drafter.Drafted = true;
         beamShooter.jobs.StartJob(JobMaker.MakeJob(JobDefOf.Wait_Combat, 60000), JobCondition.InterruptForced);
-        foreach (var pawn in new[] { target, cornerTarget, beamTarget })
+        foreach (var pawn in new[] { target, cornerTarget, beamTarget, airSideTarget })
             pawn.jobs.StartJob(JobMaker.MakeJob(JobDefOf.Wait, 60000), JobCondition.InterruptForced);
 
         if (CombatExtended)
@@ -107,7 +113,80 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
         active = this;
         observer.Patch(launch, postfix: new HarmonyMethod(typeof(CrossLevelFireLeanScenario), nameof(Launched))
             { priority = Priority.Last });
+        InstallBeamObservers();
         CrossLevelFireShow.Daylight(true);
+    }
+
+    private void InstallBeamObservers()
+    {
+        if (CombatExtended)
+        {
+            Type projectile = AccessTools.TypeByName("CombatExtended.ProjectileCE");
+            Type laser = AccessTools.TypeByName("CombatExtended.Lasers.LaserBeamCE");
+            observer.Patch(AccessTools.DeclaredMethod(projectile, "RayCast"),
+                prefix: new HarmonyMethod(typeof(CrossLevelFireLeanScenario), nameof(ScatterCE)) { priority = Priority.First });
+            observer.Patch(AccessTools.DeclaredMethod(laser, "SpawnBeam"),
+                prefix: new HarmonyMethod(typeof(CrossLevelFireLeanScenario), nameof(CEVisual)));
+            observer.Patch(AccessTools.DeclaredMethod(laser, "Impact", new[] { typeof(Thing), typeof(Vector3) }),
+                prefix: new HarmonyMethod(typeof(CrossLevelFireLeanScenario), nameof(BeamImpact)));
+        }
+        else
+        {
+            observer.Patch(AccessTools.DeclaredMethod(typeof(Projectile), nameof(Projectile.Launch), new[]
+            {
+                typeof(Thing), typeof(Vector3), typeof(LocalTargetInfo), typeof(LocalTargetInfo),
+                typeof(ProjectileHitFlags), typeof(bool), typeof(Thing), typeof(ThingDef)
+            }), prefix: new HarmonyMethod(typeof(CrossLevelFireLeanScenario), nameof(ScatterVanilla))
+                { priority = Priority.First });
+            observer.Patch(AccessTools.Method(typeof(MoteMaker), nameof(MoteMaker.MakeInteractionOverlay),
+                new[] { typeof(ThingDef), typeof(TargetInfo), typeof(TargetInfo), typeof(Vector3), typeof(Vector3) }),
+                prefix: new HarmonyMethod(typeof(CrossLevelFireLeanScenario), nameof(VanillaVisual)));
+            observer.Patch(AccessTools.DeclaredMethod(typeof(Projectile), "Impact"),
+                prefix: new HarmonyMethod(typeof(CrossLevelFireLeanScenario), nameof(BeamImpact)));
+        }
+    }
+
+    private static void ScatterVanilla(Projectile __instance, Thing launcher,
+        ref LocalTargetInfo usedTarget, ref ProjectileHitFlags hitFlags)
+    {
+        if (active?.scatterBeam == true && launcher == active.beamShooter && __instance is Beam)
+        {
+            usedTarget = new IntVec3(61, 0, 24);
+            hitFlags = ProjectileHitFlags.NonTargetWorld;
+        }
+    }
+
+    private static void ScatterCE(Thing __0, Vector2 __2, ref float __3, ref float __4, float __5)
+    {
+        if (active?.scatterBeam != true || __0 != active.beamShooter)
+            return;
+        // Point the actual ray north into the deck while the nominal shot still aims south.
+        __4 = 0f;
+        __3 = Mathf.Atan2(-__5, 1.249f);
+    }
+
+    private static void CEVisual(Vector3 b)
+    {
+        if (active?.scatterBeam == true)
+        {
+            active.beamVisualEnd = b;
+            active.beamVisualSeen = true;
+        }
+    }
+
+    private static void VanillaVisual(TargetInfo B, Vector3 offsetB)
+    {
+        if (active?.scatterBeam == true)
+        {
+            active.beamVisualEnd = B.Cell.ToVector3Shifted() + offsetB;
+            active.beamVisualSeen = true;
+        }
+    }
+
+    private static void BeamImpact(Thing __instance)
+    {
+        if (active?.scatterBeam == true)
+            active.beamImpactCell = __instance.Position;
     }
 
     private static void Launched(Thing __instance, Thing __0)
@@ -181,7 +260,6 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
                     return false;
                 Capture(c, "03-lower-impact");
                 CheckCorner(c);
-                CheckBeam(c);
                 frames = 0;
                 stage++;
                 return false;
@@ -191,7 +269,7 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
                 c.Check("the second corner ray launches south and crosses to the target band",
                     CrossedDown(cornerRound),
                     new { path = CombatExtended ? CeRecorder.Path(cornerRound) : VRec.Path(cornerRound) });
-                CheckSideLean(c);
+                CheckSideLean(c, airSide: false);
                 frames = 0;
                 stage++;
                 return false;
@@ -200,6 +278,26 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
                     return false;
                 c.Check("the ordinary side-lean shot still crosses into the target band", CrossedDown(sideRound),
                     new { path = CombatExtended ? CeRecorder.Path(sideRound) : VRec.Path(sideRound) });
+                CheckSideLean(c, airSide: true);
+                frames = 0;
+                stage++;
+                return false;
+            case 7:
+                if (sideRound?.Spawned == true && frames < 100)
+                    return false;
+                c.Check("the ordinary east air-side shot still crosses while aiming due south", CrossedDown(sideRound),
+                    new { path = CombatExtended ? CeRecorder.Path(sideRound) : VRec.Path(sideRound) });
+                CrossLevelFireShow.ViewLevel(c.Map, 1);
+                Find.CameraDriver.SetRootPosAndSize(new Vector3(61.5f, 0f, 85.7f), 7f);
+                frames = 0;
+                stage++;
+                return false;
+            case 8:
+                if (frames < 20)
+                    return false;
+                CheckBeam(c);
+                CrossLevelFireShow.Capture(c, "beam-floor-miss", "blocked beam endpoint", beamVisualEnd,
+                    "beam shooter", beamShooter.DrawPos);
                 stage++;
                 return true;
             default:
@@ -305,27 +403,37 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
         c.Check("corner geometry contains two distinct qualifying rays", false, new { fraction });
     }
 
-    private void CheckSideLean(Context c)
+    private void CheckSideLean(Context c, bool airSide)
     {
         var root = new IntVec3(62, 0, 100);
         var aim = new IntVec3(62, 0, 27);
         var side = root + IntVec3.East;
-        CrossLevelFireShow.Park(cornerShooter, root);
-        cornerShooter.jobs.StartJob(JobMaker.MakeJob(JobDefOf.Wait_Combat, 60000), JobCondition.InterruptForced);
-        CrossLevelFireShow.Park(cornerTarget, aim);
-        GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), root + IntVec3.South, c.Map);
+        Pawn selectedTarget = airSide ? airSideTarget : cornerTarget;
+        TerrainDef air = c.Def<TerrainDef>("AB_OpenAir");
+        if (airSide)
+        {
+            CrossLevelFireShow.Park(cornerTarget, new IntVec3(70, 0, 30));
+            c.Map.terrainGrid.SetTerrain(side, air);
+        }
+        else
+        {
+            CrossLevelFireShow.Park(cornerShooter, root);
+            cornerShooter.jobs.StartJob(JobMaker.MakeJob(JobDefOf.Wait_Combat, 60000), JobCondition.InterruptForced);
+            GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), root + IntVec3.South, c.Map);
+        }
+        CrossLevelFireShow.Park(selectedTarget, aim);
         Verb shotVerb = cornerShooter.equipment.PrimaryEq.PrimaryVerb;
-        float fraction = ShotFraction(shotVerb, root, cornerTarget);
+        float fraction = ShotFraction(shotVerb, root, selectedTarget);
         IntVec3 floor = Vector3.Lerp(side.ToVector3Shifted(),
             (aim + IntVec3.North * Slot).ToVector3Shifted(), fraction).ToIntVec3();
-        TerrainDef air = c.Def<TerrainDef>("AB_OpenAir");
         c.Map.terrainGrid.SetTerrain(floor, air);
         c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
-        bool found = shotVerb.TryFindShootLineFromTo(root, cornerTarget, out ShootLine line);
-        c.Check("an ordinary side lean around a wall still wins from a supported side",
-            found && line.Source == side && c.Map.terrainGrid.TerrainAt(side) != air,
+        bool found = shotVerb.TryFindShootLineFromTo(root, selectedTarget, out ShootLine line);
+        c.Check(airSide ? "vanilla's east air-side candidate survives a due-south aim"
+                : "an ordinary side lean around a wall still wins from a supported side",
+            found && line.Source == side && (c.Map.terrainGrid.TerrainAt(side) == air) == airSide,
             new { source = line.Source.ToString(), floor = floor.ToString(), fraction });
-        sideRound = CastRound(c.Map, shotVerb, cornerTarget);
+        sideRound = CastRound(c.Map, shotVerb, selectedTarget);
     }
 
     private float ShotFraction(Verb shotVerb, IntVec3 root, Pawn aim)
@@ -366,6 +474,16 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
             CeRecorder.ZeroDispersion = true;
         try
         {
+            scatterBeam = true;
+            bool scattered = CrossLevelFireShow.CastShot(beam, beamTarget);
+            scatterBeam = false;
+            float expectedZ = CombatExtended ? 87.25f : 87.2505f;
+            c.Check("a deterministic scattered beam impacts and renders at the first solid tile",
+                scattered && beamImpactCell == new IntVec3(61, 0, 87) && beamVisualSeen
+                && Mathf.Abs(beamVisualEnd.x - 61.5f) < 0.01f && Mathf.Abs(beamVisualEnd.z - expectedZ) < 0.02f,
+                new { scattered, impact = beamImpactCell.ToString(), visual = beamVisualEnd.ToString("F4"), beamVisualSeen });
+            c.Check("the target stays unharmed when the scattered beam hits the upper floor",
+                beamTarget.health.hediffSet.hediffs.Count == before);
             bool fired = CrossLevelFireShow.CastShot(beam, beamTarget);
             int after = beamTarget.health.hediffSet.hediffs.Count;
             c.Check("the actual beam repeater ray passes the lean opening and hits immediately",
@@ -373,12 +491,13 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
         }
         finally
         {
+            scatterBeam = false;
             CeRecorder.ZeroDispersion = false;
             beam.verbProps.canGoWild = canGoWild;
         }
     }
 
-    public override void Assert(Context c) => c.Check("lean exercise completed", stage == 7);
+    public override void Assert(Context c) => c.Check("lean exercise completed", stage == 9);
 
     public override void Teardown(Context c)
     {

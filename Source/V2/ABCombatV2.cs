@@ -233,12 +233,6 @@ namespace AsAboveSoBelow
                 return ABShaft.TrySolve(map, root, targ.Cell, range, minRange, overheadFire: true, out sol);
             }
 
-            // Sweeping beams run their own vanilla flat path and impact routine.
-            if (verb is Verb_ShootBeam)
-            {
-                return false;
-            }
-
             if (!root.InBounds(map) || !targ.Cell.InBounds(map) || bands.InGutter(root) || bands.InGutter(targ.Cell))
             {
                 return false;
@@ -269,8 +263,7 @@ namespace AsAboveSoBelow
                 for (int i = 0; i < tmpLean.Count; i++)
                 {
                     IntVec3 leanCell = tmpLean[i];
-                    if (leanCell != root && OnBand(map, bands, leanCell, rootBand)
-                        && map.terrainGrid.TerrainAt(leanCell) != ABDefOf.AB_OpenAir && !sources.Contains(leanCell))
+                    if (leanCell != root && OnBand(map, bands, leanCell, rootBand) && !sources.Contains(leanCell))
                     {
                         sources.Add(leanCell);
                     }
@@ -911,6 +904,7 @@ namespace AsAboveSoBelow
             public bool useAim;
             public bool beam;
             public Vector2 beamAim;
+            public IntVec3 beamCell;
             public ABShotSolution sol;
             public Thing launcher;
         }
@@ -995,27 +989,19 @@ namespace AsAboveSoBelow
                     __state.sol = sol;
                     if (__instance is Beam)
                     {
-                        // Beam.Launch impacts immediately. Trace the actual used target, which
-                        // can differ from the cast's intended ray after a miss.
                         Vector2 muzzle = new Vector2(origin.x, origin.z);
                         Vector3 destination = usedTarget.CenterVector3;
                         Vector2 beamAim = __state.useAim ? sol.aim : new Vector2(destination.x, destination.z);
-                        if (ABShaft.TrySolveRay(map, bands, origin.ToIntVec3(), ABShaft.FloorCellAt(beamAim),
-                                muzzle, beamAim, ABShaft.BodyHeight, ABShaft.BodyHeight, out ABShotSolution ray))
+                        ABBeamRay ray = ABBeamRay.Trace(map, bands, root, muzzle, beamAim, bandTo, markFor: launcher);
+                        origin = ABBeamRay.ToWorld(ray.terminal.Start);
+                        __state.beam = true;
+                        __state.beamAim = ray.terminal.End;
+                        __state.beamCell = ray.hitCell;
+                        __state.text = "beam ends at " + ray.hitCell;
+                        if (!ray.reachedAim)
                         {
-                            origin = new Vector3(ray.entryPoint.x, 0f, ray.entryPoint.y);
-                            __state.beam = true;
-                            __state.beamAim = beamAim;
-                            __state.text = "beam from entry " + ray.entry;
-                            ABCombatRelay.Register(__instance, launcher, bandFrom, bandTo, ray);
-                        }
-                        else
-                        {
-                            usedTarget = new LocalTargetInfo(root);
-                            intendedTarget = usedTarget;
-                            hitFlags = ProjectileHitFlags.None;
-                            ABCombatV2.unsolvedLaunches++;
-                            __state.text = "beam blocked between floors";
+                            usedTarget = new LocalTargetInfo(ray.hitCell);
+                            hitFlags = (hitFlags & ~ProjectileHitFlags.IntendedTarget) | ProjectileHitFlags.NonTargetWorld;
                         }
                         return;
                     }
@@ -1064,7 +1050,7 @@ namespace AsAboveSoBelow
                 {
                     Vector2 aim = __state.beamAim;
                     DestinationRef(__instance) = new Vector3(aim.x, 0f, aim.y);
-                    __instance.Position = ABShaft.FloorCellAt(aim);
+                    __instance.Position = __state.beamCell;
                 }
                 if (__state != null && __state.flight)
                 {
@@ -1172,10 +1158,9 @@ namespace AsAboveSoBelow
     /// <summary>
     /// Records the verb whose TryCastShot is running, so a launch inside it judges overhead
     /// fire and mustCastOnOpenGround by the verb that actually fired (an ability or a
-    /// secondary verb included) instead of guessing the equipment's primary verb. Vanilla's
-    /// Verb_LaunchProjectile and Combat Extended's Verb_LaunchProjectileCE both spawn and
-    /// launch the round inside their TryCastShot. Popped in a finalizer, so a throwing cast
-    /// cannot leave a stale entry behind.
+    /// secondary verb included) instead of guessing the equipment's primary verb.
+    /// Projectile casts launch inside TryCastShot. Sweeping beams resolve their hit cell there.
+    /// A finalizer clears the scope if a cast throws.
     /// </summary>
     [HarmonyPatch]
     public static class Patch_Verb_ABRecordCastingVerb
@@ -1183,6 +1168,7 @@ namespace AsAboveSoBelow
         private static IEnumerable<MethodBase> TargetMethods()
         {
             yield return AccessTools.DeclaredMethod(typeof(Verb_LaunchProjectile), "TryCastShot");
+            yield return AccessTools.DeclaredMethod(typeof(Verb_ShootBeam), "TryCastShot");
             Type ce = ABCECompat.VerbCE;
             MethodInfo m = ce == null ? null : AccessTools.DeclaredMethod(ce, "TryCastShot", Type.EmptyTypes);
             if (m != null)
@@ -1233,25 +1219,16 @@ namespace AsAboveSoBelow
             {
                 return MoteMaker.MakeInteractionOverlay(def, source, target, offsetA, offsetB);
             }
-            if (bands.BandOf(beam.Position) != bands.BandOf(target.Cell))
-            {
-                return null;
-            }
             Vector3 entry = ABVanillaFlight.OriginRef(beam);
             Vector3 aim = ABVanillaFlight.DestinationRef(beam);
             var entryCell = entry.ToIntVec3();
+            if (bands.BandOf(entryCell) != bands.BandOf(beam.Position))
+            {
+                return null;
+            }
             return MoteMaker.MakeInteractionOverlay(def, new TargetInfo(entryCell, source.Map),
                 new TargetInfo(beam.Position, source.Map), entry - entryCell.ToVector3Shifted(),
                 aim - beam.Position.ToVector3Shifted());
-        }
-    }
-
-    [HarmonyPatch(typeof(Verb_ShootBeam), "TryCastShot")]
-    internal static class Patch_SweepingBeam_ABSameBand
-    {
-        private static bool Prefix(Verb_ShootBeam __instance)
-        {
-            return !ABCombatV2.OwnsPair(__instance, __instance.caster.Position, __instance.CurrentTarget);
         }
     }
 

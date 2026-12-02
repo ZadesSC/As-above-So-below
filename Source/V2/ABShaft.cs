@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using RimWorld;
 using UnityEngine;
 using Verse;
@@ -132,9 +133,12 @@ namespace AsAboveSoBelow
         // Cell-center solves are reused for the same map, tick, heights, and range.
         private const int CacheSize = 512;
 
+        // A slot can retain its identity token after a map unloads. The token has no Map reference.
+        private static readonly ConditionalWeakTable<Map, object> MapIdentities = new();
+
         private struct CacheEntry
         {
-            public Map map;
+            public object mapIdentity;
 
             public long key;
 
@@ -288,6 +292,7 @@ namespace AsAboveSoBelow
                 return false;
             }
 
+            object mapIdentity = MapIdentities.GetValue(map, static _ => new object());
             long key = Key(map, root, target, overheadFire, arc);
             int now = Find.TickManager != null ? Find.TickManager.TicksGame : 0;
             if (cache == null)
@@ -297,7 +302,7 @@ namespace AsAboveSoBelow
             // The root occupies bits 34 and up; fold them in too, or every query for one target
             // shares a slot and a launch's first attempt evicts the cast's own answer.
             int slotIdx = (int)((key ^ (key >> 21) ^ (key >> 34) ^ (key >> 47)) & (CacheSize - 1));
-            if (cache[slotIdx].map == map && cache[slotIdx].key == key && cache[slotIdx].tick == now
+            if (ReferenceEquals(cache[slotIdx].mapIdentity, mapIdentity) && cache[slotIdx].key == key && cache[slotIdx].tick == now
                 && cache[slotIdx].range == range && cache[slotIdx].minRange == minRange
                 && cache[slotIdx].rootHeight == rootHeight
                 && cache[slotIdx].targetHeight == targetHeight)
@@ -314,7 +319,7 @@ namespace AsAboveSoBelow
             {
                 misses++;
             }
-            cache[slotIdx].map = map;
+            cache[slotIdx].mapIdentity = mapIdentity;
             cache[slotIdx].key = key;
             cache[slotIdx].tick = now;
             cache[slotIdx].range = range;
