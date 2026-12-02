@@ -62,13 +62,14 @@ namespace AsAboveSoBelow
                         Mathf.Clamp(Mathf.FloorToInt(end.y), bounds.minZ, bounds.maxZ));
                 }
                 IntVec3 obstruction = IntVec3.Invalid;
-                bool hitWall = checkWalls && TryWall(map, bands, band, startCell, cell, out obstruction);
+                bool hitWall = checkWalls && TryWall(map, bands, band, startCell, cell, out obstruction,
+                    skipFirstCell: band == sourceBand);
                 if (hitWall && inBand && last && obstruction == cell)
                     hitWall = false; // An aimed wall is a valid terminal target.
                 if (hitWall)
                 {
                     cell = obstruction;
-                    end = ABShaft.Center(cell);
+                    end = cell == startCell ? start : ABShaft.Center(cell);
                 }
                 result.terminal = new Segment(start, end, band);
                 if (band == viewBand)
@@ -97,11 +98,11 @@ namespace AsAboveSoBelow
         }
 
         internal static bool TryWall(Map map, ABBandMap bands, int band, IntVec3 start, IntVec3 end,
-            out IntVec3 hit)
+            out IntVec3 hit, bool skipFirstCell = true)
         {
             foreach (IntVec3 cell in GenSight.PointsOnLineOfSight(start, end))
             {
-                if (cell == start)
+                if (skipFirstCell && cell == start)
                     continue;
                 if (!InBand(map, bands, cell, band))
                     break;

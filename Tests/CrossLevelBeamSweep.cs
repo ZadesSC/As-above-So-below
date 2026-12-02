@@ -13,6 +13,8 @@ public abstract class CrossLevelBeamSweep : Rwtf.Scenario
 {
     private const int Slot = 64;
     private static readonly IntVec3 Aim = new IntVec3(64, 0, 12);
+    private static readonly IntVec3 SweepVent = new IntVec3(65, 0, 17);
+    private static readonly IntVec3 ShieldedCell = new IntVec3(65, 0, 13);
     protected abstract bool Baseline { get; }
     public override string Intent => "Trace the stock Beam Graser sweep through open air and against a solid floor";
     public override string ProgressionMode => "native-frames-v1";
@@ -30,6 +32,8 @@ public abstract class CrossLevelBeamSweep : Rwtf.Scenario
     private Pawn shooter;
     private Verb_ShootBeam verb;
     private MoteDualAttached currentMote;
+    private Thing shieldedTarget;
+    private int shieldedHitPoints;
     private int phase, frames, start;
     private bool done;
 
@@ -103,6 +107,7 @@ public abstract class CrossLevelBeamSweep : Rwtf.Scenario
             {
                 CheckSolverCache(c);
                 CheckBandEdge(c);
+                CheckReceivingWall(c);
             }
             IntVec3 source = phase == 0 ? new IntVec3(64, 0, 4) : new IntVec3(64, 0, 86);
             if (shooter.Position != source)
@@ -116,6 +121,18 @@ public abstract class CrossLevelBeamSweep : Rwtf.Scenario
         if (frames == 25)
         {
             PrepareLanes(c, phase == 2);
+            if (phase == 3)
+            {
+                GenSpawn.Spawn(ThingMaker.MakeThing(c.Def<ThingDef>("Vent")), SweepVent, c.Map);
+                ThingDef sandbags = c.Def<ThingDef>("Sandbags");
+                shieldedTarget = GenSpawn.Spawn(ThingMaker.MakeThing(sandbags,
+                    sandbags.MadeFromStuff ? GenStuff.DefaultStuffFor(sandbags) : null), ShieldedCell, c.Map);
+                shieldedHitPoints = shieldedTarget.HitPoints;
+                c.Check("the outer sweep lane has a vent below an open crossing and a target behind it",
+                    !SweepVent.CanBeSeenOverFast(c.Map) && SweepVent.GetRoof(c.Map) == null
+                    && c.Map.terrainGrid.TerrainAt(SweepVent + new IntVec3(0, 0, Slot)) == c.Def<TerrainDef>("AB_OpenAir")
+                    && shieldedTarget.Spawned);
+            }
             bool legal = verb.TryFindShootLineFromTo(shooter.Position, Aim, out _);
             c.Check($"graser phase {phase} has a legal shoot line", legal,
                 new { position = shooter.Position.ToString(), verb.EffectiveRange,
@@ -148,14 +165,22 @@ public abstract class CrossLevelBeamSweep : Rwtf.Scenario
                     Baseline ? impacts.Count == 5 && impacts.All(ReachedAim) && visualEndpoints.Any(ReachedAim) && spanningVisual
                         : impacts.Count == 5 && impacts.All(ReachedAim) && visualEndpoints.Any(ReachedAim) && !spanningVisual, detail);
                 break;
-            default:
+            case 2:
                 c.Check("off-center graser rays stop at the solid floor while open rays reach the lower band",
                     impacts.Count == 5 && impacts.Any(ReachedAim)
                     && impacts.Any(c => c.z >= 78 && c.z <= 83 && c.x != 64)
                     && visualEndpoints.Any(c => c.z >= 78 && c.z <= 83 && c.x != 64) && !spanningVisual, detail);
                 break;
+            default:
+                c.Check("the outer graser sweep hits and renders at the vent while the center ray crosses",
+                    impacts.Contains(SweepVent) && visualEndpoints.Contains(SweepVent)
+                    && impacts.Contains(Aim) && !spanningVisual, detail);
+                c.Check("the obstruction protects the target behind the graser sweep entry",
+                    !impacts.Contains(ShieldedCell) && shieldedTarget.Spawned
+                    && shieldedTarget.HitPoints == shieldedHitPoints, detail);
+                break;
         }
-        if (++phase == (Baseline ? 2 : 3))
+        if (++phase == (Baseline ? 2 : 4))
             return done = true;
         impacts.Clear();
         visualEndpoints.Clear();
@@ -178,6 +203,45 @@ public abstract class CrossLevelBeamSweep : Rwtf.Scenario
         bool reached = (bool)AccessTools.Field(rayType, "reachedAim").GetValue(ray);
         c.Check("a sweep leaving the playable band clips at its boundary", !reached && hit == new IntVec3(64, 0, 61),
             new { hit = hit.ToString() });
+    }
+
+    private static void CheckReceivingWall(Context c)
+    {
+        var root = new IntVec3(64, 0, 86);
+        var floor = new IntVec3(64, 0, 81);
+        var receivingCell = new IntVec3(64, 0, 17);
+        Type bandsType = AccessTools.TypeByName("AsAboveSoBelow.ABBands");
+        object bands = AccessTools.Method(bandsType, "CompOf").Invoke(null, new object[] { c.Map });
+        var trace = AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABBeamRay"), "Trace");
+        object[] args = { c.Map, bands, root, new Vector2(64.5f, 86.5f), new Vector2(64.5f, 12.5f),
+            0, 0, true, null };
+        object before = trace.Invoke(null, args);
+        Type rayType = before.GetType();
+        var reachedAim = AccessTools.Field(rayType, "reachedAim");
+        var hitCell = AccessTools.Field(rayType, "hitCell");
+        c.Check("an open receiving entry admits the beam to its lower-floor aim",
+            (bool)reachedAim.GetValue(before) && (IntVec3)hitCell.GetValue(before) == Aim);
+
+        Thing vent = GenSpawn.Spawn(ThingMaker.MakeThing(c.Def<ThingDef>("Vent")), receivingCell, c.Map);
+        try
+        {
+            c.Check("the beam fixture has an opening directly over an unroofed opaque vent",
+                !receivingCell.CanBeSeenOverFast(c.Map) && receivingCell.GetRoof(c.Map) == null
+                && c.Map.terrainGrid.TerrainAt(floor) == c.Def<TerrainDef>("AB_OpenAir"));
+            object after = trace.Invoke(null, args);
+            IntVec3 hit = (IntVec3)hitCell.GetValue(after);
+            object terminal = AccessTools.Field(rayType, "terminal").GetValue(after);
+            Type segmentType = terminal.GetType();
+            var start = (Vector2)AccessTools.Field(segmentType, "Start").GetValue(terminal);
+            var end = (Vector2)AccessTools.Field(segmentType, "End").GetValue(terminal);
+            c.Check("a beam hits an obstruction in its first receiving cell",
+                !(bool)reachedAim.GetValue(after) && hit == receivingCell && start == end,
+                new { hit = hit.ToString(), start = start.ToString(), end = end.ToString() });
+        }
+        finally
+        {
+            vent.Destroy();
+        }
     }
 
     private static void CheckSolverCache(Context c)
