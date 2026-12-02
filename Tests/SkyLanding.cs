@@ -1611,6 +1611,7 @@ public sealed class SkyLandingMechClusterScenario : SkyLandingCase
     private Harmony probe;
     private int plateauFrom = -1, groundFrom = -1, spawnFrom = -1, fallbackFrom, endFrom;
     private int plateauSeed = -1, groundSeed = -1;
+    private List<Thing> wideThings;
     private readonly Dictionary<string, List<string>> buildings = new Dictionary<string, List<string>>();
 
     public override string Id => "aasb.sky-landing.mech-cluster";
@@ -1774,18 +1775,24 @@ public sealed class SkyLandingMechClusterScenario : SkyLandingCase
             foreach (IntVec3 cell in stripes)
                 Map.terrainGrid.SetTerrain(cell, cell.x % 2 == 0 ? gravel : air);
             var wide = new Sketch();
-            wide.AddThing(ThingDefOf.Wall, IntVec3.Zero, Rot4.North, c.Def<ThingDef>("BlocksGranite"));
-            wide.AddThing(ThingDefOf.Wall, new IntVec3(64, 0, 0), Rot4.North, c.Def<ThingDef>("BlocksGranite"));
+            var gloomlight = c.Def<ThingDef>("Gloomlight");
+            wide.AddThing(gloomlight, IntVec3.Zero, Rot4.North);
+            wide.AddThing(gloomlight, new IntVec3(64, 0, 0), Rot4.North);
             var fallback = new MechClusterSketch(wide, new List<MechClusterSketch.Mech>(), true);
             var aim = new IntVec3(20, 0, 95);
-            MechClusterUtility.SpawnCluster(aim, Map, fallback);
+            wideThings = MechClusterUtility.SpawnCluster(aim, Map, fallback);
             endFrom = Rec.Spawns.Count;
         });
         UntilLanded("the wide cluster lands", 3000);
         Until("its pods have opened", () => !Map.listerThings.AllThings.Any(t => t is ActiveTransporter), 3000);
         Do(() =>
         {
-            RecordBuildings("wide cluster");
+            buildings["wide cluster"] = wideThings.Where(t => t.Spawned)
+                .Select(t => SL.Where(Map, t.Position)).ToList();
+            Ctx.Event("wide-cluster-buildings", wideThings.Select(t => new
+            {
+                def = t.def.defName, spawned = t.Spawned, position = t.Position.ToString(),
+            }).ToArray());
             Ctx.Event("cleared", SL2.ClearMechs(Map));
         });
     }
