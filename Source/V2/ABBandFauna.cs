@@ -27,12 +27,14 @@ namespace AsAboveSoBelow
     /// When auditing a vanilla system for band inflation, the question is not "does it read
     /// map.Area" but "does what it reads discount uninhabitable cells".
     ///
-    /// ⚠ ONE INTERCEPTION COVERS BOTH POPULATION PATHS, and that is why this is a property
-    /// postfix rather than a tick patch. `DesiredTotalAnimalWeight` has exactly two consumers
-    /// in 1.6: `AnimalEcosystemFull` and a debug string. `AnimalEcosystemFull` is the `while`
-    /// condition of `GenStep_Animals.Generate` (the one-shot map-gen population) AND the gate
-    /// in `WildAnimalSpawnerTick` (ongoing repopulation). Capping the target fixes the
-    /// initial herd and the long-run ceiling together.
+    /// The cap applies in play only. `DesiredTotalAnimalWeight` is read by
+    /// `AnimalEcosystemFull`, which gates `WildAnimalSpawnerTick` (ongoing repopulation) and
+    /// is the loop condition of `GenStep_Animals`. During `GenStep_Animals` the map is not
+    /// banded yet (`ABBandMap.Setup` runs after the gensteps), so this postfix returns early
+    /// and the starting herd is sized for the whole stack. The gensteps place it across the
+    /// whole stack, and the carve then clears every floor but the ground floor, so about one
+    /// floor's share survives (measured on a 126-wide three-floor temperate forest: a starting
+    /// weight of 2.5 to 4.4 against a one-floor target of 5.9).
     ///
     /// ⚠ THE SPAWN RATE IS DELIBERATELY LEFT ALONE. `WildAnimalSpawnerTick` fires on
     /// `TicksGame % 1213 == 0` and spawns ONE animal against `Rand.Chance(0.0269f *
@@ -89,9 +91,8 @@ namespace AsAboveSoBelow
             }
             catch (Exception e)
             {
-                // ⚠ ErrorOnce IS LOAD-BEARING HERE. This getter is the `while` condition of
-                // GenStep_Animals, which iterates up to 10,000 times - a bare Log.Error
-                // would emit ten thousand lines during map generation.
+                // ErrorOnce: this getter is read in loops (GenStep_Animals runs it up to
+                // 10,000 times), so a bare Log.Error could flood the log.
                 Log.ErrorOnce(ABLog.Tag + " V2: animal ecosystem cap threw: " + e,
                     762195938);
             }
