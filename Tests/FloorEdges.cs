@@ -1663,21 +1663,26 @@ public sealed class FloorEdgesArrivalsScenario : FloorEdgesArrivalCase
                 new { spawn = parms.spawnCenter.ToString(), pawns = at.Select(x => x.ToString()).ToArray() });
             Dismiss(raiders);
 
-            // Travellers cross to the opposite side of the floor they entered. Openings in the ground floor's top row
-            // (its north side) and its west side, both well over 100 cells from the gap: vanilla's side test sees no
-            // side for the gap (a seam row) and its fallback picks either opening; ours always picks the north one.
+            // The entry is on the ground floor's south side. Its north opening and the basement's north mouth
+            // are both reachable through open connectors. The west opening is reachable but on the wrong side.
             foreach (var cell in CellRect.FromLimits(20, 124, 24, 125).Cells.Concat(CellRect.FromLimits(0, 108, 1, 112).Cells))
                 FloorEdgesFixture.Clear(Map, cell);
             var bands = ABBands.CompOf(Map);
+            var entry = new IntVec3(102, 0, 64);
+            c.Check("the basement's north mouth is reachable from the gap through the open ladder",
+                Map.reachability.CanReach(entry, new IntVec3(114, 0, ArrivalRoutes.BasementTop),
+                    PathEndMode.OnCell, TraverseMode.NoPassClosedDoors, Danger.None));
             var dests = new List<string>();
             bool allNorth = true;
             for (int i = 0; i < 20; i++)
             {
-                bool travel = RCellFinder.TryFindTravelDestFrom(new IntVec3(102, 0, 64), Map, out IntVec3 dest);
-                allNorth &= travel && dest.z == 125 && ABFloorEdgeCells.OnFloorSide(bands, Map, dest, Rot4.North);
+                bool travel = RCellFinder.TryFindTravelDestFrom(entry, Map, out IntVec3 dest);
+                allNorth &= travel && (dest.z == 125 || ArrivalRoutes.OnMouthEdge(dest))
+                    && ABFloorEdgeCells.OnFloorSide(bands, Map, dest, Rot4.North)
+                    && Map.reachability.CanReach(entry, dest, PathEndMode.OnCell, TraverseMode.NoPassClosedDoors, Danger.None);
                 dests.Add(travel ? dest.ToString() : "none");
             }
-            c.Check("all floors: a traveller entering on the gap (the ground floor's bottom row) heads for its top row",
+            c.Check("all floors: a traveller entering on the south side heads for a reachable north edge",
                 allNorth, dests.GroupBy(x => x).ToDictionary(g => g.Key, g => g.Count()));
             FloorEdgesFixture.Retire(colonist);
         });
