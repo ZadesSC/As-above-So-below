@@ -1050,3 +1050,861 @@ public sealed class SkyLandingVanillaScenario : SkyLandingCase
     {
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Part 2 (P3): reach rules, the raid drop centre, mech clusters and the relay's visuals.
+
+/// <summary>Helpers for the part 2 cases.</summary>
+public static class SL2
+{
+    /// <summary>Column distance (x and row within the floor) between two cells, ignoring which floor they are on.</summary>
+    public static int ColumnDistance(IntVec3 a, IntVec3 b) =>
+        Math.Max(Math.Abs(a.x - b.x), Math.Abs(a.z % SL.Slot - b.z % SL.Slot));
+
+    /// <summary>Run <paramref name="f"/> with the named patch classes removed, then put them back.</summary>
+    public static T Without<T>(string[] names, Func<T> f)
+    {
+        var removed = new List<(MethodBase original, Patch patch, string kind)>();
+        foreach (var original in Harmony.GetAllPatchedMethods().ToList())
+        {
+            var info = Harmony.GetPatchInfo(original);
+            foreach (var p in info.Prefixes.Where(p => names.Contains(p.PatchMethod.DeclaringType.Name)))
+                removed.Add((original, p, "prefix"));
+            foreach (var p in info.Postfixes.Where(p => names.Contains(p.PatchMethod.DeclaringType.Name)))
+                removed.Add((original, p, "postfix"));
+        }
+        foreach (var r in removed)
+            new Harmony(r.patch.owner).Unpatch(r.original, r.patch.PatchMethod);
+        try
+        {
+            return f();
+        }
+        finally
+        {
+            foreach (var r in removed)
+            {
+                var hm = new HarmonyMethod(r.patch.PatchMethod, r.patch.priority, r.patch.before, r.patch.after);
+                if (r.kind == "prefix")
+                    new Harmony(r.patch.owner).Patch(r.original, prefix: hm);
+                else
+                    new Harmony(r.patch.owner).Patch(r.original, postfix: hm);
+            }
+        }
+    }
+
+    /// <summary>Errors and warnings logged while it is attached.</summary>
+    public sealed class LogWatch
+    {
+        public readonly List<string> Lines = new List<string>();
+        private bool on;
+
+        public void Start()
+        {
+            if (on)
+                return;
+            on = true;
+            Application.logMessageReceived += Got;
+        }
+
+        public void Stop()
+        {
+            if (!on)
+                return;
+            on = false;
+            Application.logMessageReceived -= Got;
+        }
+
+        private void Got(string condition, string stack, LogType type)
+        {
+            if ((type == LogType.Error || type == LogType.Exception || type == LogType.Warning) && Lines.Count < 40)
+                Lines.Add(type + ": " + (condition.Length > 300 ? condition.Substring(0, 300) : condition));
+        }
+    }
+
+    public static Faction Mechs(Context c)
+    {
+        var f = Faction.OfMechanoids;
+        if (f != null)
+            return f;
+        f = FactionGenerator.NewGeneratedFaction(new FactionGeneratorParms(FactionDefOf.Mechanoid, default, true));
+        Find.FactionManager.Add(f);
+        c.Event("faction-created", new { def = "Mechanoid" });
+        return Faction.OfMechanoids;
+    }
+
+    /// <summary>Remove every mechanoid thing and lord (so the runner's final save holds nothing unusual).</summary>
+    public static int ClearMechs(Map map)
+    {
+        int n = 0;
+        var mechs = Faction.OfMechanoids;
+        if (mechs == null)
+            return 0;
+        foreach (var t in map.listerThings.AllThings.Where(t => t.Faction == mechs && t.Spawned).ToList())
+        {
+            n++;
+            if (t is Pawn p)
+                FloorEdgesFixture.Retire(p);
+            else
+                t.Destroy();
+        }
+        foreach (var lord in map.lordManager.lords.Where(l => l.faction == mechs).ToList())
+            map.lordManager.RemoveLord(lord);
+        return n;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+public sealed class SkyLandingTradeReachScenario : SkyLandingCase
+{
+    // On the ground floor at the plateau's last column; the cell east of it is open ground, so vanilla picks this beacon
+    // and searches around it - which the drop re-base moves up onto the plateau.
+    public static readonly IntVec3 Beacon = new IntVec3(70, 0, 100);
+    private int tradeFrom, questFrom;
+    private TradeShip ship;
+
+    public override string Id => "aasb.sky-landing.trade-reach";
+    public override string Intent => "Trade drops and quest reward drops land where the colony can reach them; a real orbital trade delivers reachable silver";
+    public override string[] RequiredDefs =>
+        new[] { "AB2_LadderUp", "Granite", "Wall", "Door", "Steel", "PowerConduit", "Silver", "OrbitalTradeBeacon" };
+
+    private static readonly MethodInfo QuestPodSpot = AccessTools.Method(typeof(QuestPart_DropPods), "GetRandomDropSpot");
+    private static readonly MethodInfo QuestNodeSpot = AccessTools.Method(typeof(RimWorld.QuestGen.QuestNode_GetDropSpot), "TryFindDropSpot");
+
+    private readonly List<IntVec3> last = new List<IntVec3>();
+
+    private (SL.Places t, int unreachable, double msAvg, double msMax) Measure(string name, int n, Func<IntVec3> one)
+    {
+        var t = new SL.Places();
+        last.Clear();
+        int unreachable = 0;
+        double total = 0, max = 0;
+        for (int i = 0; i < n; i++)
+        {
+            var sw = Stopwatch.StartNew();
+            IntVec3 r = one();
+            double ms = sw.Elapsed.TotalMilliseconds;
+            total += ms;
+            max = Math.Max(max, ms);
+            t.Add(Map, r);
+            last.Add(r);
+            if (r.IsValid && !Map.reachability.CanReachColony(r))
+                unreachable++;
+        }
+        Ctx.Event("finder", new { name, n, unreachable, msAvg = total / n, msMax = max, t = t.Report() });
+        return (t, unreachable, total / n, max);
+    }
+
+    private IntVec3 QuestPod()
+    {
+        var part = new QuestPart_DropPods { mapParent = Map.Parent };
+        return (IntVec3)QuestPodSpot.Invoke(part, null);
+    }
+
+    private IntVec3 QuestNode()
+    {
+        var node = new RimWorld.QuestGen.QuestNode_GetDropSpot();
+        var args = new object[] { Map, 10f, null };
+        return (bool)QuestNodeSpot.Invoke(node, args) ? (IntVec3)args[2] : IntVec3.Invalid;
+    }
+
+    protected override void Arrange(Context c)
+    {
+        Do(() =>
+        {
+            RF.SetMode("AllFloors");
+            SL.Build(c);
+            colonist = Colonist(SL.ColonistAt);
+            RF.Spawn(c, "OrbitalTradeBeacon", Beacon);
+            Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+            c.Event("beacon", new { at = Beacon.ToString(), where = SL.Where(Map, Beacon), landingAbove = ABSkyLanding.Resolve(Map, SL.Bands(Map), Beacon).ToString() });
+
+            // Without the reach rule (the P2 build's behaviour): trade drops by the beacon land on the plateau.
+            var before = SL2.Without(new[] { "Patch_DropCellFinder_ABTradeDropSpot" }, () => Measure("TradeDropSpot, reach rule removed", 100, () => DropCellFinder.TradeDropSpot(Map)));
+            c.Check("control: without the reach rule, trade drops by a beacon under the plateau's edge land on the unreachable plateau",
+                before.t.Get("plateau") > 0, before.t.Report());
+
+            var trade = Measure("TradeDropSpot, no way up", 500, () => DropCellFinder.TradeDropSpot(Map));
+            var near = last.Where(x => x.IsValid).Select(x => SL2.ColumnDistance(x, Beacon)).OrderBy(d => d).ToList();
+            var nearReport = new { median = near[near.Count / 2], p90 = near[near.Count * 9 / 10], max = near[near.Count - 1] };
+            c.Event("trade-distance-from-beacon", nearReport);
+            c.Check("trade drops moved off the plateau stay near the beacon's column (90% within 20 columns)", nearReport.p90 <= 20, nearReport);
+            var pods = Measure("QuestPart_DropPods.GetRandomDropSpot, no way up", 500, QuestPod);
+            var node = Measure("QuestNode_GetDropSpot.TryFindDropSpot, no way up", 500, QuestNode);
+            foreach (var (name, m) in new[] { ("trade drops", trade), ("quest reward pods", pods), ("quest drop spots", node) })
+                c.Check(name + " with no way up: none on the plateau or mountaintop, every one a landing the colony can reach",
+                    m.t.Get("plateau") + m.t.Get("mountaintop") == 0 && m.t.Bad == 0 && m.unreachable == 0 && m.t.Invalid == 0,
+                    new { t = m.t.Report(), m.unreachable });
+            var roof = new IntVec3(124, 0, 146);
+            c.Event("rooftop-reach", new { colony = Map.reachability.CanReachColony(roof), colonist = colonist.CanReach(roof, PathEndMode.OnCell, Danger.Deadly),
+                edge = Map.reachability.CanReachBiggestMapEdgeDistrict(roof) });
+
+            var ladder = RF.Spawn(c, "AB2_LadderUp", SL.PlateauLadder);
+            Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+            var tradeL = Measure("TradeDropSpot, ladder up", 500, () => DropCellFinder.TradeDropSpot(Map));
+            var podsL = Measure("QuestPart_DropPods.GetRandomDropSpot, ladder up", 500, QuestPod);
+            var nodeL = Measure("QuestNode_GetDropSpot.TryFindDropSpot, ladder up", 500, QuestNode);
+            c.Check("with a ladder up: trade drops by the beacon land on the plateau, now reachable",
+                tradeL.t.Get("plateau") > 0 && tradeL.unreachable == 0 && tradeL.t.Bad == 0, tradeL.t.Report());
+            c.Check("with a ladder up: some quest reward drops land on the plateau, none unreachable or bad",
+                podsL.t.Get("plateau") > 0 && nodeL.t.Get("plateau") > 0 && podsL.unreachable + nodeL.unreachable == 0 && podsL.t.Bad + nodeL.t.Bad == 0,
+                new { pods = podsL.t.Report(), node = nodeL.t.Report() });
+            c.Event("reach-cost", new { trade = new { trade.msAvg, trade.msMax }, pods = new { pods.msAvg, pods.msMax }, node = new { node.msAvg, node.msMax } });
+            ladder.Destroy();
+            Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+            // A real orbital trade: the trader's goods come down by the vanilla delivery.
+            var kind = DefDatabase<TraderKindDef>.AllDefs.First(d => d.orbital);
+            ship = new TradeShip(kind);
+            Map.passingShipManager.AddShip(ship);
+            var silver = ThingMaker.MakeThing(ThingDefOf.Silver);
+            silver.stackCount = 300;
+            tradeFrom = Rec.Spawns.Count;
+            ship.GiveSoldThingToPlayer(silver, 300, colonist);
+            c.Event("trade-pod", Spawned(tradeFrom));
+            ClearLetters();
+        });
+        View(new IntVec3(70, 0, 105), 30f);
+        Do(() => StartVideo("trade-drop", 2, ("beacon", Beacon)));
+        UntilLanded("the trade pod lands");
+        Until("the silver is out of the pod", () => Map.listerThings.ThingsOfDef(ThingDefOf.Silver).Any(t => t.Spawned && t.stackCount == 300), 1500);
+        Hold(60);
+        Do(StopVideo);
+        Shot("trade-drop-landed");
+        View(new IntVec3(60, 0, 160), 30f);
+        Shot("trade-drop-plateau-empty");
+        Do(() =>
+        {
+            Map.passingShipManager.RemoveShip(ship);
+            questFrom = Rec.Spawns.Count;
+            var reward = new QuestPart_DropPods
+            {
+                mapParent = Map.Parent,
+                quest = new Quest { root = new QuestScriptDef() },
+                inSignal = "aasb.quest-reward",
+                sendStandardLetter = false,
+            };
+            reward.thingDefs.Add(new ThingDefCountClass(ThingDefOf.Gold, 37));
+            reward.Notify_QuestSignalReceived(new Signal(reward.inSignal));
+        });
+        UntilLanded("the quest reward pod lands");
+        Until("the gold is out of its pod", () => Map.listerThings.ThingsOfDef(ThingDefOf.Gold).Any(t => t.Spawned && t.stackCount == 37), 1500);
+    }
+
+    protected override void Verify(Context c)
+    {
+        var pod = Rec.Spawns.Skip(tradeFrom).Take(questFrom - tradeFrom).ToList();
+        var silver = Map.listerThings.ThingsOfDef(ThingDefOf.Silver).Where(t => t.stackCount == 300).ToList();
+        var where = silver.Select(t => t.Position + " " + SL.Where(Map, t.Position)).ToArray();
+        c.Event("trade-silver", new { pod = pod.Select(s => s.cell + " " + SL.Where(Map, s.cell)).ToArray(), silver = where });
+        c.Check("a real orbital trade delivers its silver where the colonist can reach it, not on the plateau",
+            pod.Count == 1 && silver.Count == 1 && !SL.Plateau.Contains(silver[0].Position)
+            && colonist.CanReach(silver[0], PathEndMode.Touch, Danger.Deadly), where);
+        var rewards = Map.listerThings.ThingsOfDef(ThingDefOf.Gold).Where(t => t.stackCount == 37).ToList();
+        var questCells = Rec.Spawns.Skip(questFrom).Select(s => s.cell).ToList();
+        c.Check("a random quest reward signal delivers its gold within reach",
+            questCells.Count == 1 && rewards.Count == 1 && !SL.Plateau.Contains(rewards[0].Position)
+            && colonist.CanReach(rewards[0], PathEndMode.Touch, Danger.Deadly),
+            new { pods = questCells.Select(s => s.ToString()).ToArray(),
+                gold = rewards.Select(t => t.Position + " " + SL.Where(Map, t.Position)).ToArray() });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+public sealed class SkyLandingRaidCentreScenario : SkyLandingCase
+{
+    public static readonly IntVec3[] Colony = { new IntVec3(145, 0, 30), new IntVec3(155, 0, 34) };
+    public static readonly IntVec3 BasementLadder = new IntVec3(142, 0, 22); // up to (142, 86)
+    private readonly List<Pawn> colonists = new List<Pawn>();
+    private readonly List<Pawn> raiders = new List<Pawn>();
+    private readonly List<Pawn> aimed = new List<Pawn>();
+    private readonly List<Pawn> fogDrop = new List<Pawn>();
+    private IncidentParms centreParms, aimedParms;
+    private int centreFrom, aimedFrom, fogFrom;
+    private bool centreLordAndReach, aimedLord, centreLetter, aimedLetter;
+    private readonly SL2.LogWatch watch = new SL2.LogWatch();
+    private readonly HashSet<int> refogged = new HashSet<int>();
+
+    public override string Id => "aasb.sky-landing.raid-centre";
+    public override string Intent => "A centre-drop raid on a basement colony drops on the ground above it; hostile drops may still land on an unreachable plateau";
+
+    private bool Fire(string defName, IncidentParms parms)
+    {
+        parms.target = Map;
+        parms.forced = true;
+        // A generated hidden faction counts as defeated once its last pawn has left; the test retires each raid.
+        parms.faction.defeated = false;
+        bool ok = DefDatabase<IncidentDef>.GetNamed(defName).Worker.TryExecute(parms);
+        Ctx.Event("incident", new { defName, ok, mode = parms.raidArrivalMode?.defName, spawnCenter = parms.spawnCenter.ToString(),
+            where = parms.spawnCenter.IsValid ? SL.Where(Map, parms.spawnCenter) : "invalid" });
+        return ok;
+    }
+
+    /// <summary>Retire raiders after clearing every pawn's busy stance: a stance can hold a retired pawn's verb, which the
+    /// runner's reload then cannot resolve.</summary>
+    private void Retire(List<Pawn> pawns)
+    {
+        foreach (var p in Map.mapPawns.AllPawnsSpawned.Concat(pawns).Distinct().ToList())
+            p.stances?.CancelBusyStanceHard();
+        Dismiss(pawns);
+    }
+
+    private int NearestColony(IntVec3 c) => colonists.Min(p => SL2.ColumnDistance(p.Position, c));
+
+    private List<Pawn> NewHostiles(HashSet<Pawn> before) =>
+        Map.mapPawns.AllPawnsSpawned.Where(p => p.Faction == Hostile() && !before.Contains(p)).ToList();
+
+    private bool LetterTargetsPods(int from)
+    {
+        var letters = Find.LetterStack.LettersListForReading;
+        var targets = letters.SelectMany(l => l.lookTargets?.targets ?? new List<GlobalTargetInfo>()).ToList();
+        Ctx.Event("letters", letters.Select(l => new
+        {
+            label = l.Label.ToString(),
+            targets = l.lookTargets?.targets.Select(t => t.Cell + " " + (t.Cell.IsValid ? SL.Where(Map, t.Cell) : "invalid")).ToArray(),
+        }).ToArray());
+        var pods = new HashSet<IntVec3>(Rec.Spawns.Skip(from).Select(s => s.cell));
+        return targets.Count > 0 && targets.All(t => t.Map == Map && pods.Contains(t.Cell));
+    }
+
+    protected override void Arrange(Context c)
+    {
+        Do(() =>
+        {
+            RF.SetMode("AllFloors");
+            SL.Build(c);
+            foreach (var at in Colony)
+                colonists.Add(Colonist(at));
+            RF.Spawn(c, "AB2_LadderUp", BasementLadder);
+            Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+            c.Event("colony", new { colonists = colonists.Select(p => p.Position + " " + SL.Where(Map, p.Position)).ToArray(),
+                groundAbove = ABSkyLanding.Resolve(Map, SL.Bands(Map), Colony[0]).ToString(),
+                reachGround = colonists[0].CanReach(new IntVec3(145, 0, 94), PathEndMode.OnCell, Danger.Deadly) });
+
+            // The finder itself: vanilla gives up on a basement colony; the retry drops above it.
+            var ours = new[] { "Patch_DropCellFinder_ABRaidDropCenterClose" };
+            var vanilla = SL2.Without(ours, () =>
+            {
+                int found = 0;
+                var sw = Stopwatch.StartNew();
+                for (int i = 0; i < 20; i++)
+                    if (DropCellFinder.TryFindRaidDropCenterClose(out IntVec3 _, Map))
+                        found++;
+                return new { tries = 20, found, ms = sw.Elapsed.TotalMilliseconds / 20 };
+            });
+            c.Event("raid-centre-vanilla", vanilla);
+            c.Check("control: without the retry, vanilla finds no drop centre for a basement colony", vanilla.found == 0, vanilla);
+
+            var t = new SL.Places();
+            int found2 = 0, unreachable = 0, far = 0;
+            var dist = new List<int>();
+            double total = 0, max = 0;
+            for (int i = 0; i < 300; i++)
+            {
+                var sw = Stopwatch.StartNew();
+                bool ok = DropCellFinder.TryFindRaidDropCenterClose(out IntVec3 spot, Map);
+                double ms = sw.Elapsed.TotalMilliseconds;
+                total += ms;
+                max = Math.Max(max, ms);
+                if (!ok)
+                    continue;
+                found2++;
+                t.Add(Map, spot);
+                int d = NearestColony(spot);
+                dist.Add(d);
+                if (d > 30)
+                    far++;
+                if (!Map.reachability.CanReachColony(spot))
+                    unreachable++;
+            }
+            dist.Sort();
+            var report = new { tries = 300, found = found2, unreachable, far, median = dist.Count > 0 ? dist[dist.Count / 2] : -1,
+                max = dist.Count > 0 ? dist[dist.Count - 1] : -1, msAvg = total / 300, msMax = max, t = t.Report() };
+            c.Event("raid-centre", report);
+            c.Check("a basement colony: every drop centre is a ground-floor landing above the colony, reachable, within 30 columns",
+                found2 == 300 && t.Bad == 0 && t.By.Keys.All(k => k == "ground") && unreachable == 0 && far == 0, report);
+
+            // Mech clusters' close-to-colony search (no close walk, radius 40): also finds a centre, no reach checks.
+            int mechFound = 0;
+            var mt = new SL.Places();
+            for (int i = 0; i < 100; i++)
+                if (DropCellFinder.TryFindRaidDropCenterClose(out IntVec3 s, Map, true, true, false, 40))
+                {
+                    mechFound++;
+                    mt.Add(Map, s);
+                }
+            c.Event("raid-centre-mech", new { found = mechFound, t = mt.Report() });
+            c.Check("the mech cluster form (no close walk) also finds landings above the colony", mechFound == 100 && mt.Bad == 0, mt.Report());
+
+            // A real centre-drop raid.
+            watch.Start();
+            ClearLetters();
+            var before = new HashSet<Pawn>(Map.mapPawns.AllPawnsSpawned);
+            centreFrom = Rec.Spawns.Count;
+            centreParms = new IncidentParms
+            {
+                faction = Hostile(), points = 300f, raidArrivalMode = PawnsArrivalModeDefOf.CenterDrop,
+                raidStrategy = RaidStrategyDefOf.ImmediateAttack,
+            };
+            Fire("RaidEnemy", centreParms);
+            c.Event("centre-raid-pods", Spawned(centreFrom));
+            centreLetter = LetterTargetsPods(centreFrom);
+        });
+        View(new IntVec3(150, 0, 94), 30f);
+        Do(() => StartVideo("raid-centre-ground", 2, ("over the colony", new IntVec3(150, 0, 94))));
+        UntilLanded("the centre-drop raid's pods land", 3000);
+        Until("the raiders leave their pods", () => !Map.listerThings.ThingsOfDef(ThingDefOf.ActiveDropPod).Any(t => t is ActiveTransporter a
+            && a.Contents?.innerContainer.Any(x => x is Pawn) == true), 2000);
+        Hold(120);
+        Do(StopVideo);
+        Shot("raid-centre-landed");
+        View(new IntVec3(150, 0, 30), 30f);
+        Shot("raid-centre-basement");
+        Do(() =>
+        {
+            raiders.AddRange(Map.mapPawns.AllPawnsSpawned.Where(p => p.Faction == Hostile()));
+            foreach (var p in raiders)
+                Track(p);
+        });
+        Hold(600);
+        Do(() =>
+        {
+            Ctx.Event("centre-raiders", raiders.Select(p => new { pos = p.Position.ToString(), where = SL.Where(Map, p.Position),
+                lord = p.GetLord()?.LordJob?.GetType().Name, toil = p.GetLord()?.CurLordToil?.GetType().Name, job = p.CurJobDef?.defName,
+                reach = p.Spawned && p.CanReach(colonists[0], PathEndMode.Touch, Danger.Deadly) }).ToArray());
+            centreLordAndReach = raiders.Count > 0 && raiders.All(p => p.Spawned && p.GetLord() != null
+                && p.CanReach(colonists[0], PathEndMode.Touch, Danger.Deadly));
+            Retire(raiders);
+            ClearLetters();
+
+            // Decision 4 and the stale cell: a hostile drop aimed under the plateau lands on the unreachable plateau.
+            // The raid's spawn centre stays at the aimed cell; the lord, letter and staging must still behave.
+            var before = new HashSet<Pawn>(Map.mapPawns.AllPawnsSpawned);
+            aimedFrom = Rec.Spawns.Count;
+            aimedParms = new IncidentParms
+            {
+                faction = Hostile(), points = 200f, raidArrivalMode = DefDatabase<PawnsArrivalModeDef>.GetNamed("SpecificDropDebug"),
+                raidStrategy = DefDatabase<RaidStrategyDef>.GetNamed("StageThenAttack"), spawnCenter = new IntVec3(45, 0, 95),
+                dropInRadius = 10,
+            };
+            Fire("RaidEnemy", aimedParms);
+            Ctx.Event("aimed-raid-pods", Spawned(aimedFrom));
+            aimedLetter = LetterTargetsPods(aimedFrom);
+        });
+        View(new IntVec3(50, 0, 159), 30f);
+        Do(() => StartVideo("raid-aimed-plateau", 2, ("aimed under here", new IntVec3(45, 0, 159))));
+        UntilLanded("the aimed raid's pods land", 3000);
+        Until("the aimed raiders leave their pods", () => !Map.listerThings.ThingsOfDef(ThingDefOf.ActiveDropPod).Any(t => t is ActiveTransporter a
+            && a.Contents?.innerContainer.Any(x => x is Pawn) == true), 2000);
+        Hold(90);
+        Do(StopVideo);
+        Do(() =>
+        {
+            aimed.AddRange(Map.mapPawns.AllPawnsSpawned.Where(p => p.Faction == Hostile()));
+            foreach (var p in aimed)
+                Track(p);
+        });
+        Hold(1500);
+        Do(() =>
+        {
+            Ctx.Event("aimed-raiders", aimed.Select(p => new { pos = p.Position.ToString(), where = SL.Where(Map, p.Position),
+                lord = p.GetLord()?.LordJob?.GetType().Name, toil = p.GetLord()?.CurLordToil?.GetType().Name, job = p.CurJobDef?.defName }).ToArray());
+            aimedLord = aimed.Count > 0 && aimed.All(p => p.Spawned && p.GetLord() != null);
+            Retire(aimed);
+            ClearLetters();
+
+            // The random-drop reach check's worst case, and a hostile random drop that has only unreachable landings:
+            // fog the ground floor and basement, so the only unfogged landings are the plateau and the mountaintop.
+            var bands = SL.Bands(Map);
+            foreach (var cell in Map.AllCells)
+                if (bands.BandOf(cell) <= 1 && !cell.Fogged(Map))
+                    refogged.Add(Map.cellIndices.CellToIndex(cell));
+            Map.fogGrid.Refog(CellRect.FromLimits(0, 0, Map.Size.x - 1, 127));
+            var rt = new SL.Places();
+            double total = 0, max = 0;
+            for (int i = 0; i < 200; i++)
+            {
+                var sw = Stopwatch.StartNew();
+                rt.Add(Map, DropCellFinder.RandomDropSpot(Map));
+                double ms = sw.Elapsed.TotalMilliseconds;
+                total += ms;
+                max = Math.Max(max, ms);
+            }
+            var sw2 = Stopwatch.StartNew();
+            bool safe = DropCellFinder.FindSafeLandingSpot(out IntVec3 safeSpot, null, Map);
+            double safeMs = sw2.Elapsed.TotalMilliseconds;
+            var cost = new { randomDropSpot = new { n = 200, msAvg = total / 200, msMax = max }, findSafeLandingSpot = new { found = safe, ms = safeMs },
+                t = rt.Report() };
+            Ctx.Event("reach-worst-case", cost);
+            int skyLandings = rt.Get("plateau") + rt.Get("mountaintop") + rt.Get("floored-rooftop") + rt.Get("rooftop");
+            Ctx.Check("with no reachable landing, random drops still land on the unreachable sky landings (plateau, mountaintop, floored or built-on rooftop), never a bad cell",
+                rt.Bad == 0 && rt.Invalid == 0 && skyLandings == rt.Total && rt.Get("plateau") > 0, rt.Report());
+            Ctx.Check("reach-check worst case is bounded: RandomDropSpot under 20 ms, FindSafeLandingSpot under 2 s",
+                max < 20 && safeMs < 2000, cost);
+
+            var before = new HashSet<Pawn>(Map.mapPawns.AllPawnsSpawned);
+            fogFrom = Rec.Spawns.Count;
+            Fire("RaidEnemy", new IncidentParms
+            {
+                faction = Hostile(), points = 200f, raidArrivalMode = PawnsArrivalModeDefOf.RandomDrop,
+                raidStrategy = RaidStrategyDefOf.ImmediateAttack, podOpenDelay = 30,
+            });
+            Ctx.Event("fog-raid-pods", Spawned(fogFrom));
+        });
+        UntilLanded("the random-drop raid's pods land", 3000);
+        Until("the random-drop raiders leave their pods", () => !Map.listerThings.ThingsOfDef(ThingDefOf.ActiveDropPod).Any(t => t is ActiveTransporter a
+            && a.Contents?.innerContainer.Any(x => x is Pawn) == true), 2000);
+        Do(() =>
+        {
+            fogDrop.AddRange(Map.mapPawns.AllPawnsSpawned.Where(p => p.Faction == Hostile()));
+            foreach (var p in fogDrop)
+                Track(p);
+            Ctx.Event("fog-raiders", fogDrop.Select(p => p.Position + " " + SL.Where(Map, p.Position)).ToArray());
+            Retire(fogDrop);
+            foreach (int i in refogged)
+                Map.fogGrid.Unfog(Map.cellIndices.IndexToCell(i));
+            watch.Stop();
+            ClearLetters();
+        });
+    }
+
+    protected override void Verify(Context c)
+    {
+        watch.Stop();
+        var pods = Rec.Spawns.Skip(centreFrom).Take(aimedFrom - centreFrom).ToList();
+        var podCells = pods.Select(s => s.cell + " " + SL.Where(Map, s.cell) + " d" + NearestColony(s.cell)).ToArray();
+        c.Check("the centre-drop raid stayed a centre drop, with its centre on the ground above the colony",
+            centreParms.raidArrivalMode == PawnsArrivalModeDefOf.CenterDrop && centreParms.spawnCenter.IsValid
+            && SL.Where(Map, centreParms.spawnCenter) == "ground" && NearestColony(centreParms.spawnCenter) <= 30,
+            new { mode = centreParms.raidArrivalMode?.defName, centre = centreParms.spawnCenter.ToString() });
+        c.Check("its pods landed on the ground floor near the centre, not at a random cell",
+            pods.Count > 0 && pods.All(s => SL.Where(Map, s.cell) == "ground" && SL2.ColumnDistance(s.cell, centreParms.spawnCenter) <= 20), podCells);
+        c.Check("its raiders came out on the ground above the colony, under a raid lord, with a route down to the colonists",
+            centreLordAndReach, raiders.Count);
+
+        var aimedPods = Rec.Spawns.Skip(aimedFrom).Take(fogFrom - aimedFrom).ToList();
+        c.Check("a hostile drop aimed under the unreachable plateau lands on the plateau (decision 4)",
+            aimedPods.Count > 0 && aimedPods.All(s => SL.Where(Map, s.cell) == "plateau"),
+            aimedPods.Select(s => s.cell + " " + SL.Where(Map, s.cell)).ToArray());
+        c.Check("its raid kept the aimed cell as its spawn centre (the accepted stale cell) and the raiders got a lord",
+            aimedParms.spawnCenter == new IntVec3(45, 0, 95) && aimedLord, new { centre = aimedParms.spawnCenter.ToString(), aimed.Count });
+
+        c.Check("both raid letters point to the actual pods", centreLetter && aimedLetter,
+            new { centreLetter, aimedLetter });
+
+        var fogPods = Rec.Spawns.Skip(fogFrom).ToList();
+        c.Check("a hostile random drop with only unreachable landings lands on them (sky floor landings)",
+            fogPods.Count > 0 && fogPods.All(s => SL.BandOf(Map, s.cell) == 2 && SL.Landing(Map, s.cell)),
+            fogPods.Select(s => s.cell + " " + SL.Where(Map, s.cell)).ToArray());
+        var relevant = watch.Lines.Where(l => !l.Contains("[AASB test]")).ToList();
+        c.Event("log-during-raids", relevant);
+        c.Check("no error or warning was logged while the raids landed and their lords ran", relevant.Count == 0, relevant);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+public sealed class SkyLandingMechClusterScenario : SkyLandingCase
+{
+    private static IntVec3 vanillaResult = IntVec3.Invalid;
+    private Harmony probe;
+    private int plateauFrom = -1, groundFrom = -1, spawnFrom = -1, fallbackFrom, endFrom;
+    private int plateauSeed = -1, groundSeed = -1;
+    private readonly Dictionary<string, List<string>> buildings = new Dictionary<string, List<string>>();
+
+    public override string Id => "aasb.sky-landing.mech-cluster";
+    public override string Intent => "Mech clusters land whole on one floor: 200 positions, a real incident on the plateau and on the ground, a spawn aimed under the plateau";
+
+    private static void VanillaProbe(IntVec3 __result) => vanillaResult = __result;
+
+    private static bool OneFloor(Map map, CellRect r)
+    {
+        var bands = SL.Bands(map);
+        int b = -1;
+        foreach (var x in r)
+        {
+            if (!x.InBounds(map) || !SL.Landing(map, x))
+                return false;
+            if (b < 0)
+                b = bands.BandOf(x);
+            else if (bands.BandOf(x) != b)
+                return false;
+        }
+        return true;
+    }
+
+    private bool Fire(IncidentParms parms)
+    {
+        parms.target = Map;
+        parms.forced = true;
+        bool ok = IncidentDefOf.MechCluster.Worker.TryExecute(parms);
+        Ctx.Event("incident", new { defName = "MechCluster", ok });
+        return ok;
+    }
+
+    private Dictionary<string, int> Landed(int from, int to) =>
+        Rec.Spawns.Skip(from).Take(to - from).GroupBy(s => SL.Where(Map, s.cell)).ToDictionary(g => g.Key, g => g.Count());
+
+    private void RecordBuildings(string name)
+    {
+        var list = Map.listerThings.AllThings.Where(t => t.Faction == Faction.OfMechanoids && t is Building && t.Spawned).ToList();
+        buildings[name] = list.Select(t => SL.Where(Map, t.Position)).ToList();
+        Ctx.Event("cluster-buildings", new { name, things = list.Select(t => t.def.defName + " " + t.Position + " " + SL.Where(Map, t.Position)).ToArray() });
+    }
+
+    public override void Teardown(Context c)
+    {
+        probe?.UnpatchAll(probe.Id);
+        base.Teardown(c);
+    }
+
+    protected override void Arrange(Context c)
+    {
+        Do(() =>
+        {
+            RF.SetMode("AllFloors");
+            SL.Build(c);
+            colonist = Colonist(SL.ColonistAt);
+            SL2.Mechs(c);
+            probe = new Harmony("aasb.test.sky-landing.mech-probe");
+            probe.Patch(AccessTools.Method(typeof(MechClusterUtility), nameof(MechClusterUtility.FindClusterPosition)),
+                postfix: new HarmonyMethod(typeof(SkyLandingMechClusterScenario), nameof(VanillaProbe)) { priority = Priority.First });
+        });
+        var t = new SL.Places();
+        int bad = 0, vanillaBad = 0, n = 0;
+        var sizes = new List<string>();
+        MechClusterSketch sketch = null;
+        Repeat("200 cluster positions", 200, 120, i =>
+        {
+            if (i % 10 == 0)
+            {
+                sketch = MechClusterGenerator.GenerateClusterSketch(1500f + 150f * (i / 10), Map);
+                var r0 = ABSkyLanding.ClusterRect(sketch, IntVec3.Zero);
+                sizes.Add(r0.Width + "x" + r0.Height);
+            }
+            IntVec3 pos = MechClusterUtility.FindClusterPosition(Map, sketch, 100, i % 2 == 0 ? 0.5f : 0f);
+            n++;
+            t.Add(Map, pos);
+            if (!pos.IsValid || !OneFloor(Map, ABSkyLanding.ClusterRect(sketch, pos)))
+                bad++;
+            if (!vanillaResult.IsValid || !OneFloor(Map, ABSkyLanding.ClusterRect(sketch, vanillaResult)))
+                vanillaBad++;
+        }, (done, secs) =>
+        {
+            var report = new { done, secs, bad, vanillaBad, sizes, t = t.Report() };
+            Ctx.Event("cluster-positions", report);
+            Ctx.Check("every cluster position (" + done + ") puts the whole cluster on one floor's landings", done == 200 && bad == 0, report);
+        });
+        // Seeds whose real incident lands on the plateau and on the ground: the incident makes the same random calls
+        // as this prediction.
+        Repeat("find seeds", 400, 150, seed =>
+        {
+            if (plateauSeed >= 0 && groundSeed >= 0)
+                return;
+            Rand.PushState(seed + 1);
+            var sk = MechClusterGenerator.GenerateClusterSketch(1500f, Map);
+            IntVec3 pos = MechClusterUtility.FindClusterPosition(Map, sk, 100, 0.5f);
+            Rand.PopState();
+            string w = pos.IsValid ? SL.Where(Map, pos) : "invalid";
+            if (w == "plateau" && plateauSeed < 0)
+                plateauSeed = seed + 1;
+            else if (w == "ground" && groundSeed < 0)
+                groundSeed = seed + 1;
+        }, (done, secs) => Ctx.Event("cluster-seeds", new { done, secs, plateauSeed, groundSeed }));
+        Do(() =>
+        {
+            Ctx.Check("found a seed for each floor", plateauSeed >= 0 && groundSeed >= 0, new { plateauSeed, groundSeed });
+            plateauFrom = Rec.Spawns.Count;
+            if (plateauSeed >= 0)
+            {
+                Rand.PushState(plateauSeed);
+                Fire(new IncidentParms { points = 1500f });
+                Rand.PopState();
+            }
+            Ctx.Event("plateau-cluster", Spawned(plateauFrom));
+            ClearLetters();
+        });
+        View(new IntVec3(45, 0, 158), 40f);
+        Do(() => StartVideo("mech-cluster-plateau", 2));
+        UntilLanded("the plateau cluster lands", 3000);
+        Until("its pods have opened", () => !Map.listerThings.AllThings.Any(t => t is ActiveTransporter), 3000);
+        Hold(90);
+        Do(StopVideo);
+        Shot("mech-cluster-plateau");
+        Do(() =>
+        {
+            RecordBuildings("plateau incident");
+            Ctx.Event("cleared", SL2.ClearMechs(Map));
+            groundFrom = Rec.Spawns.Count;
+            if (groundSeed >= 0)
+            {
+                Rand.PushState(groundSeed);
+                Fire(new IncidentParms { points = 1500f });
+                Rand.PopState();
+            }
+            ClearLetters();
+        });
+        UntilLanded("the ground cluster lands", 3000);
+        Until("its pods have opened", () => !Map.listerThings.AllThings.Any(t => t is ActiveTransporter), 3000);
+        Do(() =>
+        {
+            RecordBuildings("ground incident");
+            Ctx.Event("cleared", SL2.ClearMechs(Map));
+            spawnFrom = Rec.Spawns.Count;
+            var sk = MechClusterGenerator.GenerateClusterSketch(800f, Map);
+            var r = ABSkyLanding.ClusterRect(sk, IntVec3.Zero);
+            Ctx.Event("spawn-cluster-sketch", new { size = r.Width + "x" + r.Height });
+            MechClusterUtility.SpawnCluster(new IntVec3(45, 0, 95), Map, sk, dropInPods: true, canAssaultColony: false);
+            fallbackFrom = Rec.Spawns.Count;
+        });
+        UntilLanded("the spawned cluster lands", 3000);
+        Until("its pods have opened", () => !Map.listerThings.AllThings.Any(t => t is ActiveTransporter), 3000);
+        Do(() =>
+        {
+            RecordBuildings("SpawnCluster under the plateau");
+            Ctx.Event("cleared", SL2.ClearMechs(Map));
+            ClearLetters();
+
+            // Alternating air and gravel columns rule out a 65-cell footprint near the aim.
+            // Open ground farther east still has room for it.
+            var stripes = CellRect.FromLimits(0, 128, 104, 189);
+            var air = c.Def<TerrainDef>("AB_OpenAir");
+            var gravel = c.Def<TerrainDef>("Gravel");
+            foreach (IntVec3 cell in stripes)
+                Map.terrainGrid.SetTerrain(cell, cell.x % 2 == 0 ? gravel : air);
+            var wide = new Sketch();
+            wide.AddThing(ThingDefOf.Wall, IntVec3.Zero, Rot4.North, c.Def<ThingDef>("BlocksGranite"));
+            wide.AddThing(ThingDefOf.Wall, new IntVec3(64, 0, 0), Rot4.North, c.Def<ThingDef>("BlocksGranite"));
+            var fallback = new MechClusterSketch(wide, new List<MechClusterSketch.Mech>(), true);
+            var aim = new IntVec3(20, 0, 95);
+            MechClusterUtility.SpawnCluster(aim, Map, fallback);
+            endFrom = Rec.Spawns.Count;
+        });
+        UntilLanded("the wide cluster lands", 3000);
+        Until("its pods have opened", () => !Map.listerThings.AllThings.Any(t => t is ActiveTransporter), 3000);
+        Do(() =>
+        {
+            RecordBuildings("wide cluster");
+            Ctx.Event("cleared", SL2.ClearMechs(Map));
+        });
+    }
+
+    protected override void Verify(Context c)
+    {
+        var plateau = Landed(plateauFrom, groundFrom);
+        var ground = Landed(groundFrom, spawnFrom);
+        var spawned = Landed(spawnFrom, fallbackFrom);
+        var fallback = Landed(fallbackFrom, endFrom);
+        c.Event("cluster-landings", new { plateau, ground, spawned, fallback, buildings });
+        List<string> B(string k) => buildings.TryGetValue(k, out var v) ? v : new List<string>();
+        c.Check("a real mech cluster incident lands whole on the plateau",
+            plateau.Count == 1 && plateau.ContainsKey("plateau") && B("plateau incident").Count > 0 && B("plateau incident").All(w => w == "plateau"),
+            new { plateau, b = B("plateau incident").Distinct().ToArray() });
+        c.Check("a real mech cluster incident lands whole on the ground floor",
+            ground.Count > 0 && ground.Keys.All(k => k == "ground") && B("ground incident").Count > 0 && B("ground incident").All(w => w == "ground"),
+            new { ground, b = B("ground incident").Distinct().ToArray() });
+        c.Check("SpawnCluster aimed under the plateau lands whole on the plateau",
+            spawned.Count == 1 && spawned.ContainsKey("plateau") && B("SpawnCluster under the plateau").All(w => w == "plateau"),
+            new { spawned, b = B("SpawnCluster under the plateau").Distinct().ToArray() });
+        c.Check("a wide cluster with no nearby footprint lands whole on the distant ground floor",
+            fallback.Count == 1 && fallback.TryGetValue("ground", out int pods) && pods == 2
+            && B("wide cluster").Count == 2 && B("wide cluster").All(w => w == "ground"),
+            new { fallback, b = B("wide cluster").ToArray() });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+public sealed class SkyLandingRelayScenario : SkyLandingCase
+{
+    private readonly List<(string name, int from, int to)> drops = new List<(string, int, int)>();
+
+    public override string Id => "aasb.sky-landing.relay";
+    public override FixtureProvider Fixture => new FloorEdgesFixture(4);
+    public override string Intent => "How falling pods look from each floor: on a plateau, through open sky, into a roofed room, a ship chunk and a shuttle";
+
+    private static readonly Type Relay = AccessTools.TypeByName("AsAboveSoBelow.ABSkyfallerRelay");
+
+    private int Relayed()
+    {
+        var table = AccessTools.Field(Relay, "live").GetValue(null) as System.Runtime.CompilerServices.ConditionalWeakTable<Map, List<Skyfaller>>;
+        return table != null && table.TryGetValue(Map, out var list) ? list.Count(s => s != null && s.Spawned) : -1;
+    }
+
+    private void Drop(string name, IntVec3 view, Action spawn)
+    {
+        int from = 0;
+        Do(() =>
+        {
+            from = Rec.Spawns.Count;
+            spawn();
+            Ctx.Event("drop", new { name, relayed = Relayed(), spawns = Spawned(from) });
+        });
+        View(view, 26f);
+        Do(() => StartVideo("relay-" + name, 2));
+        UntilLanded(name + " lands", 3000);
+        Hold(40);
+        Do(() =>
+        {
+            StopVideo();
+            drops.Add((name, from, Rec.Spawns.Count));
+        });
+    }
+
+    protected override void Arrange(Context c)
+    {
+        Do(() =>
+        {
+            RF.SetMode("AllFloors");
+            SL.Build(c);
+            var openAir = c.Def<TerrainDef>("AB_OpenAir");
+            var upperFloor = SL.Bands(Map).RectOfBand(3);
+            foreach (var cell in upperFloor)
+            {
+                FloorEdgesFixture.Clear(Map, cell);
+                Map.terrainGrid.SetTerrain(cell, openAir);
+                Map.roofGrid.SetRoof(cell, null);
+            }
+            Map.roofCollapseBuffer.Clear();
+            colonist = Colonist(SL.ColonistAt);
+        });
+        Drop("plateau-from-sky", new IntVec3(45, 0, 159), () =>
+            TransportersArrivalActionUtility.DropTravellingDropPods(new List<ActiveTransporterInfo> { SL.Pod(c) }, new IntVec3(45, 0, 95), Map));
+        Drop("plateau-from-above", new IntVec3(45, 0, 223), () =>
+            TransportersArrivalActionUtility.DropTravellingDropPods(new List<ActiveTransporterInfo> { SL.Pod(c) }, new IntVec3(45, 0, 95), Map));
+        Drop("plateau-from-ground", new IntVec3(45, 0, 95), () =>
+            TransportersArrivalActionUtility.DropTravellingDropPods(new List<ActiveTransporterInfo> { SL.Pod(c) }, new IntVec3(50, 0, 100), Map));
+        Drop("open-sky-from-sky", new IntVec3(100, 0, 160), () => DropPodUtility.MakeDropPodAt(new IntVec3(100, 0, 96), Map, SL.Pod(c)));
+        Drop("open-sky-from-ground", new IntVec3(100, 0, 96), () => DropPodUtility.MakeDropPodAt(new IntVec3(104, 0, 98), Map, SL.Pod(c)));
+        Drop("roof-punch-from-rooftop", new IntVec3(127, 0, 149), () =>
+            DropPodUtility.DropThingsNear(new IntVec3(129, 0, 86), Map, new[] { ThingMaker.MakeThing(ThingDefOf.Steel) }, canRoofPunch: true));
+        Drop("chunk-and-shuttle-on-plateau", new IntVec3(45, 0, 160), () =>
+        {
+            SkyfallerMaker.SpawnSkyfaller(ThingDefOf.ShipChunkIncoming, ThingDefOf.ShipChunk, new IntVec3(32, 0, 168), Map);
+            SkyfallerMaker.SpawnSkyfaller(ThingDefOf.ShuttleIncoming, ThingMaker.MakeThing(ThingDefOf.Shuttle), new IntVec3(55, 0, 152), Map);
+        });
+        Shot("relay-chunk-shuttle-landed");
+        Do(() =>
+        {
+            foreach (var t in Map.listerThings.AllThings.Where(t => (t.def == ThingDefOf.Shuttle || t.def == ThingDefOf.ShipChunk) && t.Spawned).ToList())
+                t.Destroy();
+        });
+    }
+
+    protected override void Verify(Context c)
+    {
+        var rows = drops.Select(d => new { d.name, landed = Rec.Spawns.Skip(d.from).Take(d.to - d.from).Select(s => s.def + " " + s.cell + " " + SL.Where(Map, s.cell)).ToArray() }).ToList();
+        c.Event("relay-drops", rows);
+        string W(string name, int i = 0)
+        {
+            var d = drops.FirstOrDefault(x => x.name == name);
+            var s = Rec.Spawns.Skip(d.from).Take(d.to - d.from).ToList();
+            return i < s.Count ? SL.Where(Map, s[i].cell) : "none";
+        }
+        c.Check("every relay drop landed where the ray cast says: plateau from three viewpoints, ground from two, room, plateau",
+            W("plateau-from-sky") == "plateau" && W("plateau-from-above") == "plateau" && W("plateau-from-ground") == "plateau" && W("open-sky-from-sky") == "ground"
+            && W("open-sky-from-ground") == "ground" && W("roof-punch-from-rooftop") == "room"
+            && W("chunk-and-shuttle-on-plateau", 0) == "plateau" && W("chunk-and-shuttle-on-plateau", 1) == "plateau", rows);
+    }
+}

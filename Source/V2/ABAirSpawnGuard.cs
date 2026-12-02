@@ -57,11 +57,12 @@ namespace AsAboveSoBelow
     /// crossing a level (§41 combat), motes, flecks and gas. All of those are either a
     /// distinct C# type or a non-ground ThingCategory, and both tests are applied.
     ///
-    /// ⚠ INERT DURING GENERATION, ON PURPOSE. `ABBandMap.Banded` is still false while
-    /// gensteps run, so this never fires in the generation window - where the carve is the
-    /// better-informed authority and is about to delete the whole band's contents anyway.
-    /// The bug being fixed happens strictly after that window, which is precisely why the
-    /// carve missed it.
+    /// Off during generation, on purpose. Gensteps run before the map is banded, so the
+    /// `Banded` test turns the guard off for them. The carve and the band dressing run with
+    /// `Banded` already true, inside `ABBandedGeneration.CarveInProgress`, and the guard
+    /// returns early for that flag: the carve decides where band content goes. After that,
+    /// only the tick-0 decoration window is handled specially (loose decoration off the
+    /// ground floor moves to it).
     /// </summary>
     public static class ABAirSpawnGuard
     {

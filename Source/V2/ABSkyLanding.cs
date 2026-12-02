@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using RimWorld;
+using RimWorld.QuestGen;
 using Verse;
 
 namespace AsAboveSoBelow
@@ -25,7 +27,9 @@ namespace AsAboveSoBelow
     /// (`CanPhysicallyDropInto`, `SkyfallerCanLandAt`, `TryFindSkyfallerCell`,
     /// `ShuttleCanLandHere`); re-bases move a requested cell to its column's landing
     /// (`TryFindDropSpotNear`, `RandomDropSpot`); a spawn-time backstop moves an incoming
-    /// skyfaller that skipped them.
+    /// skyfaller that skipped them. Reach rules keep trade drops and quest rewards where the
+    /// colony can reach them; a centre-drop raid on a colony with no landing near it drops on
+    /// the landing above it; a mech cluster lands whole on one floor.
     /// </summary>
     public static class ABSkyLanding
     {
@@ -44,18 +48,19 @@ namespace AsAboveSoBelow
         /// the roof of the cell below, so a drop passes through to that cell.</summary>
         public static bool IsBareRooftop(Map map, IntVec3 c)
         {
-            return IsRooftopTerrain(map.terrainGrid.TerrainAt(c)) && c.GetFirstBuilding(map) == null;
+            return IsBareRooftop(map, c, map.terrainGrid.TerrainAt(c));
+        }
+
+        private static bool IsBareRooftop(Map map, IntVec3 c, TerrainDef terrain)
+        {
+            return IsRooftopTerrain(terrain) && c.GetFirstBuilding(map) == null;
         }
 
         /// <summary>True when a drop falls through this sky cell to the floor below.</summary>
         public static bool Passes(Map map, IntVec3 c)
         {
             TerrainDef t = map.terrainGrid.TerrainAt(c);
-            if (t == ABDefOf.AB_OpenAir || t == ABDefOf.AB_WallTop)
-            {
-                return true;
-            }
-            return IsRooftopTerrain(t) && c.GetFirstBuilding(map) == null;
+            return t == ABDefOf.AB_OpenAir || t == ABDefOf.AB_WallTop || IsBareRooftop(map, c, t);
         }
 
         /// <summary>True when sky floors can take drops: "All floors" mode, and not while the map
@@ -178,6 +183,15 @@ namespace AsAboveSoBelow
         public static bool TryRandomLanding(Map map, ABBandMap bands, Predicate<IntVec3> validator, int tries,
             int reachChecks, out IntVec3 cell)
         {
+            return TryRandomLanding(map, bands, validator, tries, reachChecks, out cell, out _);
+        }
+
+        /// <summary>As above; <paramref name="reached"/> says whether the answer passed a reach
+        /// check.</summary>
+        public static bool TryRandomLanding(Map map, ABBandMap bands, Predicate<IntVec3> validator, int tries,
+            int reachChecks, out IntVec3 cell, out bool reached)
+        {
+            reached = false;
             IntVec3 fallback = IntVec3.Invalid;
             int width = map.Size.x;
             int height = bands.bandHeight;
@@ -200,6 +214,7 @@ namespace AsAboveSoBelow
                 if (map.reachability.CanReachColony(c))
                 {
                     cell = c;
+                    reached = true;
                     return true;
                 }
                 if (!fallback.IsValid)
@@ -209,6 +224,217 @@ namespace AsAboveSoBelow
             }
             cell = fallback;
             return fallback.IsValid;
+        }
+
+        /// <summary>A random ground-floor landing (a ground cell with nothing above it that stops
+        /// drops) that passes <paramref name="validator"/>.</summary>
+        public static bool TryRandomGroundLanding(Map map, ABBandMap bands, Predicate<IntVec3> validator, int tries,
+            out IntVec3 cell)
+        {
+            int width = map.Size.x;
+            int height = bands.bandHeight;
+            int baseZ = bands.surfaceBand * bands.Slot;
+            for (int i = 0; i < tries; i++)
+            {
+                int x = Rand.Range(0, width);
+                int localZ = Rand.Range(0, height);
+                if (HitBand(map, bands, x, localZ) != bands.surfaceBand)
+                {
+                    continue;
+                }
+                IntVec3 c = new IntVec3(x, 0, baseZ + localZ);
+                if (validator == null || validator(c))
+                {
+                    cell = c;
+                    return true;
+                }
+            }
+            cell = IntVec3.Invalid;
+            return false;
+        }
+
+        /// <summary>
+        /// A landing in a column near <paramref name="anchor"/>'s column. Each round draws up to
+        /// 20 columns within the round's radius (<paramref name="radius"/> plus
+        /// <paramref name="grow"/> per round) of the anchor's column, lands each by the ray
+        /// cast, and takes the first that passes <paramref name="validator"/>. In the first
+        /// <paramref name="reachRounds"/> rounds that cell must also reach the colony; after
+        /// that the first cell that passed is taken. Measured in columns, so a colony in the
+        /// basement or under a plateau gets the landing above it, then landings around that.
+        /// </summary>
+        public static bool TryLandingNearColumn(Map map, ABBandMap bands, IntVec3 anchor, int radius, int grow,
+            int rounds, int reachRounds, Predicate<IntVec3> validator, out IntVec3 cell, out bool reached)
+        {
+            reached = false;
+            IntVec3 fallback = IntVec3.Invalid;
+            int width = map.Size.x;
+            int height = bands.bandHeight;
+            int slot = bands.Slot;
+            int ax = anchor.x;
+            int az = LocalZ(bands, anchor);
+            for (int round = 0; round < rounds; round++)
+            {
+                int r = radius + round * grow;
+                IntVec3 found = IntVec3.Invalid;
+                for (int k = 0; k < 20; k++)
+                {
+                    int x = ax + Rand.RangeInclusive(-r, r);
+                    int localZ = az + Rand.RangeInclusive(-r, r);
+                    if (x < 0 || x >= width || localZ < 0 || localZ >= height)
+                    {
+                        continue;
+                    }
+                    IntVec3 c = new IntVec3(x, 0, HitBand(map, bands, x, localZ) * slot + localZ);
+                    if (validator == null || validator(c))
+                    {
+                        found = c;
+                        break;
+                    }
+                }
+                if (!found.IsValid)
+                {
+                    continue;
+                }
+                if (round >= reachRounds)
+                {
+                    cell = fallback.IsValid ? fallback : found;
+                    return true;
+                }
+                if (map.reachability.CanReachColony(found))
+                {
+                    cell = found;
+                    reached = true;
+                    return true;
+                }
+                if (!fallback.IsValid)
+                {
+                    fallback = found;
+                }
+            }
+            cell = fallback;
+            return fallback.IsValid;
+        }
+
+        /// <summary>
+        /// For drops meant for the colony (trade goods, quest rewards): <paramref name="cell"/> if
+        /// it is a landing the colony can reach. Otherwise a reachable landing near its column,
+        /// then a reachable landing anywhere, then any ground-floor landing, all passing
+        /// <paramref name="validator"/>. Keeps <paramref name="cell"/> when nothing qualifies.
+        /// `CanReachColony` is slow when it fails, so the reach checks are capped (30 near, 50
+        /// anywhere).
+        /// </summary>
+        public static IntVec3 EnsureColonyLanding(Map map, ABBandMap bands, IntVec3 cell, Predicate<IntVec3> validator,
+            string what)
+        {
+            if (cell.IsValid && cell.InBounds(map) && IsLanding(map, bands, cell) && map.reachability.CanReachColony(cell))
+            {
+                return cell;
+            }
+            IntVec3 result;
+            bool reached;
+            if (cell.IsValid && cell.InBounds(map)
+                && TryLandingNearColumn(map, bands, cell, 6, 2, 30, 30, validator, out result, out reached) && reached)
+            {
+                ABLog.Dev(what + " moved to a landing the colony can reach, near its column: " + cell + " -> " + result + ".");
+                return result;
+            }
+            if (TryRandomLanding(map, bands, validator, 300, ReachChecks, out result, out reached) && reached)
+            {
+                ABLog.Dev(what + " moved to a landing the colony can reach: " + cell + " -> " + result + ".");
+                return result;
+            }
+            if (cell.IsValid && cell.InBounds(map) && bands.BandOf(cell) == bands.surfaceBand && IsLanding(map, bands, cell))
+            {
+                return cell;
+            }
+            if (TryRandomGroundLanding(map, bands, validator, 300, out result))
+            {
+                ABLog.Dev(what + ": no reachable landing; using a ground-floor landing: " + cell + " -> " + result + ".");
+                return result;
+            }
+            return cell;
+        }
+
+        /// <summary>The cells a mech cluster at <paramref name="center"/> covers: its buildings'
+        /// rect, stretched to take in its mechs' cells (which can lie outside it).</summary>
+        public static CellRect ClusterRect(MechClusterSketch sketch, IntVec3 center)
+        {
+            CellRect r = sketch.buildingsSketch != null && sketch.buildingsSketch.Entities.Count > 0
+                ? sketch.buildingsSketch.OccupiedRect.MovedBy(center)
+                : CellRect.SingleCell(center);
+            if (sketch.pawns != null)
+            {
+                for (int i = 0; i < sketch.pawns.Count; i++)
+                {
+                    r = r.Encapsulate(sketch.pawns[i].position + center);
+                }
+            }
+            return r;
+        }
+
+        /// <summary>True when the whole cluster at <paramref name="center"/> lands on one
+        /// floor.</summary>
+        public static bool ClusterFits(Map map, ABBandMap bands, MechClusterSketch sketch, IntVec3 center)
+        {
+            return center.IsValid && FootprintIsLanding(map, bands, ClusterRect(sketch, center));
+        }
+
+        internal static IntVec3 FindFittedClusterPosition(Map map, ABBandMap bands, MechClusterSketch sketch)
+        {
+            const int tries = 200;
+            IntVec3 best = IntVec3.Invalid;
+            float bestScore = float.MinValue;
+            int width = map.Size.x;
+            int height = bands.bandHeight;
+            int slot = bands.Slot;
+            for (int pass = 0; pass < 2 && !best.IsValid; pass++)
+            {
+                for (int i = 0; i < tries; i++)
+                {
+                    int x = Rand.Range(0, width);
+                    int localZ = Rand.Range(0, height);
+                    int band = HitBand(map, bands, x, localZ);
+                    if (pass == 1 && band != bands.surfaceBand)
+                    {
+                        continue;
+                    }
+                    IntVec3 center = new IntVec3(x, 0, band * slot + localZ);
+                    if (!ClusterFits(map, bands, sketch, center))
+                    {
+                        continue;
+                    }
+                    float score = MechClusterUtility.GetClusterPositionScore(center, map, sketch);
+                    if (score >= 0f && score > bestScore)
+                    {
+                        best = center;
+                        bestScore = score;
+                        if (score >= 100f)
+                        {
+                            return best;
+                        }
+                    }
+                }
+            }
+            return best;
+        }
+
+        internal static IntVec3 FindGroundClusterFootprint(Map map, ABBandMap bands, MechClusterSketch sketch)
+        {
+            CellRect floor = bands.RectOfBand(bands.surfaceBand);
+            CellRect footprint = ClusterRect(sketch, IntVec3.Zero);
+            for (int z = floor.minZ - footprint.minZ; z <= floor.maxZ - footprint.maxZ; z++)
+            {
+                for (int x = floor.minX - footprint.minX; x <= floor.maxX - footprint.maxX; x++)
+                {
+                    IntVec3 center = new IntVec3(x, 0, z);
+                    if (center.InBounds(map) && ClusterFits(map, bands, sketch, center)
+                        && MechClusterUtility.GetClusterPositionScore(center, map, sketch) >= 0f)
+                    {
+                        return center;
+                    }
+                }
+            }
+            return IntVec3.Invalid;
         }
 
         /// <summary>
@@ -533,6 +759,248 @@ namespace AsAboveSoBelow
             {
                 Log.ErrorOnce(ABLog.Tag + " V2: skyfaller landing backstop threw; spawning where asked: " + e,
                     661120407);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Trade drops (trade ships, ransom, royal rewards, quest drops that use the trade spot)
+    /// must land where the colony can reach them. A beacon under a plateau, or a building near
+    /// a floor's top edge, would otherwise put the goods on a plateau nobody can climb to.
+    /// </summary>
+    [HarmonyPatch(typeof(DropCellFinder), nameof(DropCellFinder.TradeDropSpot))]
+    internal static class Patch_DropCellFinder_ABTradeDropSpot
+    {
+        private static void Postfix(Map map, ref IntVec3 __result)
+        {
+            try
+            {
+                ABBandMap bands = ABBands.CompOf(map);
+                if (bands == null || !bands.Banded || ABRandomFloors.Generating(map))
+                {
+                    return;
+                }
+                __result = ABSkyLanding.EnsureColonyLanding(map, bands, __result,
+                    c => DropCellFinder.IsGoodDropSpot(c, map, false, false), "Trade drop");
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " V2: trade drop reach check threw; using vanilla's spot: " + e, 661120408);
+            }
+        }
+    }
+
+    /// <summary>Quest reward pods: vanilla picks a random cell the colony can reach, but a
+    /// cell under a plateau then drops onto the plateau. Keep it to a reachable
+    /// landing.</summary>
+    [HarmonyPatch(typeof(QuestPart_DropPods), "GetRandomDropSpot")]
+    internal static class Patch_QuestPart_DropPods_ABDropSpot
+    {
+        private static void Postfix(QuestPart_DropPods __instance, ref IntVec3 __result)
+        {
+            try
+            {
+                if (__instance.useTradeDropSpot)
+                {
+                    return; // TradeDropSpot's own patch has already done this
+                }
+                Map map = __instance.mapParent?.Map;
+                ABBandMap bands = ABBands.CompOf(map);
+                if (bands == null || !bands.Banded || ABRandomFloors.Generating(map))
+                {
+                    return;
+                }
+                bool allowFogged = __instance.allowFogged;
+                __result = ABSkyLanding.EnsureColonyLanding(map, bands, __result,
+                    c => c.Standable(map) && !c.Roofed(map) && (allowFogged || !c.Fogged(map)), "Quest drop");
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " V2: quest drop reach check threw; using vanilla's spot: " + e, 661120409);
+            }
+        }
+    }
+
+    /// <summary>The quest generator's drop spot: the same rule as the quest reward
+    /// pods.</summary>
+    [HarmonyPatch(typeof(QuestNode_GetDropSpot), "TryFindDropSpot")]
+    internal static class Patch_QuestNode_GetDropSpot_ABDropSpot
+    {
+        private static void Postfix(Map map, float minDistFromEdge, ref IntVec3 spawnSpot, bool __result)
+        {
+            if (!__result)
+            {
+                return;
+            }
+            try
+            {
+                ABBandMap bands = ABBands.CompOf(map);
+                if (bands == null || !bands.Banded || ABRandomFloors.Generating(map))
+                {
+                    return;
+                }
+                spawnSpot = ABSkyLanding.EnsureColonyLanding(map, bands, spawnSpot,
+                    c => c.Standable(map) && !c.Roofed(map) && !c.Fogged(map) && c.DistanceToEdge(map) >= minDistFromEdge,
+                    "Quest drop spot");
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " V2: quest drop spot reach check threw; using vanilla's spot: " + e, 661120410);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Centre-drop raids (and mech clusters that drop close to the colony) aim at a random
+    /// colonist and drop near them. For a colony in the basement or under a plateau every
+    /// cell near the colonists fails the landing gate, and vanilla gives up after 300 rounds
+    /// (the raid then switches to an edge drop, or the pods fall at a random cell). When that
+    /// happens, retry from the landing above the colonist (or colony building): columns near
+    /// it, landed by the ray cast, reachable from the colony first, then any. Mech clusters
+    /// (no close walk) skip the reach checks.
+    /// </summary>
+    [HarmonyPatch(typeof(DropCellFinder), nameof(DropCellFinder.TryFindRaidDropCenterClose))]
+    internal static class Patch_DropCellFinder_ABRaidDropCenterClose
+    {
+        private const int Rounds = 100;
+        private const int ReachRounds = 50;
+
+        private static void Postfix(ref IntVec3 spot, Map map, bool canRoofPunch, bool allowIndoors, bool closeWalk,
+            int maxRadius, ref bool __result)
+        {
+            if (__result)
+            {
+                return;
+            }
+            try
+            {
+                ABBandMap bands = ABBands.CompOf(map);
+                Faction faction = map?.ParentFaction;
+                if (bands == null || !bands.Banded || faction == null || ABRandomFloors.Generating(map))
+                {
+                    return;
+                }
+                IntVec3 anchor;
+                List<Pawn> pawns = map.mapPawns.FreeHumanlikesSpawnedOfFaction(faction);
+                if (pawns.Count > 0)
+                {
+                    anchor = pawns.RandomElement().Position;
+                }
+                else if (faction == Faction.OfPlayer && map.listerBuildings.allBuildingsColonist.Count > 0)
+                {
+                    anchor = map.listerBuildings.allBuildingsColonist.RandomElement().Position;
+                }
+                else
+                {
+                    return;
+                }
+                Predicate<IntVec3> ok = c => DropCellFinder.CanPhysicallyDropInto(c, map, canRoofPunch, allowIndoors)
+                    && !c.Fogged(map) && c.Standable(map);
+                if (ABSkyLanding.TryLandingNearColumn(map, bands, anchor, maxRadius >= 0 ? maxRadius : 10, maxRadius >= 0 ? 0 : 1, Rounds,
+                        closeWalk ? ReachRounds : 0, ok, out IntVec3 found, out bool reached))
+                {
+                    ABLog.Dev("Raid drop centre above the colony: " + anchor + " -> " + found
+                        + (reached ? " (reachable)." : " (no reachable cell found)."));
+                    spot = found;
+                    __result = true;
+                }
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " V2: raid drop centre retry threw; using vanilla's answer: " + e, 661120411);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A mech cluster lands whole on one floor. Vanilla scores candidate centres but never
+    /// rejects one (the first candidate always beats the starting score), so a cluster could
+    /// come down half on a plateau and half over open air, and the spawn backstop would then
+    /// split it between two floors. When vanilla's choice does not fit, search again: random
+    /// columns landed by the ray cast, keeping the best vanilla score among those whose whole
+    /// cluster (buildings and mechs) lands on one floor; then ground-floor centres only.
+    /// </summary>
+    [HarmonyPatch(typeof(MechClusterUtility), nameof(MechClusterUtility.FindClusterPosition))]
+    internal static class Patch_MechClusterUtility_ABFindClusterPosition
+    {
+        private static void Postfix(Map map, MechClusterSketch sketch, ref IntVec3 __result)
+        {
+            try
+            {
+                ABBandMap bands = ABBands.CompOf(map);
+                if (bands == null || !bands.Banded || sketch == null || ABRandomFloors.Generating(map)
+                    || (ABSkyLanding.ClusterFits(map, bands, sketch, __result)
+                        && MechClusterUtility.GetClusterPositionScore(__result, map, sketch) >= 0f))
+                {
+                    return;
+                }
+                IntVec3 best = ABSkyLanding.FindFittedClusterPosition(map, bands, sketch);
+                if (!best.IsValid)
+                {
+                    best = ABSkyLanding.FindGroundClusterFootprint(map, bands, sketch);
+                }
+                if (best.IsValid)
+                {
+                    ABLog.Dev("Mech cluster moved so it lands on one floor: " + __result + " -> " + best + ".");
+                    __result = best;
+                }
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " V2: mech cluster position check threw; using vanilla's: " + e, 661120412);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Mech clusters spawned at a given cell (the cluster ability and verb, dev tools, and any
+    /// caller that skipped `FindClusterPosition`): the centre moves to its column's landing,
+    /// then to a nearby column where the whole cluster fits on one floor. If the nearby
+    /// search fails, look across the map, with a final ground-floor footprint search.
+    /// </summary>
+    [HarmonyPatch(typeof(MechClusterUtility), nameof(MechClusterUtility.SpawnCluster))]
+    internal static class Patch_MechClusterUtility_ABSpawnCluster
+    {
+        private static void Prefix(ref IntVec3 center, Map map, MechClusterSketch sketch)
+        {
+            try
+            {
+                ABBandMap bands = ABBands.CompOf(map);
+                if (bands == null || !bands.Banded || sketch == null || !center.IsValid || !center.InBounds(map)
+                    || ABRandomFloors.Generating(map))
+                {
+                    return;
+                }
+                bool Fits(IntVec3 cell) => ABSkyLanding.ClusterFits(map, bands, sketch, cell)
+                    && MechClusterUtility.GetClusterPositionScore(cell, map, sketch) >= 0f;
+                if (Fits(center))
+                {
+                    return;
+                }
+                IntVec3 landing = ABSkyLanding.Resolve(map, bands, center);
+                IntVec3 moved;
+                if (Fits(landing))
+                {
+                    moved = landing;
+                }
+                else if (!ABSkyLanding.TryLandingNearColumn(map, bands, landing, 4, 2, 15, 0,
+                             Fits, out moved, out _))
+                {
+                    moved = ABSkyLanding.FindFittedClusterPosition(map, bands, sketch);
+                    if (!moved.IsValid)
+                    {
+                        moved = ABSkyLanding.FindGroundClusterFootprint(map, bands, sketch);
+                    }
+                }
+                if (moved.IsValid && moved != center)
+                {
+                    ABLog.Dev("Mech cluster spawn centre moved to a landing: " + center + " -> " + moved + ".");
+                    center = moved;
+                }
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " V2: mech cluster spawn re-base threw; spawning where asked: " + e, 661120413);
             }
         }
     }
