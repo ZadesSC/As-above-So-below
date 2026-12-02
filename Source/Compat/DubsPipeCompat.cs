@@ -9,37 +9,7 @@ using Verse;
 
 namespace AsAboveSoBelow
 {
-    /// <summary>
-    /// THE DUBWISE PIPE FAMILY, MADE CROSS-LEVEL: Bad Hygiene, Rimefeller and Rimatomics.
-    ///
-    /// All three ship the SAME code in three assemblies - `RebuildPipeGrid(int P)` clears
-    /// the grid, collects every `CompPipe` of that PipeType into a cell dictionary, and
-    /// flood-fills one net per connected component. Only the TYPES differ
-    /// (`PlumbingNet` / `PipelineNet` / Rimatomics' `BasePipeNet` subclasses), so this is
-    /// one patch driven entirely by reflection with `object` in every signature.
-    ///
-    /// ⚠ THE FLOOD ITSELF CANNOT BE PATCHED. `PassCheck` is a local-function closure inside
-    /// `RebuildPipeGrid`; there is no method to hook and no way to widen its notion of
-    /// adjacency. So we let the rebuild finish and MERGE the resulting nets afterwards,
-    /// which is exactly what Dubwise themselves do across maps in
-    /// `HygienePipeMapComp.RefreshInternetsOnTile`. Following the author's own recipe beats
-    /// inventing one.
-    ///
-    /// ⚠ MERGE BY REMOVAL, NOT BY SHARING. RefreshInternetsOnTile gives every net in a group
-    /// the same `PipedThings` and then relies on a `slave` flag so only one of them runs its
-    /// tick logic - but `slave` exists only on Bad Hygiene's `PlumbingNet`. Rimefeller and
-    /// Rimatomics have no such flag, so two nets sharing one member list would BOTH tick and
-    /// silently double every pull, push and production rate. Instead the loser is deleted
-    /// from the map component's `PipeNets` array and its pipes are repointed at the winner,
-    /// which leaves exactly one net ticking on every family.
-    ///
-    /// ⚠ TOGGLING NEEDS NOTHING FROM US (rule 27). A column connects or disconnects a
-    /// network by SPAWNING or DESPAWNING its carrier, and every Dubwise `CompPipe` dirties
-    /// and regenerates its grid from PostSpawnSetup and PostDeSpawn unconditionally. The
-    /// riser era's flick plumbing (CompABRiserSwitch + PokeRebuild) existed because
-    /// Rimefeller and Rimatomics gate their flick handling on `Building_Valve`; spawn and
-    /// despawn have no such gate, so that whole seam is deleted.
-    /// </summary>
+    /// <summary>Joins the native Dubwise pipe networks after they rebuild their local grids.</summary>
     [HarmonyPatch]
     public static class Patch_DubsPipes_ABRiserLink
     {
@@ -66,16 +36,11 @@ namespace AsAboveSoBelow
             public string skip = "(none)";
         }
 
+        internal const string DchHeatingNetworkId = DchNamespace + ".Heating";
+        private const string DchNamespace = "DubsCentralHeating";
         private static readonly Dictionary<Type, Family> families = new Dictionary<Type, Family>();
+        private static (Type host, MethodInfo dirty, object layer) dchHeatingGrid;
 
-        /// <summary>
-        /// Instrumentation, PER HOST rather than global.
-        ///
-        /// ⚠ ONE SHARED COUNTER HIDES A BROKEN FAMILY. A working Bad Hygiene merge makes the
-        /// totals look healthy while a Rimefeller one that never fires is invisible - which
-        /// is exactly the state that produced "water works, oil does not". Three hosts,
-        /// three rows.
-        /// </summary>
         public static string CounterReport()
         {
             if (families.Count == 0)
@@ -128,6 +93,7 @@ namespace AsAboveSoBelow
         /// </summary>
         private static readonly (string comp, string net)[] Hosts =
         {
+            (DchNamespace + ".HygienePipeMapComp", DchNamespace + ".PlumbingNet"),
             ("DubsBadHygiene.HygienePipeMapComp", "DubsBadHygiene.PlumbingNet"),
             ("Rimefeller.MapComponent_Rimefeller", "Rimefeller.PipelineNet"),
             ("Rimatomics.MapComponent_Rimatomics", "Rimatomics.BasePipeNet")
@@ -143,10 +109,6 @@ namespace AsAboveSoBelow
             return TargetsInternal();
         }
 
-        /// <summary>One target per installed host. `RebuildPipeGrid` is declared on the
-        /// shared `UniversalPipeMapComp` base for Rimefeller and Rimatomics and directly on
-        /// `HygienePipeMapComp` for Bad Hygiene, so it is resolved by walking up rather than
-        /// with DeclaredMethod.</summary>
         private static List<MethodBase> TargetsInternal()
         {
             List<MethodBase> found = new List<MethodBase>();
@@ -158,6 +120,11 @@ namespace AsAboveSoBelow
                 {
                     continue;
                 }
+                bool isDch = mapComp.Namespace == DchNamespace;
+                // The standalone fix and its bundled copy both ship this patch class.
+                if (isDch && AccessTools.TypeByName("Zades.AASBDchHeatingFix.HeatingNetworks") != null)
+                    continue;
+
                 MethodInfo rebuild = AccessTools.Method(mapComp, "RebuildPipeGrid", new[] { typeof(int) });
                 Type comp = AccessTools.TypeByName(compName.Split('.')[0] + ".CompPipe");
                 FieldInfo nets = AccessTools.Field(mapComp, "PipeNets");
@@ -180,15 +147,27 @@ namespace AsAboveSoBelow
                     regen = AccessTools.Method(mapComp, "RegenPipeGrids")
                 };
                 ConfigureGridLayers(mapComp, net, family);
+                MethodInfo changed = family.gridLayers.Count > 0
+                    ? AccessTools.Method(mapComp, "RebuildChangedNets", new[] { typeof(int) })
+                    : null;
+                if (isDch)
+                {
+                    Type pipeType = family.pipeMode?.PropertyType;
+                    MethodInfo dirty = pipeType == null ? null
+                        : AccessTools.Method(mapComp, "DirtyPipeGrid", new[] { pipeType });
+                    if (changed == null || dirty == null || family.cells?.FieldType != typeof(HashSet<IntVec3>))
+                    {
+                        Log.Warning(ABLog.Tag + " Could not bind Dubs Central Heating riser rebuilds.");
+                        continue;
+                    }
+                    dchHeatingGrid = (mapComp, dirty, Enum.Parse(pipeType, "Heating"));
+                }
+
                 family.rebuild = rebuild;
                 families[mapComp] = family;
                 found.Add(rebuild);
-                if (family.gridLayers.Count > 0)
-                {
-                    MethodInfo changed = AccessTools.Method(mapComp, "RebuildChangedNets", new[] { typeof(int) });
-                    if (changed != null)
-                        found.Add(changed);
-                }
+                if (changed != null)
+                    found.Add(changed);
             }
             return found;
         }
@@ -197,6 +176,7 @@ namespace AsAboveSoBelow
         {
             string[] layerNames = family.name switch
             {
+                DchNamespace => new[] { "Heating" },
                 "DubsBadHygiene" => new[] { "Air", "Sewage", "Heating", "Water" },
                 "Rimefeller" => new[] { "Oil" },
                 "Rimatomics" => new[] { "ColdWater", "Cooling", "Steam", "HighVoltage", "Loom" },
@@ -273,6 +253,8 @@ namespace AsAboveSoBelow
                 }
 
                 family.gridLayers.TryGetValue(P, out string layer);
+                if (family.name == DchNamespace && layer == null)
+                    return;
                 // Rimatomics dereferences a valve's last network during native despawn.
                 // Its closed valves are excluded from joins but keep that reference.
                 if (layer != null && family.name != "Rimatomics")
@@ -282,7 +264,10 @@ namespace AsAboveSoBelow
                             family.pipeNetRef.SetValue(pipe, null);
                 }
 
-                MergeFor(map, family, __instance, P);
+                if (layer == DchHeatingNetworkId)
+                    MergeHeating(map, family, __instance, P);
+                else
+                    MergeFor(map, family, __instance, P);
                 if (layer == "DubsBadHygiene.Air" && family.tickAir != null)
                     foreach (object network in (Array)family.pipeNets.GetValue(__instance))
                         if ((int)family.netType.GetValue(network) == P)
@@ -296,6 +281,56 @@ namespace AsAboveSoBelow
 
         private static int PipeMode(Family family, object pipe) =>
             Convert.ToInt32(family.pipeMode.GetValue(pipe));
+
+        internal static void NotifyHeatingRiserChanged(Map map)
+        {
+            var (host, dirty, layer) = dchHeatingGrid;
+            if (host == null || map == null || !ABGuard.On(ABGuard.Utilities))
+                return;
+
+            try
+            {
+                if (map.GetComponent(host) is MapComponent component)
+                    dirty.Invoke(component, new[] { layer });
+            }
+            catch (Exception e)
+            {
+                ABGuard.Disable(ABGuard.Utilities, e, "Dubs Central Heating riser change");
+            }
+        }
+
+        private static void MergeHeating(Map map, Family family, object holder, int layer)
+        {
+            ThingDef carrier = ABColumnNetworks.ById(DchHeatingNetworkId)?.carrier;
+            if (carrier == null)
+                return;
+
+            foreach (Thing lower in map.listerThings.ThingsOfDef(carrier))
+            {
+                // Stacked risers share carriers. Each edge needs an enabled riser at its lower end.
+                if (!lower.Spawned || !HasHeatingRiser(map, lower.Position)
+                    || !ABColumnLink.TryPartnerCells(map, lower.Position, out IntVec3 up, out _) || !up.IsValid)
+                    continue;
+
+                foreach (Thing upper in up.GetThingList(map))
+                {
+                    if (upper.def == carrier && upper.Spawned)
+                    {
+                        Join(family, holder, lower, upper, layer);
+                        break;
+                    }
+                }
+            }
+        }
+
+        private static bool HasHeatingRiser(Map map, IntVec3 cell)
+        {
+            foreach (Thing thing in cell.GetThingList(map))
+                if (thing is Building_ABColumn riser && riser.Spawned && riser.IsNetworkEnabled(DchHeatingNetworkId))
+                    return true;
+
+            return false;
+        }
 
         private static readonly List<Thing> partners = new List<Thing>();
 

@@ -19,6 +19,7 @@
   <loadAfter>
     <li>brrainz.harmony</li>
     <li>Dubwise.DubsBadHygiene</li>
+    <li>Dubwise.DubsCentralHeating</li>
     <li>OskarPotocki.VanillaFactionsExpanded.Core</li>
     <li>Dubwise.Rimefeller</li>
     <li>Dubwise.Rimatomics</li>
