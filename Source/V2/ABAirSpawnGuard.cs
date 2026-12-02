@@ -236,23 +236,17 @@ namespace AsAboveSoBelow
         /// <summary>
         /// Find real ground for a thing that was about to be placed on air.
         ///
-        /// FALL, DO NOT TELEPORT. The search walks DOWN the same column band by band and
-        /// takes the first level that can hold the footprint, which is what gravity would
-        /// have done and keeps the object where the other mod's own placement logic wanted
-        /// it in map-plan terms (VEF's road and biome filters were evaluated on the column,
-        /// not on the altitude). Only if the whole column is void does it widen to a search
-        /// on the surface band.
+        /// The search walks down the same column floor by floor, stopping at the ground
+        /// floor, and takes the first floor that can hold the footprint. If none can, it
+        /// searches the ground floor around the column. It never goes below the ground floor:
+        /// a thing falling from above cannot pass through it into the basement.
         /// </summary>
         internal static bool TryFindFooting(Map map, ABBandMap bands, IntVec3 loc, Rot4 rot,
             Thing t, out IntVec3 result)
         {
             result = IntVec3.Invalid;
             int from = bands.BandOf(loc);
-            if (from < 0)
-            {
-                from = bands.surfaceBand;
-            }
-            for (int band = from - 1; band >= 0; band--)
+            for (int band = from - 1; band >= bands.surfaceBand; band--)
             {
                 if (!bands.BandExists(band))
                 {
@@ -266,9 +260,8 @@ namespace AsAboveSoBelow
                 }
             }
 
-            // Nothing under this column at all. Land it on the surface band instead - the
-            // level the player actually lives on, and the one ABBandSafety already treats
-            // as the destination of last resort.
+            // No floor down to the ground floor holds it in this column: search the ground
+            // floor around the column.
             CellRect surface = bands.RectOfBand(bands.surfaceBand);
             IntVec3 seed = bands.Translate(loc, bands.surfaceBand);
             Predicate<IntVec3> ok = c => FootprintOk(map, c, rot, t, surface);

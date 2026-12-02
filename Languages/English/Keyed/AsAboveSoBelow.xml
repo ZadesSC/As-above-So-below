@@ -182,10 +182,12 @@ You can turn this back off at any time; existing colonies keep the size they wer
   <AB_EdgeModeNote>Takes effect immediately, in the current game too. Arrivals still need open ground at the edge and a route to your colony, so a sealed or disconnected floor never hosts one.</AB_EdgeModeNote>
   <AB_RandomModeHeading>Random events and sky arrivals</AB_RandomModeHeading>
   <AB_RandomModeAll>All floors (default)</AB_RandomModeAll>
-  <AB_RandomModeAllTip>Events that pick a random spot on the map pick a random floor first, then a spot on it. Visitors may gather, special trees sprout and wild animals fly in on any floor, including the one your colony lives on. Each event still checks its own needs (open sky, soil, light, a route), so a rock-roofed basement gets no trees and open air gets nothing.</AB_RandomModeAllTip>
+  <AB_RandomModeAllTip>Events that pick a random spot on the map pick a random floor first, then a spot on it. Visitors may gather, Gauranlen pods, ambrosia and boomshrooms sprout and wild animals fly in on any floor, including the one your colony lives on. Anima, polux and harbinger trees stay on the ground floor. Each event still checks its own needs (open sky, soil, light, a route), so a rock-roofed basement gets no trees and open air gets nothing.</AB_RandomModeAllTip>
   <AB_RandomModeGround>Ground floor only</AB_RandomModeGround>
   <AB_RandomModeGroundTip>Random spots are always on the ground floor, as in earlier versions.</AB_RandomModeGroundTip>
-  <AB_RandomModeNote>Takes effect immediately, in the current game too. Map generation always uses the ground floor. Deep scanner finds go on the ground floor or the basement in both modes.</AB_RandomModeNote>
+  <AB_RandomModeNote>Takes effect immediately, in the current game too. Map generation always uses the ground floor. Deep scanner finds are never above the ground floor.</AB_RandomModeNote>
+  <AB_ShuttleBlockedAbove>a floor above is in the way</AB_ShuttleBlockedAbove>
+  <AB_ShuttleNoLanding>nothing falling from the sky can land here</AB_ShuttleNoLanding>
 
   <!-- Diagnostics tab: subsystem health readout (the V1 panel's V2 return) -->
   <AB_GuardHealthTitle>Subsystem health</AB_GuardHealthTitle>
