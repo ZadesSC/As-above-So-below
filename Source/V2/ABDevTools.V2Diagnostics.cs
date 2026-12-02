@@ -776,7 +776,7 @@ namespace AsAboveSoBelow
 
                 if ((flag && aBBandMap.LevelOf(intVec) > 0) & flag3)
                 {
-                    bool flag4 = SectionLayer_ABRockRootFill.TryPickLedgeGround(currentMap, aBBandMap, terrainGrid, aB_MountainTop, intVec, out var def, out var sample, out var fromDrop);
+                    bool flag4 = SectionLayer_ABRockRootFill.TryPickLedgeGround(currentMap, aBBandMap, terrainGrid, aB_MountainTop, intVec, out var def, out var sample, out int drop);
                     StringBuilder stringBuilder2 = stringBuilder.Append("  rootFill ledge: ground=");
                     string value;
                     if (!flag4)
@@ -787,7 +787,7 @@ namespace AsAboveSoBelow
                     {
                         string defName = def.defName;
                         intVec2 = sample;
-                        value = defName + " from " + intVec2.ToString() + (fromDrop ? " (drop tone)" : "");
+                        value = defName + " from " + intVec2.ToString() + (drop > 0 ? " (drop tone)" : "");
                     }
 
                     stringBuilder2.Append(value).AppendLine();
@@ -800,7 +800,7 @@ namespace AsAboveSoBelow
                 stringBuilder.Append("  rootFill: exposedEdge=").Append(flag5);
                 if (flag5 && aBBandMap.LevelOf(intVec) > 0 && terrainGrid.TerrainAt(intVec) == aB_MountainTop)
                 {
-                    bool flag6 = SectionLayer_ABRockRootFill.TryPickGround(currentMap, aBBandMap, terrainGrid, edifice, intVec, out var def2, out var sample2, out var tile, out var fromDrop2);
+                    bool flag6 = SectionLayer_ABRockRootFill.TryPickGround(currentMap, aBBandMap, terrainGrid, edifice, intVec, out var def2, out var sample2, out var tile, out int dropBelowRoot);
                     StringBuilder stringBuilder3 = stringBuilder.Append(" ground=");
                     string value2;
                     if (flag6)
@@ -819,7 +819,7 @@ namespace AsAboveSoBelow
                                 text = " from " + intVec2.ToString();
                             }
 
-                            value2 = defName2 + text + (fromDrop2 ? " (drop tone)" : "");
+                            value2 = defName2 + text + (dropBelowRoot > 0 ? " (drop tone)" : "");
                         }
                         else
                         {

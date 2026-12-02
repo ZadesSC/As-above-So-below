@@ -444,7 +444,7 @@ namespace AsAboveSoBelow
         /// </summary>
         internal static bool EmitFieldAt(MapDrawLayer layer, Map map, IntVec3 at, float y,
             TerrainDef rough, Color32 shadeS, Color32 shadeN,
-            bool n, bool s, bool e, bool w, bool sw, bool nw, bool ne, bool se)
+            bool n, bool s, bool e, bool w, bool sw, bool nw, bool ne, bool se, int drop = 0)
         {
             if (layer == null || map == null || rough == null)
             {
@@ -452,7 +452,7 @@ namespace AsAboveSoBelow
             }
             Material source = map.terrainGrid.GetMaterial(rough, false, null);
             Material mat = MassFieldFadeEnabled ? FieldFadeClone(source) : FieldClone(source);
-            LayerSubMesh sub = mat != null ? layer.GetSubMesh(mat) : null;
+            LayerSubMesh sub = ABProjectedSectionLayer.TerrainSubMesh(layer, mat, drop);
             if (sub == null)
             {
                 return false;
@@ -975,7 +975,8 @@ namespace AsAboveSoBelow
                     if (!(material == null))
                     {
                         ABNineFan.Cover(fanCovered, adj[0] == terrainDef2, adj[1] == terrainDef2, adj[2] == terrainDef2, adj[3] == terrainDef2, adj[4] == terrainDef2, adj[5] == terrainDef2, adj[6] == terrainDef2, adj[7] == terrainDef2);
-                        ABNineFan.AddFan(layer.GetSubMesh(material), c.x, c.z + zOffset, y + 0.04f, fanCovered, White, ClearWhite);
+                        ABNineFan.AddFan(ABProjectedSectionLayer.TerrainSubMesh(layer, material, zOffset),
+                            c.x, c.z, y + 0.04f, fanCovered, White, ClearWhite);
                         result = true;
                     }
                 }
@@ -1470,8 +1471,8 @@ namespace AsAboveSoBelow
             TerrainDef rough = rock.building?.naturalTerrain
                 ?? GroundRockAt(map, source)?.building?.naturalTerrain
                 ?? FallbackRock(map)?.building?.naturalTerrain;
-            bool fieldDrawn = EmitFieldAt(layer, map, at, altitude, rough, White, White,
-                n0, s0, e0, w0, sw, nw, ne, se);
+            bool fieldDrawn = EmitFieldAt(layer, map, source, altitude, rough, White, White,
+                n0, s0, e0, w0, sw, nw, ne, se, zOffset);
             emitted |= fieldDrawn;
 
             Graphic live = LiveGraphicFor(rock);
