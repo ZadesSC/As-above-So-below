@@ -278,9 +278,12 @@ namespace AsAboveSoBelow
                 IntVec3 found = IntVec3.Invalid;
                 for (int k = 0; k < 20; k++)
                 {
-                    int x = ax + Rand.RangeInclusive(-r, r);
-                    int localZ = az + Rand.RangeInclusive(-r, r);
-                    if (x < 0 || x >= width || localZ < 0 || localZ >= height)
+                    int dx = Rand.RangeInclusive(-r, r);
+                    int dz = Rand.RangeInclusive(-r, r);
+                    int x = ax + dx;
+                    int localZ = az + dz;
+                    if ((long)dx * dx + (long)dz * dz > (long)r * r
+                        || x < 0 || x >= width || localZ < 0 || localZ >= height)
                     {
                         continue;
                     }
@@ -372,11 +375,59 @@ namespace AsAboveSoBelow
             return r;
         }
 
-        /// <summary>True when the whole cluster at <paramref name="center"/> lands on one
-        /// floor.</summary>
-        public static bool ClusterFits(Map map, ABBandMap bands, MechClusterSketch sketch, IntVec3 center)
+        internal static bool ClusterCanSpawn(Map map, ABBandMap bands, MechClusterSketch sketch, IntVec3 center)
         {
-            return center.IsValid && FootprintIsLanding(map, bands, ClusterRect(sketch, center));
+            if (!center.IsValid || !FootprintIsLanding(map, bands, ClusterRect(sketch, center)))
+            {
+                return false;
+            }
+            Sketch buildings = sketch.buildingsSketch;
+            if (buildings != null)
+            {
+                if (buildings.IsSpawningBlocked(map, center, Faction.OfMechanoids))
+                {
+                    return false;
+                }
+                foreach (SketchEntity entity in buildings.Entities)
+                {
+                    foreach (IntVec3 cell in entity.OccupiedRect)
+                    {
+                        // SpawnCluster's callback also offsets the sketch rect by the entity's world position.
+                        if (BlocksSkyfallers(map, cell + center) || BlocksSkyfallers(map, cell + center + entity.pos))
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+            if (sketch.pawns != null)
+            {
+                foreach (MechClusterSketch.Mech mech in sketch.pawns)
+                {
+                    if (!(mech.position + center).Standable(map))
+                    {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        private static bool BlocksSkyfallers(Map map, IntVec3 cell)
+        {
+            if (!cell.InBounds(map))
+            {
+                return false;
+            }
+            List<Thing> things = cell.GetThingList(map);
+            for (int i = 0; i < things.Count; i++)
+            {
+                if (things[i].def.preventSkyfallersLandingOn)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         internal static IntVec3 FindFittedClusterPosition(Map map, ABBandMap bands, MechClusterSketch sketch)
@@ -399,7 +450,7 @@ namespace AsAboveSoBelow
                         continue;
                     }
                     IntVec3 center = new IntVec3(x, 0, band * slot + localZ);
-                    if (!ClusterFits(map, bands, sketch, center))
+                    if (!ClusterCanSpawn(map, bands, sketch, center))
                     {
                         continue;
                     }
@@ -427,7 +478,7 @@ namespace AsAboveSoBelow
                 for (int x = floor.minX - footprint.minX; x <= floor.maxX - footprint.maxX; x++)
                 {
                     IntVec3 center = new IntVec3(x, 0, z);
-                    if (center.InBounds(map) && ClusterFits(map, bands, sketch, center)
+                    if (center.InBounds(map) && ClusterCanSpawn(map, bands, sketch, center)
                         && MechClusterUtility.GetClusterPositionScore(center, map, sketch) >= 0f)
                     {
                         return center;
@@ -929,7 +980,7 @@ namespace AsAboveSoBelow
             {
                 ABBandMap bands = ABBands.CompOf(map);
                 if (bands == null || !bands.Banded || sketch == null || ABRandomFloors.Generating(map)
-                    || (ABSkyLanding.ClusterFits(map, bands, sketch, __result)
+                    || (ABSkyLanding.ClusterCanSpawn(map, bands, sketch, __result)
                         && MechClusterUtility.GetClusterPositionScore(__result, map, sketch) >= 0f))
                 {
                     return;
@@ -971,7 +1022,7 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
-                bool Fits(IntVec3 cell) => ABSkyLanding.ClusterFits(map, bands, sketch, cell)
+                bool Fits(IntVec3 cell) => ABSkyLanding.ClusterCanSpawn(map, bands, sketch, cell)
                     && MechClusterUtility.GetClusterPositionScore(cell, map, sketch) >= 0f;
                 if (Fits(center))
                 {
