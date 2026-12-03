@@ -14,9 +14,9 @@ namespace AsAboveSoBelow
     /// z * sizeX + x) - that is why +z was chosen over +x, and it makes BandOf a single
     /// integer divide on the hot path.
     ///
-    /// Between bands sits a Gutter of impassable open-air rows. The gutter guarantees
-    /// no region, room, temperature zone, or section mesh ever spans two bands by
-    /// accident: bands can only ever be joined by an explicit wormhole (see ABWormhole).
+    /// Impassable open-air rows separate the playable bands. The gutter region filter
+    /// excludes those rows from rooms and room links. Wormholes provide explicit routes
+    /// between bands (see ABWormhole).
     ///
     /// Band index vs level: level 0 is the surface, +1 sky, -1 basement.
     /// band = surfaceBand + level. Higher band = higher z = higher level, so the map

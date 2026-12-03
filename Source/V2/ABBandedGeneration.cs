@@ -29,28 +29,9 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// V2 - creating a banded map.
-    ///
-    /// Two hooks on the single MapGenerator.GenerateMap entry point:
-    ///  - PREFIX inflates mapSize.z from h to bandCount * (h + Gutter) and records the
-    ///    intended layout. The caller's own IntVec3 is untouched (it is passed by value
-    ///    from Game.InitNewGame), so World.info.initialMapSize stays the SURFACE size -
-    ///    which matters, because every other map in the game is sized from it.
-    ///  - POSTFIX runs after every GenStep and carves the non-surface bands: vanilla has
-    ///    by then generated ordinary content across the whole tall map, and we overwrite
-    ///    everything outside the surface band with rock (below) and open air (above).
-    ///
-    /// Why carve after rather than constrain vanilla during: vanilla GenSteps are not
-    /// rect-scoped and there are dozens of them (plus modded ones). Letting them run and
-    /// then overwriting is O(cells) once at generation, and is robust against any GenStep
-    /// we have never heard of. The cost is a one-off ~3x generation time.
-    ///
-    /// KNOWN LIMITATION (documented, not hidden): the surface band is a horizontal slice
-    /// of a 3x-tall generated map, so tile features anchored to the MAP EDGE - coastlines
-    /// above all, and to a lesser degree rivers and roads - can land in a carved band and
-    /// be lost. Continuous noise (elevation, fertility, rock) slices correctly and looks
-    /// normal. The real fix is Stage 4 transplant (generate a normal map, move it into the
-    /// band), which is also the save-migration path.
+    /// Inflates player colony maps into a stack of floor bands. The pending layout guides
+    /// GenSteps until the in-window carve sets up the map component and fills the basement,
+    /// sky and gutter rows. Vanilla then finalizes the carved map.
     /// </summary>
     public static class ABBandedGeneration
     {
@@ -63,32 +44,25 @@ namespace AsAboveSoBelow
 
         private static PendingLayout pending;
 
-        /// <summary>The surface band's rect for a map that is CURRENTLY being generated.
-        ///
-        /// Needed because ABBandMap.Setup only runs in the GenerateMap postfix, so for the
-        /// whole duration of map generation <c>bands.Banded</c> is still false and every
-        /// band helper answers as if the map were ordinary. Anything that has to be
-        /// band-correct DURING generation has to read the pending layout instead.
-        /// </summary>
-        /// <summary>
-        /// Is a REAL map generation in flight for this map?
-        ///
-        /// ⚠ THIS IS NOT <c>TryPendingSurfaceRect</c> AND THE DIFFERENCE IS DELIBERATE.
-        /// That method answers "what is this map's band layout", and it answers for a MAP
-        /// PREVIEW too - by design, because every generation-time patch that shapes terrain
-        /// must produce the same answer in the preview as in the real thing, or the preview
-        /// is a picture of a different map.
-        ///
-        /// This one answers "is this the real colony being built", which is a different
-        /// question with a different consumer: anything that owns SHARED MUTABLE STATE.
-        /// Map Preview runs gensteps on a BACKGROUND THREAD, so a profiler, a counter or a
-        /// cache keyed on "generation is happening" must key on this, not on the layout.
-        /// </summary>
+        // Region generation must use the actual map, including when a GenStep reads
+        // regions on another map. Preview dimensions alone cannot authorize this change.
+        internal static bool InPendingGutter(Map map, IntVec3 cell)
+        {
+            PendingLayout layout = pending;
+            return layout != null && ReferenceEquals(map, MapGenerator.mapBeingGenerated)
+                && cell.z % ABBandMap.SlotFor(layout.bandHeight) >= layout.bandHeight;
+        }
+
+        /// <summary>Whether a real banded generation is pending and the caller has a map.
+        /// This is a shared generation flag for instrumentation. It does not identify the
+        /// map being generated or report inferred preview layouts.</summary>
         internal static bool RealGenerationInFlight(Map map)
         {
             return map != null && pending != null;
         }
 
+        /// <summary>Surface rectangle from the pending generation, or inferred from preview
+        /// dimensions. The pending branch assumes the caller is operating on the generated map.</summary>
         internal static bool TryPendingSurfaceRect(Map map, out CellRect surface, out int slot)
         {
             surface = default(CellRect);
@@ -879,8 +853,8 @@ namespace AsAboveSoBelow
             ABOreGen.ScatterOres(map, rect, Mathf.Min(density, 30f));
         }
 
-        /// <summary>The seam rows. Impassable open air, permanently fogged, no roof - so
-        /// no region, room or temperature zone can ever span two bands implicitly.</summary>
+        /// <summary>Fill the seam rows with impassable, unroofed open air. The gutter region
+        /// filter keeps these cells out of rooms and prevents links through the seam.</summary>
         private static void CarveGutters(Map map, ABBandMap bands)
         {
             TerrainDef air = ABDefOf.AB_OpenAir;
