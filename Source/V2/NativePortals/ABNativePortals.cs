@@ -223,12 +223,41 @@ internal static class ABNativePortals
 
     internal static void ResumeAtMouth(Pawn pawn, LocalTargetInfo destination, PathEndMode endMode)
     {
+        Pawn_PathFollower pather = pawn.pather;
         if (pawn.CanReachImmediate(destination, endMode))
-            arrive(pawn.pather);
-        else if (pawn.pather.curPath.NodesLeftCount > 1)
-            setupNextCell(pawn.pather);
+            arrive(pather);
+        else if (pather.curPath.NodesLeftCount > 1 && CanResumeNextStep(pawn, pather.curPath))
+            setupNextCell(pather);
         else
             Replan(pawn, destination, endMode);
+    }
+
+    private static bool CanResumeNextStep(Pawn pawn, PawnPath path)
+    {
+        Map map = pawn.Map;
+        IntVec3 mouth = pawn.Position;
+        IntVec3 next = NextMoveCell(path, mouth);
+        if (IsPortalMove(map, mouth, next))
+            return true; // BeforeMove validates the next portal, including its live permissions.
+
+        // Vanilla consumes the step before checking WalkableBy and requests from nextCell.
+        // Check the live step while nextCell is still the mouth. Vanilla handles pawn traffic.
+        if (!next.InBounds(map) || !next.WalkableBy(map, pawn))
+            return false;
+
+        Job job = pawn.CurJob;
+        if (next.GetDoor(map) is Building_Door door
+            && (door.IsForbiddenToPass(pawn) || (door.BlocksPawn(pawn) && !door.CanPhysicallyPass(pawn)
+                && job?.canBashDoors != true && !pawn.HostileTo(door))))
+            return false;
+
+        if (!mouth.AdjacentToDiagonal(next))
+            return true;
+
+        PathingContext context = map.pathing.For(pawn);
+        bool canBashFences = job?.canBashFences == true;
+        return !PathUtility.BlocksDiagonalMovement(mouth.x, next.z, context, canBashFences)
+            && !PathUtility.BlocksDiagonalMovement(next.x, mouth.z, context, canBashFences);
     }
 
     private static void Prepare(ref PathFinderJob job, PathRequest request)
@@ -284,6 +313,13 @@ internal static class ABNativePortals
     // The rest of PatherTick still handles arrival, displacement and queued requests.
     private static bool WhileHolding(Pawn ___pawn) => !ABWormholePather.PausesNativePath(___pawn);
 
+    // Setup consumes Peek(1), skipping it if it repeats the cell already selected.
+    private static IntVec3 NextMoveCell(PawnPath path, IntVec3 nextCell) =>
+        path.Peek(1) == nextCell && path.NodesLeftCount > 2 ? path.Peek(2) : path.Peek(1);
+
+    private static bool IsPortalMove(Map map, IntVec3 from, IntVec3 to) =>
+        (Math.Abs(to.x - from.x) > 1 || Math.Abs(to.z - from.z) > 1) && !ABBands.SameBand(map, from, to);
+
     private static bool BeforeMove(Pawn_PathFollower __instance, Pawn ___pawn, PawnPath ___curPath,
         IntVec3 ___nextCell, PathEndMode ___peMode)
     {
@@ -291,13 +327,9 @@ internal static class ABNativePortals
             || ___pawn?.Map == null || !ABBands.Banded(___pawn.Map))
             return true;
 
-        // Setup consumes Peek(1), skipping it if it repeats the cell already selected.
-        IntVec3 next = ___curPath.Peek(1);
-        if (next == ___nextCell && ___curPath.NodesLeftCount > 2)
-            next = ___curPath.Peek(2);
+        IntVec3 next = NextMoveCell(___curPath, ___nextCell);
         IntVec3 at = ___pawn.Position;
-        if (Math.Abs(next.x - at.x) <= 1 && Math.Abs(next.z - at.z) <= 1
-            || ABBands.SameBand(___pawn.Map, at, next))
+        if (!IsPortalMove(___pawn.Map, at, next))
             return true;
 
         // StartPath can leave the previous path moving while its replacement is queued.

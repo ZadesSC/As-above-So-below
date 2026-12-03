@@ -76,6 +76,12 @@ namespace AsAboveSoBelow
             if (pawn == null || !holding.TryGetValue(pawn.thingIDNumber, out Crossing crossing))
                 return true;
 
+            if (!pawn.Spawned || pawn.Dead || pawn.pather == null)
+            {
+                Discard(crossing);
+                return true;
+            }
+
             if (crossing.HasCurrentJob)
             {
                 if (endMode == PathEndMode.ClosestTouch || endMode == PathEndMode.InteractionCell)
@@ -96,7 +102,10 @@ namespace AsAboveSoBelow
 
         private static bool RetainsRoute(Crossing crossing)
         {
-            Pawn_PathFollower pather = crossing.pawn.pather;
+            Pawn pawn = crossing.pawn;
+            if (!pawn.Spawned || pawn.Dead || pawn.pather is not Pawn_PathFollower pather)
+                return false;
+
             PawnPath path = pather.curPath;
             return pather.Moving && pather.Destination == crossing.realDest && pather.curPathRequest == null
                 && pather.nextCell == crossing.link.Entry && path != null && path.NodesLeftCount == crossing.nodesLeft
@@ -118,6 +127,14 @@ namespace AsAboveSoBelow
         {
             holding.Remove(crossing.pawn.thingIDNumber);
             ABStairAnim.Clear(crossing.pawn);
+        }
+
+        internal static void NotifyDespawned(Pawn pawn)
+        {
+            // Vanilla stops the job and disposes the path before removing the follower.
+            // Clear the crossing even if the pawn respawns before the next world tick.
+            holding.Remove(pawn.thingIDNumber);
+            ABStairAnim.Clear(pawn);
         }
 
         internal static void CarryNative(Pawn pawn, ABNativePortals.Link link,
@@ -169,7 +186,11 @@ namespace AsAboveSoBelow
 
                 try
                 {
-                    if (!pawn.Spawned || pawn.Dead || (pawn.Downed && !crossing.wasDowned) || !crossing.HasCurrentJob)
+                    if (!pawn.Spawned || pawn.Dead || pawn.pather == null)
+                    {
+                        Discard(crossing);
+                    }
+                    else if ((pawn.Downed && !crossing.wasDowned) || !crossing.HasCurrentJob)
                     {
                         if (RetainsRoute(crossing)
                             || (crossing.yieldCell.IsValid && pawn.pather.Destination == (LocalTargetInfo)crossing.yieldCell))
@@ -303,7 +324,8 @@ namespace AsAboveSoBelow
             Pawn pawn = crossing.pawn;
             Crossing opposite = crossing.yieldTo;
             bool stillWaiting = holding.TryGetValue(opposite.pawn.thingIDNumber, out Crossing current)
-                && current == opposite && opposite.HasCurrentJob;
+                && current == opposite && opposite.pawn.Spawned && !opposite.pawn.Dead
+                && opposite.HasCurrentJob;
 
             if (stillWaiting && pawn.Position == crossing.yieldCell)
                 return;
@@ -323,7 +345,7 @@ namespace AsAboveSoBelow
 
         private static Crossing ActiveYield(Pawn pawn) =>
             pawn != null && holding.TryGetValue(pawn.thingIDNumber, out Crossing crossing)
-            && crossing.HasCurrentJob && crossing.yieldCell.IsValid ? crossing : null;
+            && pawn.Spawned && !pawn.Dead && crossing.HasCurrentJob && crossing.yieldCell.IsValid ? crossing : null;
 
         internal static bool IsYielding(Pawn pawn) => ActiveYield(pawn) != null;
 
@@ -375,8 +397,8 @@ namespace AsAboveSoBelow
             ABStairAnim.NotifyCarried(pawn, link.Far, landing);
             ABBandView.FollowTransit(pawn);
 
-            if (crossing.HasCurrentJob && pawn.Spawned && pawn.Position == landing && pather.Moving
-                && pather.Destination == destination && pather.curPathRequest == null
+            if (pawn.Spawned && !pawn.Dead && pawn.pather == pather && crossing.HasCurrentJob
+                && pawn.Position == landing && pather.Moving && pather.Destination == destination && pather.curPathRequest == null
                 && pather.curPath?.NodesLeftCount == crossing.nodesLeft - 1)
                 ABNativePortals.ResumeAtMouth(pawn, destination, crossing.realPeMode);
             return true;
@@ -630,6 +652,12 @@ namespace AsAboveSoBelow
             }
         }
 
+    }
+
+    [HarmonyPatch(typeof(Pawn), nameof(Pawn.DeSpawn))]
+    internal static class Patch_Pawn_ABDespawnCrossing
+    {
+        private static void Postfix(Pawn __instance) => ABWormholePather.NotifyDespawned(__instance);
     }
 
     [HarmonyPatch(typeof(Pawn_PathFollower), nameof(Pawn_PathFollower.StartPath))]
