@@ -15,8 +15,9 @@ namespace AsAboveSoBelow
     /// lets it pass when its cell is open air, a wall top, or a bare rooftop (rooftop terrain
     /// with no floor laid and nothing built on it). The first floor that does not let it pass
     /// is where it lands, and the ground floor always stops it, so nothing lands in the
-    /// basement or a gap. Whether it may land on a roofed cell there, punch the roof or must
-    /// go elsewhere stays with the vanilla caller's own roof rules.
+    /// basement or a gap. Incoming pods use ABPodDescent for the actual roof layers. A thin
+    /// bare roof can be punched through with the caller's permission, while a finished
+    /// floor or a roof the pod cannot cross stops the descent.
     ///
     /// With "Ground floor only", or while the map is being generated, every drop lands on the
     /// ground floor. During generation the finder patches (the re-bases and the skyfaller
@@ -329,7 +330,7 @@ namespace AsAboveSoBelow
         public static IntVec3 EnsureColonyLanding(Map map, ABBandMap bands, IntVec3 cell, Predicate<IntVec3> validator,
             string what)
         {
-            if (cell.IsValid && cell.InBounds(map) && IsLanding(map, bands, cell) && map.reachability.CanReachColony(cell))
+            if (cell.IsValid && cell.InBounds(map) && validator(cell) && map.reachability.CanReachColony(cell))
             {
                 return cell;
             }
@@ -346,7 +347,7 @@ namespace AsAboveSoBelow
                 ABLog.Dev(what + " moved to a landing the colony can reach: " + cell + " -> " + result + ".");
                 return result;
             }
-            if (cell.IsValid && cell.InBounds(map) && bands.BandOf(cell) == bands.surfaceBand && IsLanding(map, bands, cell))
+            if (cell.IsValid && cell.InBounds(map) && bands.BandOf(cell) == bands.surfaceBand && validator(cell))
             {
                 return cell;
             }
@@ -549,7 +550,7 @@ namespace AsAboveSoBelow
     [HarmonyPatch(typeof(DropCellFinder), nameof(DropCellFinder.CanPhysicallyDropInto))]
     internal static class Patch_DropCellFinder_ABCanPhysicallyDropInto
     {
-        private static void Postfix(ref bool __result, IntVec3 c, Map map)
+        private static void Postfix(ref bool __result, IntVec3 c, Map map, bool canRoofPunch)
         {
             if (!__result)
             {
@@ -558,9 +559,11 @@ namespace AsAboveSoBelow
             try
             {
                 ABBandMap bands = ABBands.CompOf(map);
-                if (bands != null && bands.Banded && !ABSkyLanding.IsLanding(map, bands, c))
+                if (bands != null && bands.Banded)
                 {
-                    __result = false;
+                    __result = ABPodDescent.BandsWithSky(map) != null
+                        ? ABPodDescent.IsLanding(map, bands, c, canRoofPunch)
+                        : ABSkyLanding.IsLanding(map, bands, c);
                 }
             }
             catch (Exception e)
@@ -710,7 +713,7 @@ namespace AsAboveSoBelow
             });
         }
 
-        private static void Prefix(ref IntVec3 center, Map map)
+        private static void Prefix(ref IntVec3 center, Map map, bool canRoofPunch, IntVec2? size)
         {
             try
             {
@@ -721,6 +724,15 @@ namespace AsAboveSoBelow
                     return;
                 }
                 IntVec3 landing = ABSkyLanding.Resolve(map, bands, center);
+                if (ABPodDescent.BandsWithSky(map) != null && ABSkyLanding.SkyFloorsLand(map))
+                {
+                    IntVec3 podLanding = ABPodDescent.Resolve(map, bands, center, Rot4.North,
+                        size ?? IntVec2.One, canRoofPunch);
+                    if (podLanding.IsValid && podLanding.GetTerrain(map) != ABDefOf.AB_OpenAir)
+                    {
+                        landing = podLanding;
+                    }
+                }
                 if (landing != center)
                 {
                     ABLog.Dev("Drop centre moved to its column's landing: " + center + " -> " + landing + ".");
@@ -737,7 +749,8 @@ namespace AsAboveSoBelow
     /// <summary>R2: random drops (random-drop raids, resource and refugee pods,
     /// `FindSafeLandingSpot`) pick a column and land where it lands, with vanilla's two
     /// conditions in vanilla's order (unroofed first, then roofed allowed). Candidates that
-    /// can reach the colony are tried first. Vanilla runs if neither finds a cell.</summary>
+    /// can reach the colony are tried first. Scan the remaining columns before relaxing
+    /// the roof rule, so sparse legal open cells still win.</summary>
     [HarmonyPatch(typeof(DropCellFinder), nameof(DropCellFinder.RandomDropSpot))]
     internal static class Patch_DropCellFinder_ABRandomDropSpot
     {
@@ -750,23 +763,40 @@ namespace AsAboveSoBelow
                 {
                     return true;
                 }
-                if (ABSkyLanding.TryRandomLanding(map, bands,
-                        c => (!standableOnly || c.Standable(map)) && !c.GetTerrain(map).IsWater && !c.Roofed(map)
-                            && !c.Fogged(map), 1000, ABSkyLanding.ReachChecks, out IntVec3 cell)
-                    || ABSkyLanding.TryRandomLanding(map, bands,
-                        c => (!standableOnly || c.Standable(map)) && !c.GetTerrain(map).IsWater && !c.Fogged(map),
-                        1000, ABSkyLanding.ReachChecks, out cell))
-                {
-                    __result = cell;
-                    return false;
-                }
-                return true;
+                bool hasSky = ABPodDescent.BandsWithSky(map) != null;
+                bool Legal(IntVec3 c) => (!standableOnly || c.Standable(map))
+                    && !c.GetTerrain(map).IsWater && !c.Fogged(map)
+                    && (!hasSky || ABPodDescent.IsLanding(map, bands, c, true));
+                bool Unroofed(IntVec3 c) => Legal(c) && !c.Roofed(map);
+                var columns = bands.RectOfBand(bands.surfaceBand).Cells;
+                _ = ABSkyLanding.TryRandomLanding(map, bands, Unroofed, 1000, ABSkyLanding.ReachChecks, out IntVec3 cell)
+                    || TryFindLanding(columns, map, bands, Unroofed, out cell)
+                    || ABSkyLanding.TryRandomLanding(map, bands, Legal, 1000, ABSkyLanding.ReachChecks, out cell)
+                    || TryFindLanding(columns, map, bands, Legal, out cell);
+                __result = cell;
+                return false;
             }
             catch (Exception e)
             {
                 Log.ErrorOnce(ABLog.Tag + " V2: random drop spot threw; using vanilla's: " + e, 661120406);
                 return true;
             }
+        }
+
+        private static bool TryFindLanding(IEnumerable<IntVec3> columns, Map map, ABBandMap bands,
+            Predicate<IntVec3> validator, out IntVec3 cell)
+        {
+            foreach (IntVec3 column in columns)
+            {
+                IntVec3 landing = ABSkyLanding.Resolve(map, bands, column);
+                if (validator(landing))
+                {
+                    cell = landing;
+                    return true;
+                }
+            }
+            cell = IntVec3.Invalid;
+            return false;
         }
     }
 
@@ -798,6 +828,7 @@ namespace AsAboveSoBelow
                 }
                 ABBandMap bands = ABBands.CompOf(map);
                 if (bands == null || !bands.Banded || ABRandomFloors.Generating(map)
+                    || (newThing is DropPodIncoming && ABPodDescent.BandsWithSky(map) != null)
                     || !ABSkyLanding.CannotFallTo(map, bands, loc))
                 {
                     return;
@@ -863,7 +894,8 @@ namespace AsAboveSoBelow
                 }
                 bool allowFogged = __instance.allowFogged;
                 __result = ABSkyLanding.EnsureColonyLanding(map, bands, __result,
-                    c => c.Standable(map) && !c.Roofed(map) && (allowFogged || !c.Fogged(map)), "Quest drop");
+                    c => ABSkyLanding.IsLanding(map, bands, c) && c.Standable(map) && !c.Roofed(map)
+                        && (allowFogged || !c.Fogged(map)), "Quest drop");
             }
             catch (Exception e)
             {
@@ -891,7 +923,8 @@ namespace AsAboveSoBelow
                     return;
                 }
                 spawnSpot = ABSkyLanding.EnsureColonyLanding(map, bands, spawnSpot,
-                    c => c.Standable(map) && !c.Roofed(map) && !c.Fogged(map) && c.DistanceToEdge(map) >= minDistFromEdge,
+                    c => ABSkyLanding.IsLanding(map, bands, c) && c.Standable(map) && !c.Roofed(map)
+                        && !c.Fogged(map) && c.DistanceToEdge(map) >= minDistFromEdge,
                     "Quest drop spot");
             }
             catch (Exception e)

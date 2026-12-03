@@ -33,7 +33,7 @@ using Verse.AI.Group;
 //   aasb.sky-landing.footprints   A 2x2 ship chunk and a shuttle never straddle floors or hang over open air;
 //                                 ShuttleCanLandHere refuses a spot under the plateau and says why.
 //   aasb.sky-landing.roofs        A bare rooftop is the room's roof: a roof-punching pod aimed at the room lands inside it,
-//                                 a no-punch drop aimed at it lands outside, never on the rooftop. A floored rooftop is a
+//                                 a no-punch drop stops on the roof or other open ground. A floored rooftop is a
 //                                 floor: a pod aimed at it lands on it.
 //   aasb.sky-landing.incidents    Real meteorite, ship chunk, resource pod and random-drop raid incidents: every skyfaller
 //                                 lands on a landing. One meteorite on the plateau (media).
@@ -678,7 +678,7 @@ public sealed class SkyLandingRoofsScenario : SkyLandingCase
     private int punchFrom, noPunchFrom, flooredFrom, endFrom;
 
     public override string Id => "aasb.sky-landing.roofs";
-    public override string Intent => "A bare rooftop is the room's roof (roof punch lands inside, no-punch lands outside); a floored rooftop is a floor";
+    public override string Intent => "Punch-capable pods can land inside a room; other pods use exposed ground or rooftop";
 
     protected override void Arrange(Context c)
     {
@@ -707,7 +707,7 @@ public sealed class SkyLandingRoofsScenario : SkyLandingCase
             noPunchFrom = Rec.Spawns.Count;
             for (int i = 0; i < 6; i++)
                 DropPodUtility.DropThingsNear(new IntVec3(129, 0, 86), Map, new[] { ThingMaker.MakeThing(ThingDefOf.Steel) }, canRoofPunch: false);
-            // Aimed at the rooftop itself: it is the room's roof, so the search starts in the room below.
+            // The same no-punch rule applies when the aim starts at rooftop level.
             for (int i = 0; i < 4; i++)
                 DropPodUtility.DropThingsNear(new IntVec3(129, 0, 150), Map, new[] { ThingMaker.MakeThing(ThingDefOf.Steel) }, canRoofPunch: false);
             flooredFrom = Rec.Spawns.Count;
@@ -733,8 +733,9 @@ public sealed class SkyLandingRoofsScenario : SkyLandingCase
         var floored = Rec.Spawns.Skip(flooredFrom).Take(endFrom - flooredFrom).ToList();
         c.Check("roof-punching pods aimed at the room land inside the room (ground floor), never on the rooftop",
             punch.Count == 6 && punch.All(s => SL.Where(Map, s.cell) == "room"), punch.Select(s => s.cell + " " + SL.Where(Map, s.cell)).ToArray());
-        c.Check("no-punch pods aimed at the room or its rooftop land on open ground outside it, never on the rooftop",
-            noPunch.Count == 10 && noPunch.All(s => SL.Where(Map, s.cell) == "ground" && !s.cell.Roofed(Map)),
+        c.Check("no-punch pods aimed at the room or its rooftop land on an exposed surface",
+            noPunch.Count == 10 && noPunch.All(s => (SL.Where(Map, s.cell) == "ground"
+                || SL.Where(Map, s.cell) == "floored-rooftop" || SL.Rooftop.Contains(s.cell)) && !s.cell.Roofed(Map)),
             noPunch.Select(s => s.cell + " " + SL.Where(Map, s.cell)).ToArray());
         c.Check("pods aimed at the floored rooftop land on it",
             floored.Count == 4 && floored.All(s => SL.Where(Map, s.cell) == "floored-rooftop"), floored.Select(s => s.cell + " " + SL.Where(Map, s.cell)).ToArray());
@@ -881,7 +882,7 @@ public sealed class SkyLandingGroundOnlyScenario : SkyLandingCase
             for (int i = 0; i < 2000; i++)
                 t["RandomDropSpot"].Add(Map, DropCellFinder.RandomDropSpot(Map));
             for (int i = 0; i < 500; i++)
-                t["TryFindDropSpotNear under plateau"].Add(Map, DropCellFinder.TryFindDropSpotNear(new IntVec3(45, 0, 159), Map, out IntVec3 r, false, true) ? r : IntVec3.Invalid);
+                t["TryFindDropSpotNear under plateau"].Add(Map, DropCellFinder.TryFindDropSpotNear(new IntVec3(24, 0, 159), Map, out IntVec3 r, false, true) ? r : IntVec3.Invalid);
             for (int i = 0; i < 500; i++)
             {
                 var args = new object[] { null, Map };
@@ -904,13 +905,18 @@ public sealed class SkyLandingGroundOnlyScenario : SkyLandingCase
             c.Check("ground floor only: a column under the plateau lands on the ground floor",
                 ABSkyLanding.Resolve(Map, bands, new IntVec3(45, 0, 159)) == new IntVec3(45, 0, 95)
                 && ABSkyLanding.IsLanding(Map, bands, new IntVec3(45, 0, 95)) && !ABSkyLanding.IsLanding(Map, bands, new IntVec3(45, 0, 159)));
+            c.Check("pod roof rules still refuse the ground directly below a finished plateau",
+                !DropCellFinder.CanPhysicallyDropInto(new IntVec3(45, 0, 95), Map, true)
+                && DropCellFinder.CanPhysicallyDropInto(new IntVec3(100, 0, 95), Map, true));
 
-            // Backstop: an incoming pod spawned on the plateau moves to the ground below.
+            // A finished floor blocks pods. Ground-only mode uses a clear column beside it.
             int from = Rec.Spawns.Count;
-            DropPodUtility.MakeDropPodAt(new IntVec3(45, 0, 159), Map, SL.Pod(c, 5));
+            DropPodUtility.MakeDropPodAt(new IntVec3(24, 0, 159), Map, SL.Pod(c, 5));
             var s = Rec.Spawns.Skip(from).First();
             c.Event("backstop", new { cell = s.cell.ToString(), where = SL.Where(Map, s.cell) });
-            c.Check("ground floor only: a pod spawned on the plateau is moved to the ground below it", s.cell == new IntVec3(45, 0, 95), s.cell.ToString());
+            c.Check("ground floor only: a pod aimed at the plateau takes a clear route to nearby ground",
+                SL.Where(Map, s.cell) == "ground" && Math.Max(Math.Abs(s.cell.x - 24), Math.Abs(s.cell.z - 95)) <= 16,
+                s.cell.ToString());
             s.thing.Destroy();
 
             var shuttle = RoyalTitlePermitWorker_CallShuttle.ShuttleCanLandHere(new IntVec3(45, 0, 159), Map);
@@ -920,7 +926,7 @@ public sealed class SkyLandingGroundOnlyScenario : SkyLandingCase
 
             // A real transport pod aimed at the plateau lands on the ground.
             podFrom = Rec.Spawns.Count;
-            TransportersArrivalActionUtility.DropTravellingDropPods(new List<ActiveTransporterInfo> { SL.Pod(c) }, new IntVec3(45, 0, 159), Map);
+            TransportersArrivalActionUtility.DropTravellingDropPods(new List<ActiveTransporterInfo> { SL.Pod(c) }, new IntVec3(24, 0, 159), Map);
         });
         View(new IntVec3(55, 0, 95), 34f);
         Do(() => StartVideo("ground-only-pod", 2, ("below the aimed cell", new IntVec3(45, 0, 95))));
@@ -933,8 +939,88 @@ public sealed class SkyLandingGroundOnlyScenario : SkyLandingCase
     protected override void Verify(Context c)
     {
         var pod = Rec.Spawns.Skip(podFrom).ToList();
-        c.Check("ground floor only: a transport pod aimed at the plateau lands on the ground floor under it",
-            pod.Count == 1 && SL.Where(Map, pod[0].cell) == "under-plateau", pod.Select(s => s.cell.ToString()).ToArray());
+        c.Check("ground floor only: a transport pod aimed at the plateau lands on exposed ground",
+            pod.Count == 1 && SL.Where(Map, pod[0].cell) == "ground", pod.Select(s => s.cell.ToString()).ToArray());
+    }
+}
+
+public sealed class RandomDropSpotValidityScenario : SkyLandingCase
+{
+    public override string Id => "aasb.sky-landing.random-drop-validity";
+    public override string Intent => "Random drops prefer the only legal unroofed cell, then relax only the roof check";
+
+    protected override void Arrange(Context c)
+    {
+        Do(() =>
+        {
+            SL.Build(c);
+            RF.SetMode("GroundFloorOnly");
+            var ground = SL.Bands(Map).RectOfBand(1);
+            var open = new IntVec3(100, 0, 95);
+            var roofed = new IntVec3(102, 0, 95);
+            var water = new IntVec3(104, 0, 95);
+            var fogged = new IntVec3(106, 0, 95);
+            Map.fogGrid.Refog(ground);
+            Map.fogGrid.Unfog(open);
+            Map.fogGrid.Unfog(roofed);
+            Map.fogGrid.Unfog(water);
+            Map.terrainGrid.SetTerrain(water, c.Def<TerrainDef>("WaterShallow"));
+            Map.roofGrid.SetRoof(roofed, RoofDefOf.RoofConstructed);
+            c.Check("only one legal open candidate and a legal roofed fallback",
+                open.Standable(Map) && !open.Roofed(Map) && !open.Fogged(Map)
+                && roofed.Standable(Map) && roofed.Roofed(Map) && !roofed.Fogged(Map)
+                && water.GetTerrain(Map).IsWater && !water.Fogged(Map) && !water.Roofed(Map)
+                && fogged.Standable(Map) && fogged.Fogged(Map) && !fogged.Roofed(Map));
+
+            var preferred = Enumerable.Range(0, 8).Select(_ => DropCellFinder.RandomDropSpot(Map)).ToArray();
+            c.Check("an open cell wins even when the random sample misses it",
+                preferred.All(cell => cell == open), preferred.Select(cell => cell.ToString()).ToArray());
+            Map.fogGrid.Refog(CellRect.SingleCell(open));
+            var fallback = Enumerable.Range(0, 8).Select(_ => DropCellFinder.RandomDropSpot(Map)).ToArray();
+            c.Check("the roof fallback excludes water and fog",
+                fallback.All(cell => cell == roofed), fallback.Select(cell => cell.ToString()).ToArray());
+            Map.fogGrid.Refog(CellRect.SingleCell(roofed));
+            c.Check("allowing non-standable terrain still excludes water and fog",
+                !DropCellFinder.RandomDropSpot(Map, standableOnly: false).IsValid);
+        });
+    }
+
+    protected override void Verify(Context c)
+    {
+    }
+}
+
+public sealed class SkyLandingLegacyGutterScenario : SkyLandingCase
+{
+    public override string Id => "aasb.sky-landing.legacy-gutters";
+    public override string Intent => "Legacy band slots govern ray casting, pod placement and per-floor edges";
+    public override FixtureProvider Fixture => new FloorEdgesFixture(3, 60);
+
+    protected override void Arrange(Context c)
+    {
+        Do(() =>
+        {
+            RF.SetMode("AllFloors");
+            SL.Build(c);
+            var bands = SL.Bands(Map);
+            var sky = new IntVec3(40, 0, 158);
+            var gutter = new IntVec3(40, 0, 127);
+            var edge = new IntVec3(40, 0, 187);
+            var edgeLanding = ABSkyLanding.Resolve(Map, bands, gutter);
+            c.Check("four-row legacy gutter never gives a landing or a random cell",
+                bands.GutterRows == 4 && bands.InGutter(gutter) && !ABSkyLanding.IsLanding(Map, bands, gutter)
+                && Enumerable.Range(0, 512).All(_ => !bands.InGutter(CellFinder.RandomCell(Map))));
+            c.Check("gutter row clamps to the old playable edge before projecting",
+                edge.OnEdge(Map) && !gutter.OnEdge(Map) && edgeLanding.z % bands.Slot == 59);
+            DropPodUtility.MakeDropPodAt(bands.Translate(sky, 1), Map, SL.Pod(c));
+        });
+        UntilLanded("legacy-layout pod lands");
+    }
+
+    protected override void Verify(Context c)
+    {
+        c.Check("pod lands on the legacy layout plateau",
+            Rec.Spawns.Count == 1 && SL.Plateau.Contains(Rec.Spawns[0].cell), Spawned());
     }
 }
 

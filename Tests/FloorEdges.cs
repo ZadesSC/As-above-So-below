@@ -78,19 +78,21 @@ public sealed class FloorEdgesFixture : FixtureProvider
     public static readonly IntVec3 AnimalLadder = new IntVec3(64, 0, 24);
 
     private readonly int bandCount;
+    private readonly int bandHeight;
 
     public FloorEdgesFixture() : this(3)
     {
     }
 
-    internal FloorEdgesFixture(int bandCount)
+    internal FloorEdgesFixture(int bandCount, int bandHeight = 62)
     {
         this.bandCount = bandCount;
+        this.bandHeight = bandHeight;
     }
 
     public override FixtureContract Contract => new FixtureContract
     {
-        Id = bandCount == 3 ? "aasb-floor-edges" : "aasb-sky-landing-relay",
+        Id = bandHeight != 62 ? "aasb-legacy-gutters" : bandCount == 3 ? "aasb-floor-edges" : "aasb-sky-landing-relay",
         Version = "1",
         Intent = bandCount + "-floor AASB map whose ground floor is sealed except five seam cells (issue #44 shape)",
         HorizonTicks = 30000,
@@ -137,7 +139,7 @@ public sealed class FloorEdgesFixture : FixtureProvider
             Retire(pawn);
 
         var bands = ABBands.CompOf(c.Map);
-        bands.Setup(bandCount, 62, 1);
+        bands.Setup(bandCount, bandHeight, 1);
         AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABBandedGeneration"), "Carve")
             .Invoke(null, new object[] { c.Map, bands });
         bands.FinalizeInit();
@@ -169,24 +171,27 @@ public sealed class FloorEdgesFixture : FixtureProvider
         var granite = c.Def<ThingDef>("Granite");
 
         // Ground floor: open gravel, no roof, explored; then the #44 seal.
-        foreach (var cell in CellRect.FromLimits(0, GroundMinZ, map.Size.x - 1, GroundMaxZ))
+        var bands = ABBands.CompOf(map);
+        var ground = bands.RectOfBand(1);
+        var basement = bands.RectOfBand(0);
+        foreach (var cell in ground)
         {
             Clear(map, cell);
             map.terrainGrid.SetTerrain(cell, gravel);
             map.roofGrid.SetRoof(cell, null);
             map.fogGrid.Unfog(cell);
         }
-        foreach (var cell in CellRect.FromLimits(0, GroundMinZ, map.Size.x - 1, GroundMaxZ))
+        foreach (var cell in ground)
         {
             bool side = cell.x <= 1 || cell.x >= map.Size.x - 2;
-            bool top = cell.z >= GroundMaxZ - 1;
+            bool top = cell.z >= ground.maxZ - 1;
             bool seam = cell.z <= GroundMinZ + 1 && (cell.x < GapMinX || cell.x > GapMaxX);
             if (side || top || seam)
                 GenSpawn.Spawn(granite, cell, map);
         }
 
         // Basement: solid granite under a thick rock roof, so no generated cavern reaches a pocket or an edge.
-        foreach (var cell in CellRect.FromLimits(0, 0, map.Size.x - 1, 61))
+        foreach (var cell in basement)
         {
             map.roofGrid.SetRoof(cell, RoofDefOf.RoofRockThick);
             Building edifice = cell.GetEdifice(map);
@@ -200,6 +205,8 @@ public sealed class FloorEdgesFixture : FixtureProvider
         {
             foreach (var cell in pocket)
             {
+                if (!basement.Contains(cell))
+                    continue;
                 Clear(map, cell);
                 map.terrainGrid.SetTerrain(cell, gravel);
                 map.roofGrid.SetRoof(cell, RoofDefOf.RoofRockThick);
@@ -238,7 +245,8 @@ public sealed class FloorEdgesFixture : FixtureProvider
             if (new IntVec3(x, 0, GroundMinZ).Standable(c.Map))
                 gap++;
         }
-        var pass = c.Map.Size.x == bandCount * 64 && bands != null && bands.bandCount == bandCount && bands.surfaceBand == 1 && gap == 5;
+        var pass = c.Map.Size.x == bandCount * 64 && bands != null && bands.bandCount == bandCount
+            && bands.bandHeight == bandHeight && bands.GutterRows == 64 - bandHeight && bands.surfaceBand == 1 && gap == 5;
         c.Check("fixture " + stage, pass, new { gap });
         c.Event("fixture-validation", new { stage, supported = true, passed = pass, invariants = Contract.Invariants });
     }
