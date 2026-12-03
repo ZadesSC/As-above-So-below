@@ -2,7 +2,7 @@
 
 Royalty primary targets use the existing verb rules. Royalty second targets measure from the selected pawn or item. Skip keeps its route through an opening, its existing arc range budget, and its native landing checks. A destination with sight disabled uses straight-line distance between the floors if it declares a positive range. Word of Love leaves both range and sight unrestricted for its second pawn and still applies the game's eligibility rules.
 
-Royalty approach casts use the game's touch reachability check and casting job. A reachable pawn on another floor can be approached by stairs. A disconnected pawn gets the game's usual rejection.
+Royalty approach casts use the game's touch reachability check and casting job. A reachable pawn on another floor can be approached by stairs. A disconnected pawn gets the game's usual rejection. VEF approach jobs keep their normal walking and interaction toils and require arrival on the target's floor before the cast can start.
 
 Local targeters use the same cursor resolution as the rest of the map. Over open air the cursor descends to the first surface this column shows. Solid terrain, covering buildings and fog determine that visible surface. The targeting preview and the click use the resolved cell.
 
