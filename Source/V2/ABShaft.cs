@@ -19,6 +19,8 @@ namespace AsAboveSoBelow
         internal Vector2 muzzle;
         internal Vector2 aim;
         internal Vector2 entryPoint;
+        internal bool forwardLean;
+        internal bool exposedTarget;
 
         /// <summary>The cell in the UPPER band the shot passes through. Invalid for
         /// <see cref="overhead"/> solutions, which do not use an opening at all.</summary>

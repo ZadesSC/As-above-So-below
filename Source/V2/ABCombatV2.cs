@@ -247,6 +247,12 @@ namespace AsAboveSoBelow
                 return false;
             }
 
+            // Resolve the target's commitment before borrowing the solver's scratch lists.
+            Vector2 leanAim = default;
+            bool exposed = rootBand < targetBand && verb is not Verb_ShootBeam
+                && !verb.verbProps.mustCastOnOpenGround && targ.Thing is Pawn targetPawn
+                && ABForwardLean.TryGetAim(targetPawn, out leanAim);
+
             if (tmpSources == null)
             {
                 tmpSources = new List<IntVec3>();
@@ -298,6 +304,22 @@ namespace AsAboveSoBelow
                 }
             }
 
+            if (exposed)
+            {
+                foreach (IntVec3 candidate in sources)
+                {
+                    if (ABShaft.TrySolveRay(map, bands, candidate, targ.Cell, ABShaft.Center(candidate),
+                            leanAim, rootHeight, targetHeight, out sol))
+                    {
+                        sol.distance = distance;
+                        sol.exposedTarget = true;
+                        source = candidate;
+                        dest = targ.Cell;
+                        return true;
+                    }
+                }
+            }
+
             if (caster is Pawn && rootBand > targetBand && root.Standable(map)
                 && map.terrainGrid.TerrainAt(root) != ABDefOf.AB_OpenAir)
             {
@@ -315,6 +337,7 @@ namespace AsAboveSoBelow
                             mustCastOnOpenGround, rootHeight, targetHeight, true, out sol, out dest))
                     {
                         sol.distance = distance;
+                        sol.forwardLean = true;
                         source = edge;
                         return true;
                     }
@@ -576,14 +599,32 @@ namespace AsAboveSoBelow
             public LocalTargetInfo target;
             public ShootLine line;
             public ABShotSolution solution;
+            public bool recordStance;
         }
 
         [ThreadStatic]
         private static List<CastingShot> castingShots;
 
-        internal static void PushCastingVerb(Verb verb)
+        internal static void PushCastingVerb(Verb verb, bool recordStance = false)
         {
-            (castingShots ??= new List<CastingShot>()).Add(new CastingShot { verb = verb });
+            (castingShots ??= new List<CastingShot>()).Add(new CastingShot { verb = verb, recordStance = recordStance });
+        }
+
+        internal static void RecordSuccessfulShot(Verb verb)
+        {
+            int parent = (castingShots?.Count ?? 0) - 2;
+            if (parent < 0 || !TryCastingLine(verb, out ShootLine line, out ABShotSolution solution))
+            {
+                return;
+            }
+            CastingShot cast = castingShots[parent];
+            if (cast.verb == verb && cast.recordStance)
+            {
+                cast.target = verb.CurrentTarget;
+                cast.line = line;
+                cast.solution = solution;
+                castingShots[parent] = cast;
+            }
         }
 
         internal static void PopCastingVerb(Verb verb)
@@ -604,7 +645,7 @@ namespace AsAboveSoBelow
                 return;
             }
             CastingShot shot = castingShots[index];
-            if (shot.verb == verb && !shot.solution.valid)
+            if (shot.verb == verb && !shot.recordStance && !shot.solution.valid)
             {
                 shot.target = target;
                 shot.line = line;
@@ -1180,6 +1221,14 @@ namespace AsAboveSoBelow
         private static void Prefix(Verb __instance)
         {
             ABCombatV2.PushCastingVerb(__instance);
+        }
+
+        private static void Postfix(Verb __instance, bool __result)
+        {
+            if (__result)
+            {
+                ABCombatV2.RecordSuccessfulShot(__instance);
+            }
         }
 
         private static void Finalizer(Verb __instance)

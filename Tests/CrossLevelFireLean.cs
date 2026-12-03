@@ -19,14 +19,14 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
     private static readonly IntVec3 Target = new IntVec3(58, 0, 21);
 
     protected abstract bool CombatExtended { get; }
-    public override string Intent => "A supported pawn warms up at the lip and fires from the selected physical muzzle";
+    public override string Intent => "A supported pawn fires from the lip and exposes itself to upward return fire";
     public override string ProgressionMode => "native-frames-v1";
     public override string EvidenceLevel => "direct-api";
     public override string[] SupportedGameVersions => new[] { "1.7" };
     public override string[] RequiredPackages => CombatExtended
         ? new[] { "astryl.AsAboveSoBelow2", "CETeam.CombatExtended" }
         : new[] { "astryl.AsAboveSoBelow2" };
-    public override string[] RequiredDefs => new[] { "Gun_AssaultRifle", "Gun_BeamRepeater", "AB2_LadderUp" };
+    public override string[] RequiredDefs => new[] { "Gun_AssaultRifle", "Gun_BeamRepeater", "AB2_LadderUp", "Steel" };
     public override FixtureProvider Fixture => new WorkshopParityFixture();
 
     private Pawn shooter;
@@ -45,6 +45,10 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
     private int stage, frames, startedAt;
     private int injuriesBefore;
     private Thing cornerRound, sideRound;
+    private Pawn returnShooter;
+    private Thing missedReturnRound;
+    private Thing returnRound;
+    private bool scatterReturn;
     private float largestLean;
     private bool oldCanGoWild;
     private readonly List<Thing> rounds = new List<Thing>();
@@ -63,6 +67,17 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
             c.Map.terrainGrid.SetTerrain(cell, TerrainDefOf.Concrete);
             c.Map.fogGrid.Unfog(cell);
             c.Map.roofGrid.SetRoof(cell, null);
+        }
+        TerrainDef air = c.Def<TerrainDef>("AB_OpenAir");
+        TerrainDef deck = c.Def<TerrainDef>("AB_RoofSurface");
+        foreach (var cell in new CellRect(55, Edge.z, 7, 3))
+        {
+            foreach (var thing in cell.GetThingList(c.Map).ToArray())
+            {
+                if (thing.def.destroyable && !(thing is Pawn))
+                    thing.Destroy();
+            }
+            c.Map.terrainGrid.SetTerrain(cell, cell.z == Edge.z ? air : deck);
         }
 
         shooter = CrossLevelFireShow.SpawnClean(c, "lip-shooter", Back);
@@ -113,6 +128,8 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
         active = this;
         observer.Patch(launch, postfix: new HarmonyMethod(typeof(CrossLevelFireLeanScenario), nameof(Launched))
             { priority = Priority.Last });
+        if (CombatExtended)
+            observer.Patch(launch, prefix: new HarmonyMethod(typeof(CrossLevelFireLeanScenario), nameof(ScatterReturnCE)));
         InstallBeamObservers();
         CrossLevelFireShow.Daylight(true);
     }
@@ -149,10 +166,25 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
     private static void ScatterVanilla(Projectile __instance, Thing launcher,
         ref LocalTargetInfo usedTarget, ref ProjectileHitFlags hitFlags)
     {
+        if (active?.scatterReturn == true && launcher == active.returnShooter)
+        {
+            usedTarget = Lip + IntVec3.East * 3;
+            hitFlags = ProjectileHitFlags.NonTargetWorld;
+        }
         if (active?.scatterBeam == true && launcher == active.beamShooter && __instance is Beam)
         {
             usedTarget = new IntVec3(61, 0, 24);
             hitFlags = ProjectileHitFlags.NonTargetWorld;
+        }
+    }
+
+    private static void ScatterReturnCE(Thing __0, ref float __2, ref float __3)
+    {
+        if (active?.scatterReturn == true && __0 == active.returnShooter)
+        {
+            // Send the dispersed round into the lower floor so its terminal miss is observable.
+            __2 = -Mathf.Abs(__2);
+            __3 += 90f;
         }
     }
 
@@ -246,7 +278,7 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
                 largestLean = Mathf.Max(largestLean, -leaner.LeanOffset.z);
                 if (frames % 3 == 0 || rounds.Any(r => r.Spawned))
                     Capture(c, "02-shot-" + frames.ToString("000"));
-                if (rounds.Count >= 2 && rounds.All(r => !r.Spawned) || frames >= 260)
+                if (DownwardVolleyObserved && rounds.All(r => !r.Spawned) || frames >= 260)
                 {
                     CheckShots(c);
                     CrossLevelFireShow.ViewLevel(c.Map, 0);
@@ -298,6 +330,85 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
                 CheckBeam(c);
                 CrossLevelFireShow.Capture(c, "beam-floor-miss", "blocked beam endpoint", beamVisualEnd,
                     "beam shooter", beamShooter.DrawPos);
+                shooter.stances.CancelBusyStanceHard();
+                verb.Reset();
+                CrossLevelFireShow.Park(target, Target + IntVec3.West * 3);
+                returnShooter = c.SpawnPawn("return-shooter", "Colonist", Target, Faction.OfPlayer);
+                returnShooter.drafter.Drafted = true;
+                returnShooter.jobs.StartJob(JobMaker.MakeJob(JobDefOf.Wait_Combat, 60000), JobCondition.InterruptForced);
+                if (CombatExtended)
+                    CrossLevelFireCEScenario.Arm(c, returnShooter, "Gun_AssaultRifle");
+                else
+                {
+                    CrossLevelFireShow.MakeAbleToShoot(returnShooter);
+                    returnShooter.equipment.AddEquipment((ThingWithComps)ThingMaker.MakeThing(c.Def<ThingDef>("Gun_AssaultRifle")));
+                }
+                Find.CameraDriver.SetRootPosAndSize(Lip.ToVector3Shifted(), 7f);
+                frames = 0;
+                stage++;
+                return false;
+            case 9:
+                if (frames < 20)
+                    return false;
+                BeginReturnFire(c);
+                frames = 0;
+                stage++;
+                return false;
+            case 10:
+                if (frames == 10)
+                    CaptureReturn(c, "return-committed");
+                if (frames < 15)
+                    return false;
+                scatterReturn = true;
+                try
+                {
+                    missedReturnRound = CastRound(c.Map, returnShooter.equipment.PrimaryEq.PrimaryVerb, shooter);
+                }
+                finally
+                {
+                    scatterReturn = false;
+                }
+                c.Check("the upper stance is still exposed while the dispersed return round is in flight",
+                    missedReturnRound?.Spawned == true && ReturnLine(shooter));
+                c.Check("cancellation removes the return line without removing the in-flight round",
+                    EndReturnExposure() && missedReturnRound?.Spawned == true);
+                frames = 0;
+                stage++;
+                return false;
+            case 11:
+                if (missedReturnRound?.Spawned == true && frames < 100)
+                    return false;
+                c.Check("a dispersed return round still misses the intended pawn", missedReturnRound != null
+                    && (CombatExtended
+                        ? CeRecorder.ImpactOf(missedReturnRound).recorded && CeRecorder.ImpactOf(missedReturnRound).hit != shooter
+                        : VRec.ImpactOf(missedReturnRound).recorded && VRec.ImpactOf(missedReturnRound).hit != shooter),
+                    new { path = CombatExtended ? CeRecorder.Path(missedReturnRound) : VRec.Path(missedReturnRound) });
+                c.Check("the canceled stance stays unexposed after the in-flight miss", !ReturnLine(shooter));
+                c.Check("the fresh warmup permits a return shot", verb.TryStartCastOn(returnShooter) && ReturnLine(shooter));
+                returnRound = CastRound(c.Map, returnShooter.equipment.PrimaryEq.PrimaryVerb, shooter);
+                frames = 0;
+                stage++;
+                return false;
+            case 12:
+                if (returnRound?.Spawned == true && frames < 100)
+                    return false;
+                if (frames < 2)
+                    return false;
+                CheckReturnImpact(c);
+                CaptureReturn(c, "return-impact");
+                frames = 0;
+                stage++;
+                return false;
+            case 13:
+                if (frames < 2)
+                    return false;
+                shooter.stances.CancelBusyStanceHard();
+                CrossLevelFireShow.Park(shooter, Back);
+                CrossLevelFireShow.Park(cornerShooter, Lip);
+                cornerShooter.jobs.StartJob(JobMaker.MakeJob(JobDefOf.Wait_Combat, 60000), JobCondition.InterruptForced);
+                Verb reloadVerb = cornerShooter.equipment.PrimaryEq.PrimaryVerb;
+                c.Check("the upper pawn is committed when the checkpoint is saved",
+                    reloadVerb.TryStartCastOn(returnShooter) && ReturnLine(cornerShooter));
                 stage++;
                 return true;
             default:
@@ -310,6 +421,116 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
         CrossLevelFireShow.Capture(c, frame, "shooter", shooter.DrawPos, "supported lip",
             Lip.ToVector3Shifted(), "air neighbor", Edge.ToVector3Shifted(), "target",
             target.DrawPos + (stage < 4 ? Vector3.forward * Slot : Vector3.zero));
+    }
+
+    private bool ReturnLine(Pawn upper)
+        => returnShooter.equipment.PrimaryEq.PrimaryVerb.CanHitTargetFrom(Target, upper);
+
+    private bool EndReturnExposure()
+    {
+        shooter.stances.CancelBusyStanceHard();
+        verb.Reset();
+        return !ReturnLine(shooter);
+    }
+
+    private void BeginReturnFire(Context c)
+    {
+        c.Check("a downward line preview gives no upward return line",
+            verb.TryFindShootLineFromTo(Lip, returnShooter, out ShootLine down) && down.Source == Edge && !ReturnLine(shooter));
+        CaptureReturn(c, "return-standing");
+        c.Check("an accepted warmup immediately exposes the occupied upper target",
+            verb.TryStartCastOn(returnShooter) && shooter.stances.curStance is Stance_Warmup
+            && ReturnLine(shooter) && shooter.Position == Lip);
+        c.Check("cancellation removes the return line", EndReturnExposure());
+
+        c.Check("the warmup can commit before moving", verb.TryStartCastOn(returnShooter) && ReturnLine(shooter));
+        shooter.Position = Back;
+        shooter.Notify_Teleported(endCurrentJob: false);
+        shooter.Position = Lip;
+        shooter.Notify_Teleported(endCurrentJob: false);
+        c.Check("a pawn moved away and back no longer exposes the old aim point", !ReturnLine(shooter));
+        EndReturnExposure();
+
+        c.Check("the warmup exposes the shooter before its focus moves",
+            verb.TryStartCastOn(returnShooter) && ReturnLine(shooter));
+        Stance warmup = shooter.stances.curStance;
+        returnShooter.Position = Target;
+        c.Check("assigning the same focus cell preserves exposure", ReturnLine(shooter));
+        returnShooter.Position = Target + IntVec3.West;
+        returnShooter.Position = Target;
+        c.Check("a focus that leaves and returns between aim checks invalidates the same warmup",
+            warmup is Stance_Warmup && shooter.stances.curStance == warmup && verb.CurrentTarget.Thing == returnShooter
+            && !ReturnLine(shooter));
+        EndReturnExposure();
+
+        Thing item = GenSpawn.Spawn(ThingDefOf.Steel, Target, c.Map);
+        try
+        {
+            c.Check("the warmup exposes the shooter while targeting a non-pawn thing",
+                verb.TryStartCastOn(item) && ReturnLine(shooter));
+            warmup = shooter.stances.curStance;
+            item.Position = Target + IntVec3.West;
+            item.Position = Target;
+            c.Check("a non-pawn focus moving away and back invalidates the same warmup",
+                warmup is Stance_Warmup && shooter.stances.curStance == warmup
+                && verb.CurrentTarget.Thing == item && !ReturnLine(shooter));
+            EndReturnExposure();
+
+            c.Check("the warmup exposes the shooter before its focus despawns",
+                verb.TryStartCastOn(item) && ReturnLine(shooter));
+            warmup = shooter.stances.curStance;
+            item.DeSpawn();
+            GenSpawn.Spawn(item, Target, c.Map);
+            c.Check("despawning the focus and respawning in the same cell invalidates the same warmup",
+                warmup is Stance_Warmup && shooter.stances.curStance == warmup
+                && verb.CurrentTarget.Thing == item && !ReturnLine(shooter));
+            EndReturnExposure();
+        }
+        finally
+        {
+            item.Destroy();
+        }
+
+        c.Check("the warmup can commit again", verb.TryStartCastOn(returnShooter) && ReturnLine(shooter));
+        TerrainDef prior = c.Map.terrainGrid.TerrainAt(Edge);
+        c.Map.terrainGrid.SetTerrain(Edge, TerrainDefOf.Concrete);
+        c.Check("closing the opening blocks upward return fire", !ReturnLine(shooter));
+        c.Map.terrainGrid.SetTerrain(Edge, prior);
+        c.Check("reopening alone does not restore an invalidated commitment", !ReturnLine(shooter));
+        EndReturnExposure();
+
+        c.Check("a new accepted cast uses the reopened edge", verb.TryStartCastOn(returnShooter) && ReturnLine(shooter));
+        Verb up = returnShooter.equipment.PrimaryEq.PrimaryVerb;
+        c.Check("the selected upward line targets the real upper cell",
+            up.TryFindShootLineFromTo(Target, shooter, out ShootLine line) && line.Source == Target && line.Dest == Lip);
+    }
+
+    private void CheckReturnImpact(Context c)
+    {
+        if (CombatExtended)
+        {
+            var impact = CeRecorder.ImpactOf(returnRound);
+            c.Check("the live return round crosses up and hits the upper pawn",
+                returnRound != null && CeRecorder.Samples(returnRound).First().z < Slot
+                && impact.recorded && impact.hit == shooter && impact.at.z >= Slot && shooter.Position == Lip,
+                new { hit = impact.hit?.ThingID, upper = shooter.ThingID, at = impact.at.ToString("F3"),
+                    path = CeRecorder.Path(returnRound) });
+        }
+        else
+        {
+            var impact = VRec.ImpactOf(returnRound);
+            c.Check("the live return round crosses up and hits the upper pawn",
+                returnRound != null && VRec.JumpList(returnRound).Any(z => z > 32f)
+                && impact.hit == shooter && impact.position.z >= Slot && shooter.Position == Lip,
+                new { hit = impact.hit?.LabelShort, path = VRec.Path(returnRound) });
+        }
+    }
+
+    private void CaptureReturn(Context c, string frame)
+    {
+        CrossLevelFireShow.Capture(c, frame, "upper pawn", shooter.DrawPos, "supported lip",
+            Lip.ToVector3Shifted(), "air edge", Edge.ToVector3Shifted(), "return shooter",
+            returnShooter.DrawPos + Vector3.forward * Slot);
     }
 
     private void CheckRange(Context c)
@@ -326,9 +547,9 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
         var origins = rounds.Select(r => (CombatExtended ? CeRecorder.Samples(r) : VRec.Samples(r)).First()).ToArray();
         c.Check("the pawn visibly leans half a tile during warmup", largestLean > 0.45f,
             new { largestLean, startedAt });
-        c.Check("a live burst uses the 0.499-tile muzzle with no added draw lean",
-            rounds.Count >= 2 && origins.All(p => Mathf.Abs(p.z - muzzleZ) < 0.02f),
-            new { count = rounds.Count, origins = origins.Select(p => p.ToString("F3")).ToArray() });
+        c.Check("the downward volley uses the 0.499-tile muzzle with no added draw lean",
+            DownwardVolleyObserved && origins.All(p => Mathf.Abs(p.z - muzzleZ) < 0.02f),
+            new { count = rounds.Count, target.Downed, target.Dead, origins = origins.Select(p => p.ToString("F3")).ToArray() });
         bool hit = rounds.Any(r => CombatExtended ? CeRecorder.ImpactOf(r).hit == target : VRec.ImpactOf(r).hit == target);
         c.Check("a live round crosses the lip the warmup selected and hits below",
             hit && rounds.Any(CrossedDown),
@@ -342,6 +563,9 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
                 new { height, origins = origins.Select(p => p.ToString("F3")).ToArray() });
         }
     }
+
+    // CE can stop a burst when its first round incapacitates the intended target.
+    private bool DownwardVolleyObserved => rounds.Count >= 2 || rounds.Count == 1 && (target.Downed || target.Dead);
 
     private bool CrossedDown(Thing round)
     {
@@ -406,7 +630,9 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
     private void CheckSideLean(Context c, bool airSide)
     {
         var root = new IntVec3(62, 0, 100);
-        var aim = new IntVec3(62, 0, 27);
+        // Leave a cell clear of the fixture's column at (62, 28) so the side-lean
+        // control isolates the crossing from a separate cover roll.
+        var aim = new IntVec3(62, 0, 26);
         var side = root + IntVec3.East;
         Pawn selectedTarget = airSide ? airSideTarget : cornerTarget;
         TerrainDef air = c.Def<TerrainDef>("AB_OpenAir");
@@ -497,7 +723,22 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
         }
     }
 
-    public override void Assert(Context c) => c.Check("lean exercise completed", stage == 9);
+    public override void Assert(Context c) => c.Check("lean exercise completed", stage == 14);
+
+    public override void AfterReload(Context c)
+    {
+        Pawn upper = c.Subject<Pawn>("corner-shooter");
+        returnShooter = c.Subject<Pawn>("return-shooter");
+        c.Check("reload retains a real committed warmup at the same lip",
+            upper != cornerShooter && upper.Position == Lip && upper.stances.curStance is Stance_Warmup
+            && ReturnLine(upper));
+        Stance warmup = upper.stances.curStance;
+        returnShooter.Position = Target + IntVec3.West;
+        returnShooter.Position = Target;
+        c.Check("a focus round trip also invalidates a restored commitment",
+            warmup is Stance_Warmup && upper.stances.curStance == warmup && !ReturnLine(upper));
+        upper.stances.CancelBusyStanceHard();
+    }
 
     public override void Teardown(Context c)
     {
