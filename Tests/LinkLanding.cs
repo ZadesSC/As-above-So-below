@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using AsAboveSoBelow;
 using HarmonyLib;
 using RimWorld;
@@ -3462,6 +3463,330 @@ public sealed class LandingPawnBlocker : LandingCase
             ABMod.Settings.transitAnim = _priorAnimation.Value;
         base.Teardown(c);
     }
+}
+
+public class LandingOpposedCollision : LandingCase
+{
+    public override string Id => "landing.opposed-collision";
+    public override string Intent => "Two friendly pawns with mutually colliding Goto orders pass through the only connector.";
+
+    protected virtual bool ExerciseHandoff => false;
+
+    private sealed class Traveler
+    {
+        public string Name;
+        public Pawn Pawn;
+        public IntVec3 Mouth, Exit, Goal, Step, Landing;
+        public int JobId = -1, Walks, Carries, Holds;
+        public JobCondition Result;
+        public IntVec3 EndPosition;
+    }
+
+    private static LandingOpposedCollision _active;
+    private static readonly MethodInfo VanillaCollision =
+        AccessTools.Method(typeof(Pawn_PathFollower), "WillCollideWithPawnAt");
+
+    private readonly Traveler[] _pair = { new() { Name = "opposed-collision-down" }, new() { Name = "opposed-collision-up" } };
+    private Harmony _harmony;
+    private bool _priorAnimation, _collision, _blockedLanding;
+    private Traveler _preferred, _other;
+    private int _reloadTick;
+
+    private Traveler FindTraveler(Pawn pawn) => _pair.FirstOrDefault(t => t.Pawn == pawn);
+    private static bool Blocks(Pawn pawn, IntVec3 cell) =>
+        (bool)VanillaCollision.Invoke(pawn.pather, new object[] { cell, false, false });
+
+    private static void CombatState(Pawn_MindState __instance)
+    {
+        if (_active?._pair.Any(t => t.Pawn?.mindState == __instance) == true)
+            __instance.anyCloseHostilesRecently = true;
+    }
+
+    private static void BeforeWalk(Pawn ___pawn, out IntVec3 __state) => __state = ___pawn.Position;
+
+    private static void AfterWalk(Pawn ___pawn, IntVec3 __state)
+    {
+        Traveler t = _active?.FindTraveler(___pawn);
+        if (t == null || ___pawn.CurJob?.loadID != t.JobId || t.Carries != 0
+            || __state != t.Mouth || ___pawn.Position == __state)
+            return;
+
+        t.Walks++;
+        t.Step = ___pawn.Position;
+        _active.Ctx.Event("opposed-yield-walk", new
+        {
+            pawn = t.Name, from = __state.ToString(), to = t.Step.ToString(), job = t.JobId,
+            tick = GenTicks.TicksGame
+        });
+    }
+
+    private static void OnCarryAttempt(Pawn pawn)
+    {
+        Traveler t = _active?.FindTraveler(pawn);
+        if (t != null && pawn.CurJob?.loadID == t.JobId)
+            t.Holds++;
+    }
+
+    private static void OnTeleport(Pawn __instance)
+    {
+        Traveler t = _active?.FindTraveler(__instance);
+        if (t == null || __instance.CurJob?.loadID != t.JobId)
+            return;
+
+        t.Carries++;
+        t.Landing = __instance.Position;
+        bool blocked = Blocks(__instance, t.Landing);
+        _active._blockedLanding |= blocked;
+        _active.Ctx.Event("opposed-landing", new
+        {
+            pawn = t.Name, cell = t.Landing.ToString(), job = t.JobId, blocked, tick = GenTicks.TicksGame
+        });
+    }
+
+    private static void OnJobEnded(Pawn ___pawn, JobCondition condition)
+    {
+        Traveler t = _active?.FindTraveler(___pawn);
+        if (t == null || ___pawn.CurJob?.loadID != t.JobId)
+            return;
+
+        t.Result = condition;
+        t.EndPosition = ___pawn.Position;
+    }
+
+    protected override void Arrange(Context c)
+    {
+        _active = this;
+        _priorAnimation = ABMod.Settings.transitAnim;
+        _harmony = new Harmony("aasb.test." + Id);
+        HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(LandingOpposedCollision), name);
+        _harmony.Patch(AccessTools.Method(typeof(Pawn_MindState), "MindStateTickInterval"), postfix: Hook(nameof(CombatState)));
+        _harmony.Patch(AccessTools.Method(typeof(Pawn_PathFollower), "TryEnterNextPathCell"),
+            prefix: Hook(nameof(BeforeWalk)), postfix: Hook(nameof(AfterWalk)));
+        _harmony.Patch(AccessTools.Method(typeof(ABWormholePather), "CarryNative"), prefix: Hook(nameof(OnCarryAttempt)));
+        _harmony.Patch(AccessTools.Method(typeof(Pawn), nameof(Pawn.Notify_Teleported)), prefix: Hook(nameof(OnTeleport)));
+        _harmony.Patch(AccessTools.Method(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.EndCurrentJob)),
+            prefix: Hook(nameof(OnJobEnded)));
+
+        SurfacePlot(22, 65);
+        BasementRoom(22, 65);
+        var stairs = Link("AB2_StairsDown", At(42, Surface));
+        ABLinkApproach.TryGet(stairs, out ABApproach near);
+        ABLinkApproach.TryGet(stairs.Counterparts.Single(), out ABApproach far);
+        _pair[0].Mouth = _pair[1].Exit = near.mouth;
+        _pair[1].Mouth = _pair[0].Exit = far.mouth;
+        _pair[0].Goal = far.outside + far.outward * 2;
+        _pair[1].Goal = near.outside + near.outward * 2;
+        _pair[0].Pawn = c.SpawnPawn(_pair[0].Name, "Colonist", near.outside, Faction.OfPlayer);
+        _pair[1].Pawn = c.SpawnPawn(_pair[1].Name, "Colonist", far.outside, Faction.OfPlayer);
+        foreach (Traveler t in _pair)
+            t.Pawn.drafter.Drafted = true;
+        _preferred = _pair.OrderByDescending(t => t.Pawn.thingIDNumber).First();
+        _other = _pair.Single(t => t != _preferred);
+        Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+        if (ExerciseHandoff)
+        {
+            IntVec3 delta = _other.Goal - _preferred.Mouth;
+            IntVec3 replacement = _other.Goal + new IntVec3(Math.Sign(delta.z) * 3, 0, -Math.Sign(delta.x) * 3);
+            Do(() => StartOrders(c, animated: false));
+            Until("the preferred pawn starts its native local step before replacement", IsMovingAside, 450);
+            Do(() =>
+            {
+                Pawn pawn = _preferred.Pawn;
+                c.Check("replacement is issued during the temporary movement", IsMovingAside());
+                c.Check("replacement order accepted", pawn.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, replacement)));
+            });
+            Until("replacement finishes on its original floor and the other pawn crosses", () =>
+                _preferred.Pawn.Position == replacement && _preferred.Pawn.CurJobDef != JobDefOf.Goto
+                && _other.Result == JobCondition.Succeeded, 600);
+            Do(() =>
+            {
+                c.Check("replacing a yield never resumes the discarded Goto",
+                    _preferred.Carries == 0 && _preferred.Result == JobCondition.InterruptForced
+                    && _preferred.Pawn.Position == replacement && !ABWormholePather.IsCrossing(_preferred.Pawn));
+                StartOrders(c, animated: true);
+            });
+            Until("save with the local path moving and both pawns still at their mouths", IsMovingAside, 600);
+            return;
+        }
+
+        Do(() => View(_preferred.Mouth, 7f));
+        foreach (bool animated in new[] { true, false })
+        {
+            string label = animated ? "animated" : "instant";
+            Do(() =>
+            {
+                if (animated)
+                    StartVideo("opposed-collision", 4);
+                StartOrders(c, animated);
+            });
+            Until(label + " colliding orders finish", Finished, 600);
+            Do(() =>
+            {
+                ConfirmFinished(c, label, _preferred);
+                if (animated)
+                    StopVideo();
+            });
+        }
+
+        Do(() =>
+        {
+            RestrictEgress(c, _preferred, _other);
+            StartOrders(c, animated: false);
+        });
+        Until("the other side yields when the preferred mouth has no safe bay", Finished, 600);
+        Do(() => ConfirmFinished(c, "one-sided bay", _other));
+
+        List<(IntVec3 cell, TerrainDef terrain)> reopened = null;
+        int heldSince = 0;
+        bool stayedHeld = true;
+        Do(() =>
+        {
+            reopened = RestrictEgress(c, _other, _preferred);
+            StartOrders(c, animated: false);
+        });
+        Until("both single-file mouths are held", () => _pair.All(t => ABWormholePather.IsCrossing(t.Pawn)), 300);
+        Do(() => heldSince = c.Tick);
+        Until("hard-blocked reciprocal holds wait", () =>
+        {
+            stayedHeld &= _pair.All(t => t.Pawn.Position == t.Mouth && t.Pawn.CurJob?.loadID == t.JobId
+                && Blocks(t.Pawn, t.Exit) && !t.Pawn.pather.Moving && t.Pawn.pather.curPathRequest == null);
+            return c.Tick >= heldSince + 120;
+        }, 300);
+        Do(() =>
+        {
+            c.Check("two single-file mouths stay blocked with one path attempt each",
+                stayedHeld && _pair.All(t => t.Holds == 1 && t.Walks == 0 && t.Carries == 0));
+            foreach (var (cell, terrain) in reopened)
+                Map.terrainGrid.SetTerrain(cell, terrain);
+            Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        });
+        Until("the same blocked orders resume when a bay reopens", Finished, 600);
+        Do(() => ConfirmFinished(c, "reopened bay", _other));
+    }
+
+    private List<(IntVec3 cell, TerrainDef terrain)> RestrictEgress(Context c, Traveler waiting, Traveler arriving)
+    {
+        // The only step from this mouth would plug the arriving traveler's exit.
+        IntVec3 delta = arriving.Goal - waiting.Mouth;
+        IntVec3 open = waiting.Mouth + new IntVec3(Math.Sign(delta.x), 0, Math.Sign(delta.z));
+        var changed = new List<(IntVec3, TerrainDef)>();
+        foreach (IntVec3 offset in GenAdj.AdjacentCells)
+        {
+            IntVec3 cell = waiting.Mouth + offset;
+            if (cell == open || !cell.Walkable(Map))
+                continue;
+
+            changed.Add((cell, cell.GetTerrain(Map)));
+            Map.terrainGrid.SetTerrain(cell, c.Def<TerrainDef>("WaterDeep"));
+        }
+
+        Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        c.Check(waiting.Name + " mouth now has a single walkable way out",
+            open.Walkable(Map) && GenAdj.AdjacentCells.Count(offset => (waiting.Mouth + offset).Walkable(Map)) == 1);
+        return changed;
+    }
+
+    private void StartOrders(Context c, bool animated)
+    {
+        _collision = _blockedLanding = false;
+        ABMod.Settings.transitAnim = animated;
+        foreach (Traveler t in _pair)
+        {
+            t.JobId = -1;
+            t.Walks = t.Carries = t.Holds = 0;
+            t.Step = t.Landing = t.EndPosition = IntVec3.Invalid;
+            t.Result = JobCondition.Ongoing;
+            t.Pawn.Position = t.Mouth;
+            t.Pawn.Notify_Teleported();
+            CombatState(t.Pawn.mindState);
+        }
+
+        foreach (Traveler t in _pair)
+        {
+            Job job = JobMaker.MakeJob(JobDefOf.Goto, t.Goal);
+            job.collideWithPawns = true;
+            bool reachable = Map.reachability.CanReach(t.Mouth, t.Goal, PathEndMode.OnCell, TraverseParms.For(t.Pawn, Danger.Deadly));
+            bool accepted = reachable && t.Pawn.jobs.TryTakeOrderedJob(job);
+            c.Check(t.Name + " original order is reachable and accepted from its mouth",
+                reachable && accepted && t.Pawn.CurJob == job,
+                new { mouth = t.Mouth.ToString(), goal = t.Goal.ToString(), reachable, accepted });
+            t.JobId = job.loadID;
+        }
+
+        _collision = _pair.All(t => t.Pawn.Position == t.Mouth && Blocks(t.Pawn, t.Exit))
+            && !_pair[0].Pawn.HostileTo(_pair[1].Pawn);
+        c.Check("both original Goto orders start with genuine reciprocal vanilla collisions", _collision);
+        Speed(TimeSpeed.Normal);
+    }
+
+    private bool IsMovingAside() => _pair.All(t => t.Pawn.Position == t.Mouth && ABWormholePather.IsCrossing(t.Pawn))
+        && _preferred.Pawn.pather.Moving;
+
+    private bool Finished() => _pair.All(t => t.Result != JobCondition.Ongoing);
+
+    private void ConfirmFinished(Context c, string label, Traveler yielder)
+    {
+        c.Check(label + " original job IDs succeeded at their original destinations",
+            _collision && _pair.All(t => t.Result == JobCondition.Succeeded && t.EndPosition == t.Goal),
+            _pair.Select(t => new { t.Name, t.Result, end = t.EndPosition.ToString(), goal = t.Goal.ToString() }).ToArray());
+        c.Check(label + " both original jobs used their exact planned mouths without a true blocked landing",
+            !_blockedLanding && _pair.All(t => t.Carries == 1 && t.Landing == t.Exit),
+            _pair.Select(t => new { t.Name, t.Carries, landing = t.Landing.ToString(), exit = t.Exit.ToString() }).ToArray());
+        c.Check(label + " only the designated pawn took a native adjacent walking step to yield",
+            yielder.Walks == 1 && yielder.Step.AdjacentTo8Way(yielder.Mouth)
+            && ABBands.SameBand(c.Map, yielder.Step, yielder.Mouth)
+            && _pair.Single(t => t != yielder).Walks == 0,
+            _pair.Select(t => new { t.Name, t.Walks, step = t.Step.ToString() }).ToArray());
+    }
+
+    protected override void Verify(Context c)
+    {
+        if (ExerciseHandoff)
+        {
+            _reloadTick = c.Tick;
+            c.Check("save checkpoint captures the temporary move under both original orders",
+                IsMovingAside() && _pair.All(t => t.Pawn.CurJob?.loadID == t.JobId && t.Carries == 0));
+        }
+    }
+
+    public override void AfterReload(Context c)
+    {
+        if (!ExerciseHandoff)
+            return;
+
+        foreach (Traveler t in _pair)
+        {
+            Pawn loaded = c.Subject<Pawn>(t.Name);
+            c.Check(t.Name + " loaded at the mouth with its original Goto",
+                !ReferenceEquals(t.Pawn, loaded) && loaded.Position == t.Mouth && loaded.CurJob?.loadID == t.JobId);
+            t.Pawn = loaded;
+            CombatState(loaded.mindState);
+        }
+        c.Wait(Finished, 600, 20, "original colliding orders never finished after the reload");
+        ConfirmFinished(c, "reloaded", _preferred);
+        c.Check("post-load exercise advanced game ticks", c.Tick > _reloadTick);
+    }
+
+    public override void Teardown(Context c)
+    {
+        _harmony?.UnpatchAll(_harmony.Id);
+        foreach (Traveler t in _pair)
+        {
+            if (t.Pawn?.mindState != null)
+                t.Pawn.mindState.anyCloseHostilesRecently = false;
+        }
+        _active = null;
+        ABMod.Settings.transitAnim = _priorAnimation;
+        base.Teardown(c);
+    }
+}
+
+public sealed class LandingOpposedCollisionHandoff : LandingOpposedCollision
+{
+    public override string Id => "landing.opposed-collision-handoff";
+    public override string Intent => "A replacement or reload during a native sidestep preserves only the active order.";
+    protected override bool ExerciseHandoff => true;
 }
 
 /// <summary>Issue #69: opposed crossings make progress, and a stale route replans from the entry.</summary>

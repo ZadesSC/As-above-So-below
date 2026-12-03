@@ -187,6 +187,9 @@ internal static class ABNativePortals
             return;
 
         Pawn pawn = request.TraverseParms.pawn;
+        if (ABWormholePather.IsYieldPath(pawn, request.Target))
+            return;
+
         bool animated = ABMod.Settings?.transitAnim == true;
         var links = new Dictionary<int, List<Edge>>();
         int slot = ABBands.CompOf(request.map).Slot;

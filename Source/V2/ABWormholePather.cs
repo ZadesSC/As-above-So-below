@@ -40,10 +40,15 @@ namespace AsAboveSoBelow
             public LocalTargetInfo realDest;
             public PathEndMode realPeMode;
             public int fireAtTick;
+            public int retryYieldAtTick;
+            public IntVec3 yieldCell = IntVec3.Invalid;
+            public Crossing yieldTo;
 
             // Only the job that requested this crossing can move the pawn.
             public Job job;
         }
+
+        private const int YieldRetryTicks = 30;
 
         private static readonly Dictionary<int, Crossing> holding = new Dictionary<int, Crossing>();
         private static readonly List<Crossing> tmpHoldFire = new List<Crossing>();
@@ -62,16 +67,25 @@ namespace AsAboveSoBelow
             ReconcileAfterLoad();
         }
 
-        internal static void CancelSupersededNativeCrossing(Pawn pawn, LocalTargetInfo destination, PathEndMode endMode)
+        internal static bool AllowStartPath(Pawn pawn, LocalTargetInfo destination, PathEndMode endMode)
         {
             if (pawn == null || !holding.TryGetValue(pawn.thingIDNumber, out Crossing crossing))
-                return;
+                return true;
 
-            if (crossing.job == pawn.CurJob && crossing.realDest == destination && crossing.realPeMode == endMode)
-                return;
+            if (crossing.job == pawn.CurJob)
+            {
+                if (crossing.realDest == destination && crossing.realPeMode == endMode)
+                    return !crossing.yieldCell.IsValid;
+                if (crossing.yieldCell.IsValid && destination == (LocalTargetInfo)crossing.yieldCell
+                    && endMode == PathEndMode.OnCell)
+                    return true;
+            }
 
+            if (crossing.yieldCell.IsValid)
+                pawn.pather.StopDead();
             holding.Remove(pawn.thingIDNumber);
             ABStairAnim.Clear(pawn);
+            return true;
         }
 
         internal static void CarryNative(Pawn pawn, ABNativePortals.Link link,
@@ -129,12 +143,17 @@ namespace AsAboveSoBelow
                 {
                     if (!pawn.Spawned || pawn.Dead || pawn.CurJob != crossing.job)
                     {
+                        if (crossing.yieldCell.IsValid && pawn.pather.Destination == (LocalTargetInfo)crossing.yieldCell)
+                            pawn.pather.StopDead();
                         holding.Remove(pawn.thingIDNumber);
                         ABStairAnim.Clear(pawn);
                     }
                     else
                     {
-                        TryFinishCrossing(crossing, now);
+                        if (crossing.yieldCell.IsValid)
+                            TickYield(crossing, now);
+                        else if (!TryFinishCrossing(crossing, now) && now >= crossing.fireAtTick)
+                            TryResolveOpposedCrossings(crossing, now);
                     }
                 }
                 catch (Exception error)
@@ -149,6 +168,137 @@ namespace AsAboveSoBelow
 
             tmpHoldFire.Clear();
         }
+
+        private static void TryResolveOpposedCrossings(Crossing crossing, int now)
+        {
+            if (crossing.job == null || now < crossing.retryYieldAtTick)
+                return;
+
+            Pawn pawn = crossing.pawn;
+            Pawn blocker = BlockingPawnAt(pawn, crossing.link.Exit);
+            if (blocker == null || pawn.HostileTo(blocker) || blocker.HostileTo(pawn)
+                || !holding.TryGetValue(blocker.thingIDNumber, out Crossing opposite)
+                || opposite.job == null || blocker.CurJob != opposite.job || opposite.yieldCell.IsValid
+                || opposite.link.Near != crossing.link.Far || opposite.link.Far != crossing.link.Near
+                || now < opposite.fireAtTick || !ABNativePortals.CanCommit(blocker, opposite.link)
+                || BlockingPawnAt(blocker, opposite.link.Exit) != pawn)
+                return;
+
+            // Give both attempts the same order, regardless of which hold was visited first.
+            Crossing first = pawn.thingIDNumber > blocker.thingIDNumber ? crossing : opposite;
+            Crossing second = first == crossing ? opposite : crossing;
+            if (!TryStepAside(first, second) && !TryStepAside(second, first))
+                first.retryYieldAtTick = second.retryYieldAtTick = now + YieldRetryTicks;
+        }
+
+        private static bool TryStepAside(Crossing crossing, Crossing opposite)
+        {
+            Pawn pawn = crossing.pawn;
+            if (pawn.Downed || pawn.RaceProps.doesntMove || pawn.stances.FullBodyBusy)
+                return false;
+
+            Map map = pawn.Map;
+            IntVec3 mouth = crossing.link.Entry;
+            ABLinkApproach.TryGet(crossing.link.Near, out ABApproach approach);
+            IntVec3 yieldCell = IntVec3.Invalid;
+            foreach (IntVec3 offset in GenAdj.AdjacentCells)
+            {
+                IntVec3 cell = mouth + offset;
+                if (!CanStepTo(pawn, mouth, cell) || !cell.StandableBy(map, pawn)
+                    || cell.GetFirstPawn(map) != null || !pawn.CanReserve(cell)
+                    || !map.pawnDestinationReservationManager.CanReserve(cell, pawn)
+                    || ReachabilityImmediate.CanReachImmediate(cell, opposite.realDest, map, opposite.realPeMode, opposite.pawn))
+                    continue;
+
+                // A side step that plugs the only way out would just move the deadlock.
+                if (!CanLeaveMouth(opposite, mouth, cell))
+                    continue;
+
+                yieldCell = cell;
+                if (cell != approach.outside)
+                    break;
+            }
+
+            if (!yieldCell.IsValid)
+                return false;
+
+            crossing.yieldCell = yieldCell;
+            crossing.yieldTo = opposite;
+            ABStairAnim.Clear(pawn);
+            pawn.pather.StartPath(yieldCell, PathEndMode.OnCell);
+            return true;
+        }
+
+        private static bool CanLeaveMouth(Crossing traveler, IntVec3 mouth, IntVec3 occupied)
+        {
+            Pawn pawn = traveler.pawn;
+            if (ReachabilityImmediate.CanReachImmediate(mouth, traveler.realDest, pawn.Map, traveler.realPeMode, pawn))
+                return true;
+
+            foreach (IntVec3 offset in GenAdj.AdjacentCells)
+            {
+                IntVec3 cell = mouth + offset;
+                if (cell != occupied && CanStepTo(pawn, mouth, cell))
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static bool CanStepTo(Pawn pawn, IntVec3 from, IntVec3 to)
+        {
+            Map map = pawn.Map;
+            if (!to.InBounds(map) || !ABBands.SameBand(map, from, to)
+                || !to.WalkableBy(map, pawn) || to.IsForbidden(pawn) || WillCollideAt(pawn, to))
+                return false;
+
+            Building_Door door = to.GetDoor(map);
+            if (door != null && (door.IsForbiddenToPass(pawn) || !door.CanPhysicallyPass(pawn)))
+                return false;
+
+            if (from.x == to.x || from.z == to.z)
+                return true;
+
+            PathingContext context = map.pathing.For(pawn);
+            return !PathUtility.BlocksDiagonalMovement(from.x, to.z, context, canBashFences: false)
+                && !PathUtility.BlocksDiagonalMovement(to.x, from.z, context, canBashFences: false);
+        }
+
+        private static void TickYield(Crossing crossing, int now)
+        {
+            Pawn pawn = crossing.pawn;
+            Crossing opposite = crossing.yieldTo;
+            bool stillWaiting = holding.TryGetValue(opposite.pawn.thingIDNumber, out Crossing current)
+                && current == opposite && opposite.pawn.CurJob == opposite.job;
+
+            if (stillWaiting && pawn.Position == crossing.yieldCell)
+                return;
+
+            if (stillWaiting && pawn.Position == crossing.link.Entry)
+            {
+                if (pawn.pather.Moving && CanStepTo(pawn, crossing.link.Entry, crossing.yieldCell))
+                    return;
+
+                // A local obstruction or path failure can invalidate the step before it is taken.
+                pawn.pather.StopDead();
+                crossing.yieldCell = IntVec3.Invalid;
+                crossing.yieldTo = null;
+                crossing.retryYieldAtTick = opposite.retryYieldAtTick = now + YieldRetryTicks;
+                return;
+            }
+
+            holding.Remove(pawn.thingIDNumber);
+            ABNativePortals.Replan(pawn, crossing.realDest, crossing.realPeMode);
+        }
+
+        private static Crossing ActiveYield(Pawn pawn) =>
+            pawn != null && holding.TryGetValue(pawn.thingIDNumber, out Crossing crossing)
+            && crossing.job == pawn.CurJob && crossing.yieldCell.IsValid ? crossing : null;
+
+        internal static bool IsYielding(Pawn pawn) => ActiveYield(pawn) != null;
+
+        internal static bool IsYieldPath(Pawn pawn, LocalTargetInfo destination) =>
+            ActiveYield(pawn) is Crossing crossing && destination == (LocalTargetInfo)crossing.yieldCell;
 
         private static void Replan(Crossing crossing)
         {
@@ -211,10 +361,13 @@ namespace AsAboveSoBelow
         }
 
         // Match Pawn_PathFollower.WillCollideWithPawnAt for ordinary forward movement.
-        private static bool WillCollideAt(Pawn pawn, IntVec3 cell) =>
+        private static bool WillCollideAt(Pawn pawn, IntVec3 cell) => BlockingPawnAt(pawn, cell) != null;
+
+        private static Pawn BlockingPawnAt(Pawn pawn, IntVec3 cell) =>
             PawnUtility.ShouldCollideWithPawns(pawn)
-            && PawnUtility.AnyPawnBlockingPathAt(cell, pawn,
-                collideOnlyWithStandingPawns: pawn.IsShambler && !pawn.mindState.anyCloseHostilesRecently);
+                ? PawnUtility.PawnBlockingPathAt(cell, pawn,
+                    collideOnlyWithStandingPawns: pawn.IsShambler && !pawn.mindState.anyCloseHostilesRecently)
+                : null;
 
         private static bool CanCarryRopee(Pawn pawn, Pawn ropee, ABNativePortals.Link link) =>
             ropee != null && ropee != pawn && ropee.Spawned && ropee.Map == pawn.Map
@@ -400,7 +553,7 @@ namespace AsAboveSoBelow
                 Pawn pawn = crossing.pawn;
                 if (pawn == null || !pawn.Spawned || pawn.Map != map
                     || pawn.CurJob != crossing.job || crossing.job == null || crossing.job.loadID < 0
-                    || pawn.pather.Moving || !crossing.realDest.IsValid)
+                    || (pawn.pather.Moving && !crossing.yieldCell.IsValid) || !crossing.realDest.IsValid)
                     continue;
 
                 list.Add(new TransitRecord
@@ -441,18 +594,47 @@ namespace AsAboveSoBelow
     [HarmonyPatch(typeof(Pawn_PathFollower), nameof(Pawn_PathFollower.StartPath))]
     public static class Patch_PathFollower_ABStartPath
     {
-        private static void Prefix(Pawn ___pawn, ref LocalTargetInfo dest, ref PathEndMode peMode)
-        {
-            try
-            {
-                ABWormholePather.CancelSupersededNativeCrossing(___pawn, dest, peMode);
-            }
-            catch (Exception ex)
-            {
-                Log.Error("[As above, So below] V2: StartPath crossing check threw: " + ex);
-            }
-        }
-
+        private static bool Prefix(Pawn ___pawn, LocalTargetInfo dest, PathEndMode peMode) =>
+            ABWormholePather.AllowStartPath(___pawn, dest, peMode);
     }
 
+    [HarmonyPatch]
+    internal static class Patch_PathFollower_ABYieldEnd
+    {
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(Pawn_PathFollower), "PatherArrived");
+            yield return AccessTools.Method(typeof(Pawn_PathFollower), "PatherFailed");
+        }
+
+        private static bool Prefix(Pawn_PathFollower __instance, Pawn ___pawn)
+        {
+            if (!ABWormholePather.IsYielding(___pawn))
+                return true;
+
+            // The original toil only receives arrival/failure for its own destination.
+            __instance.StopDead();
+            return false;
+        }
+    }
+
+    [HarmonyPatch(typeof(Pawn_PathFollower), nameof(Pawn_PathFollower.ExposeData))]
+    internal static class Patch_PathFollower_ABSaveYield
+    {
+        private static void Prefix(Pawn ___pawn, ref bool ___moving, out bool __state)
+        {
+            // Save the actual position and restart the original order through TransitRecord.
+            // Vanilla must not resume the temporary waypoint during Pawn.PostMapInit.
+            __state = Scribe.mode == LoadSaveMode.Saving && ___moving
+                && ABWormholePather.IsYielding(___pawn);
+            if (__state)
+                ___moving = false;
+        }
+
+        private static void Finalizer(ref bool ___moving, bool __state)
+        {
+            if (__state)
+                ___moving = true;
+        }
+    }
 }
