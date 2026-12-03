@@ -56,7 +56,9 @@ namespace AsAboveSoBelow
                 WarnUnknown();
                 return false;
             }
-            string[] names = { "Location", "Thing", "Pawn", "Humanlike" };
+            // VEF runs the manual targeter for None too. Several VPE abilities
+            // declare target parameters directly instead of naming a mode.
+            string[] names = { "None", "Location", "Thing", "Pawn", "Humanlike" };
             if (names.Any(name => !Enum.IsDefined(mode, name)))
             {
                 WarnUnknown();
@@ -314,7 +316,7 @@ namespace AsAboveSoBelow
                 && localModes.Contains(modes[index]);
         }
 
-        private static bool HasSight(Map map, IntVec3 origin, IntVec3 target)
+        internal static bool HasSight(Map map, IntVec3 origin, IntVec3 target)
         {
             // Use the physical straight ray. The strict range check is independent of
             // sight, so toggling sight never changes the distance budget.
@@ -356,6 +358,48 @@ namespace AsAboveSoBelow
                 return distance < range && distance > min
                     && (!sight || HasSight(map, origin, visible));
             });
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class Patch_VPETransmutation_ABSight
+    {
+        private static readonly MethodInfo NativeSight = AccessTools.Method(typeof(GenSight),
+            nameof(GenSight.LineOfSight), new[] { typeof(IntVec3), typeof(IntVec3), typeof(Map),
+                typeof(bool), typeof(Func<IntVec3, bool>), typeof(int), typeof(int) });
+
+        private static MethodInfo TargetMethod()
+        {
+            Type type = AccessTools.TypeByName("VanillaPsycastsExpanded.Harmonist.Ability_TransmuteItem");
+            return type == null ? null : AccessTools.DeclaredMethod(type, "CanHitTarget",
+                new[] { typeof(LocalTargetInfo) });
+        }
+
+        private static bool Prepare() => TargetMethod() != null && NativeSight != null;
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            List<CodeInstruction> code = instructions.ToList();
+            int sight = code.FindIndex(instruction => instruction.Calls(NativeSight));
+            if (sight >= 0 && sight == code.FindLastIndex(instruction => instruction.Calls(NativeSight)))
+            {
+                // Change this ability's sight check only. VPE still owns its item
+                // checks, including the subsequent value and item exclusions.
+                code[sight].operand = AccessTools.Method(typeof(Patch_VPETransmutation_ABSight), nameof(LineOfSight));
+            }
+            return code;
+        }
+
+        private static bool LineOfSight(IntVec3 origin, IntVec3 target, Map map, bool skipFirstCell,
+            Func<IntVec3, bool> validator, int startOffset, int endOffset)
+        {
+            if (skipFirstCell && validator == null && startOffset == 0 && endOffset == 0
+                && ABCombatAbilities.DifferentBands(map, origin, target, out ABBandMap bands))
+            {
+                return !bands.InGutter(origin) && !bands.InGutter(target)
+                    && Patch_VEFAbility_ABCrossBand.HasSight(map, origin, target);
+            }
+            return GenSight.LineOfSight(origin, target, map, skipFirstCell, validator, startOffset, endOffset);
         }
     }
 
