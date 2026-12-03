@@ -57,11 +57,12 @@ namespace AsAboveSoBelow
     /// crossing a level (§41 combat), motes, flecks and gas. All of those are either a
     /// distinct C# type or a non-ground ThingCategory, and both tests are applied.
     ///
-    /// ⚠ INERT DURING GENERATION, ON PURPOSE. `ABBandMap.Banded` is still false while
-    /// gensteps run, so this never fires in the generation window - where the carve is the
-    /// better-informed authority and is about to delete the whole band's contents anyway.
-    /// The bug being fixed happens strictly after that window, which is precisely why the
-    /// carve missed it.
+    /// Off during generation, on purpose. Gensteps run before the map is banded, so the
+    /// `Banded` test turns the guard off for them. The carve and the band dressing run with
+    /// `Banded` already true, inside `ABBandedGeneration.CarveInProgress`, and the guard
+    /// returns early for that flag: the carve decides where band content goes. After that,
+    /// only the tick-0 decoration window is handled specially (loose decoration off the
+    /// ground floor moves to it).
     /// </summary>
     public static class ABAirSpawnGuard
     {
@@ -236,23 +237,17 @@ namespace AsAboveSoBelow
         /// <summary>
         /// Find real ground for a thing that was about to be placed on air.
         ///
-        /// FALL, DO NOT TELEPORT. The search walks DOWN the same column band by band and
-        /// takes the first level that can hold the footprint, which is what gravity would
-        /// have done and keeps the object where the other mod's own placement logic wanted
-        /// it in map-plan terms (VEF's road and biome filters were evaluated on the column,
-        /// not on the altitude). Only if the whole column is void does it widen to a search
-        /// on the surface band.
+        /// The search walks down the same column floor by floor, stopping at the ground
+        /// floor, and takes the first floor that can hold the footprint. If none can, it
+        /// searches the ground floor around the column. It never goes below the ground floor:
+        /// a thing falling from above cannot pass through it into the basement.
         /// </summary>
         internal static bool TryFindFooting(Map map, ABBandMap bands, IntVec3 loc, Rot4 rot,
             Thing t, out IntVec3 result)
         {
             result = IntVec3.Invalid;
             int from = bands.BandOf(loc);
-            if (from < 0)
-            {
-                from = bands.surfaceBand;
-            }
-            for (int band = from - 1; band >= 0; band--)
+            for (int band = from - 1; band >= bands.surfaceBand; band--)
             {
                 if (!bands.BandExists(band))
                 {
@@ -266,9 +261,8 @@ namespace AsAboveSoBelow
                 }
             }
 
-            // Nothing under this column at all. Land it on the surface band instead - the
-            // level the player actually lives on, and the one ABBandSafety already treats
-            // as the destination of last resort.
+            // No floor down to the ground floor holds it in this column: search the ground
+            // floor around the column.
             CellRect surface = bands.RectOfBand(bands.surfaceBand);
             IntVec3 seed = bands.Translate(loc, bands.surfaceBand);
             Predicate<IntVec3> ok = c => FootprintOk(map, c, rot, t, surface);

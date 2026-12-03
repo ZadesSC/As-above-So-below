@@ -14,8 +14,7 @@ namespace AsAboveSoBelow
     {
         internal static ABBandMap BandsWithSky(Map map)
         {
-            if (map == null || Current.ProgramState != ProgramState.Playing || MapGenerator.mapBeingGenerated == map
-                || ABBandedGeneration.CarveInProgress)
+            if (map == null || Current.ProgramState != ProgramState.Playing || ABRandomFloors.Generating(map))
             {
                 return null;
             }
@@ -75,8 +74,13 @@ namespace AsAboveSoBelow
 
         internal static bool IsLanding(Map map, ABBandMap bands, IntVec3 c, bool canRoofPunch)
         {
-            return HasLandingSurface(map, bands, c)
+            return AllowsLandingBand(map, bands, c) && HasLandingSurface(map, bands, c)
                 && Resolve(map, bands, c, Rot4.North, IntVec2.One, canRoofPunch) == c;
+        }
+
+        private static bool AllowsLandingBand(Map map, ABBandMap bands, IntVec3 c)
+        {
+            return bands.BandOf(c) == bands.surfaceBand || ABSkyLanding.SkyFloorsLand(map);
         }
 
         private static bool HasLandingSurface(Map map, ABBandMap bands, IntVec3 c)
@@ -117,13 +121,20 @@ namespace AsAboveSoBelow
                     return false;
                 }
             }
-            return ABLandingPolicy.AllowsArrival(map, center);
+            return AllowsLandingBand(map, bands, center);
+        }
+
+        internal static bool CanLandAt(Map map, ABBandMap bands, IntVec3 cell, Rot4 rotation, IntVec2 size, bool canRoofPunch)
+        {
+            return LandingFits(map, bands, cell, rotation, size, canRoofPunch)
+                && Resolve(map, bands, cell, rotation, size, canRoofPunch) == cell;
         }
 
         private static IntVec3 FindOpenLanding(Map map, ABBandMap bands, IntVec3 near, Rot4 rot, IntVec2 size)
         {
+            bool allowFogged = near.Fogged(map);
             bool IsOpen(IntVec3 c) => LandingFits(map, bands, c, rot, size, false)
-                && Resolve(map, bands, c, rot, size, false) == c;
+                && (allowFogged || !c.Fogged(map)) && Resolve(map, bands, c, rot, size, false) == c;
 
             // Try the surface in this column, then exposed land nearby on each floor.
             IntVec3 exposed = Resolve(map, bands, near, rot, size, false);
@@ -247,33 +258,6 @@ namespace AsAboveSoBelow
             }
         }
 
-        [HarmonyPatch]
-        private static class RebaseDropSearch
-        {
-            private static MethodBase TargetMethod()
-            {
-                return AccessTools.Method(typeof(DropCellFinder), nameof(DropCellFinder.TryFindDropSpotNear), new[]
-                {
-                    typeof(IntVec3), typeof(Map), typeof(IntVec3).MakeByRefType(), typeof(bool), typeof(bool),
-                    typeof(int), typeof(bool), typeof(IntVec2?), typeof(bool)
-                });
-            }
-
-            private static void Prefix(ref IntVec3 center, Map map, bool canRoofPunch, IntVec2? size)
-            {
-                ABBandMap bands = BandsWithSky(map);
-                if (bands == null || !center.InBounds(map))
-                {
-                    return;
-                }
-                IntVec3 resolved = Resolve(map, bands, center, Rot4.North, size ?? IntVec2.One, canRoofPunch);
-                if (resolved.IsValid && ABLandingPolicy.AllowsArrival(map, resolved))
-                {
-                    center = resolved;
-                }
-            }
-        }
-
         [HarmonyPatch(typeof(GenSpawn), nameof(GenSpawn.Spawn), new Type[]
         {
             typeof(Thing), typeof(IntVec3), typeof(Map), typeof(Rot4), typeof(WipeMode), typeof(bool), typeof(bool)
@@ -305,6 +289,11 @@ namespace AsAboveSoBelow
                 if (resolved.IsValid)
                 {
                     loc = resolved;
+                }
+                else
+                {
+                    // Keep a blocked flight ticking until the impact guard finds a legal route.
+                    loc = ABSkyLanding.Resolve(map, bands, loc);
                 }
             }
         }
