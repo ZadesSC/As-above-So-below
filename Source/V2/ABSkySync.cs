@@ -397,9 +397,8 @@ namespace AsAboveSoBelow
             // ⚠ ROOF-HOLDING ONLY, NOT EVERY IMPASSABLE BUILDING (#21 follow-up). Any
             // impassable edifice used to qualify, so the top of a nutrient paste dispenser,
             // a geothermal generator or a ship part became a wall top and a wall could be
-            // built on it. A wall top is the top of something a structure can stand on:
-            // walls, doors and columns (the column rule is the "tile above is the connector"
-            // design in AB2_Columns.xml) and natural rock all hold roof; machines do not.
+            // built on it. A wall top is the top of a roof-holding edifice,
+            // such as an unroofed wall, door, column or natural rock.
             Building edifice = below.GetEdifice(map);
             if (flag && edifice != null && edifice.def != null && edifice.def.holdsRoof)
             {
