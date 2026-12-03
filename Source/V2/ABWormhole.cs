@@ -357,9 +357,15 @@ namespace AsAboveSoBelow
 
         private static bool Rearm(Map map, Pair p)
         {
-            if (p.a == null || p.b == null || !p.a.Spawned || !p.b.Spawned)
+            if (!ABNativePortals.Crossable(p.a, p.b, out ABApproach first, out ABApproach second, out _, out _)
+                || !first.mouth.Walkable(map) || !second.mouth.Walkable(map))
             {
-                return false;
+                // Other footprint cells can still have Portal regions when the actual
+                // mouth is blocked. Remove those shortcuts so work scans stop offering
+                // a crossing that the native pathfinder cannot take.
+                bool wasArmed = p.links.Count > 0;
+                TearDown(p);
+                return wasArmed;
             }
             if (!TryCellPairs(p, tmpPairs))
             {

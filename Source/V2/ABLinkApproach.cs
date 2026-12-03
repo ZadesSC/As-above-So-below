@@ -8,17 +8,8 @@ namespace AsAboveSoBelow
     /// <summary>
     /// WHERE A VERTICAL LINK IS ENTERED AND LEFT: one tagged cell per def, per rotation.
     ///
-    /// ⚠ THE PROBLEM THIS EXISTS TO FIX. Departures already walked onto the notch
-    /// (ABWormholePather.EntryCellFor derived the edge from Rotation), but ARRIVALS never
-    /// asked the question at all: LandingCell set the pawn down on `far.Position`, which for
-    /// a 2x2 or 3x3 link is a cell INSIDE the footprint - i.e. inside a Building_Door, which
-    /// carries a door's path cost and a door's "get out of the way" semantics - and its only
-    /// fallback was a random standable cell BESIDE the stairs. Field report: "they stall on
-    /// the building, or they're on the sides and it feels wrong."
-    ///
-    /// So an arrival now lands on the tile IN FRONT OF THE OPENING, which is also what makes
-    /// the emerge clip legible: the pawn is drawn climbing out of the mouth and stepping off
-    /// the art, instead of materialising in the middle of it.
+    /// Native paths cross between the two footprint mouths. The outside tile is
+    /// the ordinary walking destination for an explicit travel order to the link.
     ///
     /// ⚠⚠ THE OPEN SIDE IS A PROPERTY OF THE ART, NOT OF THE ROTATION, AND THE ART IS KNOWN
     /// TO BE INCONSISTENT (§77c: the grand staircase's east and west sprites are the north
@@ -32,10 +23,6 @@ namespace AsAboveSoBelow
     /// which reproduces the pre-existing edge math EXACTLY (opposite edge, CenterCell along
     /// it). Shipping the table half-filled changes nothing for the rows that are missing.
     ///
-    /// ⚠ ELEVATORS ARE EXCLUDED BY DESIGN (user's call). AB2_Elevator is Graphic_Single with
-    /// no open side to point at, and its car is entered from every direction; it keeps the
-    /// old land-on-the-anchor behaviour.
-    ///
     /// COORDINATES: the tag is (dx,dz) from the footprint's SOUTH-WEST corner, so it survives
     /// the even-size Position quirk (GenAdj.AdjustForRotation means Position is NOT the
     /// geometric centre of a 2x2 - deriving anything from it lands a cell off on half the
@@ -48,7 +35,7 @@ namespace AsAboveSoBelow
         /// descent (§78c: ON the art, so the climb clip starts on the treads).</summary>
         public IntVec3 mouth;
 
-        /// <summary>The cell just outside the opening - where an arrival is set down.</summary>
+        /// <summary>The adjacent walking cell outside the opening.</summary>
         public IntVec3 outside;
 
         /// <summary>Unit step, mouth -> outside. Also the direction the opening faces.</summary>
@@ -148,34 +135,11 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// WHERE A PAWN ORDERED TO USE THIS LINK SHOULD COME TO REST ON THE FAR SIDE: the
-        /// tile just outside the opening, OFF the footprint. IntVec3.Invalid when there is
-        /// no usable one, and then the caller must fall back to the link's own cell.
+        /// An explicit travel order aims at the tile outside the opening so the
+        /// pawn walks off the footprint. Returns Invalid if that tile is unusable.
         ///
-        /// ⚠⚠ THE ARRIVAL WAS ALREADY RIGHT; THE ORDER WAS NOT. §85's LandingCell has set
-        /// transiting pawns down on this exact tile for two windows - but the float-menu
-        /// travel order aimed its Goto at `far.Position`, a cell INSIDE the far link's own
-        /// footprint. So the pawn crossed, landed correctly in front of the opening, and
-        /// then its still-live job walked it BACK ONTO THE STAIRCASE and parked it there.
-        /// Field report: "they should path off the building, not go to the building cell",
-        /// most visible under Perspective Shift, where a pawn standing on the art is drawn
-        /// inside the staircase rather than beside it.
-        ///
-        /// ⚠ RULE 57: THE ORDER AND THE LANDING MUST NOT EACH ANSWER "WHICH SIDE". This
-        /// lives next to TryGet so both read the SAME per-def table. Deriving the tile a
-        /// second time at the order site is how the two ends of one journey come to
-        /// disagree about which edge is open.
-        ///
-        /// ⚠ ELEVATORS RETURN Invalid AND THAT IS THE FEATURE (user's call, §85). TryGet is
-        /// false for a non-Directional link, so an elevator order keeps aiming at the car
-        /// and the pawn arrives inside it, exactly as it always has.
-        ///
-        /// ⚠ OCCUPANCY IS DELIBERATELY NOT TESTED, twice over. Standable ignores pawns by
-        /// design, and a pawn standing here at ORDER time says nothing about who is standing
-        /// here when the traveller actually arrives - possibly hundreds of ticks later. A
-        /// blocked tile makes a queue; that is the correct behaviour for a staircase
-        /// (§85.19) and rejecting it would send the order back to the footprint for the one
-        /// case that most wants to be off it.
+        /// Occupancy can change before the pawn arrives. The pather handles traffic
+        /// when the order runs.
         ///
         /// ⚠ SAME-BAND IS NOT REDUNDANT. A link built flush against a band edge has a
         /// neighbour cell that is a different LEVEL sharing an x/z edge; aiming a journey at
@@ -193,10 +157,7 @@ namespace AsAboveSoBelow
                 return IntVec3.Invalid; // elevator, or nothing rotatable to point at
             }
             IntVec3 c = a.outside;
-            // Standable, NOT Walkable - the same distinction ApproachLanding draws for its
-            // outside candidates. This cell is OFF the footprint, so walkable-but-not-
-            // standable out here is somebody ELSE's doorway, and ending a journey parked in
-            // one is the jam §85.4 exists to avoid.
+            // Avoid ending the travel order in another doorway.
             if (!c.InBounds(map) || !c.Standable(map)
                 || !ABBands.SameBand(map, c, link.Position))
             {

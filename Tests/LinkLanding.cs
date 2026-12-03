@@ -2871,7 +2871,6 @@ public sealed class LandingFallback : LandingCase
     private readonly List<IntVec3> _beyond = new List<IntVec3>();
     private Thing _frontWall;
     private Pawn _builder, _miner, _a, _b;
-    private int _fallbacks0;
     private bool _shotMouth;
 
     public static void EndPrefix(Pawn_JobTracker __instance, JobCondition condition)
@@ -2968,7 +2967,7 @@ public sealed class LandingFallback : LandingCase
         ABBands.CompOf(map).Open(0);
 
         // 1. Today's apron, then the player walls the far end in: walls on the carved ring, and open space beyond them
-        // (within LandingRadius of the anchor) that no path from the footprint reaches.
+        // (near the anchor) that no path from the footprint reaches.
         _walled = Link("AB2_StairsDown", At(30, Surface));
         var wFar = FarOf(_walled);
         _walledFoot = wFar.OccupiedRect();
@@ -3022,7 +3021,7 @@ public sealed class LandingFallback : LandingCase
         _jobs.Patch(AccessTools.Method(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.EndCurrentJob)),
             prefix: new HarmonyMethod(typeof(LandingFallback), nameof(EndPrefix)));
 
-        Do(() => { _fallbacks0 = ABWormholePather.FootprintLandings; View(_walledFoot.CenterCell, 5f); });
+        Do(() => View(_walledFoot.CenterCell, 5f));
         Do(() => Shot("fallback-01-walled-front-before"));
 
         // Phase 1: deconstruct the wall in front of the opening.
@@ -3090,7 +3089,7 @@ public sealed class LandingFallback : LandingCase
         });
 
         // Phase 3: two arrivals at a sealed stairs far end with no free exit. A is sent to the mouth and held there
-        // (drafted) once it lands; then B crosses and must be set down on a different footprint cell.
+        // (drafted) once it lands; then B crosses to the same mouth and walks to another footprint cell.
         var pairFar = FarOf(_pair);
         ABLinkApproach.TryGet(pairFar, out ABApproach pa);
         var pairMouth = pa.mouth;
@@ -3129,8 +3128,8 @@ public sealed class LandingFallback : LandingCase
                 new { a = firstA.pawn == null ? "none" : firstA.at.ToString(), mouth = pairMouth.ToString() });
             c.Check("two arrivals: A was held on the mouth while B crossed", _a.Position == pairMouth && _a.Drafted,
                 new { a = _a.Position.ToString() });
-            c.Check("two arrivals: B's first arrival was on another footprint cell, not A's",
-                firstB.pawn == _b && _pairFoot.Contains(firstB.at) && firstB.at != pairMouth,
+            c.Check("two arrivals: B's first arrival was also on the mouth",
+                firstB.pawn == _b && firstB.at == pairMouth,
                 new { b = firstB.pawn == null ? "none" : firstB.at.ToString(), mouth = pairMouth.ToString() });
             c.Check("two arrivals: both Goto orders succeeded before the return orders",
                 GotoSucceeded("pair", _a) && GotoSucceeded("pair", _b) && _b.Position == pairOther,
@@ -3158,8 +3157,6 @@ public sealed class LandingFallback : LandingCase
             Speed(TimeSpeed.Paused);
             c.Check("everyone came back up through the links", _pawns.All(p => ABBands.BandOf(map, p.Position) == 1),
                 new { pawns = _pawns.Select(p => p.LabelShort + " at " + p.Position).ToList() });
-            c.Check("every no-exit arrival used the footprint landing", ABWormholePather.FootprintLandings - _fallbacks0 >= 4,
-                new { count = ABWormholePather.FootprintLandings - _fallbacks0 });
         });
     }
 
@@ -3170,6 +3167,280 @@ public sealed class LandingFallback : LandingCase
         _jobs?.UnpatchAll("aasb.test.landing-fallback");
         s_active = null;
         c.Check("screenshots taken", Shots.Count == 4, new { shots = Shots });
+    }
+}
+
+/// <summary>Issue #69: the opening is the first far cell, even with a pawn on it and a wall to walk around.</summary>
+public sealed class LandingDetour : LandingCase
+{
+    public override string Id => "landing.detour";
+    public override string Intent => "Cross occupied mouths at the planned cell, then walk around a wall to the ordered goal.";
+
+    private readonly Dictionary<Pawn, (IntVec3 position, int tick)> _firstArrival = new();
+    private static LandingDetour active;
+    private Harmony _arrivalPatch;
+
+    // Transits call this just after the position write and before the route restarts.
+    public static void ObserveTeleport(Pawn __instance)
+    {
+        if (active?._firstArrival.TryGetValue(__instance, out var first) != true || first.position.IsValid
+            || ABBands.BandOf(__instance.Map, __instance.Position) != 0)
+            return;
+
+        active._firstArrival[__instance] = (__instance.Position, Find.TickManager.TicksGame);
+    }
+
+    private Pawn DraftedAt(Context c, string name, IntVec3 spawn, IntVec3 position)
+    {
+        Pawn pawn = c.SpawnPawn(name, "Colonist", spawn, Faction.OfPlayer);
+        pawn.drafter.Drafted = true;
+        pawn.Position = position;
+        pawn.Notify_Teleported();
+        return pawn;
+    }
+
+    protected override void Arrange(Context c)
+    {
+        active = this;
+        _arrivalPatch = new Harmony("aasb.test.landing-detour");
+        _arrivalPatch.Patch(AccessTools.Method(typeof(Pawn), nameof(Pawn.Notify_Teleported)),
+            prefix: new HarmonyMethod(typeof(LandingDetour), nameof(ObserveTeleport)));
+
+        SurfacePlot(20, 85);
+        BasementRoom(20, 85);
+        foreach (var (def, x, capture) in new[] { ("AB2_LadderDown", 34, false), ("AB2_StairsDown", 67, true) })
+        {
+            var near = Link(def, At(x, Surface));
+            var far = near.Counterparts.Single();
+            ABLinkApproach.TryGet(near, out ABApproach entry);
+            ABLinkApproach.TryGet(far, out ABApproach exit);
+            IntVec3 mouth = exit.mouth;
+            IntVec3 outside = exit.outside;
+            IntVec3 outward = exit.outward;
+            IntVec3 side = new IntVec3(outward.z, 0, outward.x);
+            var wall = Enumerable.Range(-2, 5).Select(i => outside + side * i)
+                .Select(cell => Build("Wall", cell, "BlocksGranite", Faction.OfPlayer)).ToArray();
+            IntVec3 goal = outside + outward;
+            var walker = DraftedAt(c, def + "-walker", entry.outside + entry.outward, entry.mouth);
+            var blockers = far.OccupiedRect().Cells.Select(cell =>
+                DraftedAt(c, def + "-blocker-" + cell, cell - outward * 3, cell)).ToArray();
+            var firstHoldTick = -1;
+            var job = JobMaker.MakeJob(JobDefOf.Goto, goal);
+            bool tookDetour = false;
+
+            Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+            Do(() =>
+            {
+                c.Check(def + " fixture: occupied mouth, intact wall and reachable detour",
+                    blockers.All(p => far.OccupiedRect().Contains(p.Position))
+                    && mouth.GetFirstPawn(Map) != null && wall.All(t => !t.Position.Walkable(Map))
+                    && goal.Standable(Map) && Map.reachability.CanReach(mouth, goal, PathEndMode.OnCell,
+                        TraverseParms.For(walker, Danger.Deadly)));
+                if (capture)
+                {
+                    View(mouth, 6f);
+                    StartVideo("stairs-detour", 3);
+                }
+                _firstArrival[walker] = (IntVec3.Invalid, -1);
+                c.Check(def + " Goto accepted", walker.jobs.TryTakeOrderedJob(job));
+                Speed(TimeSpeed.Normal);
+            });
+            Until(def + " waits on the near mouth", () =>
+            {
+                if (!ABWormholePather.IsCrossing(walker))
+                    return false;
+                firstHoldTick = c.Tick;
+                return true;
+            }, 900);
+            Until(def + " crosses", () => _firstArrival[walker].position.IsValid, 900);
+            Do(() =>
+            {
+                var first = _firstArrival[walker];
+                c.Check(def + " crossed after a bounded wait with the mouth still occupied",
+                    firstHoldTick >= 0 && first.tick - firstHoldTick >= 25 && first.tick - firstHoldTick < 300
+                    && blockers.Any(p => p.Position == mouth) && walker.CurJob == job,
+                    new { firstHoldTick, arrivalTick = first.tick, jobRetained = walker.CurJob == job });
+                c.Check(def + " first far position is the planned mouth", first.position == mouth,
+                    new { mouth = mouth.ToString(), arrival = first.position.ToString(), goal = goal.ToString() });
+                if (capture)
+                {
+                    Speed(TimeSpeed.Paused);
+                    Shot("stairs-arrival-at-occupied-mouth");
+                }
+            });
+            Do(() => Speed(TimeSpeed.Normal));
+            Until(def + " walks around the wall", () =>
+            {
+                IntVec3 offset = walker.Position - outside;
+                tookDetour |= ABBands.BandOf(Map, walker.Position) == 0
+                    && Math.Abs(offset.x * side.x + offset.z * side.z) > 2;
+                return walker.Position == goal && walker.CurJob != job;
+            }, 1800);
+            Do(() =>
+            {
+                c.Check(def + " reached the original target via the detour while the wall stayed intact",
+                    walker.Position == goal && tookDetour && wall.All(t => t.Spawned && !t.Position.Walkable(Map)));
+                if (capture)
+                {
+                    StopVideo();
+                    Speed(TimeSpeed.Paused);
+                    Shot("stairs-detour-complete");
+                }
+            });
+        }
+    }
+
+    public override void Teardown(Context c)
+    {
+        _arrivalPatch?.UnpatchAll(_arrivalPatch.Id);
+        active = null;
+        base.Teardown(c);
+    }
+}
+
+/// <summary>Issue #69: opposed crossings make progress, and a stale route replans from the entry.</summary>
+public sealed class LandingMouthTraffic : LandingCase
+{
+    public override string Id => "landing.mouth-traffic";
+    public override string Intent => "Resolve opposed grand-stair orders and replan around a mouth blocked during a hold.";
+
+    private Pawn AtMouth(Context c, string name, ABApproach approach)
+    {
+        var pawn = c.SpawnPawn(name, "Colonist", approach.outside + approach.outward, Faction.OfPlayer);
+        pawn.drafter.Drafted = true;
+        pawn.Position = approach.mouth;
+        pawn.Notify_Teleported();
+        return pawn;
+    }
+
+    protected override void Arrange(Context c)
+    {
+        SurfacePlot(22, 87);
+        BasementRoom(22, 87);
+        var stairs = Link("AB2_GrandStairsDown", At(35, Surface));
+        var stairFar = stairs.Counterparts.Single();
+        ABLinkApproach.TryGet(stairs, out ABApproach top);
+        ABLinkApproach.TryGet(stairFar, out ABApproach bottom);
+        var down = AtMouth(c, "opposed-down", top);
+        var up = AtMouth(c, "opposed-up", bottom);
+        IntVec3 downGoal = bottom.outside + bottom.outward * 2;
+        IntVec3 upGoal = top.outside + top.outward * 2;
+        Job downJob = JobMaker.MakeJob(JobDefOf.Goto, downGoal);
+        Job upJob = JobMaker.MakeJob(JobDefOf.Goto, upGoal);
+        bool heldTogether = false;
+
+        var blocked = Link("AB2_LadderDown", At(61, Surface));
+        var alternate = Link("AB2_LadderDown", At(77, Surface));
+        ABLinkApproach.TryGet(blocked, out ABApproach entry);
+        ABLinkApproach.TryGet(blocked.Counterparts.Single(), out ABApproach exit);
+        ABLinkApproach.TryGet(alternate.Counterparts.Single(), out ABApproach alternateExit);
+        var rerouted = AtMouth(c, "rerouted-walker", entry);
+        IntVec3 rerouteGoal = exit.outside + exit.outward * 2;
+        Job rerouteJob = JobMaker.MakeJob(JobDefOf.Goto, rerouteGoal);
+        IntVec3 firstFar = IntVec3.Invalid;
+        IntVec3 topMouth = top.mouth;
+        IntVec3 bottomMouth = bottom.mouth;
+        IntVec3 entryMouth = entry.mouth;
+        IntVec3 exitMouth = exit.mouth;
+        IntVec3 alternateMouth = alternateExit.mouth;
+        Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+        Do(() =>
+        {
+            bool orderedDown = down.jobs.TryTakeOrderedJob(downJob);
+            bool orderedUp = up.jobs.TryTakeOrderedJob(upJob);
+            c.Check("opposed orders accepted from occupied mouths",
+                orderedDown && orderedUp && down.Position == topMouth && up.Position == bottomMouth);
+            Speed(TimeSpeed.Normal);
+        });
+        Until("opposed orders finish", () =>
+        {
+            heldTogether |= ABWormholePather.IsCrossing(down) && ABWormholePather.IsCrossing(up);
+            return down.Position == downGoal && down.CurJob != downJob && up.Position == upGoal && up.CurJob != upJob;
+        }, 1800);
+        Do(() =>
+        {
+            c.Check("both grand-stair travelers held simultaneously and finished their original orders",
+                heldTogether && down.Position == downGoal && up.Position == upGoal);
+            c.Check("reroute order accepted", rerouted.jobs.TryTakeOrderedJob(rerouteJob));
+        });
+        Until("selected mouth is held", () => ABWormholePather.IsCrossing(rerouted), 900);
+        Do(() =>
+        {
+            c.Check("original ladder selected before changing the far mouth",
+                rerouted.Position == entryMouth && exitMouth.WalkableBy(Map, rerouted));
+            Map.terrainGrid.SetTerrain(exitMouth, c.Def<TerrainDef>("WaterDeep"));
+            c.Check("only the old exit became impassable", !exitMouth.WalkableBy(Map, rerouted)
+                && entryMouth.WalkableBy(Map, rerouted) && alternateMouth.WalkableBy(Map, rerouted));
+        });
+        Until("original order finishes using the alternate mouth", () =>
+        {
+            if (ABBands.BandOf(Map, rerouted.Position) == 0 && !firstFar.IsValid)
+            {
+                firstFar = rerouted.Position;
+                c.Check("replan kept the original job", rerouted.CurJob == rerouteJob);
+            }
+            return rerouted.Position == rerouteGoal && rerouted.CurJob != rerouteJob;
+        }, 1800);
+        Do(() => c.Check("the same order entered at the alternate ladder and reached its original goal",
+            firstFar == alternateMouth && rerouted.Position == rerouteGoal,
+            new { first = firstFar.ToString(), alternate = alternateMouth.ToString(),
+                actual = rerouted.Position.ToString(), goal = rerouteGoal.ToString() }));
+    }
+}
+
+public sealed class LandingQueuedReload : LandingCase
+{
+    public override string Id => "landing.queued-reload";
+    public override string Intent => "Save during an occupied crossing and resume the same Goto from the loaded near side.";
+
+    private Pawn _walker;
+    private int _jobId;
+    private IntVec3 _entry, _exit, _goal;
+
+    protected override void Arrange(Context c)
+    {
+        SurfacePlot(31, 49);
+        BasementRoom(31, 49);
+        var ladder = Link("AB2_LadderDown", At(39, Surface));
+        ABLinkApproach.TryGet(ladder, out ABApproach entry);
+        ABLinkApproach.TryGet(ladder.Counterparts.Single(), out ABApproach exit);
+        _entry = entry.mouth;
+        _exit = exit.mouth;
+        _goal = exit.outside + exit.outward * 2;
+        _walker = c.SpawnPawn("saved-walker", "Colonist", entry.outside, Faction.OfPlayer);
+        _walker.drafter.Drafted = true;
+        Pawn blocker = c.SpawnPawn("saved-blocker", "Colonist", exit.outside, Faction.OfPlayer);
+        blocker.drafter.Drafted = true;
+        blocker.Position = _exit;
+        blocker.Notify_Teleported();
+        Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+        Do(() =>
+        {
+            Job job = JobMaker.MakeJob(JobDefOf.Goto, _goal);
+            c.Check("crossing order accepted before save", _walker.jobs.TryTakeOrderedJob(job));
+            _jobId = job.loadID;
+        });
+        Until("walker is held before save", () => ABWormholePather.IsCrossing(_walker), 900);
+    }
+
+    protected override void Verify(Context c) => c.Check("checkpoint is on the near side mid-crossing",
+        ABWormholePather.IsCrossing(_walker) && _walker.Position == _entry && _walker.CurJob?.loadID == _jobId
+        && _exit.GetFirstPawn(Map) == c.Subject<Pawn>("saved-blocker"));
+
+    public override void AfterReload(Context c)
+    {
+        Pawn loaded = c.Subject<Pawn>("saved-walker");
+        c.Check("reloaded walker retained the original Goto and near mouth",
+            !ReferenceEquals(_walker, loaded) && loaded.Position == _entry && loaded.CurJob?.loadID == _jobId);
+        c.Wait(() => ABBands.BandOf(c.Map, loaded.Position) == 0, 600, 15, "saved crossing never resumed");
+        c.Check("resumed original Goto to the recorded mouth",
+            loaded.Position == _exit && loaded.CurJob?.loadID == _jobId,
+            new { position = loaded.Position.ToString(), mouth = _exit.ToString() });
+        c.Wait(() => loaded.Position == _goal && loaded.CurJob?.loadID != _jobId,
+            600, 15, "saved Goto never completed");
+        c.Check("saved Goto finished at its destination", loaded.Position == _goal);
     }
 }
 

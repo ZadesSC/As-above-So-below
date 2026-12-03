@@ -132,10 +132,11 @@ public sealed class NativeHoldDisplacementScenario : PortalContinuityScenario
                 break;
             case 1 when hold != null:
                 mouth = walker.Position;
-                near = Field<Building_Door>(hold, "near");
-                far = Field<Building_Door>(hold, "far");
-                c.Check("owned native hold at an allowed ground-floor mouth", Field<bool>(hold, "nativePortal")
-                    && Field<IntVec3>(hold, "holdCell") == mouth && mouth.z < 64
+                var edge = Field<object>(hold, "link");
+                near = Field<Building_Door>(edge, "Near");
+                far = Field<Building_Door>(edge, "Far");
+                c.Check("owned native hold at an allowed ground-floor mouth",
+                    Field<IntVec3>(edge, "Entry") == mouth && mouth.z < 64
                     && walker.CurJob == job && !walker.pather.Moving && Allowed
                     && Displaced.Standable(c.Map) && Displaced.DistanceTo(mouth) > 4);
                 walker.Position = Displaced;

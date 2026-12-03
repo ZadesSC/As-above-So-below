@@ -390,8 +390,9 @@ public sealed class WorkshopRopeScenario : Rwtf.Scenario
         if (!confirmedCarry && handler.Position.z >= 64)
         {
             confirmedCarry = true;
-            c.Check("animal moved with the handler on the landing frame",
-                sheep.Position.z >= 64 && sheep.roping.RopedByPawn == handler,
+            var mouth = NearConnector + new IntVec3(0, 0, 64);
+            c.Check("animal and handler arrived together on the far ladder mouth",
+                handler.Position == mouth && sheep.Position == mouth && sheep.roping.RopedByPawn == handler,
                 new { handler = handler.Position.ToString(), sheep = sheep.Position.ToString(),
                     roped = sheep.roping.RopedByPawn == handler });
         }

@@ -374,7 +374,7 @@ namespace AsAboveSoBelow
 
         /// <summary>What a far end carves and checks: its own footprint, for every link type (#37) - vehicle ramps
         /// included. The player digs, roofs or floors the surroundings; a pawn arriving with no exit lands on the
-        /// footprint and works from there (ABWormholePather.LandingCell). A vehicle needs the player to dig its exit lane
+        /// footprint mouth and works from there. A vehicle needs the player to dig its exit lane
         /// (VehicleRamps' RampClearance) before it can use a ramp into rock.</summary>
         internal static CellRect LandingApron(Map map, CellRect footprint, ThingDef connector) =>
             footprint.ClipInsideMap(map);
