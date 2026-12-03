@@ -137,7 +137,8 @@ public sealed class NativeHoldDisplacementScenario : PortalContinuityScenario
                 far = Field<Building_Door>(edge, "Far");
                 c.Check("owned native hold at an allowed ground-floor mouth",
                     Field<IntVec3>(edge, "Entry") == mouth && mouth.z < 64
-                    && walker.CurJob == job && !walker.pather.Moving && Allowed
+                    && walker.CurJob == job && walker.pather.Moving && walker.pather.curPath != null
+                    && walker.pather.nextCell == mouth && walker.pather.curPathRequest == null && Allowed
                     && Displaced.Standable(c.Map) && Displaced.DistanceTo(mouth) > 4);
                 walker.Position = Displaced;
                 displacementTick = c.Tick;
