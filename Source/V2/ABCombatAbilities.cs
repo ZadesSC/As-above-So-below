@@ -80,6 +80,8 @@ namespace AsAboveSoBelow
         {
             Pawn caster = __instance.parent?.pawn;
             if (!target.IsValid || !___selectedTarget.IsValid || caster == null || !caster.Spawned
+                || (___selectedTarget.HasThing && ___selectedTarget.Thing.MapHeld != caster.Map)
+                || (target.HasThing && target.Thing.MapHeld != caster.Map)
                 || !ABCombatAbilities.DifferentBands(caster.Map, ___selectedTarget.Cell, target.Cell,
                     out ABBandMap bands))
             {

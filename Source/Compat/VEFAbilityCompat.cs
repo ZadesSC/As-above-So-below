@@ -89,8 +89,7 @@ namespace AsAboveSoBelow
             MethodInfo getMap = AccessTools.PropertyGetter(typeof(Thing), nameof(Thing.Map));
             FieldInfo pawn = Field(AbilityType, "pawn");
 
-            // Match the range local and both strict comparisons, their shared reject
-            // branch, and the sightCheck branch into the direct/lean sight block.
+            // Match the strict range comparisons and the entire flow the sight preamble skips.
             if (distance < 1 || getRange != distance + 8 || sightStart <= getRange + 7
                 || lean != sight + 16 || lean + 10 >= code.Count
                 || code[distance + 1].opcode != OpCodes.Stloc_1
@@ -118,11 +117,8 @@ namespace AsAboveSoBelow
                 || code[sightStart + 6].opcode != OpCodes.Ldarg_0
                 || !code[sightStart + 7].LoadsField(pawn)
                 || !code[sightStart + 8].Calls(getMap)
-                || code[sight + 1].opcode != OpCodes.Brfalse_S
-                || code[sight + 2].opcode != OpCodes.Ldc_I4_1
-                || code[sight + 3].opcode != OpCodes.Ret
                 || code[getRange + 1].labels.Count != 0 || code[getRange + 1].blocks.Count != 0
-                || code[sightStart].blocks.Count != 0)
+                || !MatchesSightFlow(code, sightStart, sight, lean))
             {
                 GeometryPatched = false;
                 WarnUnknown();
@@ -163,6 +159,74 @@ namespace AsAboveSoBelow
             });
             GeometryPatched = true;
             return code;
+        }
+
+        private static bool MatchesSightFlow(List<CodeInstruction> code, int start, int sight, int lean)
+        {
+            int leanStart = sight + 4;
+            int reject = lean + 9;
+            if (code[start + 3].opcode != OpCodes.Ldloc_0
+                || code[start + 4].opcode != OpCodes.Ldflda
+                || code[sight + 1].opcode != OpCodes.Brfalse_S
+                || !BranchesTo(code[sight + 1], code[leanStart])
+                || code[sight + 2].opcode != OpCodes.Ldc_I4_1
+                || code[sight + 3].opcode != OpCodes.Ret
+                || code[leanStart].opcode != OpCodes.Newobj
+                || code[leanStart + 1].opcode != OpCodes.Stloc_S
+                || code[lean - 1].opcode != OpCodes.Ldloc_S
+                || code[lean + 1].opcode != OpCodes.Ldloc_S
+                || code[lean + 2].opcode != OpCodes.Ldloc_0
+                || code[lean + 3].opcode != OpCodes.Ldftn
+                || code[lean + 4].opcode != OpCodes.Newobj
+                || code[lean + 5].opcode != OpCodes.Call
+                || code[lean + 6].opcode != OpCodes.Brfalse_S
+                || !BranchesTo(code[lean + 6], code[reject])
+                || code[lean + 7].opcode != OpCodes.Ldc_I4_1
+                || code[lean + 8].opcode != OpCodes.Ret)
+            {
+                return false;
+            }
+
+            // Direct sight and the lean search load the same position, target cell and map.
+            for (int i = 0; i < sight - start; i++)
+            {
+                CodeInstruction direct = code[start + i];
+                CodeInstruction fromLean = code[leanStart + 2 + i];
+                if (fromLean.opcode != direct.opcode || !Equals(fromLean.operand, direct.operand))
+                {
+                    return false;
+                }
+            }
+
+            // Only sightCheck can enter direct sight and only direct failure can enter lean.
+            for (int i = start; i < reject; i++)
+            {
+                if (code[i].blocks.Count != 0
+                    || (i != start && i != leanStart && code[i].labels.Count != 0))
+                {
+                    return false;
+                }
+            }
+            return HasOnlyEntry(code, start, start - 3) && HasOnlyEntry(code, leanStart, sight + 1);
+        }
+
+        private static bool HasOnlyEntry(List<CodeInstruction> code, int start, int branch)
+        {
+            if (code[start].labels.Count != 1)
+            {
+                return false;
+            }
+
+            Label label = code[start].labels[0];
+            for (int i = 0; i < code.Count; i++)
+            {
+                if (i != branch && (BranchesTo(code[i], code[start])
+                    || (code[i].operand is Label[] targets && targets.Contains(label))))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private static bool BranchesTo(CodeInstruction branch, CodeInstruction destination) =>
