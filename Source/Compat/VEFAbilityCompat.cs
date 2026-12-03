@@ -6,8 +6,10 @@ using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 using RimWorld;
+using RimWorld.Planet;
 using UnityEngine;
 using Verse;
+using Verse.AI;
 
 namespace AsAboveSoBelow
 {
@@ -56,7 +58,9 @@ namespace AsAboveSoBelow
                 WarnUnknown();
                 return false;
             }
-            string[] names = { "Location", "Thing", "Pawn", "Humanlike" };
+            // VEF runs the manual targeter for None too. Several VPE abilities
+            // declare target parameters directly instead of naming a mode.
+            string[] names = { "None", "Location", "Thing", "Pawn", "Humanlike" };
             if (names.Any(name => !Enum.IsDefined(mode, name)))
             {
                 WarnUnknown();
@@ -254,7 +258,7 @@ namespace AsAboveSoBelow
         private static bool BranchesTo(CodeInstruction branch, CodeInstruction destination) =>
             branch.operand is Label label && destination.labels.Contains(label);
 
-        private static int UniqueCall(List<CodeInstruction> code, MethodInfo method)
+        internal static int UniqueCall(List<CodeInstruction> code, MethodInfo method)
         {
             if (method == null)
             {
@@ -314,7 +318,7 @@ namespace AsAboveSoBelow
                 && localModes.Contains(modes[index]);
         }
 
-        private static bool HasSight(Map map, IntVec3 origin, IntVec3 target)
+        internal static bool HasSight(Map map, IntVec3 origin, IntVec3 target)
         {
             // Use the physical straight ray. The strict range check is independent of
             // sight, so toggling sight never changes the distance budget.
@@ -356,6 +360,153 @@ namespace AsAboveSoBelow
                 return distance < range && distance > min
                     && (!sight || HasSight(map, origin, visible));
             });
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class Patch_VPETransmutation_ABSight
+    {
+        private static readonly MethodInfo NativeSight = AccessTools.Method(typeof(GenSight),
+            nameof(GenSight.LineOfSight), new[] { typeof(IntVec3), typeof(IntVec3), typeof(Map),
+                typeof(bool), typeof(Func<IntVec3, bool>), typeof(int), typeof(int) });
+
+        private static MethodInfo TargetMethod()
+        {
+            Type type = AccessTools.TypeByName("VanillaPsycastsExpanded.Harmonist.Ability_TransmuteItem");
+            return type == null ? null : AccessTools.DeclaredMethod(type, "CanHitTarget",
+                new[] { typeof(LocalTargetInfo) });
+        }
+
+        private static bool Prepare() => TargetMethod() != null && NativeSight != null;
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            List<CodeInstruction> code = instructions.ToList();
+            int sight = Patch_VEFAbility_ABCrossBand.UniqueCall(code, NativeSight);
+            if (sight >= 0 && code[sight].labels.Count == 0 && code[sight].blocks.Count == 0)
+            {
+                // Change this ability's sight check only. VPE still owns its item
+                // checks, including the subsequent value and item exclusions.
+                code[sight].operand = AccessTools.Method(typeof(Patch_VPETransmutation_ABSight), nameof(LineOfSight));
+                code.Insert(sight, new CodeInstruction(OpCodes.Ldarg_1));
+            }
+            return code;
+        }
+
+        private static bool LineOfSight(IntVec3 origin, IntVec3 target, Map map, bool skipFirstCell,
+            Func<IntVec3, bool> validator, int startOffset, int endOffset, LocalTargetInfo selected)
+        {
+            if (skipFirstCell && validator == null && startOffset == 0 && endOffset == 0
+                && selected.HasThing && selected.Thing.MapHeld == map
+                && ABCombatAbilities.DifferentBands(map, origin, target, out ABBandMap bands))
+            {
+                return !bands.InGutter(origin) && !bands.InGutter(target)
+                    && Patch_VEFAbility_ABCrossBand.HasSight(map, origin, target);
+            }
+            return GenSight.LineOfSight(origin, target, map, skipFirstCell, validator, startOffset, endOffset);
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class Patch_VEFAbility_ABAreaTargets
+    {
+        private static MethodInfo TargetMethod() => Patch_VEFAbility_ABCrossBand.AbilityMethod("GetTargetsAround",
+            typeof(IntVec3), typeof(TargetingParameters), typeof(bool));
+
+        private static bool Prepare() => TargetMethod()?.ReturnType == typeof(IEnumerable<GlobalTargetInfo>);
+
+        private static void Postfix(ITargetingSource __instance, IntVec3 cell,
+            ref IEnumerable<GlobalTargetInfo> __result)
+        {
+            Map map = __instance.CasterPawn?.Map;
+            if (ABCombatAbilities.TryEffectFloor(map, cell, out CellRect floor))
+            {
+                __result = __result.Where(candidate => candidate.Map == map
+                    && floor.Contains(candidate.Cell));
+            }
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class Patch_VEFTesla_ABBounceFloor
+    {
+        private static readonly MethodInfo NativeSearch = AccessTools.Method(typeof(GenRadial),
+            nameof(GenRadial.RadialDistinctThingsAround),
+            new[] { typeof(IntVec3), typeof(Map), typeof(float), typeof(bool) });
+
+        private static MethodInfo TargetMethod()
+        {
+            Type tesla = AccessTools.TypeByName("VEF.Weapons.TeslaProjectile");
+            return tesla == null ? null : AccessTools.DeclaredMethod(tesla, "NextTarget", new[] { typeof(Thing) });
+        }
+
+        private static bool Prepare() => TargetMethod()?.ReturnType == typeof(Thing) && NativeSearch != null;
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            List<CodeInstruction> code = instructions.ToList();
+            int search = Patch_VEFAbility_ABCrossBand.UniqueCall(code, NativeSearch);
+            if (search >= 0 && code[search].labels.Count == 0 && code[search].blocks.Count == 0)
+            {
+                code[search].operand = AccessTools.Method(typeof(Patch_VEFTesla_ABBounceFloor), nameof(BounceCandidates));
+                code.Insert(search, new CodeInstruction(OpCodes.Ldarg_0));
+            }
+            return code;
+        }
+
+        private static IEnumerable<Thing> BounceCandidates(IntVec3 center, Map map, float radius,
+            bool useCenter, Projectile projectile)
+        {
+            IEnumerable<Thing> candidates = GenRadial.RadialDistinctThingsAround(center, map, radius, useCenter);
+            return projectile.def.defName == "VPE_ChainBolt"
+                && ABCombatAbilities.TryEffectFloor(map, center, out CellRect floor)
+                ? candidates.Where(candidate => floor.Contains(candidate.PositionHeld))
+                : candidates;
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class Patch_VPEKillskip_ABFollowupFloor
+    {
+        private static readonly MethodInfo NativeSearch =
+            AccessTools.Method(typeof(AttackTargetFinder), nameof(AttackTargetFinder.BestAttackTarget),
+                new[] { typeof(IAttackTargetSearcher), typeof(TargetScanFlags), typeof(Predicate<Thing>),
+                    typeof(float), typeof(float), typeof(IntVec3), typeof(float),
+                    typeof(bool), typeof(bool), typeof(bool), typeof(bool) });
+
+        private static MethodInfo TargetMethod()
+        {
+            Type type = AccessTools.TypeByName("VanillaPsycastsExpanded.Ability_Killskip");
+            return type == null ? null : AccessTools.DeclaredMethod(type, "FindAttackTarget", Type.EmptyTypes);
+        }
+
+        private static bool Prepare() => TargetMethod()?.ReturnType == typeof(Pawn) && NativeSearch != null;
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            List<CodeInstruction> code = instructions.ToList();
+            int search = Patch_VEFAbility_ABCrossBand.UniqueCall(code, NativeSearch);
+            if (search >= 0)
+            {
+                code[search].operand = AccessTools.Method(typeof(Patch_VPEKillskip_ABFollowupFloor), nameof(FindOnArrivalFloor));
+            }
+            return code;
+        }
+
+        private static IAttackTarget FindOnArrivalFloor(IAttackTargetSearcher searcher, TargetScanFlags flags,
+            Predicate<Thing> validator, float minDist, float maxDist, IntVec3 locus,
+            float maxTravelRadiusFromLocus, bool canBashDoors, bool canTakeTargetsCloserThanEffectiveMinRange,
+            bool canBashFences, bool onlyRanged)
+        {
+            Thing caster = searcher.Thing;
+            Predicate<Thing> local = validator;
+            if (ABCombatAbilities.TryEffectFloor(caster.Map, caster.Position, out CellRect floor))
+            {
+                local = target => floor.Contains(target.PositionHeld) && (validator == null || validator(target));
+            }
+            return AttackTargetFinder.BestAttackTarget(searcher, flags, local, minDist, maxDist, locus,
+                maxTravelRadiusFromLocus, canBashDoors, canTakeTargetsCloserThanEffectiveMinRange,
+                canBashFences, onlyRanged);
         }
     }
 
