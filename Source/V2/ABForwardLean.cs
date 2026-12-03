@@ -1,4 +1,5 @@
-using System;
+using System.Collections.Generic;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEngine;
@@ -71,6 +72,24 @@ namespace AsAboveSoBelow
 
             commitments.Remove(stance);
             return false;
+        }
+
+        [HarmonyPatch]
+        private static class EndOnRelocation
+        {
+            private static IEnumerable<MethodBase> TargetMethods()
+            {
+                yield return AccessTools.DeclaredMethod(typeof(Pawn), nameof(Pawn.DeSpawn));
+                yield return AccessTools.DeclaredMethod(typeof(Pawn), nameof(Pawn.Notify_Teleported));
+            }
+
+            private static void Prefix(Pawn __instance)
+            {
+                if (__instance.stances?.curStance is Stance_Busy stance)
+                {
+                    commitments.Remove(stance);
+                }
+            }
         }
 
         [HarmonyPatch(typeof(Stance_Busy), nameof(Stance_Busy.ExposeData))]

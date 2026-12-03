@@ -428,6 +428,14 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
             && ReturnLine(shooter) && shooter.Position == Lip);
         c.Check("cancellation removes the return line", EndReturnExposure());
 
+        c.Check("the warmup can commit before moving", verb.TryStartCastOn(returnShooter) && ReturnLine(shooter));
+        shooter.Position = Back;
+        shooter.Notify_Teleported(endCurrentJob: false);
+        shooter.Position = Lip;
+        shooter.Notify_Teleported(endCurrentJob: false);
+        c.Check("a pawn moved away and back no longer exposes the old aim point", !ReturnLine(shooter));
+        EndReturnExposure();
+
         c.Check("the warmup can commit again", verb.TryStartCastOn(returnShooter) && ReturnLine(shooter));
         TerrainDef prior = c.Map.terrainGrid.TerrainAt(Edge);
         c.Map.terrainGrid.SetTerrain(Edge, TerrainDefOf.Concrete);
