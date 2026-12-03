@@ -3778,15 +3778,16 @@ public sealed class RoutingPortalDelay : LandingCase
     private bool? _anim;
     private readonly List<Building_ABStairs2> _custom = new List<Building_ABStairs2>();
 
-    public static void BeginPostfix(Pawn pawn, bool __result)
+    public static void BeginPrefix(Pawn pawn)
     {
-        if (s_active != null && __result && pawn == s_active._pawn && s_active._begun < 0)
+        if (s_active != null && pawn == s_active._pawn && s_active._begun < 0)
             s_active._begun = Find.TickManager.TicksGame;
     }
 
-    public static void CarryPrefix(Pawn pawn)
+    public static void ObserveArrival(Pawn __instance)
     {
-        if (s_active != null && pawn == s_active._pawn && s_active._carried < 0)
+        if (s_active != null && __instance == s_active._pawn && s_active._begun >= 0 && s_active._carried < 0
+            && ABBands.BandOf(__instance.Map, __instance.Position) == 0)
             s_active._carried = Find.TickManager.TicksGame;
     }
 
@@ -3875,8 +3876,10 @@ public sealed class RoutingPortalDelay : LandingCase
         s_active = this;
         _h = new Harmony("aasb.test.routing-portal-delay");
         var pather = AccessTools.TypeByName("AsAboveSoBelow.ABWormholePather");
-        _h.Patch(AccessTools.Method(pather, "BeginCrossing"), postfix: new HarmonyMethod(typeof(RoutingPortalDelay), nameof(BeginPostfix)));
-        _h.Patch(AccessTools.Method(pather, "CarryNow"), prefix: new HarmonyMethod(typeof(RoutingPortalDelay), nameof(CarryPrefix)));
+        _h.Patch(AccessTools.Method(pather, "CarryNative"),
+            prefix: new HarmonyMethod(typeof(RoutingPortalDelay), nameof(BeginPrefix)));
+        _h.Patch(AccessTools.Method(typeof(Pawn), nameof(Pawn.Notify_Teleported)),
+            prefix: new HarmonyMethod(typeof(RoutingPortalDelay), nameof(ObserveArrival)));
 
         foreach (var (name, link, expected) in cases)
         {
@@ -3919,11 +3922,12 @@ public sealed class RoutingPortalDelay : LandingCase
         });
     }
 
-    protected override void Verify(Context c)
+    public override void Teardown(Context c)
     {
         _h?.UnpatchAll("aasb.test.routing-portal-delay");
         s_active = null;
         if (_anim.HasValue) ABMod.Settings.transitAnim = _anim.Value;
+        base.Teardown(c);
     }
 }
 
