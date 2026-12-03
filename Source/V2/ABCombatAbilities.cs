@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Linq;
 using HarmonyLib;
 using RimWorld;
 using UnityEngine;
@@ -27,6 +29,18 @@ namespace AsAboveSoBelow
             bands = ABCombatV2.Enabled && map != null ? ABBands.CompOf(map) : null;
             return bands != null && bands.Banded && origin.InBounds(map) && target.InBounds(map)
                 && bands.BandOf(origin) != bands.BandOf(target);
+        }
+
+        internal static bool TryEffectFloor(Map map, IntVec3 center, out CellRect floor)
+        {
+            ABBandMap bands = ABCombatV2.Enabled && map != null ? ABBands.CompOf(map) : null;
+            floor = default;
+            if (bands == null || !bands.Banded || !center.InBounds(map) || bands.InGutter(center))
+            {
+                return false;
+            }
+            floor = bands.RectOfBand(bands.BandOf(center));
+            return true;
         }
 
         internal static bool TryPreviewCell(Map map, ABBandMap bands, IntVec3 viewCell,
@@ -69,6 +83,21 @@ namespace AsAboveSoBelow
             // Range-only effects measure direct physical distance across the storeys.
             // Word of Love asks for neither a distance limit nor an opening.
             return !(range > 0f) || ABShaft.CrossBandDistance(bands, origin, target) <= range;
+        }
+    }
+
+    [HarmonyPatch(typeof(Ability), nameof(Ability.GetAffectedTargets))]
+    internal static class Patch_Psycast_ABAffectedTargets
+    {
+        private static void Postfix(Ability __instance, LocalTargetInfo target,
+            ref IEnumerable<LocalTargetInfo> __result)
+        {
+            Map map = __instance.pawn?.Map;
+            if (__instance is Psycast && __instance.def.HasAreaOfEffect && __instance.def.canUseAoeToGetTargets
+                && ABCombatAbilities.TryEffectFloor(map, target.Cell, out CellRect floor))
+            {
+                __result = __result.Where(candidate => floor.Contains(candidate.Cell));
+            }
         }
     }
 
