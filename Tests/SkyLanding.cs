@@ -8,6 +8,7 @@ using AsAboveSoBelow;
 using HarmonyLib;
 using RimWorld;
 using RimWorld.Planet;
+using RimWorld.QuestGen;
 using Rwtf;
 using UnityEngine;
 using Verse;
@@ -1240,6 +1241,120 @@ public static class SL2
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+
+public sealed class SkyLandingQuestDropSpotScenario : SkyLandingCase
+{
+    private const float MinEdgeDistance = 15f;
+    private const int FinderSeed = 193;
+    private static readonly MethodInfo Finder = AccessTools.Method(typeof(QuestNode_GetDropSpot), "TryFindDropSpot");
+
+    public override string Id => "aasb.sky-landing.quest-drop-spot";
+    public override string Intent => "The quest finder and slate only accept a landing the colony can reach";
+    public override string EvidenceLevel => "direct-api";
+
+    private (bool found, IntVec3 cell) FindSpot(QuestNode_GetDropSpot node)
+    {
+        var args = new object[] { Map, MinEdgeDistance, IntVec3.Invalid };
+        Rand.PushState(FinderSeed);
+        try
+        {
+            return ((bool)Finder.Invoke(node, args), (IntVec3)args[2]);
+        }
+        finally
+        {
+            Rand.PopState();
+        }
+    }
+
+    private (bool accepted, bool stored, IntVec3 cell) TestSlate(QuestNode_GetDropSpot node)
+    {
+        var slate = new Slate();
+        slate.Set("map", Map);
+        Rand.PushState(FinderSeed);
+        try
+        {
+            bool accepted = node.TestRun(slate);
+            bool stored = slate.TryGet<IntVec3>("dropSpot", out var cell);
+            return (accepted, stored, cell);
+        }
+        finally
+        {
+            Rand.PopState();
+        }
+    }
+
+    private bool VanillaCell(IntVec3 cell) => cell.IsValid && cell.InBounds(Map)
+        && cell.Standable(Map) && !cell.Roofed(Map) && !cell.Fogged(Map)
+        && cell.DistanceToEdge(Map) >= MinEdgeDistance;
+
+    protected override void Arrange(Context c) { }
+
+    protected override void Verify(Context c)
+    {
+        RF.SetMode("AllFloors");
+        RF.Sky(c, c.Def<TerrainDef>("Gravel"), SL.Plateau);
+        Colonist(SL.PlateauLadder);
+        var sealedGround = CellRect.FromLimits(107, 85, 129, 107);
+        var granite = c.Def<ThingDef>("Granite");
+        foreach (var cell in sealedGround.EdgeCells)
+        {
+            FloorEdgesFixture.Clear(Map, cell);
+            GenSpawn.Spawn(granite, cell, Map);
+        }
+        Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        var groundPocket = sealedGround.ContractedBy(1);
+        Map.fogGrid.Refog(CellRect.WholeMap(Map));
+        foreach (var cell in SL.UnderPlateau.Concat(SL.Plateau).Concat(groundPocket))
+            Map.fogGrid.Unfog(cell);
+
+        var node = new QuestNode_GetDropSpot { minDistanceFromEdge = MinEdgeDistance };
+        var raw = SL2.Without(new[] { "Patch_QuestNode_GetDropSpot_ABDropSpot" }, () => FindSpot(node));
+        bool Reachable(IntVec3 cell) => Map.reachability.CanReachColony(cell);
+        bool Landing(IntVec3 cell) => VanillaCell(cell) && SL.Landing(Map, cell);
+        var qualified = Map.AllCells.Where(Landing).ToList();
+        int plateauLandings = qualified.Count(SL.Plateau.Contains);
+        int groundLandings = qualified.Count(groundPocket.Contains);
+        int reachableLandings = qualified.Count(Reachable);
+        c.Check("vanilla returns a reachable raw cell below a plateau",
+            raw.found && SL.UnderPlateau.Contains(raw.cell) && VanillaCell(raw.cell)
+            && Reachable(raw.cell) && !SL.Landing(Map, raw.cell), raw.cell.ToString());
+        c.Check("standable legal landings exist above and on disconnected ground, with none reachable",
+            plateauLandings > 0 && groundLandings > 0 && reachableLandings == 0,
+            new { plateauLandings, groundLandings, reachableLandings });
+
+        var blocked = FindSpot(node);
+        var rejected = TestSlate(node);
+        c.Check("the quest finder reports failure with an invalid out cell when no reachable landing exists",
+            !blocked.found && blocked.cell == IntVec3.Invalid,
+            new { blocked.found, cell = blocked.cell.ToString(),
+                legal = Landing(blocked.cell), reachable = blocked.cell.IsValid && Reachable(blocked.cell) });
+        c.Check("a failed quest test leaves dropSpot absent from the slate",
+            !rejected.accepted && !rejected.stored,
+            new { rejected.accepted, rejected.stored, cell = rejected.cell.ToString() });
+
+        Map.fogGrid.Refog(groundPocket);
+        c.Check("refogging the pocket removes every legal ground landing",
+            !qualified.Any(cell => SL.BandOf(Map, cell) == 1 && Landing(cell)));
+        var noGround = FindSpot(node);
+        c.Check("the quest finder never returns the raw covered cell as a fallback",
+            !noGround.found && noGround.cell == IntVec3.Invalid,
+            new { noGround.found, cell = noGround.cell.ToString() });
+
+        // Reveal open ground next to the colony so the same finder can relocate its raw result.
+        var openGround = CellRect.FromLimits(71, 77, 104, 113);
+        foreach (var cell in openGround)
+            Map.fogGrid.Unfog(cell);
+        c.Check("the positive layout exposes reachable legal ground",
+            openGround.Any(cell => Landing(cell) && Reachable(cell)));
+        var found = FindSpot(node);
+        var accepted = TestSlate(node);
+        c.Check("the finder succeeds and the slate stores the same reachable landing",
+            found.found && Landing(found.cell) && Reachable(found.cell)
+            && accepted.accepted && accepted.stored && accepted.cell == found.cell,
+            new { found.found, cell = found.cell.ToString(), accepted.accepted, accepted.stored,
+                slateCell = accepted.cell.ToString() });
+    }
+}
 
 public sealed class SkyLandingTradeReachScenario : SkyLandingCase
 {

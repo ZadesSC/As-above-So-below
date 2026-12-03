@@ -320,32 +320,40 @@ namespace AsAboveSoBelow
             return fallback.IsValid;
         }
 
-        /// <summary>
-        /// For drops meant for the colony (trade goods, quest rewards): <paramref name="cell"/> if
-        /// it is a landing the colony can reach. Otherwise a reachable landing near its column,
-        /// then a reachable landing anywhere, then any ground-floor landing, all passing
-        /// <paramref name="validator"/>. Keeps <paramref name="cell"/> when nothing qualifies.
-        /// `CanReachColony` is slow when it fails, so the reach checks are capped (30 near, 50
-        /// anywhere).
-        /// </summary>
-        public static IntVec3 EnsureColonyLanding(Map map, ABBandMap bands, IntVec3 cell, Predicate<IntVec3> validator,
-            string what)
+        /// <summary>Find a reachable landing at the requested cell, near its column, or anywhere.
+        /// Failed reach checks are costly, so limit the searches to 30 near and 50 anywhere.</summary>
+        internal static bool TryFindColonyLanding(Map map, ABBandMap bands, IntVec3 cell,
+            Predicate<IntVec3> validator, string what, out IntVec3 result)
         {
             if (cell.IsValid && cell.InBounds(map) && validator(cell) && map.reachability.CanReachColony(cell))
             {
-                return cell;
+                result = cell;
+                return true;
             }
-            IntVec3 result;
-            bool reached;
             if (cell.IsValid && cell.InBounds(map)
-                && TryLandingNearColumn(map, bands, cell, 6, 2, 30, 30, validator, out result, out reached) && reached)
+                && TryLandingNearColumn(map, bands, cell, 6, 2, 30, 30, validator, out result, out bool reachedNear)
+                && reachedNear)
             {
                 ABLog.Dev(what + " moved to a landing the colony can reach, near its column: " + cell + " -> " + result + ".");
-                return result;
+                return true;
             }
-            if (TryRandomLanding(map, bands, validator, 300, ReachChecks, out result, out reached) && reached)
+            if (TryRandomLanding(map, bands, validator, 300, ReachChecks, out result, out bool reachedAnywhere)
+                && reachedAnywhere)
             {
                 ABLog.Dev(what + " moved to a landing the colony can reach: " + cell + " -> " + result + ".");
+                return true;
+            }
+            result = IntVec3.Invalid;
+            return false;
+        }
+
+        /// <summary>For callers that require a cell, prefer a reachable landing, then any legal
+        /// ground-floor landing. Keep the requested cell when neither search succeeds.</summary>
+        public static IntVec3 EnsureColonyLanding(Map map, ABBandMap bands, IntVec3 cell, Predicate<IntVec3> validator,
+            string what)
+        {
+            if (TryFindColonyLanding(map, bands, cell, validator, what, out IntVec3 result))
+            {
                 return result;
             }
             if (cell.IsValid && cell.InBounds(map) && bands.BandOf(cell) == bands.surfaceBand && validator(cell))
@@ -1075,12 +1083,12 @@ namespace AsAboveSoBelow
         }
     }
 
-    /// <summary>The quest generator's drop spot: the same rule as the quest reward
-    /// pods.</summary>
+    /// <summary>The quest generator stores a drop spot only when it is a legal landing the
+    /// colony can reach.</summary>
     [HarmonyPatch(typeof(QuestNode_GetDropSpot), "TryFindDropSpot")]
     internal static class Patch_QuestNode_GetDropSpot_ABDropSpot
     {
-        private static void Postfix(Map map, float minDistFromEdge, ref IntVec3 spawnSpot, bool __result)
+        private static void Postfix(Map map, float minDistFromEdge, ref IntVec3 spawnSpot, ref bool __result)
         {
             if (!__result)
             {
@@ -1093,14 +1101,16 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
-                spawnSpot = ABSkyLanding.EnsureColonyLanding(map, bands, spawnSpot,
+                __result = ABSkyLanding.TryFindColonyLanding(map, bands, spawnSpot,
                     c => ABSkyLanding.IsLanding(map, bands, c) && c.Standable(map) && !c.Roofed(map)
                         && !c.Fogged(map) && c.DistanceToEdge(map) >= minDistFromEdge,
-                    "Quest drop spot");
+                    "Quest drop spot", out spawnSpot);
             }
             catch (Exception e)
             {
-                Log.ErrorOnce(ABLog.Tag + " V2: quest drop spot reach check threw; using vanilla's spot: " + e, 661120410);
+                __result = false;
+                spawnSpot = IntVec3.Invalid;
+                Log.ErrorOnce(ABLog.Tag + " V2: quest drop spot reach check threw: " + e, 661120410);
             }
         }
     }
