@@ -3413,13 +3413,31 @@ public sealed class LandingQueuedReload : LandingCase
         blocker.Notify_Teleported();
         Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
 
+        IntVec3 replacement = entry.outside + entry.outward * 2;
+        bool leftNearSide = false;
+        Do(() => OrderCrossing(c));
+        Until("first Goto is held", () => ABWormholePather.IsCrossing(_walker), 900);
+        Do(() => c.Check("replacement order accepted while the first Goto is held",
+            _walker.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, replacement))));
+        Until("replacement reaches the near-side target", () =>
+        {
+            leftNearSide |= ABBands.BandOf(Map, _walker.Position) != 1;
+            return _walker.Position == replacement && _walker.CurJobDef != JobDefOf.Goto;
+        }, 900);
         Do(() =>
         {
-            Job job = JobMaker.MakeJob(JobDefOf.Goto, _goal);
-            c.Check("crossing order accepted before save", _walker.jobs.TryTakeOrderedJob(job));
-            _jobId = job.loadID;
+            c.Check("the replaced order did not carry the walker", !leftNearSide
+                && _walker.Position == replacement && !ABWormholePather.IsCrossing(_walker));
+            OrderCrossing(c);
         });
-        Until("walker is held before save", () => ABWormholePather.IsCrossing(_walker), 900);
+        Until("new order is held before save", () => ABWormholePather.IsCrossing(_walker), 900);
+    }
+
+    private void OrderCrossing(Context c)
+    {
+        Job job = JobMaker.MakeJob(JobDefOf.Goto, _goal);
+        c.Check("crossing order accepted", _walker.jobs.TryTakeOrderedJob(job));
+        _jobId = job.loadID;
     }
 
     protected override void Verify(Context c) => c.Check("checkpoint is on the near side mid-crossing",
