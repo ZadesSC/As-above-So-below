@@ -179,6 +179,7 @@ namespace AsAboveSoBelow
                 || code[lean + 3].opcode != OpCodes.Ldftn
                 || code[lean + 4].opcode != OpCodes.Newobj
                 || code[lean + 5].opcode != OpCodes.Call
+                || !MatchesLeanMethods(code[start + 4].operand, code[lean + 3].operand, code[lean + 5].operand)
                 || code[lean + 6].opcode != OpCodes.Brfalse_S
                 || !BranchesTo(code[lean + 6], code[reject])
                 || code[lean + 7].opcode != OpCodes.Ldc_I4_1
@@ -208,6 +209,27 @@ namespace AsAboveSoBelow
                 }
             }
             return HasOnlyEntry(code, start, start - 3) && HasOnlyEntry(code, leanStart, sight + 1);
+        }
+
+        private static bool MatchesLeanMethods(object targetField, object predicate, object aggregate)
+        {
+            if (!(targetField is FieldInfo field) || field.DeclaringType?.DeclaringType != AbilityType
+                || field.Name != "target" || field.FieldType != typeof(LocalTargetInfo)
+                || !(predicate is MethodInfo predicateMethod) || predicateMethod.IsStatic
+                || predicateMethod.ReturnType != typeof(bool)
+                || !Equals(predicateMethod, AccessTools.DeclaredMethod(field.DeclaringType,
+                    "<CanHitTarget>b__0", new[] { typeof(IntVec3) }))
+                || !(aggregate is MethodInfo any) || any.DeclaringType != typeof(GenCollection)
+                || any.Name != nameof(GenCollection.Any) || !any.IsStatic
+                || any.ReturnType != typeof(bool) || !any.IsGenericMethod
+                || !any.GetGenericArguments().SequenceEqual(new[] { typeof(IntVec3) }))
+            {
+                return false;
+            }
+
+            ParameterInfo[] parameters = any.GetParameters();
+            return parameters.Length == 2 && parameters[0].ParameterType == typeof(List<IntVec3>)
+                && parameters[1].ParameterType == typeof(Predicate<IntVec3>);
         }
 
         private static bool HasOnlyEntry(List<CodeInstruction> code, int start, int branch)
