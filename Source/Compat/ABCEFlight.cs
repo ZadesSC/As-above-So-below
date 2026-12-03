@@ -127,6 +127,23 @@ namespace AsAboveSoBelow
         private static readonly ConditionalWeakTable<Thing, object> mapCoordinateRounds =
             new ConditionalWeakTable<Thing, object>();
 
+        private static readonly ConditionalWeakTable<Thing, object> returnRounds =
+            new ConditionalWeakTable<Thing, object>();
+
+        internal static void MarkReturnRound(Thing projectile, bool exposed)
+        {
+            returnRounds.Remove(projectile);
+            if (exposed)
+            {
+                returnRounds.Add(projectile, null);
+            }
+        }
+
+        internal static bool HasExposedTarget(Thing projectile, Thing target)
+            => ABCombatV2.Enabled && returnRounds.TryGetValue(projectile, out _)
+                && ABCECompat.fIntendedTarget?.GetValue(projectile) is LocalTargetInfo intended
+                && intended.Thing == target;
+
         internal static void MarkMapCoordinates(Thing proj)
         {
             if (proj != null)
@@ -146,6 +163,13 @@ namespace AsAboveSoBelow
             if (Scribe.mode == LoadSaveMode.LoadingVars && marked)
             {
                 MarkMapCoordinates(proj);
+            }
+
+            bool exposed = returnRounds.TryGetValue(proj, out _);
+            Scribe_Values.Look(ref exposed, "ab_forwardLeanTarget");
+            if (Scribe.mode == LoadSaveMode.LoadingVars && exposed)
+            {
+                MarkReturnRound(proj, true);
             }
         }
 

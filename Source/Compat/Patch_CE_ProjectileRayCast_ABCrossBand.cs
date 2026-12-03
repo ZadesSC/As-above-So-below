@@ -68,7 +68,7 @@ public static class Patch_CE_ProjectileRayCast_ABCrossBand
 
     private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> input)
     {
-        var code = new List<CodeInstruction>(input);
+        var code = new List<CodeInstruction>(ABCEForwardLeanBounds.ReplaceBoundsReads(input));
         if (spawnBeam == null || impact == null || destination?.FieldType != typeof(Vector2)
             || lastPosition?.FieldType != typeof(Vector3) || landed?.FieldType != typeof(bool)
             || exactPosition?.PropertyType != typeof(Vector3) || !exactPosition.CanWrite)
@@ -125,6 +125,7 @@ public static class Patch_CE_ProjectileRayCast_ABCrossBand
         if (__instance == null || __0 == null || !__0.Spawned || !ABCombatV2.Enabled)
             return true;
 
+        ABCEFlight.MarkReturnRound(__instance, false);
         Map map = __0.Map;
         ABBandMap bands = ABBands.CompOf(map);
         if (bands == null || !bands.Banded)
@@ -216,6 +217,9 @@ public static class Patch_CE_ProjectileRayCast_ABCrossBand
             Clip(ref __1, ref __2, ref __5, entry, entryHeight,
                 Math.Min(remainingRange - travelled, ABShaft.StoreyHeight / Math.Abs(rise)));
             __instance.Position = previous;
+            if (ABCombatV2.TryCastingLine(verb, out _, out ABShotSolution shot)
+                && shot.exposedTarget && target == verb.CurrentTarget)
+                ABCEFlight.MarkReturnRound(__instance, true);
             ABCECompat.fIgnoreRoof?.SetValue(__instance, true);
             ABCECompat.ceOpeningEmergences++;
             ABCECompat.ceRayCastsRemapped++;

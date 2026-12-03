@@ -1393,6 +1393,7 @@ namespace AsAboveSoBelow
                     return;
                 }
 
+                ABCEFlight.MarkReturnRound(__instance, false);
                 Map map = __0.Map;
                 ABBandMap bands = ABBands.CompOf(map);
                 if (bands == null || !bands.Banded)
@@ -1432,6 +1433,11 @@ namespace AsAboveSoBelow
                 // shooter's band.
                 Vector3 aim = (intended.HasThing && intended.Thing.Spawned && intended.Thing.Map == map)
                     ? intended.Thing.TrueCenter() : intended.Cell.ToVector3Shifted();
+                if (ABCombatV2.TryCastingLine(verb, out _, out ABShotSolution shot)
+                    && shot.exposedTarget && intended == verb.CurrentTarget)
+                {
+                    ABCEFlight.MarkReturnRound(__instance, true);
+                }
                 Vector2 aimHere = new Vector2(aim.x, aim.z + (bandFrom - bandTo) * bands.Slot);
                 float dist = Mathf.Max(0.5f, (aimHere - __1).magnitude);
                 ABCECompat.fMinCollision.SetValue(__instance, ABCECompat.MinCollisionFor(dist));
