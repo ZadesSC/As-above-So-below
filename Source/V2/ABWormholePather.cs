@@ -206,8 +206,7 @@ namespace AsAboveSoBelow
                 IntVec3 cell = mouth + offset;
                 if (!CanStepTo(pawn, mouth, cell) || !cell.StandableBy(map, pawn)
                     || cell.GetFirstPawn(map) != null || !pawn.CanReserve(cell)
-                    || !map.pawnDestinationReservationManager.CanReserve(cell, pawn)
-                    || ReachabilityImmediate.CanReachImmediate(cell, opposite.realDest, map, opposite.realPeMode, opposite.pawn))
+                    || !map.pawnDestinationReservationManager.CanReserve(cell, pawn))
                     continue;
 
                 // A side step that plugs the only way out would just move the deadlock.
@@ -234,6 +233,10 @@ namespace AsAboveSoBelow
             Pawn pawn = traveler.pawn;
             if (ReachabilityImmediate.CanReachImmediate(mouth, traveler.realDest, pawn.Map, traveler.realPeMode, pawn))
                 return true;
+
+            // Only reserve a different end cell when the traveler needs to leave the mouth.
+            if (ReachabilityImmediate.CanReachImmediate(occupied, traveler.realDest, pawn.Map, traveler.realPeMode, pawn))
+                return false;
 
             foreach (IntVec3 offset in GenAdj.AdjacentCells)
             {

@@ -3471,6 +3471,7 @@ public class LandingOpposedCollision : LandingCase
     public override string Intent => "Two friendly pawns with mutually colliding Goto orders pass through the only connector.";
 
     protected virtual bool ExerciseHandoff => false;
+    protected virtual bool ExerciseTouch => false;
 
     private sealed class Traveler
     {
@@ -3610,6 +3611,12 @@ public class LandingOpposedCollision : LandingCase
             return;
         }
 
+        if (ExerciseTouch)
+        {
+            ExerciseTouchArrival(c, far.outside);
+            return;
+        }
+
         Do(() => View(_preferred.Mouth, 7f));
         foreach (bool animated in new[] { true, false })
         {
@@ -3665,11 +3672,47 @@ public class LandingOpposedCollision : LandingCase
         Do(() => ConfirmFinished(c, "reopened bay", _other));
     }
 
-    private List<(IntVec3 cell, TerrainDef terrain)> RestrictEgress(Context c, Traveler waiting, Traveler arriving)
+    private void ExerciseTouchArrival(Context c, IntVec3 benchCell)
+    {
+        Traveler worker = _pair[0];
+        Traveler yielder = _pair[1];
+        IntVec3 bay = yielder.Mouth + IntVec3.East;
+        Thing bench = null;
+        Do(() =>
+        {
+            bench = Build("TableButcher", benchCell, null, Faction.OfPlayer, Rot4.North);
+            Map.designationManager.AddDesignation(new Designation(bench, DesignationDefOf.Deconstruct));
+            RestrictEgress(c, worker, yielder);
+            RestrictEgress(c, yielder, worker, bay);
+            c.Check("both the stair mouth and its only bay satisfy the workbench Touch end condition",
+                ReachabilityImmediate.CanReachImmediate(worker.Exit, bench, Map, PathEndMode.Touch, worker.Pawn)
+                && ReachabilityImmediate.CanReachImmediate(bay, bench, Map, PathEndMode.Touch, worker.Pawn));
+            StartOrders(c, animated: false, touchTarget: bench);
+        });
+        Until("the worker starts deconstruction from the planned mouth", () => worker.Result != JobCondition.Ongoing
+            || worker.Pawn.CurJob?.loadID == worker.JobId && worker.Pawn.jobs.curDriver.CurToilIndex == 1, 600);
+        Do(() =>
+        {
+            c.Check("the original work order started deconstruction at the exact mouth without collision",
+                worker.Carries == 1 && worker.Landing == worker.Exit && !_blockedLanding
+                && worker.Pawn.Position == worker.Exit && worker.Pawn.CurJob?.loadID == worker.JobId
+                && worker.Pawn.jobs.curDriver.CurToilIndex == 1);
+            c.Check("the opposite traveler walked into the only bay under the original Goto",
+                yielder.Walks == 1 && yielder.Step == bay && yielder.Pawn.Position == bay
+                && yielder.Pawn.CurJob?.loadID == yielder.JobId);
+        });
+        Until("the original work order deconstructs the workbench", () =>
+            worker.Carries == 0 || worker.Result != JobCondition.Ongoing, 4500);
+        Do(() => c.Check("the workbench was deconstructed from the stair mouth",
+            bench.Destroyed && worker.Result == JobCondition.Succeeded && worker.EndPosition == worker.Exit));
+    }
+
+    private List<(IntVec3 cell, TerrainDef terrain)> RestrictEgress(Context c, Traveler waiting, Traveler arriving,
+        IntVec3? openCell = null)
     {
         // The only step from this mouth would plug the arriving traveler's exit.
         IntVec3 delta = arriving.Goal - waiting.Mouth;
-        IntVec3 open = waiting.Mouth + new IntVec3(Math.Sign(delta.x), 0, Math.Sign(delta.z));
+        IntVec3 open = openCell ?? waiting.Mouth + new IntVec3(Math.Sign(delta.x), 0, Math.Sign(delta.z));
         var changed = new List<(IntVec3, TerrainDef)>();
         foreach (IntVec3 offset in GenAdj.AdjacentCells)
         {
@@ -3687,7 +3730,7 @@ public class LandingOpposedCollision : LandingCase
         return changed;
     }
 
-    private void StartOrders(Context c, bool animated)
+    private void StartOrders(Context c, bool animated, Thing touchTarget = null)
     {
         _collision = _blockedLanding = false;
         ABMod.Settings.transitAnim = animated;
@@ -3704,19 +3747,22 @@ public class LandingOpposedCollision : LandingCase
 
         foreach (Traveler t in _pair)
         {
-            Job job = JobMaker.MakeJob(JobDefOf.Goto, t.Goal);
+            bool touch = touchTarget != null && t == _pair[0];
+            LocalTargetInfo goal = touch ? new LocalTargetInfo(touchTarget) : new LocalTargetInfo(t.Goal);
+            var endMode = touch ? PathEndMode.Touch : PathEndMode.OnCell;
+            Job job = JobMaker.MakeJob(touch ? JobDefOf.Deconstruct : JobDefOf.Goto, goal);
             job.collideWithPawns = true;
-            bool reachable = Map.reachability.CanReach(t.Mouth, t.Goal, PathEndMode.OnCell, TraverseParms.For(t.Pawn, Danger.Deadly));
+            bool reachable = Map.reachability.CanReach(t.Mouth, goal, endMode, TraverseParms.For(t.Pawn, Danger.Deadly));
             bool accepted = reachable && t.Pawn.jobs.TryTakeOrderedJob(job);
             c.Check(t.Name + " original order is reachable and accepted from its mouth",
                 reachable && accepted && t.Pawn.CurJob == job,
-                new { mouth = t.Mouth.ToString(), goal = t.Goal.ToString(), reachable, accepted });
+                new { mouth = t.Mouth.ToString(), goal = goal.ToString(), reachable, accepted });
             t.JobId = job.loadID;
         }
 
         _collision = _pair.All(t => t.Pawn.Position == t.Mouth && Blocks(t.Pawn, t.Exit))
             && !_pair[0].Pawn.HostileTo(_pair[1].Pawn);
-        c.Check("both original Goto orders start with genuine reciprocal vanilla collisions", _collision);
+        c.Check("both original orders start with genuine reciprocal vanilla collisions", _collision);
         Speed(TimeSpeed.Normal);
     }
 
@@ -3780,6 +3826,13 @@ public class LandingOpposedCollision : LandingCase
         ABMod.Settings.transitAnim = _priorAnimation;
         base.Teardown(c);
     }
+}
+
+public sealed class LandingOpposedCollisionTouch : LandingOpposedCollision
+{
+    public override string Id => "landing.opposed-collision-touch";
+    public override string Intent => "An opposed traveler yields into the only bay while the worker starts a Touch toil from the mouth.";
+    protected override bool ExerciseTouch => true;
 }
 
 public sealed class LandingOpposedCollisionHandoff : LandingOpposedCollision
