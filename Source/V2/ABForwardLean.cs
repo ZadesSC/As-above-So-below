@@ -16,10 +16,30 @@ namespace AsAboveSoBelow
             public IntVec3 edge;
             public LocalTargetInfo focus;
             public IntVec3 focusCell;
+            public FocusLocation focusLocation;
+        }
+
+        private sealed class FocusLocation
+        {
+            public bool moved;
         }
 
         private static readonly ConditionalWeakTable<Stance_Busy, Commitment> commitments =
             new ConditionalWeakTable<Stance_Busy, Commitment>();
+        private static readonly ConditionalWeakTable<Thing, FocusLocation> focusLocations =
+            new ConditionalWeakTable<Thing, FocusLocation>();
+
+        private static FocusLocation TrackFocus(LocalTargetInfo focus)
+            => focus.HasThing ? focusLocations.GetOrCreateValue(focus.Thing) : null;
+
+        private static void InvalidateFocusLocation(Thing thing)
+        {
+            if (focusLocations.TryGetValue(thing, out FocusLocation location))
+            {
+                location.moved = true;
+                focusLocations.Remove(thing);
+            }
+        }
 
         internal static void Commit(Verb verb, Stance previous)
         {
@@ -43,7 +63,8 @@ namespace AsAboveSoBelow
                 root = pawn.Position,
                 edge = line.Source,
                 focus = focus,
-                focusCell = focus.Cell
+                focusCell = focus.Cell,
+                focusLocation = TrackFocus(focus)
             });
         }
 
@@ -62,7 +83,7 @@ namespace AsAboveSoBelow
             if (map != null && map.uniqueID == commitment.mapId && !pawn.Downed
                 && !pawn.stances.stunner.Stunned && stance.ticksLeft > 0 && pawn.Position == commitment.root
                 && verb?.caster == pawn && focus == commitment.focus && focus == verb.CurrentTarget
-                && focus.Cell == commitment.focusCell
+                && commitment.focusLocation?.moved != true && focus.Cell == commitment.focusCell
                 && ABCombatV2.TrySolve(verb, commitment.root, focus, out ABShotSolution shot,
                     out IntVec3 source, out _) && shot.forwardLean && source == commitment.edge)
             {
@@ -72,6 +93,30 @@ namespace AsAboveSoBelow
 
             commitments.Remove(stance);
             return false;
+        }
+
+        [HarmonyPatch]
+        private static class InvalidateMovedFocus
+        {
+            private static IEnumerable<MethodBase> TargetMethods()
+            {
+                yield return AccessTools.PropertySetter(typeof(Thing), nameof(Thing.Position));
+                yield return AccessTools.DeclaredMethod(typeof(Thing), nameof(Thing.SetPositionDirect));
+            }
+
+            private static void Prefix(Thing __instance, IntVec3 __0)
+            {
+                if (__instance.Position != __0)
+                {
+                    InvalidateFocusLocation(__instance);
+                }
+            }
+        }
+
+        [HarmonyPatch(typeof(Thing), nameof(Thing.DeSpawn))]
+        private static class InvalidateDespawnedFocus
+        {
+            private static void Prefix(Thing __instance) => InvalidateFocusLocation(__instance);
         }
 
         [HarmonyPatch]
@@ -112,12 +157,20 @@ namespace AsAboveSoBelow
                 }
                 if (Scribe.mode == LoadSaveMode.Saving)
                 {
+                    if (commitment.focusLocation?.moved == true)
+                    {
+                        return;
+                    }
                     Scribe_Values.Look(ref commitment.edge, "abForwardLeanEdge", IntVec3.Invalid);
                 }
                 Scribe_Values.Look(ref commitment.mapId, "abForwardLeanMap");
                 Scribe_Values.Look(ref commitment.root, "abForwardLeanRoot", IntVec3.Invalid);
                 Scribe_Values.Look(ref commitment.focusCell, "abForwardLeanFocusCell", IntVec3.Invalid);
                 Scribe_TargetInfo.Look(ref commitment.focus, "abForwardLeanFocus");
+                if (Scribe.mode == LoadSaveMode.PostLoadInit)
+                {
+                    commitment.focusLocation = TrackFocus(commitment.focus);
+                }
             }
         }
 

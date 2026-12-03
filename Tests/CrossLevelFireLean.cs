@@ -26,7 +26,7 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
     public override string[] RequiredPackages => CombatExtended
         ? new[] { "astryl.AsAboveSoBelow2", "CETeam.CombatExtended" }
         : new[] { "astryl.AsAboveSoBelow2" };
-    public override string[] RequiredDefs => new[] { "Gun_AssaultRifle", "Gun_BeamRepeater", "AB2_LadderUp" };
+    public override string[] RequiredDefs => new[] { "Gun_AssaultRifle", "Gun_BeamRepeater", "AB2_LadderUp", "Steel" };
     public override FixtureProvider Fixture => new WorkshopParityFixture();
 
     private Pawn shooter;
@@ -67,6 +67,17 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
             c.Map.terrainGrid.SetTerrain(cell, TerrainDefOf.Concrete);
             c.Map.fogGrid.Unfog(cell);
             c.Map.roofGrid.SetRoof(cell, null);
+        }
+        TerrainDef air = c.Def<TerrainDef>("AB_OpenAir");
+        TerrainDef deck = c.Def<TerrainDef>("AB_RoofSurface");
+        foreach (var cell in new CellRect(55, Edge.z, 7, 3))
+        {
+            foreach (var thing in cell.GetThingList(c.Map).ToArray())
+            {
+                if (thing.def.destroyable && !(thing is Pawn))
+                    thing.Destroy();
+            }
+            c.Map.terrainGrid.SetTerrain(cell, cell.z == Edge.z ? air : deck);
         }
 
         shooter = CrossLevelFireShow.SpawnClean(c, "lip-shooter", Back);
@@ -357,6 +368,10 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
                 {
                     scatterReturn = false;
                 }
+                c.Check("the upper stance is still exposed while the dispersed return round is in flight",
+                    missedReturnRound?.Spawned == true && ReturnLine(shooter));
+                c.Check("cancellation removes the return line without removing the in-flight round",
+                    EndReturnExposure() && missedReturnRound?.Spawned == true);
                 frames = 0;
                 stage++;
                 return false;
@@ -368,7 +383,7 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
                         ? CeRecorder.ImpactOf(missedReturnRound).recorded && CeRecorder.ImpactOf(missedReturnRound).hit != shooter
                         : VRec.ImpactOf(missedReturnRound).recorded && VRec.ImpactOf(missedReturnRound).hit != shooter),
                     new { path = CombatExtended ? CeRecorder.Path(missedReturnRound) : VRec.Path(missedReturnRound) });
-                c.Check("ending the stance removes the return line after a miss", EndReturnExposure());
+                c.Check("the canceled stance stays unexposed after the in-flight miss", !ReturnLine(shooter));
                 c.Check("the fresh warmup permits a return shot", verb.TryStartCastOn(returnShooter) && ReturnLine(shooter));
                 returnRound = CastRound(c.Map, returnShooter.equipment.PrimaryEq.PrimaryVerb, shooter);
                 frames = 0;
@@ -435,6 +450,46 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
         shooter.Notify_Teleported(endCurrentJob: false);
         c.Check("a pawn moved away and back no longer exposes the old aim point", !ReturnLine(shooter));
         EndReturnExposure();
+
+        c.Check("the warmup exposes the shooter before its focus moves",
+            verb.TryStartCastOn(returnShooter) && ReturnLine(shooter));
+        Stance warmup = shooter.stances.curStance;
+        returnShooter.Position = Target;
+        c.Check("assigning the same focus cell preserves exposure", ReturnLine(shooter));
+        returnShooter.Position = Target + IntVec3.West;
+        returnShooter.Position = Target;
+        c.Check("a focus that leaves and returns between aim checks invalidates the same warmup",
+            warmup is Stance_Warmup && shooter.stances.curStance == warmup && verb.CurrentTarget.Thing == returnShooter
+            && !ReturnLine(shooter));
+        EndReturnExposure();
+
+        Thing item = GenSpawn.Spawn(ThingDefOf.Steel, Target, c.Map);
+        try
+        {
+            c.Check("the warmup exposes the shooter while targeting a non-pawn thing",
+                verb.TryStartCastOn(item) && ReturnLine(shooter));
+            warmup = shooter.stances.curStance;
+            item.Position = Target + IntVec3.West;
+            item.Position = Target;
+            c.Check("a non-pawn focus moving away and back invalidates the same warmup",
+                warmup is Stance_Warmup && shooter.stances.curStance == warmup
+                && verb.CurrentTarget.Thing == item && !ReturnLine(shooter));
+            EndReturnExposure();
+
+            c.Check("the warmup exposes the shooter before its focus despawns",
+                verb.TryStartCastOn(item) && ReturnLine(shooter));
+            warmup = shooter.stances.curStance;
+            item.DeSpawn();
+            GenSpawn.Spawn(item, Target, c.Map);
+            c.Check("despawning the focus and respawning in the same cell invalidates the same warmup",
+                warmup is Stance_Warmup && shooter.stances.curStance == warmup
+                && verb.CurrentTarget.Thing == item && !ReturnLine(shooter));
+            EndReturnExposure();
+        }
+        finally
+        {
+            item.Destroy();
+        }
 
         c.Check("the warmup can commit again", verb.TryStartCastOn(returnShooter) && ReturnLine(shooter));
         TerrainDef prior = c.Map.terrainGrid.TerrainAt(Edge);
@@ -677,8 +732,12 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
         c.Check("reload retains a real committed warmup at the same lip",
             upper != cornerShooter && upper.Position == Lip && upper.stances.curStance is Stance_Warmup
             && ReturnLine(upper));
+        Stance warmup = upper.stances.curStance;
+        returnShooter.Position = Target + IntVec3.West;
+        returnShooter.Position = Target;
+        c.Check("a focus round trip also invalidates a restored commitment",
+            warmup is Stance_Warmup && upper.stances.curStance == warmup && !ReturnLine(upper));
         upper.stances.CancelBusyStanceHard();
-        c.Check("the reloaded commitment ends with its stance", !ReturnLine(upper));
     }
 
     public override void Teardown(Context c)
