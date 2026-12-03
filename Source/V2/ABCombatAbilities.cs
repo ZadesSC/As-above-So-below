@@ -94,6 +94,7 @@ namespace AsAboveSoBelow
         {
             Map map = __instance.pawn?.Map;
             if (__instance is Psycast && __instance.def.HasAreaOfEffect && __instance.def.canUseAoeToGetTargets
+                && (!target.HasThing || target.Thing.MapHeld == map)
                 && ABCombatAbilities.TryEffectFloor(map, target.Cell, out CellRect floor))
             {
                 __result = __result.Where(candidate => floor.Contains(candidate.Cell));

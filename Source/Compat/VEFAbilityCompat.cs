@@ -383,19 +383,21 @@ namespace AsAboveSoBelow
         {
             List<CodeInstruction> code = instructions.ToList();
             int sight = Patch_VEFAbility_ABCrossBand.UniqueCall(code, NativeSight);
-            if (sight >= 0)
+            if (sight >= 0 && code[sight].labels.Count == 0 && code[sight].blocks.Count == 0)
             {
                 // Change this ability's sight check only. VPE still owns its item
                 // checks, including the subsequent value and item exclusions.
                 code[sight].operand = AccessTools.Method(typeof(Patch_VPETransmutation_ABSight), nameof(LineOfSight));
+                code.Insert(sight, new CodeInstruction(OpCodes.Ldarg_1));
             }
             return code;
         }
 
         private static bool LineOfSight(IntVec3 origin, IntVec3 target, Map map, bool skipFirstCell,
-            Func<IntVec3, bool> validator, int startOffset, int endOffset)
+            Func<IntVec3, bool> validator, int startOffset, int endOffset, LocalTargetInfo selected)
         {
             if (skipFirstCell && validator == null && startOffset == 0 && endOffset == 0
+                && selected.HasThing && selected.Thing.MapHeld == map
                 && ABCombatAbilities.DifferentBands(map, origin, target, out ABBandMap bands))
             {
                 return !bands.InGutter(origin) && !bands.InGutter(target)
