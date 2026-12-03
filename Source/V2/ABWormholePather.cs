@@ -107,6 +107,13 @@ namespace AsAboveSoBelow
             holding.TryGetValue(pawn.thingIDNumber, out Crossing crossing)
             && !crossing.yieldCell.IsValid && RetainsRoute(crossing);
 
+        private static bool SavesOriginalOrder(Crossing crossing) =>
+            crossing.HasCurrentJob && crossing.jobId is >= 0 && crossing.realDest.IsValid
+            && (crossing.yieldCell.IsValid || RetainsRoute(crossing));
+
+        internal static bool DefersPathOnLoad(Pawn pawn) =>
+            holding.TryGetValue(pawn.thingIDNumber, out Crossing crossing) && SavesOriginalOrder(crossing);
+
         private static void Discard(Crossing crossing)
         {
             holding.Remove(crossing.pawn.thingIDNumber);
@@ -532,8 +539,8 @@ namespace AsAboveSoBelow
                     Job curJob = transitRecord.pawn.CurJob;
                     if (transitRecord.resumeJobId >= 0)
                     {
-                        // A local yield or a legacy stopped hold saves the original order
-                        // separately. Ordinary moving holds resume via vanilla PostMapInit.
+                        // Restart from the saved physical position after the banded map
+                        // is initialized and vanilla can reach across the loaded links.
                         if (pather != null && !pather.Moving && curJob?.loadID == transitRecord.resumeJobId)
                         {
                             ABNativePortals.Replan(transitRecord.pawn, transitRecord.realDest, transitRecord.realPeMode);
@@ -587,8 +594,7 @@ namespace AsAboveSoBelow
             {
                 Pawn pawn = crossing.pawn;
                 if (pawn == null || !pawn.Spawned || pawn.Map != map
-                    || !crossing.HasCurrentJob || crossing.jobId is not >= 0
-                    || !crossing.yieldCell.IsValid || !crossing.realDest.IsValid)
+                    || !SavesOriginalOrder(crossing))
                     continue;
 
                 list.Add(new TransitRecord
@@ -654,14 +660,14 @@ namespace AsAboveSoBelow
     }
 
     [HarmonyPatch(typeof(Pawn_PathFollower), nameof(Pawn_PathFollower.ExposeData))]
-    internal static class Patch_PathFollower_ABSaveYield
+    internal static class Patch_PathFollower_ABSaveCrossing
     {
         private static void Prefix(Pawn ___pawn, ref bool ___moving, out bool __state)
         {
-            // Save the actual position and restart the original order through TransitRecord.
-            // Vanilla must not resume the temporary waypoint during Pawn.PostMapInit.
+            // PawnPath is transient. Save the original order via TransitRecord so a
+            // crossing waits for band initialization before requesting its loaded route.
             __state = Scribe.mode == LoadSaveMode.Saving && ___moving
-                && ABWormholePather.IsYielding(___pawn);
+                && ABWormholePather.DefersPathOnLoad(___pawn);
             if (__state)
                 ___moving = false;
         }
