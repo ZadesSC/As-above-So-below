@@ -260,20 +260,20 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>The physical-drop gate. `IsGoodDropSpot` is built on this, and nearly every
-    /// pod, reward and raid drop is built on `IsGoodDropSpot`.</summary>
+    /// pod, reward and raid drop is built on `IsGoodDropSpot`. The pod trace checks what
+    /// lies above the candidate using the caller's roof-punch permission.</summary>
     [HarmonyPatch(typeof(DropCellFinder), nameof(DropCellFinder.CanPhysicallyDropInto))]
     public static class Patch_DropCellFinder_ABCanPhysicallyDropInto
     {
-        private static void Postfix(ref bool __result, IntVec3 c, Map map)
+        private static void Postfix(ref bool __result, IntVec3 c, Map map, bool canRoofPunch)
         {
             if (!__result)
             {
                 return; // vanilla already said no; never turn a no into a yes
             }
-            if (!ABLandingPolicy.AllowsArrival(map, c))
-            {
-                __result = false;
-            }
+            ABBandMap bands = ABPodDescent.BandsWithSky(map);
+            __result = ABLandingPolicy.AllowsArrival(map, c)
+                && (bands == null || ABPodDescent.IsLanding(map, bands, c, canRoofPunch));
         }
     }
 
