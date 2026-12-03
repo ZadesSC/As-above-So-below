@@ -9,11 +9,9 @@ using Verse;
 namespace AsAboveSoBelow
 {
     /// <summary>
-    /// THE TYPED UTILITY COLUMN (§62). One buildable per ABColumnType, replacing the
-    /// thirty riser defs. The column is the ONLY visible piece: it stands on its own
-    /// level, holds a roof like vanilla's Column, and the cell one Slot up receives
-    /// NOTHING visible, nothing selectable and nothing blocking - only the invisible
-    /// carrier that makes the level above connectable at that spot.
+    /// Utility columns and wall risers connect networks through invisible carriers
+    /// at their own cell and one floor above. Column defs support roofs like the
+    /// vanilla column, and wall risers rely on nearby roof supports.
     ///
     /// Each carrier registers with its native network on spawn. Dubs Central Heating also
     /// rebuilds when a heating riser changes, since a shared carrier can stay in place.
@@ -32,8 +30,7 @@ namespace AsAboveSoBelow
         /// deliberately disconnected everything does not get re-connected on load (rule 8).</summary>
         private bool autoEnabled;
 
-        /// <summary>THIS column laid the roof on its own cell. Scribed, and the only thing
-        /// that authorizes removing it again (rule 8).</summary>
+        /// <summary>Saved ownership for roofs placed by older versions of the mod.</summary>
         private bool roofPlaced;
 
         public ABColumnType ColumnType =>
@@ -69,7 +66,6 @@ namespace AsAboveSoBelow
                     }
                 }
             }
-            EnsureRoof();
             if (!respawningAfterLoad)
             {
                 EnsureCarriers();
@@ -123,7 +119,7 @@ namespace AsAboveSoBelow
         {
             Map map = Map;
             RemoveCarriers(map);
-            RemoveRoof(map);
+            RemoveLegacyRoof(map);
             base.DeSpawn(mode);
             if (IsNetworkEnabled(Patch_DubsPipes_ABRiserLink.DchHeatingNetworkId))
                 Patch_DubsPipes_ABRiserLink.NotifyHeatingRiserChanged(map);
@@ -291,42 +287,8 @@ namespace AsAboveSoBelow
 
         // ---------------------------------------------------------------------- roof
 
-        /// <summary>
-        /// Give the level above a floor tile to stand on, THE §45 WAY: a real constructed
-        /// roof on the column's own cell, never terrain magic.
-        ///
-        /// ⚠ `holdsRoof` MEANS "CAN SUPPORT A ROOF", NOT "MAKES ONE". Vanilla only ever
-        /// auto-roofs enclosed rooms, so a column standing in the open has no roof over it
-        /// - and `ABSkySync.Resolve` then walks past its roof branches to the edifice one
-        /// and answers `AB_WallTop`: buildable, but IMPASSABLE. That is an invisible ledge
-        /// where the design calls for a walkable connector tile.
-        ///
-        /// Writing the roof is the whole fix. `Patch_RoofGrid_ABSyncAbove` watches every
-        /// roof write and re-derives the cell above, which now takes the constructed-roof
-        /// branch and becomes `AB_RoofSurface`. Doing it with a REAL roof rather than a
-        /// terrain override is what keeps the player's vanilla remove-roof area able to
-        /// trim it, and keeps us clear of rule 28 - no permanent fiction for anyone else
-        /// to read as fact.
-        ///
-        /// ⚠ AN EXISTING ROOF IS NEVER OVERWRITTEN. A column inside a real room, or under
-        /// natural rock, changes nothing at all.
-        /// </summary>
-        private void EnsureRoof()
-        {
-            if (Map == null || roofPlaced || Map.roofGrid.RoofAt(Position) != null)
-            {
-                return;
-            }
-            Map.roofGrid.SetRoof(Position, RoofDefOf.RoofConstructed);
-            roofPlaced = true;
-        }
-
-        /// <summary>Take back only what this column laid. A player who deleted the roof
-        /// himself leaves `roofPlaced` true and an absent roof, and both paths no-op -
-        /// removal never re-creates and never deletes someone else's ceiling (rule 8).
-        /// Clearing it on the way out also spares vanilla a collapse check on a lone
-        /// one-cell roof whose only support just vanished.</summary>
-        private void RemoveRoof(Map map)
+        // Preserve the old cleanup rule for saved columns with the ownership flag.
+        private void RemoveLegacyRoof(Map map)
         {
             if (map == null || !roofPlaced)
             {
