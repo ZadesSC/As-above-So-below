@@ -27,9 +27,9 @@ using Verse.AI.Group;
 //                             pack animal in a fully sealed basement pocket stays put without job spam;
 //                             wild and raider animals next to an open ladder can find the floor above. An opened x side keeps
 //                             vanilla's choice for a group standing beside it.
-//   aasb.floor-edges.rooms    A roofed room touching a floor edge is outdoors, the same room one row in is a proper
-//                             room; a basement pocket on the seam row is in an edge district. Flipping the edge mode
-//                             in place matches a full region rebuild, and vanilla's own edge is never cleared.
+//   aasb.floor-edges.rooms    Roofed edge rooms on opposite floors stay separate through construction, rebuild and
+//                             reload. An enclosed bedroom stays indoors. Live edge switches refresh thermal samples
+//                             and preserve the room and its temperature. Edge flags match a full rebuild.
 //   aasb.floor-edges.vanilla  Control on an ordinary map: exits land on vanilla's map edge and region edge flags are
 //                             vanilla's.
 //   aasb.floor-edges.arrivals PR1b, "All floors". A thief steals silver and leaves through the seam. Then a dug-out
@@ -1023,7 +1023,6 @@ public sealed class FloorEdgesRoomsScenario : FloorEdgesCase
                 roomA);
             c.Check("the same room one row in: a proper bedroom",
                 b != null && !b.TouchesMapEdge && b.ProperRoom && b.Role == RoomRoleDefOf.Bedroom, roomB);
-            // Districts do not join across the free-air gutter the way rooms do, so they show the region flag alone.
             c.Check("basement pocket on the seam row: its district is at the map edge (not on the stack's boundary)",
                 District(SeamRoomCell)?.TouchesMapEdge == true, Info(SeamRoomCell));
             c.Check("basement pocket inside the rock: its district is not", District(InnerRoomCell)?.TouchesMapEdge == false,
@@ -1035,13 +1034,74 @@ public sealed class FloorEdgesRoomsScenario : FloorEdgesCase
             c.Check("vanilla's own edge is never cleared: every region on the stack's boundary is flagged",
                 BoundaryRegionsFlagged(out object bad), bad);
         });
+        Do(() => CheckIsolation(c, "after building"));
         View(new IntVec3(148, 0, 68), 8f);
         Do(() => Point(RoomA));
         Shot("room-edge-outdoors");
         Do(() => Point(RoomB));
         Shot("room-inside-bedroom");
+        View(new IntVec3(83, 0, 58), 8f);
+        Do(() => Point(SeamRoomCell));
+        Shot("room-basement-edge");
         Do(ReleaseMouse);
         Do(() => ModeChecks(c));
+        Do(() => CheckIsolation(c, "after rebuilding"));
+    }
+
+    public override void AfterReload(Context c)
+    {
+        CheckIsolation(c, "after reload");
+    }
+
+    private static void CheckIsolation(Context c, string stage)
+    {
+        Map map = c.Map;
+        Room surface = RoomA.GetRoom(map);
+        Room basement = SeamRoomCell.GetRoom(map);
+        Room enclosed = RoomB.GetRoom(map);
+        var bands = ABBands.CompOf(map);
+        c.Check(stage + ": seam rooms have distinct identities and only their own playable floor cells",
+            surface != null && basement != null && surface != basement
+            && surface.Cells.All(bands.RectOfBand(1).Contains)
+            && basement.Cells.All(bands.RectOfBand(0).Contains),
+            new { surface = RoomInfo(surface), basement = RoomInfo(basement) });
+        c.Check(stage + ": roofed seam rooms use outdoor temperature and the enclosed bedroom stays indoors",
+            surface?.OpenRoofCount == 0 && surface.UsesOutdoorTemperature
+            && basement?.OpenRoofCount == 0 && basement.UsesOutdoorTemperature
+            && enclosed?.OpenRoofCount == 0 && enclosed.ProperRoom && !enclosed.UsesOutdoorTemperature);
+        if (surface == null || basement == null || enclosed == null)
+            return;
+
+        float surfaceTemperature = surface.Temperature;
+        float basementTemperature = basement.Temperature;
+        try
+        {
+            surface.Temperature = 80f;
+            basement.Temperature = -12f;
+            surface.TempTracker.EqualizeTemperature();
+            c.Check(stage + ": equalizing the surface room leaves the basement temperature intact",
+                Mathf.Abs(surface.Temperature - map.mapTemperature.OutdoorTemp) < 0.01f
+                && basement.Temperature == -12f,
+                new { surface = surface.Temperature, basement = basement.Temperature });
+        }
+        finally
+        {
+            surface.Temperature = surfaceTemperature;
+            basement.Temperature = basementTemperature;
+        }
+
+        bool inVacuum = map.Biome.inVacuum;
+        try
+        {
+            map.Biome.inVacuum = true;
+            c.Check(stage + ": vacuum getters expose the seam rooms and spare the enclosed bedroom",
+                surface.ExposedToSpace && surface.Vacuum == 1f
+                && basement.ExposedToSpace && basement.Vacuum == 1f && !enclosed.ExposedToSpace);
+        }
+        finally
+        {
+            map.Biome.inVacuum = inVacuum;
+        }
     }
 
     private District District(IntVec3 cell) => cell.GetRegion(Map)?.District;
@@ -1142,8 +1202,21 @@ public sealed class FloorEdgesRoomsScenario : FloorEdgesCase
         Room roomB = RoomB.GetRoom(Map);
         bool cleanBefore = !RoleDirty(seamRoom) && !RoleDirty(innerRoom) && !RoleDirty(roomB);
 
-        ABFloorEdges.Mode = ABEdgeMode.GroundFloorOnly;
-        int flipped = ABFloorEdges.RefreshRegionFlags(Map);
+        int seamId = seamRoom.ID;
+        float originalTemperature = seamRoom.Temperature;
+        const float seamTemperature = -12f;
+        seamRoom.Temperature = seamTemperature;
+        bool outdoorBefore = seamRoom.UsesOutdoorTemperature;
+        int flipped = ABFloorEdges.ApplyMode(ABEdgeMode.GroundFloorOnly);
+        var thermalCells = seamRoom.TempTracker.EqualizeCellsForReading;
+        var basement = ABBands.RectOfBand(Map, 0);
+        c.Check("ground floor only: same room and temperature with refreshed same-floor thermal samples",
+            outdoorBefore && !seamRoom.UsesOutdoorTemperature
+            && seamRoom == SeamRoomCell.GetRoom(Map) && seamRoom.ID == seamId
+            && seamRoom.Temperature == seamTemperature
+            && thermalCells.Any(basement.Contains)
+            && thermalCells.All(cell => basement.Contains(cell) || ABBands.InGutter(Map, cell)),
+            new { seamId, seamTemperature, samples = thermalCells.Count });
         var dirty = new { cleanBefore, seam = RoleDirty(seamRoom), inner = RoleDirty(innerRoom), roomB = RoleDirty(roomB),
             seamRoom = seamRoom?.ID, innerRoom = innerRoom?.ID, roomBId = roomB?.ID };
         c.Event("mode-rooms-dirty", dirty);
@@ -1165,8 +1238,15 @@ public sealed class FloorEdgesRoomsScenario : FloorEdgesCase
             && RCellFinder.TryFindBestExitSpot(visitor, out IntVec3 spot, TraverseMode.ByPawn, false)
             && ABBands.BandOf(Map, spot) == 1);
 
-        ABFloorEdges.Mode = ABEdgeMode.AllFloors;
-        int back = ABFloorEdges.RefreshRegionFlags(Map);
+        const float indoorTemperature = 37f;
+        seamRoom.Temperature = indoorTemperature;
+        int back = ABFloorEdges.ApplyMode(ABEdgeMode.AllFloors);
+        c.Check("all floors again: same room and temperature with outdoor thermal samples cleared",
+            seamRoom.UsesOutdoorTemperature && seamRoom == SeamRoomCell.GetRoom(Map)
+            && seamRoom.ID == seamId && seamRoom.Temperature == indoorTemperature
+            && seamRoom.TempTracker.EqualizeCellsForReading.Count == 0,
+            new { seamId, stored = seamRoom.Temperature });
+        seamRoom.Temperature = originalTemperature;
         var restored = Snapshot();
         bool consistent2 = DistrictCountsConsistent(out object detail2);
         Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
@@ -1195,7 +1275,7 @@ public sealed class FloorEdgesRoomsScenario : FloorEdgesCase
 
     protected override void Verify(Context c)
     {
-        c.Check("room photographs taken in media runs", !Media || Shots.Count == 2, new { Shots });
+        c.Check("room photographs taken in media runs", !Media || Shots.Count == 3, new { Shots });
     }
 }
 

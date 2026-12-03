@@ -142,9 +142,9 @@ namespace AsAboveSoBelow
         /// touch the map edge has every neighbour cell in bounds": AutoBuildRoofAreaSetter, for
         /// one, walks a non-edge room's border and logs "out of bounds" at x = -1 otherwise
         /// (seen in the rooms test when the ground-floor-only mode cleared a basement x side).
-        /// So a basement or sky x side, and the free-air gutter and sky regions on the
-        /// boundary, stay edges in every mode; the mode only decides which seam rows and x
-        /// sides are ADDED, and the exit finders check the floor at the cell.</summary>
+        /// Regions on the outer boundary, including free-air regions in the playable sky,
+        /// stay edges in every mode. The mode controls the added edges, and the exit
+        /// finders check the floor at the cell.</summary>
         public static bool RegionEdgeFlag(ABBandMap bands, Map map, Region r)
         {
             if (r == null)
@@ -159,9 +159,8 @@ namespace AsAboveSoBelow
             return RegionTouchesOfferedEdge(bands, map, r);
         }
 
-        /// <summary>A passable region holding at least one offered edge cell. Impassable
-        /// free-air regions (gutter, sky air) never add an edge: they can straddle a floor and
-        /// its gutter, and no pawn stands in them.</summary>
+        /// <summary>Whether a passable region holds at least one offered edge cell.
+        /// Impassable free-air regions in the playable sky cannot offer an exit.</summary>
         public static bool RegionTouchesOfferedEdge(ABBandMap bands, Map map, Region r)
         {
             if (r == null || !r.type.Passable())
@@ -244,16 +243,10 @@ namespace AsAboveSoBelow
             }
         }
 
-        private static readonly List<Room> flippedRooms = new List<Room>();
-
-        /// <summary>Re-derive every live region's flag after a mode change, in place.
-        /// Not a region rebuild: `RebuildAllRegionsAndRooms` would throw away every room's
-        /// temperature. Each flipped region moves its district's edge count by one, which
-        /// is what `District.AddRegion`/`RemoveRegion` would have done. The rooms holding a
-        /// flipped region have their cached stats and role marked dirty, so a room that starts
-        /// or stops touching the map edge reads its new role (bedroom, or none) at once;
-        /// everything else a room derives from the edge (outdoor temperature, proper room) is
-        /// read live. Returns the number of regions flipped.</summary>
+        /// <summary>Re-derive the existing regions' edge flags after a mode change.
+        /// Update district edge counts in place to preserve room identity and temperature.
+        /// Refresh role and thermal caches after all edge flags settle. Returns the number
+        /// of regions whose flags changed.</summary>
         public static int RefreshRegionFlags(Map map)
         {
             ABBandMap bands = ABBands.CompOf(map);
@@ -261,48 +254,51 @@ namespace AsAboveSoBelow
             {
                 return 0;
             }
+
             int flipped = 0;
-            try
+            var outdoorBefore = new Dictionary<Room, bool>();
+            foreach (Region r in map.regionGrid.AllRegions_NoRebuild_InvalidAllowed)
             {
-                foreach (Region r in map.regionGrid.AllRegions_NoRebuild_InvalidAllowed)
+                if (r == null || !r.valid)
                 {
-                    if (r == null || !r.valid)
-                    {
-                        continue;
-                    }
-                    bool want = RegionEdgeFlag(bands, map, r);
-                    if (r.touchesMapEdge == want)
-                    {
-                        continue;
-                    }
-                    r.touchesMapEdge = want;
-                    District d = r.District;
-                    if (d != null)
-                    {
-                        EdgeRegionCount(d) += want ? 1 : -1;
-                        Room room = d.Room;
-                        if (room != null && !flippedRooms.Contains(room))
-                        {
-                            flippedRooms.Add(room);
-                        }
-                    }
-                    flipped++;
+                    continue;
                 }
-                AccessTools.FieldRef<Room, bool> dirty = RoomStatsAndRoleDirty;
-                if (dirty != null)
+                bool want = RegionEdgeFlag(bands, map, r);
+                if (r.touchesMapEdge == want)
                 {
-                    for (int i = 0; i < flippedRooms.Count; i++)
-                    {
-                        dirty(flippedRooms[i]) = true;
-                    }
+                    continue;
                 }
+
+                District d = r.District;
+                Room room = d?.Room;
+                if (room != null && !outdoorBefore.ContainsKey(room))
+                {
+                    outdoorBefore.Add(room, room.UsesOutdoorTemperature);
+                }
+
+                r.touchesMapEdge = want;
+                if (d != null)
+                {
+                    EdgeRegionCount(d) += want ? 1 : -1;
+                }
+                flipped++;
             }
-            finally
-            {
-                flippedRooms.Clear();
-            }
+
             if (flipped > 0)
             {
+                AccessTools.FieldRef<Room, bool> dirty = RoomStatsAndRoleDirty;
+                foreach (var entry in outdoorBefore)
+                {
+                    Room room = entry.Key;
+                    if (dirty != null)
+                    {
+                        dirty(room) = true;
+                    }
+                    if (room.UsesOutdoorTemperature != entry.Value)
+                    {
+                        room.TempTracker.RoofChanged();
+                    }
+                }
                 map.reachability.ClearCache();
             }
             return flipped;
@@ -623,6 +619,28 @@ namespace AsAboveSoBelow
         }
     }
 
+    /// <summary>Exclude impassable free-air gutters from vanilla's region roots and links.
+    /// Free-air regions on either side can otherwise be part of the same room.</summary>
+    [HarmonyPatch(typeof(RegionTypeUtility), nameof(RegionTypeUtility.GetExpectedRegionType))]
+    public static class Patch_RegionTypeUtility_ABGutterRegions
+    {
+        private static void Postfix(IntVec3 c, Map map, ref RegionType __result)
+        {
+            if (__result != RegionType.ImpassableFreeAirExchange)
+            {
+                return;
+            }
+
+            // Read the live component before FinalizeInit has rebound the band cache.
+            // Its slot is authoritative for older saves with wider gutters.
+            ABBandMap bands = map.GetComponent<ABBandMap>();
+            if (bands != null && bands.Banded ? bands.InGutter(c) : ABBandedGeneration.InPendingGutter(map, c))
+            {
+                __result = RegionType.None;
+            }
+        }
+    }
+
     /// <summary>Set each new region's `touchesMapEdge` from the floor edges as well as the
     /// stack's (see RegionEdgeFlag). Runs before the region joins a district, so the
     /// district's edge count and every room built on it follow.</summary>
@@ -637,7 +655,8 @@ namespace AsAboveSoBelow
             }
             try
             {
-                ABBandMap bands = ABBands.CompOf(___map);
+                // The first load-time region build can run before the band cache is rebound.
+                ABBandMap bands = ___map.GetComponent<ABBandMap>();
                 if (bands == null || !bands.Banded)
                 {
                     return;
