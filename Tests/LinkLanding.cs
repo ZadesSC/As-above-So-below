@@ -3174,8 +3174,16 @@ public sealed class LandingDetour : LandingCase
     public override string Intent => "Cross occupied mouths at the planned cell, then walk around a wall to the ordered goal.";
 
     private readonly Dictionary<Pawn, (IntVec3 position, int tick)> _firstArrival = new();
+    private readonly Dictionary<Pawn, int> _crossingStarted = new();
     private static LandingDetour active;
+    private bool? _priorAnimation;
     private Harmony _arrivalPatch;
+
+    public static void ObserveCrossing(Pawn pawn)
+    {
+        if (active?._firstArrival.ContainsKey(pawn) == true)
+            active._crossingStarted.TryAdd(pawn, Find.TickManager.TicksGame);
+    }
 
     // Transits call this just after the position write and before the route restarts.
     public static void ObserveTeleport(Pawn __instance)
@@ -3198,15 +3206,24 @@ public sealed class LandingDetour : LandingCase
 
     protected override void Arrange(Context c)
     {
+        _priorAnimation = ABMod.Settings.transitAnim;
         active = this;
         _arrivalPatch = new Harmony("aasb.test.landing-detour");
+        _arrivalPatch.Patch(AccessTools.Method(typeof(ABWormholePather), "CarryNative"),
+            prefix: new HarmonyMethod(typeof(LandingDetour), nameof(ObserveCrossing)));
         _arrivalPatch.Patch(AccessTools.Method(typeof(Pawn), nameof(Pawn.Notify_Teleported)),
             prefix: new HarmonyMethod(typeof(LandingDetour), nameof(ObserveTeleport)));
 
-        SurfacePlot(20, 85);
-        BasementRoom(20, 85);
-        foreach (var (def, x, capture) in new[] { ("AB2_LadderDown", 34, false), ("AB2_StairsDown", 67, true) })
+        SurfacePlot(20, 90);
+        BasementRoom(20, 90);
+        foreach (var (def, x, animated, expectedTicks, capture) in new[]
         {
+            ("AB2_LadderDown", 34, true, 110, false),
+            ("AB2_StairsDown", 57, true, 90, true),
+            ("AB2_StairsDown", 80, false, 0, false)
+        })
+        {
+            string label = def + (animated ? " (animated)" : " (instant)");
             var near = Link(def, At(x, Surface));
             var far = near.Counterparts.Single();
             ABLinkApproach.TryGet(near, out ABApproach entry);
@@ -3218,19 +3235,19 @@ public sealed class LandingDetour : LandingCase
             var wall = Enumerable.Range(-2, 5).Select(i => outside + side * i)
                 .Select(cell => Build("Wall", cell, "BlocksGranite", Faction.OfPlayer)).ToArray();
             IntVec3 goal = outside + outward;
-            var walker = DraftedAt(c, def + "-walker", entry.outside + entry.outward, entry.mouth);
+            var walker = DraftedAt(c, label + "-walker", entry.outside + entry.outward, entry.mouth);
             var blockers = far.OccupiedRect().Cells.Select(cell =>
-                DraftedAt(c, def + "-blocker-" + cell, cell - outward * 3, cell)).ToArray();
-            var firstHoldTick = -1;
+                DraftedAt(c, label + "-blocker-" + cell, cell - outward * 3, cell)).ToArray();
             var job = JobMaker.MakeJob(JobDefOf.Goto, goal);
             bool tookDetour = false;
 
             Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
             Do(() =>
             {
-                c.Check(def + " fixture: occupied mouth, intact wall and reachable detour",
+                ABMod.Settings.transitAnim = animated;
+                c.Check(label + " fixture: occupied mouth, intact wall and reachable detour",
                     blockers.All(p => far.OccupiedRect().Contains(p.Position))
-                    && mouth.GetFirstPawn(Map) != null && wall.All(t => !t.Position.Walkable(Map))
+                    && mouth.GetFirstPawn(Map) != null && !PawnUtility.ShouldCollideWithPawns(walker) && wall.All(t => !t.Position.Walkable(Map))
                     && goal.Standable(Map) && Map.reachability.CanReach(mouth, goal, PathEndMode.OnCell,
                         TraverseParms.For(walker, Danger.Deadly)));
                 if (capture)
@@ -3239,25 +3256,18 @@ public sealed class LandingDetour : LandingCase
                     StartVideo("stairs-detour", 3);
                 }
                 _firstArrival[walker] = (IntVec3.Invalid, -1);
-                c.Check(def + " Goto accepted", walker.jobs.TryTakeOrderedJob(job));
+                c.Check(label + " Goto accepted", walker.jobs.TryTakeOrderedJob(job));
                 Speed(TimeSpeed.Normal);
             });
-            Until(def + " waits on the near mouth", () =>
-            {
-                if (!ABWormholePather.IsCrossing(walker))
-                    return false;
-                firstHoldTick = c.Tick;
-                return true;
-            }, 900);
-            Until(def + " crosses", () => _firstArrival[walker].position.IsValid, 900);
+            Until(label + " crosses", () => _firstArrival[walker].position.IsValid, 900);
             Do(() =>
             {
                 var first = _firstArrival[walker];
-                c.Check(def + " crossed after a bounded wait with the mouth still occupied",
-                    firstHoldTick >= 0 && first.tick - firstHoldTick >= 25 && first.tick - firstHoldTick < 300
-                    && blockers.Any(p => p.Position == mouth) && walker.CurJob == job,
-                    new { firstHoldTick, arrivalTick = first.tick, jobRetained = walker.CurJob == job });
-                c.Check(def + " first far position is the planned mouth", first.position == mouth,
+                int elapsed = _crossingStarted.TryGetValue(walker, out int startTick) ? first.tick - startTick : -1;
+                c.Check(label + " crossed on schedule with the mouth still occupied",
+                    elapsed == expectedTicks && blockers.Any(p => p.Position == mouth) && walker.CurJob == job,
+                    new { expectedTicks, elapsed, startTick, arrivalTick = first.tick, jobRetained = walker.CurJob == job });
+                c.Check(label + " first far position is the planned mouth", first.position == mouth,
                     new { mouth = mouth.ToString(), arrival = first.position.ToString(), goal = goal.ToString() });
                 if (capture)
                 {
@@ -3266,7 +3276,7 @@ public sealed class LandingDetour : LandingCase
                 }
             });
             Do(() => Speed(TimeSpeed.Normal));
-            Until(def + " walks around the wall", () =>
+            Until(label + " walks around the wall", () =>
             {
                 IntVec3 offset = walker.Position - outside;
                 tookDetour |= ABBands.BandOf(Map, walker.Position) == 0
@@ -3275,7 +3285,7 @@ public sealed class LandingDetour : LandingCase
             }, 1800);
             Do(() =>
             {
-                c.Check(def + " reached the original target via the detour while the wall stayed intact",
+                c.Check(label + " reached the original target via the detour while the wall stayed intact",
                     walker.Position == goal && tookDetour && wall.All(t => t.Spawned && !t.Position.Walkable(Map)));
                 if (capture)
                 {
@@ -3291,6 +3301,165 @@ public sealed class LandingDetour : LandingCase
     {
         _arrivalPatch?.UnpatchAll(_arrivalPatch.Id);
         active = null;
+        if (_priorAnimation.HasValue)
+            ABMod.Settings.transitAnim = _priorAnimation.Value;
+        base.Teardown(c);
+    }
+}
+
+public sealed class LandingPawnBlocker : LandingCase
+{
+    public override string Id => "landing.pawn-blocker";
+    public override string Intent => "A vanilla pawn collision holds the only stair crossing until the planned mouth clears.";
+
+    private static LandingPawnBlocker active;
+    private readonly HashSet<Pawn_MindState> _combatStates = new();
+    private Harmony _harmony;
+    private bool? _priorAnimation;
+    private Pawn _walker;
+    private IntVec3 _firstFar;
+    private int _started, _arrived, _attempts;
+
+    // Controlled combat state for two friendly pawns with colliding jobs. The game's
+    // real movement predicate decides whether they block each other.
+    public static void MaintainCombatState(Pawn_MindState __instance)
+    {
+        if (active?._combatStates.Contains(__instance) == true)
+            __instance.anyCloseHostilesRecently = true;
+    }
+
+    public static void ObserveCrossing(Pawn pawn)
+    {
+        if (active == null || pawn != active._walker)
+            return;
+        if (active._attempts++ == 0)
+            active._started = GenTicks.TicksGame;
+    }
+
+    public static void ObserveTeleport(Pawn __instance)
+    {
+        if (active == null || __instance != active._walker || active._firstFar.IsValid
+            || ABBands.BandOf(__instance.Map, __instance.Position) != Basement)
+            return;
+
+        active._firstFar = __instance.Position;
+        active._arrived = GenTicks.TicksGame;
+    }
+
+    protected override void Arrange(Context c)
+    {
+        _priorAnimation = ABMod.Settings.transitAnim;
+        active = this;
+        _harmony = new Harmony("aasb.test.landing-pawn-blocker");
+        _harmony.Patch(AccessTools.Method(typeof(Pawn_MindState), "MindStateTickInterval"),
+            postfix: new HarmonyMethod(typeof(LandingPawnBlocker), nameof(MaintainCombatState)));
+        _harmony.Patch(AccessTools.Method(typeof(ABWormholePather), "CarryNative"),
+            prefix: new HarmonyMethod(typeof(LandingPawnBlocker), nameof(ObserveCrossing)));
+        _harmony.Patch(AccessTools.Method(typeof(Pawn), nameof(Pawn.Notify_Teleported)),
+            prefix: new HarmonyMethod(typeof(LandingPawnBlocker), nameof(ObserveTeleport)));
+        var vanillaCollision = AccessTools.Method(typeof(Pawn_PathFollower), "WillCollideWithPawnAt");
+
+        SurfacePlot(22, 65);
+        BasementRoom(22, 65);
+        var stairs = Link("AB2_StairsDown", At(42, Surface));
+        ABLinkApproach.TryGet(stairs, out ABApproach near);
+        ABLinkApproach.TryGet(stairs.Counterparts.Single(), out ABApproach far);
+        IntVec3 entry = near.mouth;
+        IntVec3 exit = far.mouth;
+        IntVec3 start = near.outside + near.outward * 2;
+        IntVec3 goal = far.outside + far.outward * 2;
+        IntVec3 clear = exit + new IntVec3(4, 0, 0);
+        var walker = c.SpawnPawn("collision-walker", "Colonist", start, Faction.OfPlayer);
+        var blocker = c.SpawnPawn("collision-blocker", "Colonist", clear, Faction.OfPlayer);
+        walker.drafter.Drafted = blocker.drafter.Drafted = true;
+        Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+        bool VanillaBlocks() => (bool)vanillaCollision.Invoke(walker.pather, new object[] { exit, false, false });
+        void MoveBlocker(IntVec3 cell) => blocker.Position = cell;
+        foreach (bool animated in new[] { true, false })
+        {
+            string label = animated ? "animated" : "instant";
+            int readyTickOffset = animated ? 90 : 0;
+            var job = JobMaker.MakeJob(JobDefOf.Goto, goal);
+            job.collideWithPawns = true;
+            int released = -1;
+            bool heldThroughout = true;
+            Do(() =>
+            {
+                walker.Position = entry;
+                walker.Notify_Teleported();
+                MoveBlocker(animated ? clear : exit);
+                var wait = JobMaker.MakeJob(JobDefOf.Wait);
+                wait.collideWithPawns = true;
+                blocker.jobs.StartJob(wait, JobCondition.InterruptForced);
+                _combatStates.Add(walker.mindState);
+                _combatStates.Add(blocker.mindState);
+                MaintainCombatState(walker.mindState);
+                MaintainCombatState(blocker.mindState);
+                _walker = walker;
+                _firstFar = IntVec3.Invalid;
+                _started = _arrived = -1;
+                _attempts = 0;
+                ABMod.Settings.transitAnim = animated;
+                c.Check(label + ": the goal is reachable through the only stair pair",
+                    entry.WalkableBy(Map, walker) && exit.WalkableBy(Map, walker) && goal.Standable(Map)
+                    && Map.reachability.CanReach(entry, goal, PathEndMode.OnCell, TraverseParms.For(walker, Danger.Deadly)),
+                    new { entry = entry.ToString(), exit = exit.ToString(), goal = goal.ToString() });
+                c.Check(label + ": order accepted at the entry", walker.jobs.TryTakeOrderedJob(job));
+                c.Check(label + ": vanilla movement sees the expected initial exit",
+                    VanillaBlocks() == !animated && exit.WalkableBy(Map, walker)
+                    && !walker.HostileTo(blocker));
+                Speed(TimeSpeed.Normal);
+            });
+            Until(label + ": crossing attempt started", () => _started >= 0, 900);
+            Do(() =>
+            {
+                if (animated)
+                {
+                    c.Check("animated: blocker arrives after the hold began",
+                        ABWormholePather.IsCrossing(walker) && c.Tick < _started + readyTickOffset && !VanillaBlocks());
+                    MoveBlocker(exit);
+                }
+                c.Check(label + ": occupant is a genuine vanilla blocker", blocker.Position == exit && VanillaBlocks(),
+                    new { walkerJob = walker.CurJobDef?.defName, blockerJob = blocker.CurJobDef?.defName,
+                        walkerCombat = PawnUtility.ShouldCollideWithPawns(walker), blockerCombat = PawnUtility.ShouldCollideWithPawns(blocker) });
+            });
+            Until(label + ": blocker outlasts the old timeout", () =>
+            {
+                heldThroughout &= VanillaBlocks() && walker.CurJob == job && walker.Position == entry
+                    && ABWormholePather.IsCrossing(walker) && !walker.pather.Moving
+                    && walker.pather.curPathRequest == null && !_firstFar.IsValid;
+                return c.Tick >= _started + readyTickOffset + 60;
+            }, 900);
+            Do(() =>
+            {
+                c.Check(label + ": held past 30 ticks with one crossing attempt and the same order",
+                    heldThroughout && _attempts == 1 && VanillaBlocks() && c.Tick >= _started + readyTickOffset + 60,
+                    new { started = _started, readyTickOffset, waitedUntil = c.Tick, attempts = _attempts });
+                MoveBlocker(clear);
+                released = c.Tick;
+                c.Check(label + ": moving the blocker clears vanilla collision", !VanillaBlocks());
+            });
+            Until(label + ": original Goto walks to the far goal", () => walker.Position == goal && walker.CurJob != job, 1500);
+            Do(() =>
+            {
+                c.Check(label + ": first far position is the planned mouth at release",
+                    _firstFar == exit && _arrived == released + 1 && _attempts == 1,
+                    new { firstFar = _firstFar.ToString(), exit = exit.ToString(), released, arrived = _arrived, attempts = _attempts });
+                c.Check(label + ": original Goto got to the far goal", walker.Position == goal && walker.CurJob != job);
+                _combatStates.Clear();
+                walker.mindState.anyCloseHostilesRecently = false;
+                blocker.mindState.anyCloseHostilesRecently = false;
+            });
+        }
+    }
+
+    public override void Teardown(Context c)
+    {
+        _harmony?.UnpatchAll(_harmony.Id);
+        active = null;
+        if (_priorAnimation.HasValue)
+            ABMod.Settings.transitAnim = _priorAnimation.Value;
         base.Teardown(c);
     }
 }

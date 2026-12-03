@@ -48,10 +48,6 @@ namespace AsAboveSoBelow
         private static readonly Dictionary<int, Crossing> holding = new Dictionary<int, Crossing>();
         private static readonly List<Crossing> tmpHoldFire = new List<Crossing>();
 
-        // Give traffic a chance to walk clear. After this, the arriving pawn can share the
-        // mouth briefly, so opposed crossings and a stationary pawn cannot lock the link.
-        private const int MouthWaitTicks = 30;
-
         public static string HealthReport(Map map) =>
             "held crossings: " + holding.Count + "\n" + ABStairAnim.CountersLine();
 
@@ -97,9 +93,8 @@ namespace AsAboveSoBelow
                 crossing.fireAtTick += entryTicks;
                 pawn.stances?.stagger?.StaggerFor(entryTicks, 0f);
             }
-            else if (link.Exit.GetFirstPawn(pawn.Map) == null)
+            else if (TryFinishCrossing(crossing, crossing.fireAtTick))
             {
-                CarryNow(crossing);
                 return;
             }
 
@@ -137,16 +132,9 @@ namespace AsAboveSoBelow
                         holding.Remove(pawn.thingIDNumber);
                         ABStairAnim.Clear(pawn);
                     }
-                    else if (!ABNativePortals.CanCommit(pawn, crossing.link))
+                    else
                     {
-                        holding.Remove(pawn.thingIDNumber);
-                        Replan(crossing);
-                    }
-                    else if (now >= crossing.fireAtTick
-                        && (now >= crossing.fireAtTick + MouthWaitTicks || crossing.link.Exit.GetFirstPawn(pawn.Map) == null))
-                    {
-                        holding.Remove(pawn.thingIDNumber);
-                        CarryNow(crossing);
+                        TryFinishCrossing(crossing, now);
                     }
                 }
                 catch (Exception error)
@@ -169,16 +157,23 @@ namespace AsAboveSoBelow
             ABNativePortals.Replan(crossing.pawn, crossing.realDest, crossing.realPeMode);
         }
 
-        private static void CarryNow(Crossing crossing)
+        private static bool TryFinishCrossing(Crossing crossing, int now)
         {
             Pawn pawn = crossing.pawn;
             ABNativePortals.Link link = crossing.link;
             if (!ABNativePortals.CanCommit(pawn, link))
             {
+                holding.Remove(pawn.thingIDNumber);
                 Replan(crossing);
-                return;
+                return true;
             }
 
+            // A vanilla search can still choose a cell with pawn collision. Keep the
+            // current order at the mouth and recheck live movement collision on each tick.
+            if (now < crossing.fireAtTick || LandingBlocked(pawn, link))
+                return false;
+
+            holding.Remove(pawn.thingIDNumber);
             IntVec3 landing = link.Exit;
             ABV2Debug.Transit("TRANSITED " + pawn.LabelShort + " " + link.Entry
                 + " -> " + landing + "; resuming to " + crossing.realDest.Cell);
@@ -192,7 +187,40 @@ namespace AsAboveSoBelow
             // Dispatch even if the mouth is the destination: StartPath delivers the
             // PatherArrival notification that completes the job's toil.
             ABNativePortals.Replan(pawn, crossing.realDest, crossing.realPeMode);
+            return true;
         }
+
+        private static bool LandingBlocked(Pawn pawn, ABNativePortals.Link link)
+        {
+            if (WillCollideAt(pawn, link.Exit))
+                return true;
+
+            // Check the nearby ropees before moving their roper so they can cross together.
+            List<Pawn> ropees = pawn.roping?.Ropees;
+            if (ropees != null)
+            {
+                for (int i = 0; i < ropees.Count; i++)
+                {
+                    Pawn ropee = ropees[i];
+                    if (CanCarryRopee(pawn, ropee, link) && WillCollideAt(ropee, link.Exit))
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
+        // Match Pawn_PathFollower.WillCollideWithPawnAt for ordinary forward movement.
+        private static bool WillCollideAt(Pawn pawn, IntVec3 cell) =>
+            PawnUtility.ShouldCollideWithPawns(pawn)
+            && PawnUtility.AnyPawnBlockingPathAt(cell, pawn,
+                collideOnlyWithStandingPawns: pawn.IsShambler && !pawn.mindState.anyCloseHostilesRecently);
+
+        private static bool CanCarryRopee(Pawn pawn, Pawn ropee, ABNativePortals.Link link) =>
+            ropee != null && ropee != pawn && ropee.Spawned && ropee.Map == pawn.Map
+            && ropee.Position.InHorDistOf(link.Near.Position, 4f)
+            && ABBands.SameBand(pawn.Map, ropee.Position, link.Entry)
+            && ABNativePortals.CanUseMouths(pawn.Map, ropee, link);
 
         private static void CarryRopees(Pawn pawn, ABNativePortals.Link link)
         {
@@ -200,14 +228,10 @@ namespace AsAboveSoBelow
             if (ropees == null)
                 return;
 
-            Map map = pawn.Map;
             for (int i = 0; i < ropees.Count; i++)
             {
                 Pawn ropee = ropees[i];
-                if (ropee == null || ropee == pawn || !ropee.Spawned || ropee.Map != map
-                    || !ropee.Position.InHorDistOf(link.Near.Position, 4f)
-                    || !ABBands.SameBand(map, ropee.Position, link.Entry)
-                    || !ABNativePortals.CanUseMouths(map, ropee, link))
+                if (!CanCarryRopee(pawn, ropee, link))
                     continue;
 
                 // Keep the group at the same opening. The animals follow their roper
