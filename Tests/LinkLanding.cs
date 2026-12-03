@@ -2843,12 +2843,9 @@ public sealed class LandingPlans : LandingCase
 }
 
 /// <summary>
-/// A directional link whose far end has no usable exit outside its footprint lands the arriving pawn ON that footprint
-/// (the mouth, else another free footprint cell), never outside it. Before, LandingCell refused (the AASB Landing
-/// Safety rule), the crossing was cancelled as Incompletable, and region reachability offered the same job again: a
-/// loop. Covers a front the player walled off on today's apron (with open, unreachable space beyond the wall - Landing
-/// Safety's wrong-side-of-a-wall case), a far end sealed in rock (as a forced spawn with no apron leaves it: here the
-/// carved apron is refilled with natural rock), and two pawns arriving at once.
+/// A sealed directional link still lands arrivals at the mouth. This lets a pawn dig
+/// or deconstruct an adjacent obstruction and lets two arrivals use the footprint
+/// even if the first pawn stays on the mouth.
 /// </summary>
 public sealed class LandingFallback : LandingCase
 {

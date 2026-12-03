@@ -454,19 +454,9 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// §94: cost of one wormhole crossing, in walk-cell equivalents (a cell is ~13
-        /// ticks at baseline speed; the §78 hold plus climb clip is on the order of 90
-        /// ticks, so ~7 cells).
-        ///
-        /// Two duties beyond realism:
-        ///  - it keeps chains SHORT on ties: with a zero crossing cost, a two-flight chain
-        ///    with marginally less walking would beat one flight next door;
-        ///  - it is the anti-regress margin for per-hop re-planning. A crossed pawn lands
-        ///    within LandingRadius of the far anchor (diagonal ~2.8 cells), so a re-plan
-        ///    starts at most that far from where the chain thought it stood. FlightCost
-        ///    exceeds twice that displacement, so "cross straight back" can never price
-        ///    below continuing an optimal chain - the weighted successor of the old
-        ///    `farHops == hops - 1` strict-progress filter, which Dijkstra obsoletes.
+        /// Approximate wormhole cost for trip estimates, in walk-cell equivalents.
+        /// The cost accounts for the crossing delay and favors fewer flights when
+        /// the walking distances are similar.
         /// </summary>
         private const float FlightCost = 7f;
 

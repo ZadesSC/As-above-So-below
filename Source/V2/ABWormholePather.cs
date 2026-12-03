@@ -15,22 +15,8 @@ namespace AsAboveSoBelow
     public static class ABWormholePather
     {
         /// <summary>
-        /// ⚠⚠ EVERY STATIC HERE IS KEYED BY thingIDNumber, AND THOSE IDS ARE STABLE ACROSS A
-        /// SAVE LINEAGE - so without this hook a loaded game inherits the PREVIOUS session's
-        /// transit records and they bind straight onto the live pawns that share those ids.
-        ///
-        /// Reported as "sometimes pawns refuse to move when you load a prior save, until they
-        /// complete an action on the level they're on". The record survives the load holding
-        /// doors from the discarded map; dropping a Game does not despawn its things, so
-        /// `near.Spawned` can still read true and the sweep happily acts on it - hijacking a
-        /// pawn toward a destination that belonged to a different session, or overwriting the
-        /// transit it is legitimately trying to make. Finishing a local job clears it because
-        /// the next segmentation overwrites the entry.
-        ///
-        /// ⚠ AND "PRIOR SAVE" IS THE TELL, NOT A DETAIL. Loading an EARLIER save rewinds
-        /// TicksGame, so `now > expiresAtTick` is false for as long as the rewind lasts and
-        /// the 4000-tick self-cleanup - the thing that would otherwise have hidden this bug -
-        /// cannot fire at all.
+        /// Clear held crossings when replacing the game. Pawn IDs survive a reload,
+        /// but a hold belongs to its original pawn, job, and map instances.
         /// </summary>
         [ABGameReset(0)]
         public static void ResetForNewGame()
