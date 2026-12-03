@@ -294,6 +294,11 @@ namespace AsAboveSoBelow
 
         public ABEdgeMode edgeMode = ABEdgeMode.AllFloors;
 
+        // Which floors random cells come from on a banded map (ABRandomFloors): a random
+        // floor (the default) or the ground floor only. Read on every pick, so a change
+        // applies at once. Independent of edgeMode.
+        public ABRandomFloorMode randomFloorMode = ABRandomFloorMode.AllFloors;
+
         // --------------------------------------------------------------------
 
         /// <summary>Display label for the current basement-biome choice, resolving a stored
@@ -351,6 +356,7 @@ namespace AsAboveSoBelow
             Scribe_Values.Look(ref cavernChamberFreq, "cavernChamberFreq", 0.02f);
             Scribe_Values.Look(ref cavernFormations, "cavernFormations", 1f);
             Scribe_Values.Look(ref edgeMode, "edgeMode", ABEdgeMode.AllFloors);
+            Scribe_Values.Look(ref randomFloorMode, "randomFloorMode", ABRandomFloorMode.AllFloors);
             Scribe_Values.Look(ref depthFalloff, "depthFalloff", true);
             Scribe_Values.Look(ref depthFalloffPerLevel, "depthFalloffPerLevel",
                 ABDepthView.DefaultFalloff);
@@ -930,7 +936,8 @@ namespace AsAboveSoBelow
         /// <summary>
         /// Map edges: which floors' edges raiders, visitors, traders and animals may walk in
         /// and out by. One choice for entries and exits alike. Clicking applies it at once
-        /// to every loaded map (no region rebuild, so room temperatures survive).
+        /// to every loaded map (no region rebuild, so room temperatures survive). Below it,
+        /// which floors random events and sky arrivals use.
         /// </summary>
         private void DoArrivals(Listing_Standard list)
         {
@@ -953,6 +960,29 @@ namespace AsAboveSoBelow
             Text.Font = GameFont.Tiny;
             GUI.color = Color.gray;
             list.Label("AB_EdgeModeNote".Translate());
+            GUI.color = Color.white;
+            Text.Font = GameFont.Small;
+
+            list.Gap(18f);
+            Text.Font = GameFont.Medium;
+            list.Label("AB_RandomModeHeading".Translate());
+            Text.Font = GameFont.Small;
+            if (list.RadioButton("AB_RandomModeAll".Translate(),
+                    randomFloorMode == ABRandomFloorMode.AllFloors, 8f, "AB_RandomModeAllTip".Translate())
+                && randomFloorMode != ABRandomFloorMode.AllFloors)
+            {
+                ABRandomFloors.ApplyMode(ABRandomFloorMode.AllFloors);
+            }
+            if (list.RadioButton("AB_RandomModeGround".Translate(),
+                    randomFloorMode == ABRandomFloorMode.GroundFloorOnly, 8f, "AB_RandomModeGroundTip".Translate())
+                && randomFloorMode != ABRandomFloorMode.GroundFloorOnly)
+            {
+                ABRandomFloors.ApplyMode(ABRandomFloorMode.GroundFloorOnly);
+            }
+            list.Gap(6f);
+            Text.Font = GameFont.Tiny;
+            GUI.color = Color.gray;
+            list.Label("AB_RandomModeNote".Translate());
             GUI.color = Color.white;
             Text.Font = GameFont.Small;
         }
