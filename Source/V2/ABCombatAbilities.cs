@@ -1,28 +1,12 @@
-using System;
 using HarmonyLib;
 using RimWorld;
+using UnityEngine;
 using Verse;
 
 namespace AsAboveSoBelow
 {
-    /// <summary>
-    /// PSYCASTS AND ABILITIES ACROSS LEVELS.
-    ///
-    /// ⚠ MOST OF THIS FILE IS THE ABSENCE OF CODE, AND THAT IS THE INTERESTING PART.
-    /// <c>Verb_CastAbility</c> is a Verb, and its ValidateTarget asks <c>CanHitTarget</c> -
-    /// which bottoms out in <c>TryFindShootLineFromTo</c>, which is where ABShaft already sits.
-    /// So every single-target offensive psycast, every ranged ability, and every ability with a
-    /// range greater than zero inherits cross-level targeting from the shooting work with no
-    /// ability-specific code at all. Range-zero abilities fall through to
-    /// <c>pawn.CanReach</c>, which is a WALKING question and correctly answered by the wormhole
-    /// router. Both halves were already right.
-    ///
-    /// ⚠ THE PLAYER-FACING HALF IS ALSO NOT HERE: being able to point a psycast at a pawn or a
-    /// cell one level down is Patch_GenUI_ABThingsUnderMouseSeeThrough and its cell-substituting
-    /// sibling. A psycast targeter is an ITargetingSource like any other.
-    ///
-    /// What remains is exactly one thing: the SECOND target of a two-target ability.
-    /// </summary>
+    // Vanilla primary targets already use the verb shoot-line patch. Destination selectors
+    // measure from the selected pawn/item and validate their own range and sight.
     public static class ABCombatAbilities
     {
         public static int destSolves;
@@ -36,92 +20,126 @@ namespace AsAboveSoBelow
         {
             return "abilities: crossBandDestinations=" + destSolves;
         }
-    }
 
-    /// <summary>
-    /// SKIP, and every other ability that asks for a target and then a DESTINATION.
-    ///
-    /// <c>CompAbilityEffect_WithDest.CanHitTarget</c> validates the destination against the
-    /// already-chosen target with two raw lines - <c>target.Cell.DistanceTo(selectedTarget.Cell)</c>
-    /// against <c>Props.range</c>, then a flat <c>GenSight.LineOfSight</c> between the two
-    /// cells. Neither goes anywhere near a Verb, so the shoot-line patch never sees them, and
-    /// on a banded map both are guaranteed to fail: the two cells are a Slot apart and the
-    /// sight line runs through the gutter.
-    ///
-    /// The result was that Skip worked perfectly within a level and could not move anything
-    /// between levels - which is the single most obviously useful thing a psycaster could do in
-    /// this mod. Now the destination is solved as a shaft problem: to skip something through the
-    /// floor there has to be an opening, sight to it from above, and sight from its mouth to the
-    /// far end. Exactly the rule a bullet obeys.
-    ///
-    /// ⚠ SAME LESSON AS §37 AND AS THE JUMP VERB, THIRD INSTANCE: a subsystem that
-    /// REIMPLEMENTS a range check instead of delegating to the verb is invisible to a patch on
-    /// the verb. Three times now the giveaway has been the same - the feature works for
-    /// shooting and not for its sibling - so when that shape appears again, go looking for a
-    /// private DistanceTo before theorising about flags.
-    /// </summary>
-    [HarmonyPatch(typeof(CompAbilityEffect_WithDest), nameof(CompAbilityEffect_WithDest.CanHitTarget))]
-    public static class Patch_CompAbilityEffectWithDest_ABCrossBandDest
-    {
-        private static readonly AccessTools.FieldRef<CompAbilityEffect_WithDest, LocalTargetInfo>
-            SelectedTargetRef =
-                AccessTools.FieldRefAccess<CompAbilityEffect_WithDest, LocalTargetInfo>(
-                    "selectedTarget");
-
-        private static bool Prepare()
+        internal static bool DifferentBands(Map map, IntVec3 origin, IntVec3 target,
+            out ABBandMap bands)
         {
-            return AccessTools.Field(typeof(CompAbilityEffect_WithDest), "selectedTarget") != null;
+            bands = ABCombatV2.Enabled && map != null ? ABBands.CompOf(map) : null;
+            return bands != null && bands.Banded && origin.InBounds(map) && target.InBounds(map)
+                && bands.BandOf(origin) != bands.BandOf(target);
         }
 
-        private static bool Prefix(CompAbilityEffect_WithDest __instance, LocalTargetInfo target,
-            ref bool __result)
+        internal static bool TryPreviewCell(Map map, ABBandMap bands, IntVec3 viewCell,
+            out IntVec3 cell)
         {
-            try
+            cell = viewCell;
+            if (!viewCell.InBounds(map) || bands.InGutter(viewCell))
             {
-                if (!target.IsValid || !ABCombatV2.Enabled)
-                {
-                    return true;
-                }
-                Pawn caster = __instance.parent?.pawn;
-                if (caster == null || !caster.Spawned)
-                {
-                    return true;
-                }
-                Map map = caster.Map;
-                ABBandMap bands = ABBands.CompOf(map);
-                if (bands == null || !bands.Banded)
-                {
-                    return true;
-                }
-                LocalTargetInfo selected = SelectedTargetRef(__instance);
-                if (!selected.IsValid)
-                {
-                    return true;
-                }
-                if (bands.BandOf(selected.Cell) == bands.BandOf(target.Cell))
-                {
-                    return true; // one level: vanilla's maths is correct and cheaper
-                }
-                CompProperties_EffectWithDest props = __instance.Props;
-                // A range of zero means "unlimited" to vanilla (the check is gated on
-                // `Props.range > 0f`), so it must mean unlimited here too - otherwise an
-                // ability with no declared range would suddenly acquire one.
-                float range = props != null && props.range > 0f ? props.range : float.MaxValue;
-                __result = ABShaft.TrySolveArc(map, selected.Cell, target.Cell, range, 0f,
-                    out ABShotSolution sol);
-                if (__result)
-                {
-                    ABCombatAbilities.destSolves++;
-                    ABV2Debug.Combat("ability destination " + selected.Cell + " -> " + target.Cell
-                        + " via opening " + sol.opening + " dist " + sol.distance.ToString("0.0"));
-                }
                 return false;
             }
-            catch (Exception e)
+
+            // Resolve the same visible cell as mouse click-through, including opaque
+            // floors and columns covered by an edifice on the viewed floor.
+            if (ABMouseDescend.Enabled && ABBelowClickThrough.Enabled
+                && !ABBands.CoveredAt(map, viewCell)
+                && ABBands.TryResolveVisibleFrom(map, bands, viewCell, requireUnfogged: true,
+                    out IntVec3 below, out _))
             {
-                ABGuard.Disable(ABGuard.Combat, e, "V2 cross-band ability destination");
+                cell = below;
             }
             return true;
+        }
+
+        internal static bool DestinationInRange(Map map, ABBandMap bands, IntVec3 origin,
+            IntVec3 target, CompProperties_EffectWithDest props)
+        {
+            if (bands.InGutter(origin) || bands.InGutter(target))
+            {
+                return false;
+            }
+
+            float range = props.range;
+            if (props.requiresLineOfSight)
+            {
+                // Keep Skip's opening search and its existing arc distance budget.
+                return ABShaft.TrySolveArc(map, origin, target, range > 0f ? range : float.MaxValue,
+                    0f, out _);
+            }
+
+            // Range-only effects measure direct physical distance across the storeys.
+            // Word of Love asks for neither a distance limit nor an opening.
+            return !(range > 0f) || ABShaft.CrossBandDistance(bands, origin, target) <= range;
+        }
+    }
+
+    [HarmonyPatch(typeof(CompAbilityEffect_WithDest), nameof(CompAbilityEffect_WithDest.CanHitTarget))]
+    internal static class Patch_AbilityDestination_ABCrossBand
+    {
+        private static bool Prefix(CompAbilityEffect_WithDest __instance, LocalTargetInfo target,
+            LocalTargetInfo ___selectedTarget, ref bool __result)
+        {
+            Pawn caster = __instance.parent?.pawn;
+            if (!target.IsValid || !___selectedTarget.IsValid || caster == null || !caster.Spawned
+                || !ABCombatAbilities.DifferentBands(caster.Map, ___selectedTarget.Cell, target.Cell,
+                    out ABBandMap bands))
+            {
+                return true;
+            }
+
+            // Teleport's override still checks pawn/item placement before calling the base.
+            __result = ABCombatAbilities.DestinationInRange(caster.Map, bands, ___selectedTarget.Cell,
+                target.Cell, __instance.Props);
+            if (__result)
+            {
+                ABCombatAbilities.destSolves++;
+            }
+            return false;
+        }
+    }
+
+    [HarmonyPatch(typeof(CompAbilityEffect_WithDest), nameof(CompAbilityEffect_WithDest.DrawHighlight))]
+    internal static class Patch_AbilityDestination_ABPreview
+    {
+        private static bool Prefix(CompAbilityEffect_WithDest __instance, LocalTargetInfo target,
+            LocalTargetInfo ___selectedTarget)
+        {
+            Pawn caster = __instance.parent?.pawn;
+            Map map = caster?.Map;
+            ABBandMap bands = map != null ? ABBands.CompOf(map) : null;
+            float range = __instance.Props.range;
+            if (!ABCombatV2.Enabled || !ABGuard.On(ABGuard.Rendering) || Find.CurrentMap != map
+                || bands == null || !bands.Banded || !___selectedTarget.IsValid
+                || !___selectedTarget.Cell.InBounds(map) || bands.InGutter(___selectedTarget.Cell)
+                || !(range > 0f && range < GenRadial.MaxRadialPatternRadius))
+            {
+                return true;
+            }
+
+            IntVec3 origin = ___selectedTarget.Cell;
+            int viewBand = ABBandView.CurrentBand(map);
+            GenDraw.DrawRadiusRing(bands.Translate(origin, viewBand), range, Color.white,
+                cell => PreviewContains(__instance, map, bands, origin, cell));
+            if (target.IsValid)
+            {
+                GenDraw.DrawTargetHighlight(target);
+            }
+            return false;
+        }
+
+        private static bool PreviewContains(CompAbilityEffect_WithDest selector, Map map,
+            ABBandMap bands, IntVec3 origin, IntVec3 viewCell)
+        {
+            if (!ABCombatAbilities.TryPreviewCell(map, bands, viewCell, out IntVec3 cell))
+            {
+                return false;
+            }
+
+            CompProperties_EffectWithDest props = selector.Props;
+            bool geometry = bands.BandOf(cell) == bands.BandOf(origin)
+                ? !props.requiresLineOfSight || GenSight.LineOfSight(origin, cell, map)
+                : ABCombatAbilities.DestinationInRange(map, bands, origin, cell, props);
+            return geometry && (!(selector is CompAbilityEffect_Teleport) && !props.requiresLineOfSight
+                || selector.CanPlaceSelectedTargetAt(cell));
         }
     }
 }
