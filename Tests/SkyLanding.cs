@@ -501,7 +501,7 @@ public sealed class SkyLandingNeverBelowScenario : SkyLandingCase
                 ("under the mountaintop (inside rock)", new IntVec3(160, 0, 108), "mountaintop"),
                 ("control: plateau", new IntVec3(30, 0, 170), "plateau"),
                 ("control: open ground", new IntVec3(90, 0, 96), "ground"),
-                ("control: bare rooftop (open sky above)", new IntVec3(129, 0, 150), "rooftop"),
+                ("bare constructed roof with punch permission", new IntVec3(129, 0, 150), "room"),
             };
             var rows = new List<object>();
             bool all = true;
@@ -519,7 +519,7 @@ public sealed class SkyLandingNeverBelowScenario : SkyLandingCase
                 s.thing?.Destroy();
             }
             c.Event("backstop", rows);
-            c.Check("incoming pods spawned in the basement, a gap, under a floor or on open air are moved to a landing; good landings are not moved", all, rows);
+            c.Check("incoming pods use a valid landing, including the room below a punchable bare roof", all, rows);
 
             // A leaving pod is never moved, even under the plateau.
             var active = (ActiveTransporter)ThingMaker.MakeThing(ThingDefOf.ActiveDropPod);
