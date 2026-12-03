@@ -2097,3 +2097,274 @@ public sealed class SkyLandingRelayScenario : SkyLandingCase
             && W("chunk-and-shuttle-on-plateau", 0) == "plateau" && W("chunk-and-shuttle-on-plateau", 1) == "plateau", rows);
     }
 }
+
+public sealed class SkyLandingClusterFailureScenario : SkyLandingCase
+{
+    private static int exhaustiveSearches;
+    private Harmony probe;
+    private List<Thing> members;
+    private static readonly IntVec3 SkyCenter = new IntVec3(62, 0, 158);
+    private static readonly IntVec3 FirstLightOffset = new IntVec3(5, 0, 0);
+    private static readonly IntVec3 SecondLightOffset = new IntVec3(53, 0, 0);
+    private static readonly IntVec3 PawnOffset = new IntVec3(29, 0, 0);
+
+    public override string Id => "aasb.sky-landing.cluster-failure";
+    public override string Intent => "An impossible cluster leaves no side effects and an exhaustive search finds a single upper footprint";
+
+    private static void RecordExhaustiveSearch() => exhaustiveSearches++;
+
+    protected override void Arrange(Context c)
+    {
+        Do(() =>
+        {
+            SL2.Mechs(c);
+            RF.SetMode("AllFloors");
+            colonist = Colonist(SL.ColonistAt);
+            var placement = AccessTools.Inner(typeof(ABSkyLanding), "ClusterPlacement");
+            probe = new Harmony("aasb.test.cluster-exhaustive");
+            probe.Patch(AccessTools.Method(placement, "FindExhaustive"),
+                prefix: new HarmonyMethod(typeof(SkyLandingClusterFailureScenario), nameof(RecordExhaustiveSearch)));
+
+            var bands = SL.Bands(Map);
+            var ground = bands.RectOfBand(bands.surfaceBand);
+            var previousRoofs = ground.Select(cell => cell.GetRoof(Map)).ToArray();
+            var roofSync = AccessTools.Field(AccessTools.TypeByName("AsAboveSoBelow.ABSkySync"), "Suspended");
+            object previousSync = roofSync.GetValue(null);
+            var buildings = new Sketch();
+            var light = c.Def<ThingDef>("Gloomlight");
+            buildings.AddThing(light, FirstLightOffset, Rot4.North);
+            buildings.AddThing(light, SecondLightOffset, Rot4.North);
+            var pawn = new MechClusterSketch.Mech(c.Def<PawnKindDef>("Mech_Scyther")) { position = PawnOffset };
+            var sketch = new MechClusterSketch(buildings, new List<MechClusterSketch.Mech> { pawn }, true);
+            var aim = new IntVec3(165, 0, 110);
+            int letters = Find.LetterStack.LettersListForReading.Count;
+            int lords = Map.lordManager.lords.Count;
+            int spawns = Rec.Spawns.Count;
+            try
+            {
+                RF.Sky(c, c.Def<TerrainDef>("Gravel"));
+                int mapThings = Map.listerThings.AllThings.Count;
+                roofSync.SetValue(null, true);
+                foreach (IntVec3 cell in ground)
+                    Map.roofGrid.SetRoof(cell, RoofDefOf.RoofRockThick);
+                Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+                IntVec3 impossible = MechClusterUtility.FindClusterPosition(Map, sketch);
+                var podResult = MechClusterUtility.SpawnCluster(aim, Map, sketch);
+                var normalResult = MechClusterUtility.SpawnCluster(aim, Map, sketch, dropInPods: false);
+                var invalidResult = MechClusterUtility.SpawnCluster(impossible, Map, sketch);
+                bool fired = IncidentDefOf.MechCluster.Worker.TryExecute(new IncidentParms
+                    { target = Map, points = 1500f, forced = true });
+                var questPart = new QuestPart_MechCluster
+                {
+                    quest = new Quest { root = new QuestScriptDef() },
+                    mapParent = Map.Parent,
+                    dropSpot = aim,
+                    sketch = sketch,
+                    inSignal = "aasb.cluster-failure",
+                };
+                questPart.Notify_QuestSignalReceived(new Signal(questPart.inSignal));
+                var arrival = new PawnsArrivalModeWorker_ClusterDrop();
+                var parms = new IncidentParms { target = Map, spawnCenter = aim, mechClusterSketch = sketch };
+                bool raidResolved = arrival.TryResolveRaidSpawnCenter(parms);
+                var verb = new Verb_MechCluster { caster = colonist };
+                AccessTools.Field(typeof(Verb), "currentTarget").SetValue(verb, new LocalTargetInfo(aim));
+                bool cast = (bool)AccessTools.Method(typeof(Verb_MechCluster), "TryCastShot").Invoke(verb, null);
+
+                c.Check("no valid footprint returns an invalid center and empty spawn results",
+                    !impossible.IsValid && podResult.Count == 0 && normalResult.Count == 0 && invalidResult.Count == 0);
+                c.Check("incident, explicit quest target, raid arrival and orbital verb report no placement",
+                    !fired && !questPart.QuestLookTargets.Any() && !raidResolved && !parms.spawnCenter.IsValid && !cast);
+                c.Check("failed callers leave no pods, spawned things, lords or letters",
+                    Rec.Spawns.Count == spawns && Map.listerThings.AllThings.Count == mapThings
+                    && Map.lordManager.lords.Count == lords && Find.LetterStack.LettersListForReading.Count == letters);
+
+                // Only this strip fits the full bounding rectangle, at one center.
+                var strip = ABSkyLanding.ClusterRect(sketch, SkyCenter);
+                RF.Sky(c, c.Def<TerrainDef>("Gravel"), strip);
+                Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+                RF.SetMode("GroundFloorOnly");
+                IntVec3 groundResult = MechClusterUtility.FindClusterPosition(Map, sketch, maxTries: 0);
+                c.Check("ground only excludes the sole legal upper footprint",
+                    !groundResult.IsValid && MechClusterUtility.SpawnCluster(SkyCenter, Map, sketch).Count == 0
+                    && Rec.Spawns.Count == spawns);
+                var rareGroundCenter = new IntVec3(62, 0, 90);
+                var rareGround = ABSkyLanding.ClusterRect(sketch, rareGroundCenter);
+                foreach (IntVec3 cell in rareGround)
+                {
+                    Map.roofGrid.SetRoof(cell, null);
+                }
+                Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+                Rand.PushState(3741);
+                try
+                {
+                    IntVec3 found = MechClusterUtility.FindClusterPosition(Map, sketch, maxTries: 0);
+                    c.Check("ground only finds a rare exposed ground footprint once it fits", found == rareGroundCenter,
+                        found.ToString());
+                }
+                finally
+                {
+                    Rand.PopState();
+                    foreach (IntVec3 cell in rareGround)
+                        Map.roofGrid.SetRoof(cell, RoofDefOf.RoofRockThick);
+                    Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+                }
+                RF.SetMode("AllFloors");
+
+                int before = exhaustiveSearches;
+                Rand.PushState(3741);
+                try
+                {
+                    var found = MechClusterUtility.FindClusterPosition(Map, sketch, maxTries: 0);
+                    c.Check("missed random candidates lead to the sole legal sky footprint",
+                        found == SkyCenter && exhaustiveSearches == before + 1 && !SL.Landing(Map, SkyCenter),
+                        new { found = found.ToString(), exhaustiveSearches });
+                    members = MechClusterUtility.SpawnCluster(aim, Map, sketch);
+                }
+                finally
+                {
+                    Rand.PopState();
+                }
+                var incoming = Rec.Spawns.Skip(spawns).Select(s => s.cell).ToArray();
+                c.Check("direct spawn relocates all three pods to their exact cells on the same upper floor",
+                    members.Count == 3 && incoming.SequenceEqual(new[] { SkyCenter + FirstLightOffset, SkyCenter + SecondLightOffset, SkyCenter + PawnOffset }),
+                    incoming.Select(cell => cell.ToString()).ToArray());
+            }
+            finally
+            {
+                int index = 0;
+                foreach (IntVec3 cell in ground)
+                    Map.roofGrid.SetRoof(cell, previousRoofs[index++]);
+                roofSync.SetValue(null, previousSync);
+                Map.roofCollapseBuffer.Clear();
+            }
+        });
+        View(SkyCenter + PawnOffset, 34f);
+        UntilLanded("the rare upper cluster's pods land");
+        Until("the rare upper cluster unloads", () => members != null && members.All(t => t.Spawned), 3000);
+        Shot("rare-upper-cluster");
+    }
+
+    protected override void Verify(Context c)
+    {
+        var positions = members.Where(t => t.Spawned).Select(t => t.Position).ToArray();
+        c.Check("both buildings and the mech deploy to their original upper footprint",
+            positions.SequenceEqual(new[] { SkyCenter + FirstLightOffset, SkyCenter + SecondLightOffset, SkyCenter + PawnOffset }),
+            positions.Select(cell => cell.ToString()).ToArray());
+    }
+
+    public override void Teardown(Context c)
+    {
+        probe?.UnpatchAll(probe.Id);
+        base.Teardown(c);
+    }
+}
+
+public sealed class SkyLandingSafeSearchScenario : SkyLandingCase
+{
+    private static int resolvedColumns;
+    private static readonly List<IntVec3> podResolves = new List<IntVec3>();
+    private static readonly List<IntVec3> safetyCandidates = new List<IntVec3>();
+    private Harmony probe;
+
+    public override string Id => "aasb.sky-landing.safe-search";
+    public override string Intent => "Vanilla's safety retries reuse one traversal and reject roofed, edge and incomplete landings";
+
+    private static void RecordResolve() => resolvedColumns++;
+    private static void RecordPodResolve(IntVec3 c) => podResolves.Add(c);
+    private static void RecordSafetyCheck(IntVec3 cell) => safetyCandidates.Add(cell);
+
+    private static void ResetProbe()
+    {
+        resolvedColumns = 0;
+        podResolves.Clear();
+        safetyCandidates.Clear();
+    }
+
+    protected override void Arrange(Context c)
+    {
+        Do(() =>
+        {
+            SL.Build(c);
+            RF.SetMode("GroundFloorOnly");
+            colonist = Colonist(SL.ColonistAt);
+            var ground = SL.Bands(Map).RectOfBand(1);
+            var roofs = CellRect.FromLimits(79, 91, 96, 108);
+            var edge = new IntVec3(3, 0, 96);
+            var interior = new IntVec3(106, 0, 99);
+            var footprint = CellRect.CenteredOn(interior, 3, 3);
+            var water = new IntVec3(99, 0, 96);
+            Map.fogGrid.Refog(ground);
+            var gravel = c.Def<TerrainDef>("Gravel");
+            foreach (IntVec3 cell in roofs)
+            {
+                FloorEdgesFixture.Clear(Map, cell);
+                Map.terrainGrid.SetTerrain(cell, gravel);
+                Map.roofGrid.SetRoof(cell, RoofDefOf.RoofConstructed);
+                Map.fogGrid.Unfog(cell);
+            }
+            foreach (IntVec3 cell in footprint.Concat(new[] { edge, water }))
+            {
+                FloorEdgesFixture.Clear(Map, cell);
+                Map.terrainGrid.SetTerrain(cell, gravel);
+                Map.roofGrid.SetRoof(cell, null);
+            }
+            Map.terrainGrid.SetTerrain(water, c.Def<TerrainDef>("WaterShallow"));
+            Map.fogGrid.Unfog(water);
+            Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+            probe = new Harmony("aasb.test.safe-landing-retries");
+            probe.Patch(AccessTools.Method(typeof(ABSkyLanding), nameof(ABSkyLanding.Resolve)),
+                prefix: new HarmonyMethod(typeof(SkyLandingSafeSearchScenario), nameof(RecordResolve)));
+            probe.Patch(AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABPodDescent"), "Resolve"),
+                prefix: new HarmonyMethod(typeof(SkyLandingSafeSearchScenario), nameof(RecordPodResolve)));
+            var vanillaSafety = AccessTools.Method(typeof(DropCellFinder), "IsSafeDropSpot");
+            probe.Patch(vanillaSafety, prefix: new HarmonyMethod(typeof(SkyLandingSafeSearchScenario), nameof(RecordSafetyCheck)));
+            bool FindSafe(out IntVec3 spot) => DropCellFinder.FindSafeLandingSpot(out spot, Faction.OfPlayer, Map,
+                distToEdge: 10, size: new IntVec2(3, 3));
+
+            ResetProbe();
+            bool safe = FindSafe(out IntVec3 blocked);
+            c.Check("roof-only search runs all 200 vanilla safety checks with one resolution per column",
+                !safe && !blocked.IsValid && resolvedColumns == ground.Area && podResolves.Count <= ground.Area
+                && podResolves.Count == podResolves.Distinct().Count()
+                && safetyCandidates.All(podResolves.Contains) && safetyCandidates.Count == 200 && safetyCandidates.Distinct().Count() == 200
+                && safetyCandidates.All(cell => roofs.Contains(cell) && cell.Roofed(Map)),
+                new { resolvedColumns, podResolves = podResolves.Count, columns = ground.Area, safetyChecks = safetyCandidates.Count });
+            var fallback = DropCellFinder.GetBestShuttleLandingSpot(Map, Faction.OfPlayer);
+            c.Check("the actual shuttle caller falls back to a legal roofed random drop",
+                roofs.Contains(fallback) && fallback.Roofed(Map), fallback.ToString());
+
+            Map.fogGrid.Unfog(edge);
+            Map.fogGrid.Unfog(interior);
+            ResetProbe();
+            safe = FindSafe(out blocked);
+            c.Check("safe landing considers exposed cells first and rejects an edge and an incomplete footprint",
+                !safe && !blocked.IsValid && resolvedColumns == ground.Area
+                && safetyCandidates.Take(2).ToHashSet().SetEquals(new[] { edge, interior })
+                && safetyCandidates.Skip(2).All(cell => roofs.Contains(cell)),
+                new { resolvedColumns, first = safetyCandidates.Take(4).Select(cell => cell.ToString()).ToArray() });
+            bool EdgeAccepted(int margin) => (bool)vanillaSafety.Invoke(null,
+                new object[] { edge, Map, Faction.OfPlayer, null, margin, 35, 15, null });
+            c.Check("the vanilla edge distance independently rejects the exposed edge center",
+                EdgeAccepted(0) && !EdgeAccepted(10));
+
+            foreach (IntVec3 cell in footprint)
+                Map.fogGrid.Unfog(cell);
+            ResetProbe();
+            safe = FindSafe(out IntVec3 found);
+            c.Check("a fresh request sees the newly exposed full footprint and retains the vanilla size test",
+                safe && found == interior && resolvedColumns <= ground.Area && safetyCandidates.LastOrDefault() == interior,
+                new { found = found.ToString(), resolvedColumns, safetyChecks = safetyCandidates.Count });
+        });
+    }
+
+    protected override void Verify(Context c) { }
+
+    public override void Teardown(Context c)
+    {
+        probe?.UnpatchAll(probe.Id);
+        ResetProbe();
+        base.Teardown(c);
+    }
+}

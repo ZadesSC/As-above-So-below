@@ -124,6 +124,12 @@ namespace AsAboveSoBelow
             return AllowsLandingBand(map, bands, center);
         }
 
+        internal static bool CanLandAt(Map map, ABBandMap bands, IntVec3 cell, Rot4 rotation, IntVec2 size, bool canRoofPunch)
+        {
+            return LandingFits(map, bands, cell, rotation, size, canRoofPunch)
+                && Resolve(map, bands, cell, rotation, size, canRoofPunch) == cell;
+        }
+
         private static IntVec3 FindOpenLanding(Map map, ABBandMap bands, IntVec3 near, Rot4 rot, IntVec2 size)
         {
             bool allowFogged = near.Fogged(map);
