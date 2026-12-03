@@ -267,7 +267,7 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
                 largestLean = Mathf.Max(largestLean, -leaner.LeanOffset.z);
                 if (frames % 3 == 0 || rounds.Any(r => r.Spawned))
                     Capture(c, "02-shot-" + frames.ToString("000"));
-                if (rounds.Count >= 2 && rounds.All(r => !r.Spawned) || frames >= 260)
+                if (DownwardVolleyObserved && rounds.All(r => !r.Spawned) || frames >= 260)
                 {
                     CheckShots(c);
                     CrossLevelFireShow.ViewLevel(c.Map, 0);
@@ -492,9 +492,9 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
         var origins = rounds.Select(r => (CombatExtended ? CeRecorder.Samples(r) : VRec.Samples(r)).First()).ToArray();
         c.Check("the pawn visibly leans half a tile during warmup", largestLean > 0.45f,
             new { largestLean, startedAt });
-        c.Check("a live burst uses the 0.499-tile muzzle with no added draw lean",
-            rounds.Count >= 2 && origins.All(p => Mathf.Abs(p.z - muzzleZ) < 0.02f),
-            new { count = rounds.Count, origins = origins.Select(p => p.ToString("F3")).ToArray() });
+        c.Check("the downward volley uses the 0.499-tile muzzle with no added draw lean",
+            DownwardVolleyObserved && origins.All(p => Mathf.Abs(p.z - muzzleZ) < 0.02f),
+            new { count = rounds.Count, target.Downed, target.Dead, origins = origins.Select(p => p.ToString("F3")).ToArray() });
         bool hit = rounds.Any(r => CombatExtended ? CeRecorder.ImpactOf(r).hit == target : VRec.ImpactOf(r).hit == target);
         c.Check("a live round crosses the lip the warmup selected and hits below",
             hit && rounds.Any(CrossedDown),
@@ -508,6 +508,9 @@ public abstract class CrossLevelFireLeanScenario : Rwtf.Scenario
                 new { height, origins = origins.Select(p => p.ToString("F3")).ToArray() });
         }
     }
+
+    // CE can stop a burst when its first round incapacitates the intended target.
+    private bool DownwardVolleyObserved => rounds.Count >= 2 || rounds.Count == 1 && (target.Downed || target.Dead);
 
     private bool CrossedDown(Thing round)
     {
