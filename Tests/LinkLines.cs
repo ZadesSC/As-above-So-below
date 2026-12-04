@@ -327,12 +327,19 @@ public abstract class LinkLinesCase : Rwtf.Scenario
     /// <summary>Select <paramref name="select"/> (resolved when the step runs), record what is drawn over ten
     /// frames, then take a screenshot named <paramref name="name"/>.</summary>
     protected void Record(string name, Func<Thing> select, Func<Action> hover = null,
+        Func<Vector3[]> ends = null) => RecordAll(name, () => new[] { select() }, hover, ends);
+
+    /// <summary><see cref="Record"/> with several things selected at once.</summary>
+    protected void RecordAll(string name, Func<Thing[]> select, Func<Action> hover = null,
         Func<Vector3[]> ends = null)
     {
         Do(() =>
         {
             Find.Selector.ClearSelection();
-            Find.Selector.Select(select(), false, false);
+            foreach (var thing in select())
+            {
+                Find.Selector.Select(thing, false, false);
+            }
             s_hover = hover?.Invoke();
             s_lines.Clear();
             s_tags.Clear();
@@ -351,13 +358,62 @@ public abstract class LinkLinesCase : Rwtf.Scenario
                 name,
                 lines = s_lines.Select(l => new
                 {
-                    a = l.A.ToString(), b = l.B.ToString(), l.Cyan, l.White, mat = l.Mat != null ? l.Mat.name : null,
-                    width = l.Width,
+                    a = l.A.ToString("F3"), b = l.B.ToString("F3"), l.Cyan, l.White,
+                    mat = l.Mat != null ? l.Mat.name : null, width = l.Width,
+                    // Screenshot pixels (origin top left) of the line's middle, for sampling its colour.
+                    mid = ScreenPixel((l.A + l.B) / 2f),
                 }).Distinct().ToList(),
                 tags = s_tags.Select(t => new { pos = t.pos.ToString(), t.level }).Distinct().ToList(),
                 trapHits = ABLineTrap.hits,
             });
             Shot(name);
+        });
+    }
+
+    private static int[] ScreenPixel(Vector3 world)
+    {
+        var p = Find.Camera.WorldToScreenPoint(world);
+        return new[] { Mathf.RoundToInt(p.x), Mathf.RoundToInt(Screen.height - p.y) };
+    }
+
+    /// <summary>Logs what the vanilla white line and the link line are made of, and the alpha of the line
+    /// texture read back from the GPU.</summary>
+    protected void LogLineMaterials()
+    {
+        Do(() =>
+        {
+            object Describe(Material m) => m == null ? null : new
+            {
+                m.name, shader = m.shader != null ? m.shader.name : null, color = m.color.ToString("F3"),
+                texture = m.mainTexture != null ? m.mainTexture.name : null,
+            };
+
+            object alpha = null;
+            var tex = s_white != null ? s_white.mainTexture as Texture2D : null;
+            if (tex != null)
+            {
+                var rt = RenderTexture.GetTemporary(tex.width, tex.height, 0, RenderTextureFormat.ARGB32);
+                var prev = RenderTexture.active;
+                Graphics.Blit(tex, rt);
+                RenderTexture.active = rt;
+                var copy = new Texture2D(tex.width, tex.height, TextureFormat.RGBA32, false);
+                copy.ReadPixels(new Rect(0, 0, tex.width, tex.height), 0, 0);
+                copy.Apply();
+                RenderTexture.active = prev;
+                RenderTexture.ReleaseTemporary(rt);
+                var px = copy.GetPixels();
+                // Alpha across the line's width, along the middle row.
+                var row = Enumerable.Range(0, tex.width).Select(x => px[(tex.height / 2) * tex.width + x].a).ToArray();
+                alpha = new
+                {
+                    tex.width, tex.height, max = px.Max(p => p.a).ToString("F3"),
+                    mean = px.Average(p => p.a).ToString("F3"),
+                    middleRow = row.Select(a => a.ToString("F2")).ToList(),
+                };
+                UnityEngine.Object.Destroy(copy);
+            }
+
+            _c.Event("line-materials", new { white = Describe(s_white), link = Describe(s_linkMat), textureAlpha = alpha });
         });
     }
 
@@ -386,6 +442,11 @@ public abstract class LinkLinesCase : Rwtf.Scenario
     private const int ExpectedTargets = 14;
 
     protected static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
+
+    /// <summary><see cref="Joins"/>, also matching each end's altitude.</summary>
+    protected static bool JoinsAt(Line l, Vector3 a, Vector3 b) =>
+        (Vector3.Distance(l.A, a) < 0.01f && Vector3.Distance(l.B, b) < 0.01f)
+        || (Vector3.Distance(l.A, b) < 0.01f && Vector3.Distance(l.B, a) < 0.01f);
 
     protected static bool Joins(Line l, Vector3 a, Vector3 b) =>
         (Vector3.Distance(Flat(l.A), Flat(a)) < 0.1f && Vector3.Distance(Flat(l.B), Flat(b)) < 0.1f)
@@ -424,7 +485,10 @@ public abstract class LinkLinesCase : Rwtf.Scenario
             && seen.Tags.Any(t => t.level == levelB && Vector3.Distance(Flat(t.pos), Flat(b)) < 0.1f), detail);
     }
 
-    protected void SameFloor(Context c, string name, Vector3 a, Vector3 b, Material mat = null, string what = "white")
+    /// <summary>The caller's own line joins <paramref name="a"/> and <paramref name="b"/>. With
+    /// <paramref name="width"/> set, the ends' altitudes and the width must match too.</summary>
+    protected void SameFloor(Context c, string name, Vector3 a, Vector3 b, Material mat = null, string what = "white",
+        float? width = null)
     {
         if (!_seen.TryGetValue(name, out var seen))
         {
@@ -435,6 +499,12 @@ public abstract class LinkLinesCase : Rwtf.Scenario
         var detail = Detail(seen, a, b);
         c.Check(name + ": the vanilla " + what + " line joins the two things",
             seen.Lines.Any(l => (mat == null ? l.White : l.Mat == mat) && Joins(l, a, b)), detail);
+        if (width != null)
+        {
+            c.Check(name + ": at vanilla's altitudes and width " + width,
+                seen.Lines.Any(l => (mat == null ? l.White : l.Mat == mat) && JoinsAt(l, a, b)
+                    && Mathf.Abs(l.Width - width.Value) < 0.001f), detail);
+        }
         c.Check(name + ": nothing cyan and no level tag", !seen.Lines.Any(l => l.Cyan) && seen.Tags.Count == 0,
             detail);
     }
@@ -442,7 +512,8 @@ public abstract class LinkLinesCase : Rwtf.Scenario
     protected static object Detail(Seen seen, Vector3 a, Vector3 b) => new
     {
         expectA = a.ToString(), expectB = b.ToString(),
-        lines = seen.Lines.Select(l => l.A + "-" + l.B + (l.Cyan ? " cyan" : l.White ? " white" : "")).Distinct()
+        lines = seen.Lines.Select(l => l.A.ToString("F3") + "-" + l.B.ToString("F3") + " w" + l.Width
+                + (l.Cyan ? " cyan" : l.White ? " white" : "")).Distinct()
             .ToList(),
         tags = seen.Tags.Select(t => t.pos + " level " + t.level).Distinct().ToList(),
     };
@@ -817,8 +888,8 @@ public sealed class LinkLinesPhase2 : LinkLinesCase
     private IntVec3 _mortarTarget;
     private bool _orderAccepted;
     private MechanitorControlGroup _group;
-    private Building _bedB, _bedHidden;
-    private Blueprint_Install _bpB, _bpHidden;
+    private Building _bedB, _bedHidden, _bedHalf, _bedDeep, _bedS, _bedXB, _bedB1, _bedXS;
+    private Blueprint_Install _bpB, _bpHidden, _bpHalf, _bpDeep, _bpS, _bpXB, _bpB1, _bpXS;
 
     protected override void Arrange()
     {
@@ -874,6 +945,72 @@ public sealed class LinkLinesPhase2 : LinkLinesCase
         _bedHidden = Bed(At(12, Basement));
         _bpHidden = Reinstall(_bedHidden, At(24, Basement));
 
+        // Level 1 open over the plots seen through it.
+        OpenSky(36, 60, Z2);
+        OpenSky(135, 170, Z2);
+        OpenSky(40, 64, Z);
+        OpenSky(116, 140, Z);
+
+        // L, row Z2: a surface reinstall with the bed under the level 1 floor of plot I and the blueprint in open air.
+        _bedHalf = Bed(At(127, Surface, Z2));
+        _bpHalf = Reinstall(_bedHalf, At(150, Surface, Z2));
+
+        // M, row Z, x 116..140: a level -1 room under open air on the surface, seen from level 1 two floors up.
+        BasementRoom(116, 140);
+        foreach (var cell in CellRect.FromLimits(116, Surface + Z - 5, 140, Surface + Z + 5).Cells)
+        {
+            foreach (var t in cell.GetThingList(_map).ToList())
+            {
+                if (t is Pawn p)
+                {
+                    LinkLinesFixture.Retire(p);
+                }
+                else
+                {
+                    t.DeSpawn();
+                }
+            }
+
+            _map.terrainGrid.SetTerrain(cell, _c.Def<TerrainDef>("AB_OpenAir"));
+            _map.roofGrid.SetRoof(cell, null);
+            _map.fogGrid.Unfog(cell);
+        }
+
+        _bedDeep = Bed(At(120, Basement));
+        _bpDeep = Reinstall(_bedDeep, At(134, Basement));
+
+        // N, row Z, x 70..110: vanilla and link lines side by side, over gravel and rock, on the surface and on
+        // level -1. Rock fills x 84..94 on the surface and x 81..97 on level -1.
+        SurfacePlot(70, 110);
+        BasementRoom(70, 80);
+        BasementRoom(98, 110);
+        foreach (var cell in CellRect.FromLimits(84, Surface + Z - 5, 94, Surface + Z + 5).Cells)
+        {
+            GenSpawn.Spawn(_c.Def<ThingDef>("Granite"), cell, _map);
+        }
+
+        foreach (var cell in CellRect.FromLimits(81, Basement + Z - 5, 97, Basement + Z + 5).Cells)
+        {
+            foreach (var t in cell.GetThingList(_map).ToList())
+            {
+                t.DeSpawn();
+            }
+
+            GenSpawn.Spawn(_c.Def<ThingDef>("Granite"), cell, _map);
+            _map.roofGrid.SetRoof(cell, RoofDefOf.RoofRockThick);
+            _map.fogGrid.Unfog(cell);
+        }
+
+        _map.roofCollapseBuffer.Clear();
+        _bedS = Bed(At(74, Surface, Z + 2));
+        _bpS = Reinstall(_bedS, At(104, Surface, Z + 2));
+        _bedXB = Bed(At(72, Basement, Z - 3));
+        _bpXB = Reinstall(_bedXB, At(104, Surface, Z - 3));
+        _bedB1 = Bed(At(74, Basement, Z + 2));
+        _bpB1 = Reinstall(_bedB1, At(104, Basement, Z + 2));
+        _bedXS = Bed(At(76, Surface, Z - 3));
+        _bpXS = Reinstall(_bedXS, At(104, Basement, Z - 3));
+
         if (_tree != null)
         {
             Do(() => View(At(18, Surface, Z2), 14f));
@@ -924,6 +1061,36 @@ public sealed class LinkLinesPhase2 : LinkLinesCase
         Record("p2-same-floor-seen-through", () => _bpB);
         Do(() => View(At(18, Surface), 14f));
         Record("p2-same-floor-hidden", () => _bpHidden);
+        Do(() => View(At(139, Sky, Z2), 16f));
+        Record("p2-same-floor-half-hidden", () => _bpHalf);
+        Do(() => View(At(127, Sky), 14f));
+        Record("p2-two-floors-down", () => _bpDeep);
+
+        LogLineMaterials();
+        Do(() => View(At(89, Surface), 16f));
+        RecordAll("p2r2-surface", () => new Thing[] { _bpS, _bpXB });
+        Do(() => View(At(89, Basement), 16f));
+        RecordAll("p2r2-level-minus1", () => new Thing[] { _bpB1, _bpXS });
+    }
+
+    /// <summary>Open air on level 1 over rows zc-5..zc+5, so the floor below shows through whatever the map
+    /// generated there (a mountain under it gives level 1 an opaque cap).</summary>
+    private void OpenSky(int x0, int x1, int zc)
+    {
+        foreach (var cell in CellRect.FromLimits(x0, Sky + zc - 5, x1, Sky + zc + 5).Cells)
+        {
+            foreach (var t in cell.GetThingList(_map).ToList())
+            {
+                if (!(t is Pawn))
+                {
+                    t.DeSpawn();
+                }
+            }
+
+            _map.terrainGrid.SetTerrain(cell, _c.Def<TerrainDef>("AB_OpenAir"));
+            _map.roofGrid.SetRoof(cell, null);
+            _map.fogGrid.Unfog(cell);
+        }
     }
 
     private static readonly FieldInfo ForcedTargetField = AccessTools.Field(typeof(Building_Turret), "forcedTarget");
@@ -977,7 +1144,7 @@ public sealed class LinkLinesPhase2 : LinkLinesCase
         if (_treeB != null && Ends("p2-tree-seen-through") is Vector3[] tb)
         {
             // Both on the surface, viewed from level 1: vanilla's orange line, lifted into view, no tag.
-            SameFloor(c, "p2-tree-seen-through", Up(tb[0], 1), Up(tb[1], 1), s_orange, "orange");
+            SameFloor(c, "p2-tree-seen-through", Up(tb[0], 1), Up(tb[1], 1), s_orange, "orange", 0.2f);
         }
 
         c.Check("mech cases ran (Biotech active, control group found)", _group != null && _bandNode != null);
@@ -990,7 +1157,7 @@ public sealed class LinkLinesPhase2 : LinkLinesCase
                 _group.MechsForReading.Contains(_mechNear) && _group.MechsForReading.Contains(_mechFar),
                 new { mechs = _group.MechsForReading.Select(m => m.LabelShort).ToList() });
             c.Check(name + ": the same-floor mech keeps vanilla's thin white line",
-                seen.Lines.Any(l => l.White && Mathf.Abs(l.Width - 0.1f) < 0.001f && Joins(l, g[0], g[1])), detail);
+                seen.Lines.Any(l => l.White && Mathf.Abs(l.Width - 0.1f) < 0.001f && JoinsAt(l, g[0], g[1])), detail);
             c.Check(name + ": a cyan line joins the mechanitor to the level -1 mech, lifted",
                 seen.Lines.Any(l => l.Cyan && Joins(l, g[0], Up(g[2], 1))), detail);
             c.Check(name + ": only the level -1 mech is tagged",
@@ -1012,6 +1179,33 @@ public sealed class LinkLinesPhase2 : LinkLinesCase
         SameFloor(c, "p2-same-floor-seen-through", Up(_bpB.TrueCenter(), 1), Up(_bedB.TrueCenter(), 1));
         // Same floor hidden under the viewed one: vanilla's line where vanilla draws it.
         SameFloor(c, "p2-same-floor-hidden", _bpHidden.TrueCenter(), _bedHidden.TrueCenter());
+        // Same floor, the blueprint seen through open air and the bed hidden under a level 1 floor. Current
+        // behaviour: one visible end is enough, so the whole line is lifted (vanilla colour, no tag) and its bed end
+        // lies on the level 1 floor over the hidden bed.
+        SameFloor(c, "p2-same-floor-half-hidden", Up(_bpHalf.TrueCenter(), 1), Up(_bedHalf.TrueCenter(), 1));
+        // Same floor two levels below the viewed one, through open air on both: lifted two floors.
+        SameFloor(c, "p2-two-floors-down", Up(_bpDeep.TrueCenter(), 2), Up(_bedDeep.TrueCenter(), 2));
+
+        // Side by side: the vanilla white line and the link line on each floor.
+        if (_seen.TryGetValue("p2r2-surface", out var surface))
+        {
+            c.Check("p2r2-surface: the vanilla white line joins the same-floor pair",
+                surface.Lines.Any(l => l.White && Joins(l, _bpS.TrueCenter(), _bedS.TrueCenter())),
+                Detail(surface, _bpS.TrueCenter(), _bedS.TrueCenter()));
+            c.Check("p2r2-surface: the link line joins the blueprint to its level -1 bed",
+                surface.Lines.Any(l => l.Cyan && Joins(l, _bpXB.TrueCenter(), Up(_bedXB.TrueCenter(), 1))),
+                Detail(surface, _bpXB.TrueCenter(), Up(_bedXB.TrueCenter(), 1)));
+        }
+
+        if (_seen.TryGetValue("p2r2-level-minus1", out var minus1))
+        {
+            c.Check("p2r2-level-minus1: the vanilla white line joins the same-floor pair",
+                minus1.Lines.Any(l => l.White && Joins(l, _bpB1.TrueCenter(), _bedB1.TrueCenter())),
+                Detail(minus1, _bpB1.TrueCenter(), _bedB1.TrueCenter()));
+            c.Check("p2r2-level-minus1: the link line joins the blueprint to its surface bed",
+                minus1.Lines.Any(l => l.Cyan && Joins(l, _bpXS.TrueCenter(), Up(_bedXS.TrueCenter(), -1))),
+                Detail(minus1, _bpXS.TrueCenter(), Up(_bedXS.TrueCenter(), -1)));
+        }
     }
 }
 
@@ -1053,6 +1247,7 @@ public sealed class LinkLinesOrdinary : LinkLinesCase
         SameFloor(c, "ordinary-map", _bed.TrueCenter(), _bp.TrueCenter());
         var a = _mortar.TrueCenter();
         var b = _target.ToVector3Shifted();
-        SameFloor(c, "ordinary-mortar", a, b, Building_TurretGun.ForcedTargetLineMat, "forced-target");
+        a.y = b.y = AltitudeLayer.MetaOverlays.AltitudeFor();
+        SameFloor(c, "ordinary-mortar", a, b, Building_TurretGun.ForcedTargetLineMat, "forced-target", 0.2f);
     }
 }
