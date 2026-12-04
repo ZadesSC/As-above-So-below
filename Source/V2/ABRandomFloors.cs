@@ -276,7 +276,7 @@ namespace AsAboveSoBelow
             // Match vanilla's attempts, uniform exhaustive choice and random result on failure.
             for (int i = 0; i < 1000; i++)
             {
-                result = CellFinder.RandomCell(map);
+                result = ABRandomFloors.CellIn(rect);
                 if (validator == null || validator(result))
                 {
                     __result = true;
@@ -298,7 +298,7 @@ namespace AsAboveSoBelow
             }
 
             __result = matches.Count > 0;
-            result = __result ? matches.RandomElement() : CellFinder.RandomCell(map);
+            result = __result ? matches.RandomElement() : ABRandomFloors.CellIn(rect);
             return false;
         }
     }
