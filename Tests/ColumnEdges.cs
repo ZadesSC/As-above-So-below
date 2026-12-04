@@ -699,6 +699,7 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
         floor = f,
         net = Net(s, f).net == null ? 0 : Net(s, f).net.GetHashCode(),
         live = Net(s, f).live,
+        at = string.Join(",", new IntVec3(s.x + 1, 0, 30 + 64 * f).GetThingList(Map).Select(t => t.def.defName)),
         carrier = Carrier(s, f) != null,
         column = ColumnAt(s.x, f) != null
     }).ToArray();
