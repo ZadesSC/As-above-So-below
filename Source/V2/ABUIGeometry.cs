@@ -9,38 +9,17 @@ using Verse.AI;
 namespace AsAboveSoBelow
 {
     /// <summary>
-    /// V2 UI geometry: the presentation half of the band problem.
-    ///
-    /// Same root cause as the combat maths. Every one of these draws or hit-tests against a
-    /// target's REAL cell, which for anything on another band is a Slot away - so the
-    /// targeting cursor cannot find a pawn you are looking straight at, and job lines shoot
-    /// off the top of the screen toward a destination 256 cells north.
-    ///
-    /// These are the "geometry, not graph" cases: the wormhole fixes reachability and
-    /// vanilla's logic follows, but nothing about a RegionLink teaches the UI that two cells
-    /// 256 apart are vertically adjacent.
+    /// Moves UI drawing between bands. Floors are bands stacked along z in one map, so a
+    /// line or hit-test against a real cell on another floor lands a whole Slot away from
+    /// where that floor is shown.
     /// </summary>
+    [StaticConstructorOnStartup]
     public static class ABUIGeometry
     {
         /// <summary>
-        /// THE ONE TRANSFORM: a world position, lifted from whatever band it sits on into the
-        /// band currently being VIEWED.
-        ///
-        /// ⚠ VIEW BAND, NOT PAWN BAND, AND THAT IS A BUG FIX. This used to localize onto the
-        /// commanded pawn's own band, which is identical whenever you are looking at that
-        /// pawn's level - so it was right in every situation anyone tested. It is wrong the
-        /// moment you look DOWN at a pawn, because `ABBelowDynamicDraw` draws a below pawn at
-        /// `DrawPos.z + drop`, i.e. lifted into the viewed band. Localizing its overlays onto
-        /// the pawn's real band therefore drew them a full Slot below the sprite they belong
-        /// to - off screen. Every selection overlay must agree with where the pawn is DRAWN,
-        /// and the renderer is the authority on that.
-        ///
-        /// ⚠ THIS TRANSFORM EXISTED THREE TIMES BEFORE THIS WAS WRITTEN and the copies had
-        /// drifted apart: `LocalizeForPawn` here (pawn band), `Lift` inside the
-        /// MultiPawnGotoController patch (view band), and `loc.z += drop` inside
-        /// ABBelowDynamicDraw (view band). Two of three were right, which is exactly how a
-        /// duplicated invariant dies. Everything routes through here now - do not write a
-        /// fourth.
+        /// Lifts a world position from its own band into the band being viewed, keeping its
+        /// place within the band. Use the view band, not the pawn's band: things seen through
+        /// the floor are drawn in the view band, and their overlays must match.
         /// </summary>
         public static Vector3 LiftToView(Map map, Vector3 world)
         {
@@ -84,39 +63,133 @@ namespace AsAboveSoBelow
             }
             return LiftToView(pawn.Map, world);
         }
-    }
 
-    // ⚠⚠ TOMBSTONE - `Patch_GenUI_ABTargetsAtThroughFloor` LIVED HERE (window 8) AND WAS
-    // DELETED IN WINDOW 12. It was a PREFIX on GenUI.TargetsAt that rewrote `clickPos` down
-    // to the visible band. Window 9's ABCombatTargeting then added a POSTFIX on the SAME
-    // METHOD doing the same job properly - and the two silently cancelled each other out for
-    // a whole shipped year.
-    //
-    // HOW THEY FOUGHT, because the shape is worth keeping:
-    //   * vanilla's TargetsAt resolves THINGS from the `clickPos` argument but the bare CELL
-    //     from `UI.MouseCell()`, which no prefix can touch;
-    //   * so the prefix fixed the thing half and could never fix the cell half;
-    //   * and Harmony hands a POSTFIX the arguments AS THE PREFIX LEFT THEM, so
-    //     Patch_GenUI_ABTargetsAtSeeThrough received an ALREADY-DESCENDED clickPos, asked
-    //     "is this cell open air?" about a cell that is usually solid floor, got NO, and
-    //     declined to substitute. The yielded target stayed the raw sky cell.
-    //
-    // Player-visible result: you could point a psycast at a PAWN one level down (thing half,
-    // via the prefix) but every CELL-targeted verb - jump packs, Verb_CastAbilityJump, Skip's
-    // destination, any location psycast - resolved onto the empty air cell, where
-    // JumpUtility.ValidJumpTarget refuses (open air is Impassable) and drew the red
-    // TexCommand.CannotShoot cursor. Reported as "jumping and psycasts click through the air
-    // tiles".
-    //
-    // ⚠ THE LESSON IS A NEW SHAPE OF §33b: TWO OF OUR OWN PATCHES ON ONE VANILLA METHOD.
-    // The old rule was "when a fix lands in a click handler, find every other handler for the
-    // same gesture". This one is tighter - GREP OUR OWN [HarmonyPatch] LIST FOR THE TARGET
-    // METHOD BEFORE ADDING A PATCH TO IT. Nothing warns you: Harmony applies both happily,
-    // and a prefix that pre-consumes a postfix's input is invisible in every log.
-    //
-    // Do not reinstate it. The see-through target rule is ONE pair of postfixes now:
-    // Patch_GenUI_ABThingsUnderMouseSeeThrough (append the things the column shows) and
-    // Patch_GenUI_ABTargetsAtSeeThrough (substitute the cell the column shows).
+        /// <summary>
+        /// Drop-in for <c>GenDraw.DrawLineBetween(Vector3, Vector3)</c> in link lines: selection
+        /// overlays (blueprint to building, minified item to blueprint, and so on), gizmo hovers
+        /// and a turret's forced target. When the two ends are on different floors it lifts both
+        /// into the viewed floor, draws the line cyan and labels each end that is not on the
+        /// viewed floor with its level. When both ends are on another floor and either end
+        /// shows through the viewed one, it draws vanilla's line lifted into view. Otherwise it
+        /// draws exactly what vanilla draws.
+        /// </summary>
+        public static void DrawLinkLine(Vector3 a, Vector3 b)
+        {
+            if (!RouteLinkLine(ref a, ref b))
+            {
+                GenDraw.DrawLineBetween(a, b);
+            }
+        }
+
+        /// <summary>Drop-in for <c>GenDraw.DrawLineBetween(Vector3, Vector3, SimpleColor, float)</c>.
+        /// The caller's colour is kept unless the ends are on different floors.</summary>
+        public static void DrawLinkLine(Vector3 a, Vector3 b, SimpleColor color, float lineWidth)
+        {
+            if (!RouteLinkLine(ref a, ref b))
+            {
+                GenDraw.DrawLineBetween(a, b, color, lineWidth);
+            }
+        }
+
+        /// <summary>Drop-in for <c>GenDraw.DrawLineBetween(Vector3, Vector3, Material, float)</c>.
+        /// The caller's material is kept unless the ends are on different floors.</summary>
+        public static void DrawLinkLine(Vector3 a, Vector3 b, Material mat, float lineWidth)
+        {
+            if (!RouteLinkLine(ref a, ref b))
+            {
+                GenDraw.DrawLineBetween(a, b, mat, lineWidth);
+            }
+        }
+
+        /// <summary>True when the line was drawn as a cross-floor link. Otherwise the caller
+        /// draws its own line between <paramref name="a"/> and <paramref name="b"/>, which
+        /// may have been lifted into the viewed floor.</summary>
+        private static bool RouteLinkLine(ref Vector3 a, ref Vector3 b)
+        {
+            try
+            {
+                return TryDrawCrossBandLink(ref a, ref b);
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " link line draw threw: " + e, 762195990);
+                return false;
+            }
+        }
+
+        private const float LinkLineWidth = 0.25f;
+
+        private static Material linkLineMat;
+
+        /// <summary>Vanilla's line material (its texture and shader, so its transparency),
+        /// tinted a brighter cyan than vanilla's own <c>Color.cyan</c> line.</summary>
+        internal static Material LinkLineMat => linkLineMat ??= MaterialPool.MatFrom(GenDraw.LineTexPath,
+            ShaderDatabase.Transparent, LinkLineColor);
+
+        internal static readonly Color LinkLineColor = new Color(0.4f, 1f, 1f);
+
+        private static bool TryDrawCrossBandLink(ref Vector3 a, ref Vector3 b)
+        {
+            if (!ABGuard.On(ABGuard.Rendering))
+            {
+                return false;
+            }
+            Map map = Find.CurrentMap;
+            ABBandMap bands = ABBands.CompOf(map);
+            if (bands == null || !bands.Banded)
+            {
+                return false;
+            }
+            IntVec3 cellA = a.ToIntVec3();
+            IntVec3 cellB = b.ToIntVec3();
+            if (!cellA.InBounds(map) || !cellB.InBounds(map))
+            {
+                return false;
+            }
+            int bandA = bands.BandOf(cellA);
+            int bandB = bands.BandOf(cellB);
+            int viewBand = ABBandView.CurrentBand(map);
+            if (bandA == bandB)
+            {
+                // Both ends on one floor. Lift them only when that floor is another one and
+                // either end shows through the viewed floor, the same test the selection
+                // brackets use. The caller then draws its own line.
+                if (bandA != viewBand
+                    && (ABBelowOverlays.TryLocalizeToView(map, a, out _)
+                        || ABBelowOverlays.TryLocalizeToView(map, b, out _)))
+                {
+                    a = LiftToView(bands, viewBand, a);
+                    b = LiftToView(bands, viewBand, b);
+                }
+                return false;
+            }
+            Vector3 liftedA = LiftToView(bands, viewBand, a);
+            Vector3 liftedB = LiftToView(bands, viewBand, b);
+            // Meta-overlay altitude, as vanilla's turret forced-target line uses. On level -1
+            // every line, vanilla's included, shows about half as bright as on the surface,
+            // whatever its altitude.
+            liftedA.y = liftedB.y = AltitudeLayer.MetaOverlays.AltitudeFor();
+            // Zero length when one end is straight above the other; GenDraw then draws
+            // nothing and the tag is the only cue.
+            GenDraw.DrawLineBetween(liftedA, liftedB, LinkLineMat, LinkLineWidth);
+            try
+            {
+                if (bandA != viewBand)
+                {
+                    ABLinkLineLabels.Add(map, liftedA, bands.LevelOf(cellA));
+                }
+                if (bandB != viewBand)
+                {
+                    ABLinkLineLabels.Add(map, liftedB, bands.LevelOf(cellB));
+                }
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " link line tag threw: " + e, 762195992);
+            }
+            return true;
+        }
+    }
 
     /// <summary>
     /// JOB LINES. The white lines from a selected pawn to its destination and queued
