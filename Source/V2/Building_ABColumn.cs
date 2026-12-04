@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Text;
 using HarmonyLib;
 using RimWorld;
@@ -13,8 +14,10 @@ namespace AsAboveSoBelow
     /// at their own cell and one floor above. Column defs support roofs like the
     /// vanilla column, and wall risers rely on nearby roof supports.
     ///
-    /// Each carrier registers with its native network on spawn. Dubs Central Heating also
-    /// rebuilds when a heating riser changes, since a shared carrier can stay in place.
+    /// Each carrier registers with its native network on spawn. Carriers only join across
+    /// floors where an enabled column stands in the lower cell (see ABColumnLink), so every
+    /// enable, disable, build and removal also notifies the host networks: a shared carrier
+    /// can stay spawned while its edge changes.
     ///
     /// ⚠ CARRIERS ARE SHARED WHERE COLUMNS STACK. Column A on band 0 owns carriers in its
     /// cell c0 and above in c1; a column B stacked on band 1 stands IN c1 and wants the
@@ -69,13 +72,35 @@ namespace AsAboveSoBelow
             if (!respawningAfterLoad)
             {
                 EnsureCarriers();
+                NotifyEdges(map, Position, enabled, false);
             }
-            if (IsNetworkEnabled(Patch_DubsPipes_ABRiserLink.DchHeatingNetworkId))
-                Patch_DubsPipes_ABRiserLink.NotifyHeatingRiserChanged(map);
         }
+
+        /// <summary>Tell hosts that this cell's upward edge changed for each network.</summary>
+        private static void NotifyEdges(Map map, IntVec3 cell, List<string> networks, bool afterLoad,
+            bool skipPipeSystem = false)
+        {
+            for (int i = 0; i < networks.Count; i++)
+            {
+                ABNetwork n = ABColumnNetworks.ById(networks[i]);
+                if (n?.carrier != null)
+                {
+                    ABColumnLink.NotifyEdgeChanged(map, cell, n, afterLoad, skipPipeSystem);
+                }
+            }
+        }
+
+        // Maps already reconciled. Map init calls this twice (the FinalizeInit prefix and
+        // ABBandMap.FinalizeInit); the second pass would only repeat the rebuilds.
+        private static readonly ConditionalWeakTable<Map, object> reconciled =
+            new ConditionalWeakTable<Map, object>();
 
         internal static void ReconcileCarriers(Map map)
         {
+            if (reconciled.TryGetValue(map, out _))
+            {
+                return;
+            }
             var seen = new HashSet<IntVec3>();
             var duplicates = new List<Thing>();
             foreach (ABNetwork network in ABColumnNetworks.All)
@@ -109,20 +134,56 @@ namespace AsAboveSoBelow
                     columns.Add(column);
                 }
             }
+            var restored = new HashSet<Building_ABColumn>();
             foreach (Building_ABColumn column in columns)
             {
-                column.EnsureCarriers();
+                if (column.EnsureCarriers())
+                {
+                    restored.Add(column);
+                }
             }
+            // A carrier that loaded before its column found no edge when it registered. A
+            // carrier spawned here registers alone, so every host hears about those edges.
+            // VE pipes are rebuilt once for the whole map after the loop instead.
+            var networks = new HashSet<ABNetwork>();
+            foreach (Building_ABColumn column in columns)
+            {
+                if (column.Spawned)
+                {
+                    bool spawnedHere = restored.Contains(column);
+                    NotifyEdges(map, column.Position, column.enabled, !spawnedHere, true);
+                    // Its own-cell carrier is also the top of the edge from the floor below.
+                    if (spawnedHere && ABColumnLink.TryPartnerCells(map, column.Position, out _, out IntVec3 below)
+                        && below.IsValid)
+                    {
+                        NotifyEdges(map, below, column.enabled, false, true);
+                    }
+                    foreach (string id in column.enabled)
+                    {
+                        ABNetwork n = ABColumnNetworks.ById(id);
+                        if (n?.carrier != null)
+                        {
+                            networks.Add(n);
+                        }
+                    }
+                }
+            }
+            if (networks.Count > 0 && ABGuard.On(ABGuard.Utilities))
+            {
+                ABColumnLink.Notify(map, "PipeSystem", () => Patch_PipeSystem_ABRiserLink.RebuildAll(map, networks));
+            }
+            reconciled.Add(map, null);
         }
 
         public override void DeSpawn(DestroyMode mode = DestroyMode.Vanish)
         {
             Map map = Map;
+            IntVec3 cell = Position;
             RemoveCarriers(map);
             RemoveLegacyRoof(map);
             base.DeSpawn(mode);
-            if (IsNetworkEnabled(Patch_DubsPipes_ABRiserLink.DchHeatingNetworkId))
-                Patch_DubsPipes_ABRiserLink.NotifyHeatingRiserChanged(map);
+            // After base.DeSpawn so this column no longer counts as the edge's owner.
+            NotifyEdges(map, cell, enabled, false);
         }
 
         public override void ExposeData()
@@ -221,8 +282,7 @@ namespace AsAboveSoBelow
                     EnsureCarrierAt(Map, up, n);
                 }
             }
-            if (n.id == Patch_DubsPipes_ABRiserLink.DchHeatingNetworkId)
-                Patch_DubsPipes_ABRiserLink.NotifyHeatingRiserChanged(Map);
+            ABColumnLink.NotifyEdgeChanged(Map, Position, n);
         }
 
         // ------------------------------------------------------------------- report
@@ -303,8 +363,10 @@ namespace AsAboveSoBelow
 
         // ------------------------------------------------------------------ carriers
 
-        private void EnsureCarriers()
+        /// <summary>Spawn any missing carriers; true when one was spawned.</summary>
+        private bool EnsureCarriers()
         {
+            bool spawned = false;
             bool hasUp = TryUpCell(out IntVec3 up);
             for (int i = 0; i < enabled.Count; i++)
             {
@@ -313,12 +375,13 @@ namespace AsAboveSoBelow
                 {
                     continue;
                 }
-                EnsureCarrierAt(Map, Position, n);
+                spawned |= EnsureCarrierAt(Map, Position, n);
                 if (hasUp)
                 {
-                    EnsureCarrierAt(Map, up, n);
+                    spawned |= EnsureCarrierAt(Map, up, n);
                 }
             }
+            return spawned;
         }
 
         private void RemoveCarriers(Map map)
@@ -343,13 +406,14 @@ namespace AsAboveSoBelow
             }
         }
 
-        private static void EnsureCarrierAt(Map map, IntVec3 cell, ABNetwork n)
+        private static bool EnsureCarrierAt(Map map, IntVec3 cell, ABNetwork n)
         {
             if (map == null || !cell.InBounds(map) || CarrierAt(map, cell, n) != null)
             {
-                return;
+                return false;
             }
             GenSpawn.Spawn(n.carrier, cell, map);
+            return true;
         }
 
         /// <summary>⚠ Carriers are destroyable=false, so Destroy() LOGS AN ERROR by design

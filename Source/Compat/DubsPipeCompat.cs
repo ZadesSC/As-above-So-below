@@ -30,6 +30,7 @@ namespace AsAboveSoBelow
             public MethodInfo addThing;     // PipedThings.Add(T), resolved on first use
             public MethodInfo dirtyAll;     // <MapComp>.DirtyAllPipeGrids()
             public MethodInfo regen;        // <MapComp>.RegenPipeGrids()
+            public MethodInfo dirty;        // <MapComp>.DirtyPipeGrid(<mode>)
             public string prefix;           // our network-id prefix, e.g. "DBH."
             public string name;             // for the report
             public int rebuilds, joins, drops;
@@ -39,7 +40,6 @@ namespace AsAboveSoBelow
         internal const string DchHeatingNetworkId = DchNamespace + ".Heating";
         private const string DchNamespace = "DubsCentralHeating";
         private static readonly Dictionary<Type, Family> families = new Dictionary<Type, Family>();
-        private static (Type host, MethodInfo dirty, object layer) dchHeatingGrid;
 
         public static string CounterReport()
         {
@@ -150,17 +150,14 @@ namespace AsAboveSoBelow
                 MethodInfo changed = family.gridLayers.Count > 0
                     ? AccessTools.Method(mapComp, "RebuildChangedNets", new[] { typeof(int) })
                     : null;
-                if (isDch)
+                Type pipeType = family.pipeMode?.PropertyType;
+                family.dirty = pipeType == null ? null
+                    : AccessTools.Method(mapComp, "DirtyPipeGrid", new[] { pipeType });
+                if (isDch && (changed == null || family.dirty == null
+                    || family.cells?.FieldType != typeof(HashSet<IntVec3>)))
                 {
-                    Type pipeType = family.pipeMode?.PropertyType;
-                    MethodInfo dirty = pipeType == null ? null
-                        : AccessTools.Method(mapComp, "DirtyPipeGrid", new[] { pipeType });
-                    if (changed == null || dirty == null || family.cells?.FieldType != typeof(HashSet<IntVec3>))
-                    {
-                        Log.Warning(ABLog.Tag + " Could not bind Dubs Central Heating riser rebuilds.");
-                        continue;
-                    }
-                    dchHeatingGrid = (mapComp, dirty, Enum.Parse(pipeType, "Heating"));
+                    Log.Warning(ABLog.Tag + " Could not bind Dubs Central Heating riser rebuilds.");
+                    continue;
                 }
 
                 family.rebuild = rebuild;
@@ -282,20 +279,31 @@ namespace AsAboveSoBelow
         private static int PipeMode(Family family, object pipe) =>
             Convert.ToInt32(family.pipeMode.GetValue(pipe));
 
-        internal static void NotifyHeatingRiserChanged(Map map)
+        /// <summary>Queue a full rebuild of each carrier's pipe layer. A carrier that stays
+        /// spawned while a column edge changes gives the host nothing to rebuild from.</summary>
+        internal static void NotifyCarriersChanged(Map map, List<Thing> carriers)
         {
-            var (host, dirty, layer) = dchHeatingGrid;
-            if (host == null || map == null || !ABGuard.On(ABGuard.Utilities))
-                return;
+            foreach (KeyValuePair<Type, Family> entry in families)
+            {
+                Family family = entry.Value;
+                if (!(map.GetComponent(entry.Key) is MapComponent host))
+                    continue;
 
-            try
-            {
-                if (map.GetComponent(host) is MapComponent component)
-                    dirty.Invoke(component, new[] { layer });
-            }
-            catch (Exception e)
-            {
-                ABGuard.Disable(ABGuard.Utilities, e, "Dubs Central Heating riser change");
+                foreach (Thing carrier in carriers)
+                {
+                    if (!(carrier is ThingWithComps twc))
+                        continue;
+
+                    foreach (ThingComp pipe in twc.AllComps)
+                    {
+                        if (!family.compPipe.IsInstanceOfType(pipe))
+                            continue;
+                        if (family.dirty != null)
+                            family.dirty.Invoke(host, new[] { family.pipeMode.GetValue(pipe) });
+                        else
+                            family.dirtyAll?.Invoke(host, null);
+                    }
+                }
             }
         }
 
@@ -307,8 +315,7 @@ namespace AsAboveSoBelow
 
             foreach (Thing lower in map.listerThings.ThingsOfDef(carrier))
             {
-                // Stacked risers share carriers. Each edge needs an enabled riser at its lower end.
-                if (!lower.Spawned || !HasHeatingRiser(map, lower.Position)
+                if (!lower.Spawned || !ABColumnLink.EdgeEnabled(map, lower.Position, DchHeatingNetworkId)
                     || !ABColumnLink.TryPartnerCells(map, lower.Position, out IntVec3 up, out _) || !up.IsValid)
                     continue;
 
@@ -323,22 +330,11 @@ namespace AsAboveSoBelow
             }
         }
 
-        private static bool HasHeatingRiser(Map map, IntVec3 cell)
-        {
-            foreach (Thing thing in cell.GetThingList(map))
-                if (thing is Building_ABColumn riser && riser.Spawned && riser.IsNetworkEnabled(DchHeatingNetworkId))
-                    return true;
-
-            return false;
-        }
-
         private static readonly List<Thing> partners = new List<Thing>();
 
         private static void MergeFor(Map map, Family fam, object holder, int rebuiltLayer)
         {
-            // Both ends of a link are the SAME carrier def now, so this walks every pair
-            // twice - once from each end. Harmless: the second visit lands in Join's
-            // "already the same net" early-out.
+            // Each edge is visited from both ends; the second visit finds one net already.
             List<ABNetwork> nets = ABColumnNetworks.All;
             int matched = 0;
             int carriers = 0;
