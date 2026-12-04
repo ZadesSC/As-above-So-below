@@ -69,15 +69,14 @@ namespace AsAboveSoBelow
 
         private const float RerollHeaderStrip = 70f;
 
-        /// <summary>Headroom for the preview widget's texture and colour buffer.
+        /// <summary>Starting height for Map Preview's size cap, which is 500 by default.
         ///
-        /// The widget is built as <c>new MapPreviewWidgetWithPreloader(MapSizeUtility.MaxMapSize)</c>
-        /// and the request's TextureSize is taken from that texture, while
-        /// <c>QueuePreviewRequest</c> THROWS when MapSize exceeds TextureSize. Their default
-        /// cap is 500, and a stacked map is up to 7 x 128 = 896 rows, so the cap has to rise
-        /// or every banded preview dies with "Map size exceeds max preview size". Only z is
-        /// raised: x is still the clamp for ordinary previews (quest sites and the like) and
-        /// shrinking it would break them.</summary>
+        /// <c>DetermineMapSize</c> clamps to <c>MaxMapSize</c> after the size transforms, and
+        /// the preview window builds its widget texture at <c>MaxMapSize</c>. 1024 covers
+        /// every plan inside the cell budget (the tallest is 7 x 128 = 896 rows). With the
+        /// budget lifted a stack can be any height, so <see cref="RaiseMaxMapSize"/> and
+        /// <see cref="PrepareWindow"/> grow the cap and the texture when a taller one is
+        /// asked for.</summary>
         private const int MaxStackedZ = 1024;
 
         private static bool resolved;
@@ -93,6 +92,12 @@ namespace AsAboveSoBelow
         private static MethodInfo mapPosFromScreenPos;
 
         private static MethodInfo widgetPreviewMap;
+
+        private static MethodInfo widgetTexture;
+
+        private static FieldInfo windowPreviewWidget;
+
+        private static FieldInfo maxMapSizeField;
 
         private static MethodInfo rerollUpdateElementSize;
 
@@ -224,6 +229,7 @@ namespace AsAboveSoBelow
                 if (windowType != null)
                 {
                     onWorldTileSelected = AccessTools.Method(windowType, "OnWorldTileSelected");
+                    windowPreviewWidget = AccessTools.Field(windowType, "_previewWidget");
                 }
             });
 
@@ -234,6 +240,7 @@ namespace AsAboveSoBelow
                 {
                     mapPosFromScreenPos = AccessTools.Method(widgetType, "MapPosFromScreenPos");
                     widgetPreviewMap = AccessTools.PropertyGetter(widgetType, "PreviewMap");
+                    widgetTexture = AccessTools.PropertyGetter(widgetType, "Texture");
                 }
             });
 
@@ -339,20 +346,68 @@ namespace AsAboveSoBelow
         /// <summary>
         /// The no-Harmony half, using their own public integration points.
         ///
-        /// MUST run before the preview window is first opened: the widget is a field
-        /// initialiser on <c>MapPreviewWindow</c>, so it snapshots MaxMapSize at construction
-        /// and its texture size is fixed from then on. Startup (via HarmonyBoot's
-        /// StaticConstructorOnStartup) is comfortably early enough.
+        /// The preview window's widget is a field initialiser, so its texture is built at
+        /// whatever MaxMapSize is when the window is constructed. Raising the cap at startup
+        /// means that texture already fits every plan inside the cell budget.
         /// </summary>
         private static void RaiseSizeCaps()
         {
-            FieldInfo maxField = AccessTools.Field(sizeUtilType, "MaxMapSize");
-            if (maxField != null && maxField.GetValue(null) is IntVec2 max && max.z < MaxStackedZ)
+            maxMapSizeField = AccessTools.Field(sizeUtilType, "MaxMapSize");
+            if (maxMapSizeField != null && maxMapSizeField.GetValue(null) is IntVec2 max)
             {
-                maxField.SetValue(null, new IntVec2(max.x, MaxStackedZ));
+                RaiseMaxMapSize(new IntVec2(max.x, MaxStackedZ));
             }
 
             TryRegisterSizeTransform();
+        }
+
+        /// <summary>Raise Map Preview's size cap so it does not clamp <paramref name="size"/>.
+        /// Never lowers it. A clamped stack is no use: the gensteps would run on a map of
+        /// the wrong height, and neither the generation patches nor the crop would
+        /// recognise it as a stack.</summary>
+        private static void RaiseMaxMapSize(IntVec2 size)
+        {
+            if (maxMapSizeField == null || !(maxMapSizeField.GetValue(null) is IntVec2 max)
+                || (max.x >= size.x && max.z >= size.z))
+            {
+                return;
+            }
+            maxMapSizeField.SetValue(null, new IntVec2(Math.Max(max.x, size.x), Math.Max(max.z, size.z)));
+        }
+
+        /// <summary>
+        /// Runs before <c>MapPreviewWindow.OnWorldTileSelected</c>. Returns the size that
+        /// call is about to preview, or (0, 0) if it can't be worked out.
+        ///
+        /// The window sets the request's TextureSize from its widget texture, and
+        /// <c>QueuePreviewRequest</c> throws when MapSize exceeds TextureSize. The texture
+        /// was sized when the window was built, so grow it here if the cap has risen since.
+        /// </summary>
+        internal static IntVec2 PrepareWindow(object window, object[] args)
+        {
+            if (determineMapSize == null || args == null)
+            {
+                return default;
+            }
+            ParameterInfo[] ps = determineMapSize.GetParameters();
+            object[] call = new object[ps.Length];
+            for (int i = 0; i < ps.Length; i++)
+            {
+                Type wanted = ps[i].ParameterType;
+                call[i] = Array.Find(args, a => a != null && wanted.IsInstanceOfType(a));
+            }
+            if (!(determineMapSize.Invoke(null, call) is IntVec2 size))
+            {
+                return default;
+            }
+
+            object widget = windowPreviewWidget?.GetValue(window);
+            Texture2D texture = widget == null ? null : widgetTexture?.Invoke(widget, null) as Texture2D;
+            if (texture != null && (texture.width < size.x || texture.height < size.z))
+            {
+                texture.Reinitialize(Math.Max(texture.width, size.x), Math.Max(texture.height, size.z));
+            }
+            return size;
         }
 
         /// <summary>
@@ -455,6 +510,8 @@ namespace AsAboveSoBelow
                     return size;
                 }
                 IntVec2 stacked = Stacked(size.x, size.z);
+                // Their clamp runs straight after the transforms.
+                RaiseMaxMapSize(stacked);
                 ABLog.Dev("Map Preview transform CALLED: in=" + size.x + "x" + size.z
                     + " bands=" + ABV2.BandCount + " -> " + stacked.x + "x" + stacked.z);
                 return stacked;
@@ -738,11 +795,18 @@ namespace AsAboveSoBelow
         /// they think they are previewing, wrong for the single square band we are actually
         /// showing. The height already equals PreviewWindowSize (z is the larger side), so
         /// only the width needs restating, in the BAND's proportions.
+        ///
+        /// <paramref name="mapSize"/> is the size being previewed, from
+        /// <see cref="PrepareWindow"/>. A preview that is not our stack keeps their window.
         /// </summary>
-        internal static void FixWindowAspect(object windowObj)
+        internal static void FixWindowAspect(object windowObj, IntVec2 mapSize)
         {
             Window window = windowObj as Window;
             if (window == null || lastBandHeight <= 0)
+            {
+                return;
+            }
+            if (mapSize.z > 0 && !TryBandRows(mapSize.z, out int _, out int _))
             {
                 return;
             }
@@ -791,9 +855,7 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
-                // Postfix on the CLAMPED entry point deliberately: their clamp would cut a
-                // stacked height back to MaxMapSize, and answering last means our value is
-                // the one that survives.
+                // This runs after their clamp, so the stacked height survives it.
                 __result = MapPreviewCompat.Stacked(__result.x, __result.z);
             }
             catch (Exception e)
@@ -831,8 +893,9 @@ namespace AsAboveSoBelow
         }
     }
 
-    /// <summary>Keep the preview window square instead of a tall sliver - see
-    /// <see cref="MapPreviewCompat.FixWindowAspect"/>.</summary>
+    /// <summary>Before the window queues a preview, make its texture big enough - see
+    /// <see cref="MapPreviewCompat.PrepareWindow"/>. Afterwards, keep the window square
+    /// instead of a tall sliver - see <see cref="MapPreviewCompat.FixWindowAspect"/>.</summary>
     [HarmonyPatch]
     public static class Patch_MapPreview_ABWindowAspect
     {
@@ -846,13 +909,29 @@ namespace AsAboveSoBelow
             return MapPreviewCompat.OnWorldTileSelectedTarget;
         }
 
-        private static void Postfix(object __instance)
+        private static void Prefix(object __instance, object[] __args, out IntVec2 __state)
+        {
+            __state = default;
+            try
+            {
+                if (ABV2.Enabled && ABV2.BandCount > 1)
+                {
+                    __state = MapPreviewCompat.PrepareWindow(__instance, __args);
+                }
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " Map Preview window size patch threw: " + e, 762195908);
+            }
+        }
+
+        private static void Postfix(object __instance, IntVec2 __state)
         {
             try
             {
                 if (ABV2.Enabled && ABV2.BandCount > 1)
                 {
-                    MapPreviewCompat.FixWindowAspect(__instance);
+                    MapPreviewCompat.FixWindowAspect(__instance, __state);
                 }
             }
             catch (Exception e)
