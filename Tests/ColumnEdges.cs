@@ -8,6 +8,7 @@ using RimWorld;
 using Rwtf;
 using UnityEngine;
 using Verse;
+using Verse.AI.Group;
 
 // Issue #14: carriers only join floors where an enabled column stands on the lower floor.
 // Standalone rwtf adapter (Harmony + this mod). Host config: fixtureMode "scenario", progression
@@ -22,8 +23,10 @@ using Verse;
 //                            (columns on 0 and 2), B joined and C split. Stack D (x=60): a lone column switched
 //                            off and removed, so both its carriers despawn.
 //   aasb.column-edges.pipes  Needs at least one of Dubs Bad Hygiene (sewage, x=20), Dubs Central Heating
-//                            (heating, x=34) or VE Chemfuel (chemfuel, x=48); run each alone, since DBH and DCH
-//                            together share DubCore and fail rwtf's input identity. On four floors: columns on 0
+//                            (heating, x=34), VE Chemfuel (chemfuel, x=48), Rimatomics (steam x=20, cooling x=34),
+//                            Rimefeller (oil, x=48) or Eccentric Defense Grid (conduit, x=48). Run each alone: the
+//                            stacks share positions, and DBH with DCH share DubCore and fail rwtf's input identity.
+//                            The column for each stack is the one its network's type asks for. On four floors: columns on 0
 //                            and 2 keep 0-1 and 2-3 apart, a floor-1 column joins them, switching it off or
 //                            deconstructing it splits them again, removing the floor-0 column leaves 1-3 joined.
 //                            A lone stack (x+6, floors 0-2) has one column switched off and removed, then the
@@ -33,7 +36,10 @@ using Verse;
 //                            the middle one removed and rebuilt (x+8). The reload checks every stack. Every net
 //                            check also needs exactly one registered net to list the floor's probe pipe or
 //                            conduit, and after every settle and after the reload the whole host manager must be
-//                            consistent (no comp in two nets, none stranded, VE's net count in sync).
+//                            consistent (no comp in two nets, none stranded, VE's net count in sync). Networks
+//                            with a valve (Rimatomics, Rimefeller) also get a valve stack (x+11, z=38, floors 0-2):
+//                            a valve beside the floor-1 carrier with a pipe beyond it, closed and reopened while
+//                            columns beside it are switched off, removed and rebuilt, then removed while closed.
 
 public sealed class ColumnEdgesFixture : FixtureProvider
 {
@@ -126,6 +132,28 @@ public sealed class ColumnEdgesFixture : FixtureProvider
         }
         map.roofCollapseBuffer.Clear();
         map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        RemoveHostiles(c, map);
+    }
+
+    /// <summary>Faction-level hostility. Pawn.HostileTo let sleeping mechanoids through
+    /// in testing, and those are the pawns that wake later and attack.</summary>
+    private static bool IsHostile(Pawn p) =>
+        p.RaceProps.IsMechanoid && p.Faction != Faction.OfPlayer
+        || p.Faction != null && p.Faction != Faction.OfPlayer && p.Faction.HostileTo(Faction.OfPlayer);
+
+    /// <summary>Map generation can place sleeping mechanoids (LordJob_SleepThenAssaultColony)
+    /// on or near the cleared floors. Building next to them wakes them, and they then wreck
+    /// the probe lamps, generators and supports on floor 0. Remove every spawned pawn hostile
+    /// to the player, and their lords.</summary>
+    private static void RemoveHostiles(Context c, Map map)
+    {
+        var hostiles = map.mapPawns.AllPawnsSpawned.Where(IsHostile).ToList();
+        var removed = hostiles.Select(p => p.def.defName + "@" + p.Position + ":" + (p.GetLord()?.LordJob?.GetType().Name ?? "none")).ToArray();
+        foreach (var lord in hostiles.Select(p => p.GetLord()).Where(l => l != null).Distinct().ToList())
+            map.lordManager.RemoveLord(lord);
+        foreach (var pawn in hostiles)
+            pawn.Destroy();
+        c.Event("fixture-hostiles-removed", new { count = removed.Length, removed });
     }
 
     private static CellRect Cleared(int floor) => new CellRect(14, 20 + 64 * floor, 56, 22);
@@ -135,7 +163,71 @@ public sealed class ColumnEdgesFixture : FixtureProvider
         var bands = c.Map.GetComponent<ABBandMap>();
         bool passed = c.Map.Size.x == 64 * Floors && bands.Banded && bands.bandCount == Floors && bands.Slot == 64;
         c.Check("four-floor fixture " + stage, passed);
+        var hostiles = c.Map.mapPawns.AllPawnsSpawned.Where(IsHostile)
+            .Select(p => p.def.defName + "@" + p.Position).ToArray();
+        c.Check("no hostile pawns on the fixture map " + stage, hostiles.Length == 0, hostiles);
         c.Event("fixture-validation", new { stage, supported = true, passed, invariants = Contract.Invariants });
+    }
+}
+
+/// <summary>Records every building that despawns or takes damage during a run, with the tick,
+/// mode and call stack, so a building that vanishes from the fixture can be traced.</summary>
+internal static class DespawnTrace
+{
+    private static Harmony harmony;
+    private static Context ctx;
+    private static int damageEvents;
+
+    public static void Start(Context c)
+    {
+        ctx = c;
+        damageEvents = 0;
+        if (harmony != null)
+        {
+            c.Event("trace-start", new { patched = harmony.GetPatchedMethods().Count() });
+            return;
+        }
+        harmony = new Harmony("aasb.tests.despawn-trace");
+        harmony.Patch(AccessTools.Method(typeof(Thing), nameof(Thing.DeSpawn)),
+            prefix: new HarmonyMethod(typeof(DespawnTrace), nameof(DeSpawnPrefix)));
+        harmony.Patch(AccessTools.Method(typeof(Thing), nameof(Thing.TakeDamage)),
+            prefix: new HarmonyMethod(typeof(DespawnTrace), nameof(DamagePrefix)));
+        c.Event("trace-start", new { patched = harmony.GetPatchedMethods().Count() });
+    }
+
+    private static string Stack() =>
+        string.Join(" | ", Environment.StackTrace.Split('\n').Skip(3).Take(14).Select(l => l.Trim()));
+
+    private static void DeSpawnPrefix(Thing __instance, DestroyMode mode)
+    {
+        try
+        {
+            if (ctx == null || !(__instance is Building) || __instance.Map == null
+                || ABColumnNetworks.IsCarrier(__instance.def))
+                return;
+            ctx.Event("building-despawn", new
+            {
+                def = __instance.def.defName, pos = __instance.Position.ToString(), mode = mode.ToString(),
+                tick = Find.TickManager.TicksGame, hp = __instance.HitPoints, stack = Stack()
+            });
+        }
+        catch (Exception e) { Log.ErrorOnce("despawn trace threw: " + e, 0x51A7E1); }
+    }
+
+    private static void DamagePrefix(Thing __instance, DamageInfo dinfo)
+    {
+        try
+        {
+            if (ctx == null || !(__instance is Building) || __instance.Map == null || ++damageEvents > 200)
+                return;
+            ctx.Event("building-damage", new
+            {
+                def = __instance.def.defName, pos = __instance.Position.ToString(), damage = dinfo.Def?.defName,
+                amount = dinfo.Amount, instigator = dinfo.Instigator?.ToString(), tick = Find.TickManager.TicksGame,
+                stack = Stack()
+            });
+        }
+        catch (Exception e) { Log.ErrorOnce("damage trace threw: " + e, 0x51A7E2); }
     }
 }
 
@@ -170,6 +262,7 @@ public sealed class ColumnEdgesPowerScenario : Rwtf.Scenario
     {
         ctx = c;
         media = c.Parameter("media") == "1";
+        DespawnTrace.Start(c);
         priorPause = Prefs.PauseOnLoad;
         Prefs.PauseOnLoad = false;
         // Late evening, so lamp light and the no-power icon read in screenshots.
@@ -606,6 +699,7 @@ public sealed class ColumnEdgesPowerScenario : Rwtf.Scenario
     public override void AfterReload(Context c)
     {
         ctx = c;
+        DespawnTrace.Start(c);
         c.Wait(() => Map.powerNetManager.AllNetsListForReading.Count > 0, 60, 30, "power nets after reload");
         int start = c.Tick;
         c.Wait(() => c.Tick >= start + 10, 60, 30, "settle after reload");
@@ -630,15 +724,61 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
         (20, "sewagePipeStuff", "AB_ColumnPipe", "DubsBadHygiene.Sewage"),
         (34, "HeatingPipe", "AB_ColumnClimate", "DubsCentralHeating.Heating"),
         (48, "VCHE_ChemfuelPipe", "AB_ColumnPipe", "VEF.VCHE_ChemfuelNet"),
+        (20, "steamPipe", "AB_ColumnPipe", "Rimatomics.Steam"),
+        (34, "coolingPipe", "AB_ColumnClimate", "Rimatomics.Cooling"),
+        (48, "OilPipeline", "AB_ColumnPipe", "Rimefeller.Oil"),
+        (48, "Eccentric_DefenseConduit", "AB_ColumnData", "Eccentric.DefenseGrid"),
     };
+
+    /// <summary>Valve defs for networks that have one. The valve stack puts one beside a carrier.</summary>
+    private static readonly Dictionary<string, string> Valves = new Dictionary<string, string>
+    {
+        { "Rimatomics.Steam", "steamValve" },
+        { "Rimatomics.Cooling", "coolantValve" },
+        { "Rimefeller.Oil", "pipelineValve" },
+    };
+
+    /// <summary>The loaded stacks, with each column def taken from the network's own column type.</summary>
+    private static (int x, string pipe, string column, string network)[] LoadedStacks() => AllStacks
+        .Where(st => DefDatabase<ThingDef>.GetNamedSilentFail(st.pipe) != null && ABColumnNetworks.ById(st.network)?.carrier != null)
+        .Select(st => (st.x, st.pipe, "AB_Column" + ABColumnNetworks.ById(st.network).type, st.network)).ToArray();
 
     private readonly List<(string label, Func<bool> run, int max)> steps = new List<(string, Func<bool>, int)>();
     private readonly List<string> timedOut = new List<string>();
     private Context ctx;
-    private int step, frames;
+    private int step, frames, wait, writeFrames;
+    private bool media;
+    private string pendingShot, writing;
+    private readonly List<string> missingShots = new List<string>();
+
+    /// <summary>With media on, select the probe pipe at <paramref name="cell"/> with god mode on,
+    /// so Dubwise pipes show their grid id, and save a screenshot.</summary>
+    private void Shot(string name, IntVec3 cell, string pipeDef, int floor)
+    {
+        Do(() =>
+        {
+            if (!media) return;
+            DebugSettings.godMode = true;
+            Messages.Clear();
+            Find.Selector.ClearSelection();
+            var pipe = cell.GetThingList(Map).FirstOrDefault(t => t.def.defName == pipeDef);
+            if (pipe != null) Find.Selector.Select(pipe, false, false);
+            ABBandView.SetBand(Map, floor, false);
+            Find.CameraDriver.SetRootPosAndSize(new Vector3(cell.x + 0.5f, 0f, cell.z + 0.5f), 9f);
+            wait = 20;
+        });
+        Do(() => { if (media) pendingShot = name; wait = 15; });
+    }
+
+    private void Shots(string name, Func<(int x, string pipe, string column, string network), int> xOf, int z, params int[] floors)
+    {
+        foreach (var stack in Stacks)
+            foreach (int floor in floors)
+                Shot(stack.network + "-" + name + "-floor" + floor, new IntVec3(xOf(stack) + 1, 0, z + 64 * floor), stack.pipe, floor);
+    }
 
     public override string Id => "aasb.column-edges.pipes";
-    public override string Intent => "Dubs and VE pipe nets only join floors through an enabled lower column";
+    public override string Intent => "Dubs, VE, Rimatomics, Rimefeller and Eccentric nets only join floors through an enabled lower column";
     public override string ProgressionMode => "native-frames-v1";
     public override string EvidenceLevel => "direct-api";
     public override string[] SupportedGameVersions => new[] { "1.7" };
@@ -648,25 +788,34 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
 
     private static Map Map => Find.CurrentMap;
 
-    private const int OrderA = 3, OrderB = 8, OrderZ = 34;
+    private const int OrderA = 3, OrderB = 8, OrderZ = 34, ValveOffset = 11, ValveZ = 38;
 
     /// <summary>Base z of the stack whose column stands at <paramref name="x"/>.</summary>
-    private static int Z(int x) => AllStacks.Any(st => x == st.x + OrderA || x == st.x + OrderB) ? OrderZ : 30;
+    private static int Z(int x) =>
+        AllStacks.Any(st => x == st.x + OrderA || x == st.x + OrderB) ? OrderZ
+        : AllStacks.Any(st => x == st.x + ValveOffset) ? ValveZ : 30;
 
     private static IntVec3 ColumnCell(int x, int floor) => new IntVec3(x, 0, Z(x) + 64 * floor);
 
     public override void Setup(Context c)
     {
         ctx = c;
-        Stacks = AllStacks.Where(st => DefDatabase<ThingDef>.GetNamedSilentFail(st.pipe) != null
-            && ABColumnNetworks.ById(st.network)?.carrier != null).ToArray();
+        Stacks = LoadedStacks();
+        media = c.Parameter("media") == "1";
+        DespawnTrace.Start(c);
         c.Check("a pipe network is loaded", Stacks.Length > 0, Stacks.Select(st => st.network).ToArray());
-        c.Event("pipe-stacks", new { stacks = Stacks.Select(st => st.network).ToArray() });
+        c.Check("loaded stacks do not overlap", Stacks.Select(st => st.x).Distinct().Count() == Stacks.Length,
+            Stacks.Select(st => st.network + "@" + st.x).ToArray());
+        c.Event("pipe-stacks", new { stacks = Stacks.Select(st => st.network + " " + st.column).ToArray() });
         foreach (var stack in Stacks)
         {
-            foreach (var research in c.Def<ThingDef>(stack.pipe).researchPrerequisites ?? new List<ResearchProjectDef>())
-                if (!research.IsFinished)
-                    Find.ResearchManager.FinishProject(research, false, null, false);
+            var research = (c.Def<ThingDef>(stack.pipe).researchPrerequisites ?? new List<ResearchProjectDef>())
+                .Concat(ABColumnNetworks.ById(stack.network).Research ?? new List<ResearchProjectDef>());
+            if (Valves.TryGetValue(stack.network, out string valveDef))
+                research = research.Concat(c.Def<ThingDef>(valveDef).researchPrerequisites ?? new List<ResearchProjectDef>());
+            foreach (var project in research.Distinct().ToList())
+                if (!project.IsFinished)
+                    Find.ResearchManager.FinishProject(project, false, null, false);
             for (int floor = 0; floor < 4; floor++)
             {
                 Place(c, stack.pipe, new IntVec3(stack.x + 1, 0, 30 + 64 * floor));
@@ -681,16 +830,29 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
                     Place(c, stack.pipe, new IntVec3(stack.x + offset + 1, 0, OrderZ + 64 * floor));
                     Place(c, stack.pipe, new IntVec3(stack.x + offset + 2, 0, OrderZ + 64 * floor));
                 }
+                if (floor < 3 && Valves.TryGetValue(stack.network, out string valve))
+                {
+                    int vx = stack.x + ValveOffset;
+                    Place(c, stack.pipe, new IntVec3(vx + 1, 0, ValveZ + 64 * floor));
+                    Place(c, stack.pipe, new IntVec3(vx + 2, 0, ValveZ + 64 * floor));
+                    if (floor == 1)
+                    {
+                        Place(c, valve, new IntVec3(vx - 1, 0, ValveZ + 64 * floor));
+                        Place(c, stack.pipe, new IntVec3(vx - 2, 0, ValveZ + 64 * floor));
+                    }
+                }
             }
         }
 
         Do(() => Each(s => { Column(s.x, s.column, 0); Column(s.x, s.column, 2); }));
         Settle();
         Do(() => Each(s => CheckSplit("1 columns on 0 and 2", s)));
+        Shots("1-split", s => s.x, 30, 1, 2);
 
         Do(() => Each(s => Column(s.x, s.column, 1)));
         Settle();
         Do(() => Each(s => CheckNets("2 floor-1 column joins floors 0-3", s, 0, 1, 2, 3)));
+        Shots("2-joined", s => s.x, 30, 1, 2);
 
         Do(() => Each(s => Toggle(s, true)));
         Settle();
@@ -699,6 +861,7 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
             ctx.Check(s.network + " 3 carriers stay on floors 1-2", Carrier(s, 1) != null && Carrier(s, 2) != null);
             CheckSplit("3 floor-1 column off", s);
         }));
+        Shots("3-toggled-off", s => s.x, 30, 1, 2);
         Do(() => Each(s => Toggle(s, false)));
         Settle();
         Do(() => Each(s => CheckNets("3 floor-1 column back on rejoins floors 0-3", s, 0, 1, 2, 3)));
@@ -785,6 +948,96 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
         Do(() => EachOrder(OrderB, s => Column(s.x, s.column, 1)));
         Settle();
         Do(() => EachOrder(OrderB, s => CheckNets("R2 middle rebuilt: floors 0-3 one net", s, 0, 1, 2, 3)));
+
+        // Valve stack (floors 0-2): a valve beside the floor-1 carrier, with a pipe beyond it.
+        Do(() => EachValve(v => { Column(v.x, v.column, 0); Column(v.x, v.column, 1); }));
+        Settle();
+        Do(() => EachValve(v =>
+        {
+            CheckNets("V1 columns on 0 and 1: floors 0-2 one net", v, 0, 1, 2);
+            CheckBeyondValve("V1 open valve joins the pipe beyond it", v, true);
+        }));
+        foreach (var stack in Stacks.Where(st => Valves.ContainsKey(st.network)))
+            Shot(stack.network + "-V1-open-valve-beyond", new IntVec3(stack.x + ValveOffset - 2, 0, ValveZ + 64), stack.pipe, 1);
+        Do(() => EachValve(v => Flick(v, false)));
+        Settle();
+        Do(() => EachValve(v =>
+        {
+            CheckNets("V2 valve closed: floors 0-2 still one net", v, 0, 1, 2);
+            CheckBeyondValve("V2 closed valve cuts off the pipe beyond it", v, false);
+        }));
+        foreach (var stack in Stacks.Where(st => Valves.ContainsKey(st.network)))
+        {
+            int vx = stack.x + ValveOffset;
+            Shot(stack.network + "-V2-closed-valve-near", new IntVec3(vx + 1, 0, ValveZ + 64), stack.pipe, 1);
+            Shot(stack.network + "-V2-closed-valve-beyond", new IntVec3(vx - 2, 0, ValveZ + 64), stack.pipe, 1);
+        }
+        Do(() => EachValve(v => Toggle(v, true, 1)));
+        Settle();
+        Do(() => EachValve(v =>
+        {
+            CheckNets("V3 floor-1 column off beside the closed valve: floors 0-1 joined", v, 0, 1);
+            CheckApart("V3 floor-1 column off beside the closed valve: floor 2 separate", v, 1, 2);
+            CheckBeyondValve("V3 pipe beyond the closed valve stays separate", v, false);
+        }));
+        Do(() => EachValve(v => ColumnAt(v.x, 0).Destroy(DestroyMode.Deconstruct)));
+        Settle();
+        Do(() => EachValve(v =>
+        {
+            ctx.Check(v.network + " V4 floor-0 column removed: no carrier beside the valve", Carrier(v, 1) == null);
+            CheckApart("V4 floor-0 column removed: floors 0 and 1 separate", v, 0, 1);
+        }));
+        Do(() => EachValve(v => Flick(v, true)));
+        Settle();
+        Do(() => EachValve(v => CheckBeyondValve("V5 reopened valve with no carrier between: pipe beyond stays separate", v, false)));
+        Do(() => EachValve(v => { Column(v.x, v.column, 0); Toggle(v, false, 1); }));
+        Settle();
+        Do(() => EachValve(v =>
+        {
+            CheckNets("V5 columns back: floors 0-2 one net", v, 0, 1, 2);
+            CheckBeyondValve("V5 columns back: pipe beyond the valve joined", v, true);
+        }));
+        Do(() => EachValve(v => Flick(v, false)));
+        Settle();
+        Do(() => EachValve(v => ColumnAt(v.x, 1).Destroy(DestroyMode.Deconstruct)));
+        Settle();
+        Do(() => EachValve(v => ValveAt(v)?.Destroy(DestroyMode.Deconstruct)));
+        Settle();
+        Do(() => EachValve(v =>
+        {
+            ctx.Check(v.network + " V6 closed valve deconstructed", ValveAt(v) == null);
+            CheckNets("V6 after the closed valve goes: floors 0-1 joined", v, 0, 1);
+            CheckApart("V6 after the closed valve goes: floor 2 separate", v, 1, 2);
+        }));
+    }
+
+    private static void EachValve(Action<(int x, string pipe, string column, string network)> action)
+    {
+        foreach (var stack in Stacks)
+            if (Valves.ContainsKey(stack.network))
+                action((stack.x + ValveOffset, stack.pipe, stack.column, stack.network));
+    }
+
+    private static Thing ValveAt((int x, string pipe, string column, string network) v) =>
+        new IntVec3(v.x - 1, 0, ValveZ + 64).GetThingList(Map).FirstOrDefault(t => t.def.defName == Valves[v.network]);
+
+    private void Flick((int x, string pipe, string column, string network) v, bool on)
+    {
+        var flick = (ValveAt(v) as ThingWithComps)?.GetComp<CompFlickable>();
+        ctx.Check(v.network + " valve found to switch " + (on ? "on" : "off"), flick != null && flick.SwitchIsOn != on);
+        if (flick == null) return;
+        Traverse.Create(flick).Field("wantSwitchOn").SetValue(on);
+        flick.SwitchIsOn = on;
+    }
+
+    /// <summary>Whether the pipe beyond the floor-1 valve shares floor 1's net.</summary>
+    private void CheckBeyondValve(string name, (int x, string pipe, string column, string network) v, bool joined)
+    {
+        var (far, farHolders, farRegistered) = ProbeAt(new IntVec3(v.x - 2, 0, ValveZ + 64), v.pipe);
+        var near = Net(v, 1);
+        bool farLive = far != null && farRegistered && farHolders == 1;
+        bool pass = farLive && near.live && ReferenceEquals(far, near.net) == joined;
+        ctx.Check(v.network + " " + name, pass, new { farLive, farHolders, nearLive = near.live, same = ReferenceEquals(far, near.net), floors = Describe(v) });
     }
 
     private static void EachOrder(int offset, Action<(int x, string pipe, string column, string network)> action)
@@ -793,10 +1046,9 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
             action((stack.x + offset, stack.pipe, stack.column, stack.network));
     }
 
-    /// <summary>The whole host manager: for VE, every registered net's comps point back at it,
-    /// no comp or storage is in two nets, every spawned transmitting comp is in its registered
-    /// net, and the ticked net count matches the list. For Dubs, no thing is in two nets of one
-    /// pipe type.</summary>
+    /// <summary>The whole host manager: every registered net's members point back at it,
+    /// nothing is in two nets, and nothing spawned is left on a dead or unregistered net. VE
+    /// also needs its ticked net count to match the list. Missing reflection fails the check.</summary>
     private void CheckManager(string name)
     {
         var problems = new List<string>();
@@ -841,28 +1093,155 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
                 }
             }
         }
-        foreach (var component in Map.components)
-        {
-            if (!(AccessTools.Field(component.GetType(), "PipeNets")?.GetValue(component) is Array dubsNets))
-                continue;
-            var seen = new HashSet<(object, object)>();
-            foreach (var net in dubsNets.Cast<object>())
-            {
-                object type = Traverse.Create(net).Field("NetType").GetValue() ?? Traverse.Create(net).Property("NetType").GetValue();
-                if (!(AccessTools.Field(net.GetType(), "PipedThings")?.GetValue(net) is System.Collections.IEnumerable things))
-                    continue;
-                foreach (var thing in things.Cast<object>().Distinct())
-                {
-                    if (!seen.Add((type, thing)))
-                        problems.Add(component.GetType().Name + ": " + thing + " in two nets of type " + type);
-                }
-            }
-        }
+        CheckDubwise(problems);
+        CheckEccentric(problems);
         ctx.Check(name, problems.Count == 0, problems.Take(20).ToArray());
     }
 
     private static string Where(object comp) =>
         comp is ThingComp tc ? tc.parent + " at " + tc.parent.Position : comp?.ToString();
+
+    private static readonly string[] DubwiseHosts = { "DubsBadHygiene", "DubsCentralHeating", "Rimatomics", "Rimefeller" };
+
+    /// <summary>Dubwise hosts (Bad Hygiene, Central Heating, Rimatomics, Rimefeller): each pipe
+    /// in a net's PipedThings has a pipe comp of the net's type pointing at that net, no thing is
+    /// in two nets of one type, and every spawned open pipe comp points at a registered net of
+    /// its type that lists it. Closed valves are left out: hosts skip them in rebuilds.</summary>
+    private static void CheckDubwise(List<string> problems)
+    {
+        foreach (string host in DubwiseHosts)
+        {
+            bool expected = Stacks.Any(st => st.network.StartsWith(host + "."));
+            var component = Map.components.FirstOrDefault(m => m.GetType().Namespace == host
+                && AccessTools.Field(m.GetType(), "PipeNets") != null);
+            if (component == null)
+            {
+                if (expected)
+                    problems.Add(host + ": no map component with PipeNets");
+                continue;
+            }
+            var compType = AccessTools.TypeByName(host + ".CompPipe");
+            var netsField = AccessTools.Field(component.GetType(), "PipeNets");
+            var cachedField = AccessTools.Field(component.GetType(), "cachedPipes");
+            var refField = compType == null ? null : AccessTools.Field(compType, "pipeNetRef");
+            var modeProp = compType == null ? null : AccessTools.Property(compType, "mode");
+            var closedProp = compType == null ? null : AccessTools.Property(compType, "closed");
+            var netType = netsField.FieldType.GetElementType();
+            var thingsField = netType == null ? null : AccessTools.Field(netType, "PipedThings");
+            var typeField = netType == null ? null : AccessTools.Field(netType, "NetType");
+            var missing = new[] { ("CompPipe", (object)compType), ("cachedPipes", cachedField), ("pipeNetRef", refField),
+                ("mode", modeProp), ("closed", closedProp), ("PipedThings", thingsField), ("NetType", typeField) }
+                .Where(m => m.Item2 == null).Select(m => m.Item1).ToArray();
+            if (missing.Length > 0)
+            {
+                problems.Add(host + ": reflection did not resolve " + string.Join(", ", missing));
+                continue;
+            }
+            var nets = ((Array)netsField.GetValue(component)).Cast<object>().ToList();
+            var registered = new HashSet<object>(nets);
+            var seen = new HashSet<(int, object)>();
+            var listed = new Dictionary<object, HashSet<object>>();
+            foreach (var net in nets)
+            {
+                int type = Convert.ToInt32(typeField.GetValue(net));
+                var members = new HashSet<object>(((System.Collections.IEnumerable)thingsField.GetValue(net)).Cast<object>());
+                listed[net] = members;
+                foreach (var thing in members)
+                {
+                    if (!seen.Add((type, thing)))
+                        problems.Add(host + ": " + thing + " in two nets of type " + type);
+                    var twc = thing as ThingWithComps;
+                    if (twc == null || !twc.Spawned)
+                    {
+                        problems.Add(host + ": net lists " + thing + ", which is not spawned");
+                        continue;
+                    }
+                    if (!twc.AllComps.Any(cp => compType.IsInstanceOfType(cp)
+                        && Convert.ToInt32(modeProp.GetValue(cp)) == type && ReferenceEquals(refField.GetValue(cp), net)))
+                        problems.Add(host + ": " + twc + " at " + twc.Position + " listed by a type-" + type + " net it is not on");
+                }
+            }
+            foreach (var pipe in ((System.Collections.IEnumerable)cachedField.GetValue(component)).Cast<ThingComp>())
+            {
+                if (pipe.parent == null || !pipe.parent.Spawned || (bool)closedProp.GetValue(pipe))
+                    continue;
+                var net = refField.GetValue(pipe);
+                int mode = Convert.ToInt32(modeProp.GetValue(pipe));
+                if (net == null || !registered.Contains(net))
+                    problems.Add(host + ": " + Where(pipe) + " (type " + mode + ") has no registered net");
+                else if (Convert.ToInt32(typeField.GetValue(net)) != mode)
+                    problems.Add(host + ": " + Where(pipe) + " points at a net of another type");
+                else if (!listed[net].Contains(pipe.parent))
+                    problems.Add(host + ": " + Where(pipe) + " not listed by its own net");
+            }
+        }
+    }
+
+    /// <summary>Eccentric Defense Grid: each thing in a network's Things has its conduit pointing
+    /// at that network and its cells mapped to it, no thing is in two networks, and every
+    /// registered spawned conduit is on a registered network that lists it.</summary>
+    private static void CheckEccentric(List<string> problems)
+    {
+        bool expected = Stacks.Any(st => st.network.StartsWith("Eccentric."));
+        var grid = Map.components.FirstOrDefault(m => m.GetType().FullName == "EccentricDefenseGrid.DefenseGridMapComponent");
+        if (grid == null)
+        {
+            if (expected)
+                problems.Add("Eccentric: no DefenseGridMapComponent");
+            return;
+        }
+        var conduitType = AccessTools.TypeByName("EccentricDefenseGrid.CompDefenseConduit");
+        var networkType = AccessTools.TypeByName("EccentricDefenseGrid.DefenseGridNetwork");
+        var networksField = AccessTools.Field(grid.GetType(), "networks");
+        var conduitsField = AccessTools.Field(grid.GetType(), "conduits");
+        var byCellField = AccessTools.Field(grid.GetType(), "networksByCell");
+        var dirtyField = AccessTools.Field(grid.GetType(), "dirty");
+        var netField = conduitType == null ? null : AccessTools.Field(conduitType, "network");
+        var thingsProp = networkType == null ? null : AccessTools.Property(networkType, "Things");
+        var missing = new[] { ("CompDefenseConduit", (object)conduitType), ("networks", networksField), ("conduits", conduitsField),
+            ("networksByCell", byCellField), ("dirty", dirtyField), ("network", netField), ("Things", thingsProp) }
+            .Where(m => m.Item2 == null).Select(m => m.Item1).ToArray();
+        if (missing.Length > 0)
+        {
+            problems.Add("Eccentric: reflection did not resolve " + string.Join(", ", missing));
+            return;
+        }
+        if ((bool)dirtyField.GetValue(grid))
+            problems.Add("Eccentric: grid still dirty after settling");
+        var networks = ((System.Collections.IList)networksField.GetValue(grid)).Cast<object>().ToList();
+        var byCell = (Array)byCellField.GetValue(grid);
+        var owner = new Dictionary<object, object>();
+        foreach (var network in networks)
+        {
+            foreach (var thing in ((System.Collections.IList)thingsProp.GetValue(network)).Cast<ThingWithComps>())
+            {
+                if (owner.TryGetValue(thing, out var other) && other != network)
+                    problems.Add("Eccentric: " + thing + " in two networks");
+                owner[thing] = network;
+                foreach (var conduit in thing.AllComps.Where(cp => conduitType.IsInstanceOfType(cp)))
+                    if (!ReferenceEquals(netField.GetValue(conduit), network))
+                        problems.Add("Eccentric: " + Where(conduit) + " listed by a network it is not on");
+                if (!thing.Spawned)
+                {
+                    problems.Add("Eccentric: network lists " + thing + ", which is not spawned");
+                    continue;
+                }
+                foreach (var cell in thing.OccupiedRect())
+                    if (!ReferenceEquals(byCell.GetValue(cell.x + cell.z * Map.Size.x), network))
+                        problems.Add("Eccentric: cell " + cell + " of " + thing + " mapped to another network");
+            }
+        }
+        foreach (var conduit in ((System.Collections.IEnumerable)conduitsField.GetValue(grid)).Cast<ThingComp>())
+        {
+            if (conduit.parent == null || !conduit.parent.Spawned)
+                continue;
+            var network = netField.GetValue(conduit);
+            if (network == null || !networks.Contains(network))
+                problems.Add("Eccentric: " + Where(conduit) + " has no registered network");
+            else if (!owner.TryGetValue(conduit.parent, out var own) || own != network)
+                problems.Add("Eccentric: " + Where(conduit) + " not listed by its own network");
+        }
+    }
 
     private const int LoneOffset = 6;
 
@@ -930,10 +1309,22 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
 
     /// <summary>The floor's first pipe: its net, how many registered nets list the pipe, and
     /// whether its own net is registered. More than one holder is a duplicate net.</summary>
-    private static (object net, int holders, bool registered) Probe((int x, string pipe, string column, string network) s, int floor)
+    private static (object net, int holders, bool registered) Probe((int x, string pipe, string column, string network) s, int floor) =>
+        ProbeAt(new IntVec3(s.x + 1, 0, Z(s.x) + 64 * floor), s.pipe);
+
+    private static (object net, int holders, bool registered) ProbeAt(IntVec3 cell, string pipeDef)
     {
-        var pipe = new IntVec3(s.x + 1, 0, Z(s.x) + 64 * floor).GetThingList(Map).OfType<ThingWithComps>()
-            .FirstOrDefault(t => t.def.defName == s.pipe);
+        var pipe = cell.GetThingList(Map).OfType<ThingWithComps>().FirstOrDefault(t => t.def.defName == pipeDef);
+        var conduit = pipe?.AllComps.FirstOrDefault(cp => cp.GetType().FullName == "EccentricDefenseGrid.CompDefenseConduit");
+        if (conduit != null)
+        {
+            object conduitNet = AccessTools.Field(conduit.GetType(), "network").GetValue(conduit);
+            var grid = Map.components.FirstOrDefault(m => m.GetType().FullName == "EccentricDefenseGrid.DefenseGridMapComponent");
+            var networks = grid == null ? new List<object>()
+                : (AccessTools.Field(grid.GetType(), "networks").GetValue(grid) as System.Collections.IList).Cast<object>().ToList();
+            int holders = networks.Count(n => (AccessTools.Property(n.GetType(), "Things").GetValue(n) as System.Collections.IList).Contains(pipe));
+            return (conduitNet, holders, conduitNet != null && networks.Contains(conduitNet));
+        }
         var resource = pipe?.AllComps.FirstOrDefault(cp => cp.GetType().FullName == "PipeSystem.CompResource");
         if (resource != null)
         {
@@ -1007,6 +1398,33 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
     {
         if (Find.TickManager.CurTimeSpeed != TimeSpeed.Superfast)
             Find.TickManager.CurTimeSpeed = TimeSpeed.Superfast;
+        if (writing != null)
+        {
+            if (File.Exists(writing) || ++writeFrames > 120)
+            {
+                if (!File.Exists(writing)) missingShots.Add(writing);
+                writing = null;
+                wait = 5;
+            }
+            return false;
+        }
+        if (pendingShot != null)
+        {
+            if (--wait <= 0)
+            {
+                writing = Path.Combine(c.Output, pendingShot + ".png");
+                ScreenCapture.CaptureScreenshot(writing);
+                c.Event("screenshot", new { path = writing, tick = c.Tick });
+                writeFrames = 0;
+                pendingShot = null;
+            }
+            return false;
+        }
+        if (wait > 0)
+        {
+            wait--;
+            return false;
+        }
         if (step >= steps.Count)
             return true;
         var (label, run, max) = steps[step];
@@ -1028,18 +1446,33 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
     {
         c.Check("all steps ran", step >= steps.Count, new { step, of = steps.Count });
         c.Check("no step timed out", timedOut.Count == 0, new { timedOut });
+        c.Check("every screenshot was written", missingShots.Count == 0, new { missingShots });
+        if (Stacks.Any(st => st.network.StartsWith("Eccentric.")))
+        {
+            int forced = (int)AccessTools.Field(typeof(EccentricGridCompat), "rebuildsForced").GetValue(null);
+            int merges = (int)AccessTools.Field(typeof(EccentricGridCompat), "merges").GetValue(null);
+            c.Check("Eccentric dirty-flag rebuilds and merges ran", forced > 0 && merges > 0,
+                new { forced, merges, report = EccentricGridCompat.CounterReport() });
+        }
     }
 
     public override void AfterReload(Context c)
     {
         ctx = c;
-        Stacks = AllStacks.Where(st => ABColumnNetworks.ById(st.network)?.carrier != null).ToArray();
+        DespawnTrace.Start(c);
+        Stacks = LoadedStacks();
         int start = c.Tick;
         c.Wait(() => c.Tick >= start + 60, 120, 60, "settle after reload");
         Each(s => CheckSplit("6 reload with columns on 0 and 2", s));
         EachLone(l => CheckSwitchedOff("6 reload with the lone stack's floor-1 column off", l));
         EachOrder(OrderA, s => CheckNets("6 reload: bottom, top, then middle keeps floors 0-3 one net", s, 0, 1, 2, 3));
         EachOrder(OrderB, s => CheckNets("6 reload: middle removed and rebuilt keeps floors 0-3 one net", s, 0, 1, 2, 3));
+        EachValve(v => CheckSwitchedOff("6 reload: valve stack", v));
         CheckManager("6 reload: pipe managers consistent");
+        c.Event("adapter-counters", new
+        {
+            dubwise = Patch_DubsPipes_ABRiserLink.CounterReport(),
+            eccentric = EccentricGridCompat.CounterReport()
+        });
     }
 }
