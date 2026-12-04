@@ -140,13 +140,36 @@ internal static class ABNativePortals
     internal static bool UsesNativeRouting(Map map) =>
         active && map != null && ABBands.Banded(map);
 
-    private static bool CanCross(Pawn pawn, Building_Door near, Building_Door far) =>
-        pawn.Spawned && near.Spawned && far.Spawned && near.Map == pawn.Map && far.Map == pawn.Map
-        && !near.IsForbiddenToPass(pawn) && !far.IsForbiddenToPass(pawn)
-        && near.CanPhysicallyPass(pawn) && far.CanPhysicallyPass(pawn);
+    internal static bool CanUseMouths(Map map, Pawn pawn, Link link)
+    {
+        if (!link.Near.Spawned || !link.Far.Spawned || link.Near.Map != map || link.Far.Map != map)
+            return false;
+
+        // Test the live grid even when the geometry is cached. New requests must omit
+        // a blocked edge so replanning from a rejected carry cannot select it again.
+        if (pawn == null)
+            return link.Entry.Walkable(map) && link.Exit.Walkable(map);
+
+        return link.Entry.WalkableBy(map, pawn) && link.Exit.WalkableBy(map, pawn)
+            && !link.Near.IsForbiddenToPass(pawn) && !link.Far.IsForbiddenToPass(pawn)
+            && link.Near.CanPhysicallyPass(pawn) && link.Far.CanPhysicallyPass(pawn);
+    }
 
     internal static bool CanCarry(Pawn pawn, Building_Door near, Building_Door far) =>
-        CanCross(pawn, near, far) && GraphFor(pawn.Map).Links.Exists(link => link.Near == near && link.Far == far);
+        GraphFor(pawn.Map).Links.Exists(link => link.Near == near && link.Far == far
+            && CanUseMouths(pawn.Map, pawn, link));
+
+    internal static bool CanCommit(Pawn pawn, Link planned)
+    {
+        Map map = pawn.Map;
+        if (map == null || pawn.Position != planned.Entry || !CanUseMouths(map, pawn, planned)
+            || !Crossable(planned.Near, planned.Far, out ABApproach near, out ABApproach far, out _, out _)
+            || near.mouth != planned.Entry || far.mouth != planned.Exit)
+            return false;
+
+        return GraphFor(map).Links.Exists(link => link.Near == planned.Near && link.Far == planned.Far
+            && link.Entry == planned.Entry && link.Exit == planned.Exit);
+    }
 
     internal static void Replan(Pawn pawn, LocalTargetInfo destination, PathEndMode endMode)
     {
@@ -164,13 +187,16 @@ internal static class ABNativePortals
             return;
 
         Pawn pawn = request.TraverseParms.pawn;
+        if (ABWormholePather.IsYieldPath(pawn, request.Target))
+            return;
+
         bool animated = ABMod.Settings?.transitAnim == true;
         var links = new Dictionary<int, List<Edge>>();
         int slot = ABBands.CompOf(request.map).Slot;
         bool canProject = slot > 0 && ABNativePortalKernel.ValidMoveCosts(job.moveTicksCardinal, job.moveTicksDiagonal);
         foreach (Link link in GraphFor(request.map).Links)
         {
-            if (pawn != null && !CanCross(pawn, link.Near, link.Far))
+            if (!CanUseMouths(request.map, pawn, link))
                 continue;
             int from = job.indices.CellToIndex(link.Entry);
             int to = job.indices.CellToIndex(link.Exit);
@@ -230,14 +256,15 @@ internal static class ABNativePortals
         foreach (Link link in GraphFor(___pawn.Map).Links)
         {
             if (link.Entry == at && link.Exit == next
-                && CanCross(___pawn, link.Near, link.Far))
+                && CanCommit(___pawn, link))
             {
-                ABWormholePather.CarryNative(___pawn, link.Near, link.Far, destination, ___peMode);
+                ABWormholePather.CarryNative(___pawn, link, destination, ___peMode);
                 return false;
             }
         }
 
         // The path's permission snapshot may be stale by the time the pawn reaches it.
+        Invalidate(___pawn.Map);
         Replan(___pawn, destination, ___peMode);
         return false;
     }
