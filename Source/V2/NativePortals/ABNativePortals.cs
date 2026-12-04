@@ -19,6 +19,12 @@ internal static class ABNativePortals
     private static readonly ConditionalWeakTable<Map, Geometry> graphs = new();
     private static readonly ConcurrentDictionary<IntPtr, SearchContext> pending = new();
     private static bool active;
+    private delegate void PatherAction(Pawn_PathFollower pather);
+    private static PatherAction setupNextCell, arrive;
+    private static AccessTools.FieldRef<Pawn_PathFollower, int> lastEnteredCellTick, lastMovedTick;
+    private static AccessTools.FieldRef<Pawn_PathFollower, float> movePercentage;
+    private static AccessTools.FieldRef<Pawn_PathFollower, bool> willCollide;
+    private static AccessTools.FieldRef<Pawn_PathFollower, Pawn> lastBlocker;
 
     internal readonly struct Link
     {
@@ -69,8 +75,18 @@ internal static class ABNativePortals
                 transpiler: new HarmonyMethod(typeof(ABNativePortalKernel), nameof(ABNativePortalKernel.Rewrite)));
             harmony.Patch(Require(typeof(PathFinder), "ParameterizePathJob"),
                 postfix: Hook(nameof(Prepare)));
-            harmony.Patch(Require(typeof(Pawn_PathFollower), "SetupMoveIntoNextCell"),
-                prefix: Hook(nameof(BeforeMove)));
+            Type follower = typeof(Pawn_PathFollower);
+            MethodInfo setup = Require(follower, "SetupMoveIntoNextCell");
+            harmony.Patch(setup, prefix: Hook(nameof(BeforeMove)));
+            setupNextCell = AccessTools.MethodDelegate<PatherAction>(setup);
+            arrive = AccessTools.MethodDelegate<PatherAction>(Require(follower, "PatherArrived"));
+            lastEnteredCellTick = AccessTools.FieldRefAccess<Pawn_PathFollower, int>("lastEnteredCellTick");
+            lastMovedTick = AccessTools.FieldRefAccess<Pawn_PathFollower, int>("lastMovedTick");
+            movePercentage = AccessTools.FieldRefAccess<Pawn_PathFollower, float>("cachedMovePercentage");
+            willCollide = AccessTools.FieldRefAccess<Pawn_PathFollower, bool>("cachedWillCollideNextCell");
+            lastBlocker = AccessTools.FieldRefAccess<Pawn_PathFollower, Pawn>("lastBlocker");
+            harmony.Patch(Require(follower, "TryEnterNextPathCell"), prefix: Hook(nameof(WhileHolding)));
+            harmony.Patch(Require(follower, "NeedNewPath"), prefix: Hook(nameof(WhileHolding)));
             active = true;
             Log.Message(ABLog.Tag + " Native portal pathfinding active for ordinary stairs and ladders.");
         }
@@ -174,11 +190,74 @@ internal static class ABNativePortals
     internal static void Replan(Pawn pawn, LocalTargetInfo destination, PathEndMode endMode)
     {
         pawn.pather.StopDead();
-        if (destination.IsValid && (!destination.HasThing
-            || (!destination.ThingDestroyed && destination.Thing.Spawned && destination.Thing.Map == pawn.Map)))
+        if (ValidDestination(pawn, destination))
             pawn.pather.StartPath(destination, endMode);
         else if (pawn.CurJob != null)
             pawn.jobs.EndCurrentJob(JobCondition.Incompletable, false);
+    }
+
+    internal static bool ValidDestination(Pawn pawn, LocalTargetInfo destination) =>
+        destination.IsValid && (!destination.HasThing
+            || (!destination.ThingDestroyed && destination.Thing.Spawned && destination.Thing.Map == pawn.Map));
+
+    internal static void ParkAtMouth(Pawn pawn)
+    {
+        Pawn_PathFollower pather = pawn.pather;
+        pather.nextCell = pawn.Position;
+        pather.nextCellCostLeft = 0f;
+        pather.nextCellCostTotal = 1f;
+        movePercentage(pather) = 0f;
+        willCollide(pather) = false;
+        lastBlocker(pather) = null;
+    }
+
+    internal static void LandAtMouth(Pawn pawn)
+    {
+        // Only the pather owns the pooled path. Leave Peek(0) at the new position,
+        // just as vanilla does after walking into a previously selected cell.
+        pawn.Position = pawn.pather.curPath.ConsumeNextNode();
+        ParkAtMouth(pawn);
+        lastEnteredCellTick(pawn.pather) = lastMovedTick(pawn.pather) = GenTicks.TicksGame;
+        pawn.Drawer.tweener.ResetTweenedPosToRoot();
+    }
+
+    internal static void ResumeAtMouth(Pawn pawn, LocalTargetInfo destination, PathEndMode endMode)
+    {
+        Pawn_PathFollower pather = pawn.pather;
+        if (pawn.CanReachImmediate(destination, endMode))
+            arrive(pather);
+        else if (pather.curPath.NodesLeftCount > 1 && CanResumeNextStep(pawn, pather.curPath))
+            setupNextCell(pather);
+        else
+            Replan(pawn, destination, endMode);
+    }
+
+    private static bool CanResumeNextStep(Pawn pawn, PawnPath path)
+    {
+        Map map = pawn.Map;
+        IntVec3 mouth = pawn.Position;
+        IntVec3 next = NextMoveCell(path, mouth);
+        if (IsPortalMove(map, mouth, next))
+            return true; // BeforeMove validates the next portal, including its live permissions.
+
+        // Vanilla consumes the step before checking WalkableBy and requests from nextCell.
+        // Check the live step while nextCell is still the mouth. Vanilla handles pawn traffic.
+        if (!next.InBounds(map) || !next.WalkableBy(map, pawn))
+            return false;
+
+        Job job = pawn.CurJob;
+        if (next.GetDoor(map) is Building_Door door
+            && (door.IsForbiddenToPass(pawn) || (door.BlocksPawn(pawn) && !door.CanPhysicallyPass(pawn)
+                && job?.canBashDoors != true && !pawn.HostileTo(door))))
+            return false;
+
+        if (!mouth.AdjacentToDiagonal(next))
+            return true;
+
+        PathingContext context = map.pathing.For(pawn);
+        bool canBashFences = job?.canBashFences == true;
+        return !PathUtility.BlocksDiagonalMovement(mouth.x, next.z, context, canBashFences)
+            && !PathUtility.BlocksDiagonalMovement(next.x, mouth.z, context, canBashFences);
     }
 
     private static void Prepare(ref PathFinderJob job, PathRequest request)
@@ -229,6 +308,18 @@ internal static class ABNativePortals
     internal static void TakeContext(ref PathFinderJob job, out SearchContext context) =>
         pending.TryRemove(PathKey(ref job), out context);
 
+    // The current cell remains the physical next cell while the portal edge is held.
+    // Skip re-entering it or replanning just because the far mouth is occupied.
+    // The rest of PatherTick still handles arrival, displacement and queued requests.
+    private static bool WhileHolding(Pawn ___pawn) => !ABWormholePather.PausesNativePath(___pawn);
+
+    // Setup consumes Peek(1), skipping it if it repeats the cell already selected.
+    private static IntVec3 NextMoveCell(PawnPath path, IntVec3 nextCell) =>
+        path.Peek(1) == nextCell && path.NodesLeftCount > 2 ? path.Peek(2) : path.Peek(1);
+
+    private static bool IsPortalMove(Map map, IntVec3 from, IntVec3 to) =>
+        (Math.Abs(to.x - from.x) > 1 || Math.Abs(to.z - from.z) > 1) && !ABBands.SameBand(map, from, to);
+
     private static bool BeforeMove(Pawn_PathFollower __instance, Pawn ___pawn, PawnPath ___curPath,
         IntVec3 ___nextCell, PathEndMode ___peMode)
     {
@@ -236,12 +327,9 @@ internal static class ABNativePortals
             || ___pawn?.Map == null || !ABBands.Banded(___pawn.Map))
             return true;
 
-        IntVec3 next = ___curPath.Peek(0);
-        if (next == ___nextCell)
-            next = ___curPath.Peek(1);
+        IntVec3 next = NextMoveCell(___curPath, ___nextCell);
         IntVec3 at = ___pawn.Position;
-        if (Math.Abs(next.x - at.x) <= 1 && Math.Abs(next.z - at.z) <= 1
-            || ABBands.SameBand(___pawn.Map, at, next))
+        if (!IsPortalMove(___pawn.Map, at, next))
             return true;
 
         // StartPath can leave the previous path moving while its replacement is queued.
@@ -255,7 +343,7 @@ internal static class ABNativePortals
         LocalTargetInfo destination = __instance.Destination;
         foreach (Link link in GraphFor(___pawn.Map).Links)
         {
-            if (link.Entry == at && link.Exit == next
+            if (link.Entry == at && link.Exit == next && ___curPath.Peek(0) == at && ___curPath.Peek(1) == next
                 && CanCommit(___pawn, link))
             {
                 ABWormholePather.CarryNative(___pawn, link, destination, ___peMode);

@@ -20,13 +20,9 @@ namespace AsAboveSoBelow
     /// PatherArrived, so the leg never completed, the job re-issued StartPath, TrySegment
     /// re-segmented, and the order read as doing nothing.
     ///
-    /// The delay is now BEFORE the hop again, by user request, and the #297 trap is avoided
-    /// by a different mechanism, which lives in ABWormholePather.BeginCrossing:
-    ///
-    ///   THE TRANSIT DECISION IS STILL MADE AND CONSUMED IN THE SAME TICK IT ALWAYS WAS.
-    ///   The record leaves `pending` exactly as before; nothing gates the carry. What is
-    ///   deferred is only the POSITION WRITE, by a self-contained timer that cannot decline
-    ///   to fire. The pawn is held by StopDead + StaggerFor, not by refusing an arrival.
+    /// ABWormholePather holds the pawn on the entry mouth with its native path intact.
+    /// It consumes the portal edge when the entry clip is ready and the exit is clear,
+    /// then this renderer starts the emerge clip at the pawn's new position.
     ///
     /// The payoff is that this file gets much smaller and much more honest:
     ///  - NO GHOST. During the entry clip the pawn is genuinely at the origin, so its own
