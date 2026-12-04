@@ -95,6 +95,8 @@ namespace AsAboveSoBelow
 
         private static bool sizeLookupFailureLogged;
 
+        private static bool growthFailureLogged;
+
         /// <summary>The cap after the startup raise. The cap only goes above this while the
         /// window texture can be grown to match.</summary>
         private static IntVec2 startupCap;
@@ -458,7 +460,8 @@ namespace AsAboveSoBelow
         {
             if (sizeForTile == null)
             {
-                SizeLookupFailed("could not work out the preview size (DetermineMapSize(World, PlanetTile, MapParent) was not found)");
+                LogOnce(ref sizeLookupFailureLogged, "could not work out the preview size"
+                    + " (DetermineMapSize(World, PlanetTile, MapParent) was not found)");
                 return default;
             }
             if (world == null || !tile.Valid)
@@ -473,7 +476,11 @@ namespace AsAboveSoBelow
             }
             catch (Exception e)
             {
-                SizeLookupFailed("could not work out the preview size (" + e.GetType().Name + ": " + e.Message + ")");
+                // Our transform may already have raised the cap during the failed call.
+                textureGrowthFailed = true;
+                HoldCapToWindow(window, capBefore);
+                LogOnce(ref sizeLookupFailureLogged, "could not work out the preview size ("
+                    + e.GetType().Name + ": " + e.Message + "). The cap is no longer raised");
                 return default;
             }
             if (size.x <= 0 || size.z <= 0)
@@ -486,14 +493,45 @@ namespace AsAboveSoBelow
                 // Put the cap back so the window's own DetermineMapSize call clamps the size
                 // to fit, and stop raising it from now on.
                 textureGrowthFailed = true;
-                if (maxMapSizeField != null && capBefore.z > 0)
-                {
-                    maxMapSizeField.SetValue(null, capBefore);
-                }
-                SizeLookupFailed("could not grow the preview texture (" + why + "), so tall stacks are left to Map Preview's size cap");
+                HoldCapToWindow(window, capBefore);
+                LogOnce(ref growthFailureLogged, "could not grow the preview texture (" + why
+                    + "). The cap is no longer raised, so tall stacks are left to Map Preview's size cap");
                 return default;
             }
             return size;
+        }
+
+        private static Texture2D TextureOf(object window)
+        {
+            try
+            {
+                object widget = windowPreviewWidget?.GetValue(window);
+                return widget == null ? null : widgetTexture?.Invoke(widget, null) as Texture2D;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>Set the cap so it fits this window's texture: per axis, the smaller of
+        /// the cap before our call and the texture, or the startup cap if the texture can't
+        /// be read. Map Preview's own size call then clamps to something the window can
+        /// take.</summary>
+        private static void HoldCapToWindow(object window, IntVec2 capBefore)
+        {
+            if (maxMapSizeField == null)
+            {
+                return;
+            }
+            Texture2D texture = TextureOf(window);
+            IntVec2 fit = texture == null || capBefore.x <= 0 || capBefore.z <= 0
+                ? startupCap
+                : new IntVec2(Math.Min(capBefore.x, texture.width), Math.Min(capBefore.z, texture.height));
+            if (fit.x > 0 && fit.z > 0)
+            {
+                maxMapSizeField.SetValue(null, fit);
+            }
         }
 
         private static bool TryGrowTexture(object window, IntVec2 size, out string why)
@@ -501,8 +539,7 @@ namespace AsAboveSoBelow
             why = null;
             try
             {
-                object widget = windowPreviewWidget?.GetValue(window);
-                Texture2D texture = widget == null ? null : widgetTexture?.Invoke(widget, null) as Texture2D;
+                Texture2D texture = TextureOf(window);
                 if (texture == null)
                 {
                     why = "the window has no texture";
@@ -542,15 +579,14 @@ namespace AsAboveSoBelow
             }
         }
 
-        private static void SizeLookupFailed(string why)
+        private static void LogOnce(ref bool logged, string message)
         {
-            if (sizeLookupFailureLogged)
+            if (logged)
             {
                 return;
             }
-            sizeLookupFailureLogged = true;
-            ABLog.Dev("Map Preview compat: " + why
-                + ". The preview texture and window are left as Map Preview made them.");
+            logged = true;
+            ABLog.Dev("Map Preview compat: " + message + ".");
         }
 
         /// <summary>
@@ -646,14 +682,16 @@ namespace AsAboveSoBelow
                         + " -> UNCHANGED");
                     return size;
                 }
-                IntVec2 stacked = Stacked(size.x, size.z);
-                // Their clamp runs straight after the transforms. Above the startup cap, only
-                // raise it when an open window's texture can be grown to match.
-                if ((stacked.x <= startupCap.x && stacked.z <= startupCap.z) || CanGrowWindowTexture())
+                IntVec2 stacked = Stacked(tile, size.x, size.z);
+                // Their clamp runs straight after the transforms. Only raise the cap when an
+                // open window's texture can be grown to match: a window's texture may be
+                // smaller than the startup cap if another mod set the cap after us.
+                if (CanGrowWindowTexture())
                 {
                     RaiseMaxMapSize(stacked);
                 }
-                else if (!capHeldLogged)
+                else if (!capHeldLogged && (maxMapSizeField?.GetValue(null) is IntVec2 cap)
+                    && (stacked.x > cap.x || stacked.z > cap.z))
                 {
                     capHeldLogged = true;
                     ABLog.Dev("Map Preview compat: can't grow the preview window texture, so a "
@@ -698,38 +736,43 @@ namespace AsAboveSoBelow
 
         private static bool Banding => ABV2.Enabled && ABV2.BandCount > 1;
 
-        /// <summary>The band height of the last stacked size we produced. TryBandRows uses it
-        /// to recognise that stack and find its surface rows.</summary>
-        private static int lastBandHeight;
+        /// <summary>The layout of the last stack we sized a preview at. The crop, tooltip,
+        /// window and reroll patches use it to recognise that stack and find its surface rows,
+        /// and the generation patches use it to find the surface band while the preview
+        /// generates. Replaced whole, never mutated, because the preview generates on another
+        /// thread.</summary>
+        private static volatile ABBandPlan previewLayout;
 
         /// <summary>
-        /// The stacked size to preview at, matching what ABBandedGeneration's prefix makes
-        /// for the real map.
-        ///
-        /// ⚠ Both dimensions come from ONE planned size, deliberately. A band is SQUARE
-        /// (§2), so x and z are the same number; clamping them independently was how the
-        /// preview could end up previewing a shape that could never generate.
-        ///
-        /// See <see cref="ABMapSizeLimit.PlannedSize"/> for why this is not
-        /// <c>Clamp</c> - that lossy snap is what limited the preview to 190x190.
+        /// The stacked size to preview at: what <c>ABBandedGeneration</c>'s prefix makes of a
+        /// colony map asked for at <paramref name="x"/> by <paramref name="z"/> on this tile.
+        /// The two share <see cref="ABBandedGeneration.PlanLayout"/>, so the preview has the
+        /// real map's width, level height, level count and surface level.
         /// </summary>
-        internal static IntVec2 Stacked(int x, int z)
+        internal static IntVec2 Stacked(RimWorld.Planet.PlanetTile tile, int x, int z)
         {
-            int size = ABMapSizeLimit.PlannedSize(z > 0 ? z : x);
-            lastBandHeight = size;
-            return new IntVec2(size, ABV2.BandCount * ABBandMap.SlotFor(size));
+            ABBandPlan layout = ABBandedGeneration.PlanLayout(tile, x, z);
+            if (!layout.Banded)
+            {
+                previewLayout = null;
+                return new IntVec2(layout.width, layout.bandHeight);
+            }
+            previewLayout = layout;
+            return new IntVec2(layout.width, layout.StackedZ);
         }
 
-        /// <summary>Is a stacked size what this size already is? Guards against inflating a
-        /// value we (or a re-entrant call) already inflated.
-        ///
-        /// ⚠ Dead for as long as the only caller was the override that never installed
-        /// (§56q). It is live again now that the transform composes over a size other mods
-        /// may also have touched, and it is the reason a doubled aggregate cannot compound.</summary>
+        /// <summary>The preview layout, if a map of this size is its stack.</summary>
+        internal static ABBandPlan PreviewLayoutFor(int x, int z)
+        {
+            ABBandPlan layout = previewLayout;
+            return Banding && layout != null && layout.IsStack(x, z) ? layout : null;
+        }
+
+        /// <summary>Is this size already the stack we last produced? Stops a size that has
+        /// been through our transform once from being stacked again.</summary>
         private static bool AlreadyStacked(IntVec2 size)
         {
-            return size.x > 0 && ABV2.BandCount > 1
-                && size.z == ABV2.BandCount * ABBandMap.SlotFor(size.x);
+            return PreviewLayoutFor(size.x, size.z) != null;
         }
 
         /// <summary>Only PLAYER COLONY maps are banded, mirroring
@@ -802,7 +845,7 @@ namespace AsAboveSoBelow
             // Only claim sizes that are OUR stack. An ordinary map (or a quest site) reaches
             // this with a size TryBandRows refuses, and their own arithmetic was already
             // correct for it - so the untouched path is the common one.
-            if (!TryBandRows(mapSize.z, out int _, out int bandHeight) || bandHeight <= 0)
+            if (!TryBandRows(mapSize, out int _, out int bandHeight) || bandHeight <= 0)
             {
                 return;
             }
@@ -855,43 +898,15 @@ namespace AsAboveSoBelow
                 : widgetPreviewMap.Invoke(widget, null) as Map;
         }
 
-        /// <summary>The surface band's rows, from the cached band height alone. This says
-        /// nothing about any one preview: use the overload below before applying the rows
-        /// to a map.</summary>
-        internal static bool TryBandRows(out int minZ, out int height)
+        /// <summary>The surface band's first row and height, if a map of this size is the
+        /// stack we last sized a preview at. Anything else (a quest site, an ordinary map,
+        /// another mod's oversized map) is left alone.</summary>
+        internal static bool TryBandRows(IntVec2 mapSize, out int minZ, out int height)
         {
-            minZ = 0;
-            height = 0;
-            if (!Banding || lastBandHeight <= 0)
-            {
-                return false;
-            }
-            int slot = ABBandMap.SlotFor(lastBandHeight);
-            if (slot <= 0)
-            {
-                return false;
-            }
-            minZ = ABV2.SurfaceBand * slot;
-            height = lastBandHeight;
-            return true;
-        }
-
-        /// <summary>As above, but first CONFIRMS the size in hand is a stack we produced.
-        /// Used on the display path, where mis-cropping someone else's preview (a quest site,
-        /// or another mod's oversized map) would be worse than not cropping at all.</summary>
-        internal static bool TryBandRows(int stackedZ, out int minZ, out int height)
-        {
-            if (!TryBandRows(out minZ, out height))
-            {
-                return false;
-            }
-            if (ABV2.BandCount * ABBandMap.SlotFor(height) != stackedZ)
-            {
-                minZ = 0;
-                height = 0;
-                return false; // not one of ours - leave it alone
-            }
-            return true;
+            ABBandPlan layout = PreviewLayoutFor(mapSize.x, mapSize.z);
+            minZ = layout?.SurfaceMinZ ?? 0;
+            height = layout?.bandHeight ?? 0;
+            return layout != null;
         }
 
         // ---- display crop ---------------------------------------------------
@@ -918,7 +933,7 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            if (!TryBandRows(mapSize.z, out int minZ, out int height))
+            if (!TryBandRows(mapSize, out int minZ, out int height))
             {
                 return false;
             }
@@ -934,11 +949,10 @@ namespace AsAboveSoBelow
         /// Undo their aspect calculation for the preview window.
         ///
         /// They size the window from the map's proportions:
-        /// <c>scale = PreviewWindowSize / max(x, z)</c>, then <c>(x*scale, z*scale)</c>. Fed a
-        /// stacked size that produces a tall narrow sliver of a window - correct for the map
-        /// they think they are previewing, wrong for the single square band we are actually
-        /// showing. The height already equals PreviewWindowSize (z is the larger side), so
-        /// only the width needs restating, in the BAND's proportions.
+        /// <c>scale = PreviewWindowSize / max(x, z)</c>, then <c>(x*scale, z*scale)</c>. For a
+        /// stack that is a tall narrow sliver. We show one level, so redo the same sum with
+        /// the level's width and height. The longer side stays PreviewWindowSize, which is
+        /// already the longer side of their window.
         ///
         /// <paramref name="mapSize"/> is the size being previewed, from
         /// <see cref="PrepareWindow"/>. If that is unknown, the size of the request the
@@ -956,17 +970,19 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            if (!TryBandRows(mapSize.z, out int _, out int _))
+            ABBandPlan layout = PreviewLayoutFor(mapSize.x, mapSize.z);
+            if (layout == null || layout.width <= 0 || layout.bandHeight <= 0)
             {
                 return;
             }
             Rect r = window.windowRect;
-            if (r.height <= 0f)
+            float side = Mathf.Max(r.width, r.height);
+            if (side <= 0f)
             {
                 return;
             }
-            // One band is square, so the window is square too.
-            window.windowRect = GenUI.Rounded(new Rect(r.x, r.y, r.height, r.height));
+            float scale = side / Mathf.Max(layout.width, layout.bandHeight);
+            window.windowRect = GenUI.Rounded(new Rect(r.x, r.y, layout.width * scale, layout.bandHeight * scale));
         }
     }
 
@@ -992,7 +1008,7 @@ namespace AsAboveSoBelow
             return MapPreviewCompat.DetermineMapSizeTarget;
         }
 
-        private static void Postfix(MapParent mapParent, ref IntVec2 __result)
+        private static void Postfix(MapParent mapParent, object[] __args, ref IntVec2 __result)
         {
             try
             {
@@ -1004,7 +1020,10 @@ namespace AsAboveSoBelow
                     return;
                 }
                 // This runs after their clamp, so the stacked height survives it.
-                __result = MapPreviewCompat.Stacked(__result.x, __result.z);
+                RimWorld.Planet.PlanetTile tile = mapParent != null ? mapParent.Tile
+                    : Array.Find(__args, a => a is RimWorld.Planet.PlanetTile) is RimWorld.Planet.PlanetTile t ? t
+                    : RimWorld.Planet.PlanetTile.Invalid;
+                __result = MapPreviewCompat.Stacked(tile, __result.x, __result.z);
             }
             catch (Exception e)
             {
@@ -1042,7 +1061,7 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>Before the window queues a preview, make its texture big enough - see
-    /// <see cref="MapPreviewCompat.PrepareWindow"/>. Afterwards, keep the window square
+    /// <see cref="MapPreviewCompat.PrepareWindow"/>. Afterwards, give the window the surface level's shape
     /// instead of a tall sliver - see <see cref="MapPreviewCompat.FixWindowAspect"/>.</summary>
     [HarmonyPatch]
     public static class Patch_MapPreview_ABWindowAspect
@@ -1161,7 +1180,7 @@ namespace AsAboveSoBelow
                     return;
                 }
                 // The caller reads the terrain grid at this cell with no bounds check.
-                if (!MapPreviewCompat.TryBandRows(map.Size.z, out int minZ, out int height) || height <= 1)
+                if (!MapPreviewCompat.TryBandRows(new IntVec2(map.Size.x, map.Size.z), out int minZ, out int height) || height <= 1)
                 {
                     return;
                 }
