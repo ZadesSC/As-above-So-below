@@ -4,3 +4,9 @@ Source/bin/
 Source/VehicleRamps/obj/
 Source/VehicleRamps/bin/
 *.pdb
+
+# Shared RimWorld CI output
+/dist/
+/.rimworld-ci/
+/release-notes.txt
+__pycache__/
