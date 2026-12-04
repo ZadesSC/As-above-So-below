@@ -100,7 +100,7 @@ namespace AsAboveSoBelow
         /// received exactly once instead of once per genstep patch.</summary>
         private static Map inferLoggedFor;
 
-        private static bool TryInferredSurfaceRect(Map map, out CellRect surface, out int slot)
+        internal static bool TryInferredSurfaceRect(Map map, out CellRect surface, out int slot)
         {
             surface = default;
             slot = 0;
@@ -293,10 +293,13 @@ namespace AsAboveSoBelow
         /// deliberately placing content into non-surface bands. See the long note at the
         /// assignment site in Carve.
         ///
-        /// A plain static, matching <c>ABSkySync.Suspended</c>: the carve runs on whichever
+        /// A map reference also identifies the colony to generation-time cell pickers.
+        /// Like <c>ABSkySync.Suspended</c>: the carve runs on whichever
         /// single thread is inside the generation window, and both flags share one lifetime.
         /// </summary>
-        internal static bool CarveInProgress;
+        internal static Map CarvingMap { get; private set; }
+
+        internal static bool CarveInProgress => CarvingMap != null;
 
         /// <summary>
         /// Carves INSIDE the generation window - the single biggest map-gen optimization
@@ -636,14 +639,14 @@ namespace AsAboveSoBelow
             //
             // The carve is the authority on where band content goes. Nothing may second-
             // guess it while it runs.
-            CarveInProgress = true;
+            CarvingMap = map;
             try
             {
                 CarveInner(map, bands, rocks, noises);
             }
             finally
             {
-                CarveInProgress = false;
+                CarvingMap = null;
                 ABSkySync.Suspended = false;
             }
         }

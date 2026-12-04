@@ -18,15 +18,17 @@ namespace AsAboveSoBelow
     /// their own, so the only way to get them is to run vanilla's genstep and let their IL
     /// ride along. Rule 54: search the capability, not the name.
     ///
-    /// So instead of rewriting the gensteps, we lie to them about the map. THREE funnels
+    /// So instead of rewriting the gensteps, we scope their placement queries. These funnels
     /// carry essentially every genstep's idea of "where can I put things":
     ///
     ///   1. <c>Map.AllCells</c>          - the cell-walking gensteps (RockChunks, Plants,
     ///                                     Snow, most terrain mutators, most mod gensteps).
     ///   2. <c>cellsInRandomOrder</c>    - the same, shuffled (GenStep_Plants uses this one).
     ///   3. <c>GenStep_Scatterer.TryFindScatterCell</c> - the whole scatterer family.
+    ///   4. <c>CellFinder</c>'s random picks and <c>TryFindRandomCell</c>'s exhaustive
+    ///       fallback use the same rectangle through <c>ABRandomFloors.TryGenerationRect</c>.
     ///
-    /// Redirect those three at one rect and an astonishing amount of foreign generation code
+    /// Redirect those queries at one rect and an astonishing amount of foreign generation code
     /// becomes band-aware for free, including code that has not been written yet. That is the
     /// same "find the one virtual everything funnels through" move that made a single patch
     /// cover nine coastal mutators (§56), applied to generation instead of terrain.
@@ -49,12 +51,10 @@ namespace AsAboveSoBelow
     ///     return Mathf.RoundToInt((float)(mapSize * mapSize) / (float)num);
     ///
     /// It never looks at <c>map.Size.z</c> and never looks at <c>map.Area</c>. On our 126x896
-    /// map that yields the count a 126x126 map would get - ONE BAND'S WORTH - which vanilla
-    /// then spreads uniformly over all seven bands. So the ground level has been receiving
-    /// roughly one SEVENTH of its correct geyser/chunk/vent count since V2 existed, and the
-    /// other six sevenths were being generated into bands the carve was about to erase. The
-    /// user reported the visible half of that ("upper bands devoid of features"); this is the
-    /// invisible half. See <c>Patch_GenStep_Scatterer_ABSurfaceCount</c> in ABBandDressing.
+    /// map that yields the count a 126x126 map would get: one band's worth. Before the
+    /// original scatter pass was scoped to ground, vanilla spread those placements across
+    /// the full stack and the carve erased most of them. See
+    /// <c>Patch_GenStep_ABSurfaceBandScope</c> in ABBandDressing.
     ///
     /// ⚠ SINGLE-SLOT, NOT A STACK, AND IT ASSERTS. Nested band scopes would mean two answers
     /// to "which band am I on" (rule 57: two "which side" answers = one wrong), so Push on a
@@ -62,10 +62,9 @@ namespace AsAboveSoBelow
     /// half-taken scope unwinds cleanly - the same discipline as ABGLContextBorrow (§56r).
     ///
     /// ⚠ INERT BY DEFAULT. <c>Active</c> is a plain static bool checked before anything else
-    /// in every patch below, so outside the few hundred milliseconds of the dressing pass the
-    /// cost of all of this is one static bool read on <c>Map.AllCells</c>. It is never armed
-    /// outside the generation window and never armed on the Map Preview thread (the dressing
-    /// pass runs inside the carve, which previews never reach).
+    /// in every patch below, so outside a scoped genstep the cost is one static bool read
+    /// on <c>Map.AllCells</c>. The dressing pass runs inside the real colony carve. Stacked
+    /// previews resolve their original placement rectangle through <c>ABRandomFloors</c>.
     /// </summary>
     internal static class ABBandScope
     {

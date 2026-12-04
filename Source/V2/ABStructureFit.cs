@@ -104,10 +104,8 @@ namespace AsAboveSoBelow
         /// instant generation is over.
         ///
         /// The gate is <c>mapBeingGenerated</c> rather than ProgramState because a colony
-        /// settled mid-game generates while ProgramState is still Playing. Map Preview,
-        /// which runs gensteps without ever entering MapGenerator.GenerateMap, therefore
-        /// falls through to vanilla - correct, because the preview renders terrain and
-        /// terrain gensteps do not consult Map.Center.
+        /// settled mid-game generates while ProgramState is still Playing. Map Preview
+        /// also sets that field, so the inferred layout supplies the centre of a stacked preview.
         /// </summary>
         [HarmonyPatch(typeof(Map), "Center", MethodType.Getter)]
         public static class Patch_Map_ABSurfaceCenter

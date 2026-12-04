@@ -281,11 +281,11 @@ public sealed class RandomFloorsCellsScenario : RandomFloorsCase
                 new { half, centre = centre.Report(), offCentre });
             c.Check("a margin one over half the floor height returns Invalid", over == 0, new { over });
 
-            // Generation keeps the ground floor: the carve flag, and the tick-0 decoration window.
+            // The unscoped carve and the tick-0 decoration window use the ground floor.
             var gen = AccessTools.TypeByName("AsAboveSoBelow.ABBandedGeneration");
-            var carve = AccessTools.Field(gen, "CarveInProgress");
+            var carve = AccessTools.Property(gen, "CarvingMap");
             var inCarve = new RF.Tally();
-            carve.SetValue(null, true);
+            carve.SetValue(null, Map);
             try
             {
                 for (int i = 0; i < 2000; i++)
@@ -296,7 +296,7 @@ public sealed class RandomFloorsCellsScenario : RandomFloorsCase
             }
             finally
             {
-                carve.SetValue(null, false);
+                carve.SetValue(null, null);
             }
             var guard = AccessTools.TypeByName("AsAboveSoBelow.ABAirSpawnGuard");
             var inWindow = new RF.Tally();
@@ -933,6 +933,11 @@ public abstract class RandomFloorsGenFixture : FixtureProvider
         Invariants = new Dictionary<string, double> { { "mapWidth", 126 }, { "bands", 3 } },
     };
 
+    protected virtual Map GenerateColony(MapParent parent, Map placeholder, Context c)
+    {
+        return MapGenerator.GenerateMap(new IntVec3(126, 1, 126), parent, parent.MapGeneratorDef);
+    }
+
     public override void Setup(Context c)
     {
         var settings = ABMod.Settings;
@@ -989,7 +994,7 @@ public abstract class RandomFloorsGenFixture : FixtureProvider
         Map map;
         try
         {
-            map = MapGenerator.GenerateMap(new IntVec3(126, 1, 126), parent, parent.MapGeneratorDef);
+            map = GenerateColony(parent, placeholder, c);
         }
         finally
         {

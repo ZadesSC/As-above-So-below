@@ -512,7 +512,7 @@ namespace AsAboveSoBelow
     ///   * THE COUNT BECOMES RIGHT. <c>CountFromPer10kCells</c> issues a count derived from
     ///     <c>Size.x</c> squared - already exactly one band's worth - and vanilla was spraying
     ///     it over seven bands, six of which the carve then erased. The ground level was
-    ///     getting a seventh of its geysers, chunks and vents. Confining the pass hands it the
+    ///     getting a seventh of its geysers and chunks. Confining the pass hands it the
     ///     whole count it was always being issued.
     ///   * THE WASTE DISAPPEARS. Everything this pass used to place outside the surface band
     ///     was carve fodder, and every one of those spawns was paid for at generation prices.
@@ -556,7 +556,7 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
-                if (!ABBandedGeneration.TryPendingSurfaceRect(map, out CellRect surface, out _))
+                if (!ABRandomFloors.TryGenerationRect(map, out CellRect surface))
                 {
                     return; // ordinary unbanded generation
                 }
