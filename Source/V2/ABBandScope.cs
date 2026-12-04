@@ -88,6 +88,8 @@ namespace AsAboveSoBelow
         /// during the dressing pass.</summary>
         internal static bool GuardTerrain;
 
+        internal static bool ScopeRockChunkTerrain;
+
         /// <summary>Terrain writes refused, by clause, so "the mutator did nothing" is never
         /// an unfalsifiable observation (rule 33 / rule 31: say WHICH clause).</summary>
         internal static int terrainRefusedOutOfBand;
@@ -146,7 +148,7 @@ namespace AsAboveSoBelow
         /// never offer the cell (rule 14: ask what is at the destination).
         /// </summary>
         internal static void Push(Map map, CellRect rect, bool rejectAir,
-            bool guardTerrain = false)
+            bool guardTerrain = false, bool rockChunkPlacement = false)
         {
             if (depth != 0)
             {
@@ -163,6 +165,7 @@ namespace AsAboveSoBelow
             depth = 1;
             Active = true;
             GuardTerrain = guardTerrain;
+            ScopeRockChunkTerrain = rockChunkPlacement;
         }
 
         internal static void Pop()
@@ -175,6 +178,7 @@ namespace AsAboveSoBelow
             depth = 0;
             Active = false;
             GuardTerrain = false;
+            ScopeRockChunkTerrain = false;
             scopedMap = null;
             randomOrder = null;
         }
@@ -243,6 +247,8 @@ namespace AsAboveSoBelow
                     + ", rect=" + scopedRect + "). Force-releasing.");
                 depth = 0;
                 Active = false;
+                GuardTerrain = false;
+                ScopeRockChunkTerrain = false;
                 scopedMap = null;
                 randomOrder = null;
             }
@@ -288,25 +294,157 @@ namespace AsAboveSoBelow
             }
             return randomOrder;
         }
-        internal static bool RefusesSpawnAt(Map map, IntVec3 c)
+        internal static bool AllowsSpawn(Map map, IntVec3 cell, Rot4 rotation, ThingDef def)
         {
-            if (!rejectOpenAir || !AppliesTo(map) || !c.InBounds(map))
+            if (!AppliesTo(map))
             {
-                return false;
+                return true;
             }
-
-            TerrainDef terrainDef = map.terrainGrid.TerrainAt(c);
-            if (terrainDef != ABDefOf.AB_RoofSurface && terrainDef != ABDefOf.AB_WallTop)
+            if (!def.randomizeRotationOnSpawn || def.Size == IntVec2.One)
             {
-                return false;
+                return AllowsFootprint(map, GenAdj.OccupiedRect(cell, rotation, def.Size), def);
             }
-
-            roofRejections++;
+            // GenSpawn rolls the actual rotation after the prefix. Even square footprints
+            // can shift their origin when rotated if their side length is even.
+            for (int i = 0; i < 4; i++)
+            {
+                if (!AllowsFootprint(map, GenAdj.OccupiedRect(cell, new Rot4(i), def.Size), def))
+                {
+                    return false;
+                }
+            }
             return true;
+        }
+
+        private static bool AllowsFootprint(Map map, CellRect footprint, ThingDef def)
+        {
+            if (!footprint.FullyContainedWithin(scopedRect))
+            {
+                return false;
+            }
+            foreach (IntVec3 cell in footprint)
+            {
+                if (!Allows(map, cell))
+                {
+                    return false;
+                }
+                if (rejectOpenAir)
+                {
+                    TerrainDef terrain = cell.GetTerrain(map);
+                    if (terrain == ABDefOf.AB_RoofSurface || terrain == ABDefOf.AB_WallTop)
+                    {
+                        roofRejections++;
+                        return false;
+                    }
+                }
+                if (HasStraddlingThing(map, cell, def))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // Call only for cells inside the active scope on this map. A pre-clear validator
+        // has no wipe filter because the caller can despawn every occupant directly.
+        internal static bool HasStraddlingThing(Map map, IntVec3 cell, ThingDef spawning = null)
+        {
+            foreach (Thing thing in cell.GetThingList(map))
+            {
+                if (thing.def.Size != IntVec2.One
+                    && (spawning == null || GenSpawn.SpawningWipes(spawning, thing.def))
+                    && !thing.OccupiedRect().FullyContainedWithin(scopedRect))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         internal static int roofRejections;
 
+    }
+
+    // Rock chunk extensions can clear a footprint after checking its terrain and
+    // before calling GenSpawn. Reject tiles outside the floor or occupied by things
+    // that extend past it, so validation stops the clear before any thing is despawned.
+    [HarmonyPatch(typeof(GridsUtility), nameof(GridsUtility.GetTerrain))]
+    internal static class Patch_GetTerrain_ABRockChunkScope
+    {
+        private static bool Prefix(IntVec3 c, Map map, ref TerrainDef __result)
+        {
+            if (!ABBandScope.ScopeRockChunkTerrain || !ABBandScope.AppliesTo(map)
+                || ABDefOf.AB_OpenAir == null
+                || (ABBandScope.Rect.Contains(c) && !ABBandScope.HasStraddlingThing(map, c)))
+            {
+                return true;
+            }
+
+            __result = ABDefOf.AB_OpenAir;
+            return false;
+        }
+    }
+
+    [HarmonyPatch(typeof(RoofGrid), nameof(RoofGrid.SetRoof))]
+    internal static class Patch_SetRoof_ABBandScope
+    {
+        private static bool Prefix(Map ___map, IntVec3 c) =>
+            !ABBandScope.GuardTerrain || !ABBandScope.AppliesTo(___map) || ABBandScope.Rect.Contains(c);
+    }
+
+    // Native ScatterThings may clear an irregular area before trying to spawn its result.
+    [HarmonyPatch(typeof(GenStep_ScatterThings), "IsRotationValid")]
+    internal static class Patch_ScatterThings_ABBandFootprint
+    {
+        private static bool Prefix(GenStep_ScatterThings __instance, IntVec3 loc, Rot4 rot, Map map) =>
+            !ABBandScope.Active || ABBandScope.AllowsSpawn(map, loc, rot, __instance.thingDef);
+    }
+
+    [HarmonyPatch(typeof(ScatterDebrisUtility), nameof(ScatterDebrisUtility.CanPlaceThingAt))]
+    internal static class Patch_ScatterDebris_ABBandFootprint
+    {
+        private static bool Prefix(IntVec3 c, Rot4 rot, Map map, ThingDef thingDef) =>
+            !ABBandScope.Active || ABBandScope.AllowsSpawn(map, c, rot, thingDef);
+    }
+
+    [HarmonyPatch(typeof(GridShapeMaker), nameof(GridShapeMaker.IrregularLump))]
+    internal static class Patch_IrregularLump_ABBandScope
+    {
+        private static void Prefix(Map map, ref Predicate<IntVec3> validator)
+        {
+            if (!ABBandScope.AppliesTo(map))
+            {
+                return;
+            }
+            Predicate<IntVec3> original = validator;
+            CellRect rect = ABBandScope.Rect;
+            validator = cell => ABBandScope.Allows(map, cell)
+                && (cell.GetEdifice(map)?.OccupiedRect().FullyContainedWithin(rect) ?? true)
+                && (original == null || original(cell));
+        }
+    }
+
+    // FilthMaker can thicken an existing thing before it ever calls GenSpawn.
+    [HarmonyPatch(typeof(FilthMaker), nameof(FilthMaker.TryMakeFilth), new Type[]
+    {
+        typeof(IntVec3), typeof(Map), typeof(ThingDef), typeof(IEnumerable<string>),
+        typeof(bool), typeof(Filth), typeof(FilthSourceFlags)
+    }, new ArgumentType[]
+    {
+        ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Normal,
+        ArgumentType.Normal, ArgumentType.Out, ArgumentType.Normal
+    })]
+    internal static class Patch_FilthMaker_ABBandScope
+    {
+        private static bool Prefix(IntVec3 c, Map map, ref Filth outFilth)
+        {
+            if (!ABBandScope.Active || ABBandScope.Allows(map, c))
+            {
+                return true;
+            }
+            outFilth = null;
+            return false;
+        }
     }
 
     /// <summary>

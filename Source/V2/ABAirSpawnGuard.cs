@@ -315,7 +315,8 @@ namespace AsAboveSoBelow
                     return true;
                 }
 
-                if (ABBandScope.Active && !ABAirSpawnGuard.IsDerivedLevelSpawn(newThing) && ABBandScope.RefusesSpawnAt(map, loc))
+                if (ABBandScope.Active && !ABAirSpawnGuard.IsDerivedLevelSpawn(newThing)
+                    && !ABBandScope.AllowsSpawn(map, loc, rot, newThing.def))
                 {
                     return false;
                 }
