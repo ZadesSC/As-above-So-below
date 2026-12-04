@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+  <AsAboveSoBelow.ABBasementBiomeDef MayRequireAnyOf="BiomesTeam.BiomesCaverns,BiomesTeam.BiomesCaverns_steam">
+    <defName>AB_Basement01FungalForest</defName>
+    <biome>BMT_FungalForest</biome>
+    <randomWeight>40</randomWeight>
+    <formations>BMT_ScatterStalagmiteGenerator</formations>
+  </AsAboveSoBelow.ABBasementBiomeDef>
+  <AsAboveSoBelow.ABBasementBiomeDef MayRequireAnyOf="BiomesTeam.BiomesCaverns,BiomesTeam.BiomesCaverns_steam">
+    <defName>AB_Basement02CrystalCaverns</defName>
+    <biome>BMT_CrystalCaverns</biome>
+    <randomWeight>30</randomWeight>
+    <formations>BMT_ScatterStalagmiteGenerator</formations>
+    <additionalFormations>BMT_CrystalsGenerator</additionalFormations>
+  </AsAboveSoBelow.ABBasementBiomeDef>
+  <AsAboveSoBelow.ABBasementBiomeDef MayRequireAnyOf="BiomesTeam.BiomesCaverns,BiomesTeam.BiomesCaverns_steam">
+    <defName>AB_Basement03EarthenDepths</defName>
+    <biome>BMT_EarthenDepths</biome>
+    <randomWeight>30</randomWeight>
+    <formations>BMT_ScatterStalagmiteGenerator</formations>
+  </AsAboveSoBelow.ABBasementBiomeDef>
+</Defs>

@@ -207,12 +207,7 @@ namespace AsAboveSoBelow
 
             if (num < 0)
             {
-                if (bands.basementBiome != null)
-                {
-                    return bands.basementBiome;
-                }
-
-                return undergroundBiome ?? (undergroundBiome = DefDatabase<BiomeDef>.GetNamedSilentFail("AB_Underground")) ?? map.Biome;
+                return BasementBiomeOf(map, bands);
             }
 
             if (ABMod.Settings != null && ABMod.Settings.skyBiomeInherit)
@@ -222,6 +217,10 @@ namespace AsAboveSoBelow
 
             return skyBiome ?? (skyBiome = DefDatabase<BiomeDef>.GetNamedSilentFail("AB_OpenSky")) ?? map.Biome;
         }
+
+        internal static BiomeDef BasementBiomeOf(Map map, ABBandMap bands) =>
+            bands.basementBiome ?? (undergroundBiome ??= DefDatabase<BiomeDef>.GetNamedSilentFail("AB_Underground"))
+            ?? map.Biome;
 
         /// <summary>Temperature offset for a level, preferring the colony's own snapshot.
         /// Pass the band component wherever it is already in hand - the temperature patch

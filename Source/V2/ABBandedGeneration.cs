@@ -614,6 +614,10 @@ namespace AsAboveSoBelow
             // the surface tile's. Reset here rather than lazily - the cache is keyed on
             // BiomeDef, which is a global def, and carrying it between colonies would hand
             // this map the noise fields generated for the last one (rule 21).
+            string caveChoice = ABMod.Settings?.basementBiomeChoice ?? ABBasementBiomes.RandomChoice;
+            bool carveBasements = bands.surfaceBand > 0 && caveChoice != ABBasementBiomes.NoneChoice;
+            bands.basementBiome = carveBasements ? ABBasementBiomes.Resolve(map, caveChoice) : null;
+
             ABBandRocks.Reset();
             ABBandBiomeTerrain.Reset();
             List<ThingDef> rocks = Find.World.NaturalRockTypesIn(map.Tile).ToList();
@@ -642,7 +646,7 @@ namespace AsAboveSoBelow
             CarvingMap = map;
             try
             {
-                CarveInner(map, bands, rocks, noises);
+                CarveInner(map, bands, rocks, noises, carveBasements);
             }
             finally
             {
@@ -651,7 +655,8 @@ namespace AsAboveSoBelow
             }
         }
 
-        private static void CarveInner(Map map, ABBandMap bands, List<ThingDef> rocks, List<Perlin> noises)
+        private static void CarveInner(Map map, ABBandMap bands, List<ThingDef> rocks,
+            List<Perlin> noises, bool carveBasements)
         {
             // §56.11 PROBE: the surface band must be untouched by every phase below. Sampled
             // after each one so a violation names its own culprit instead of being inferred
@@ -695,12 +700,12 @@ namespace AsAboveSoBelow
                 // ABRockGen.PickIndex indexes the noise list by rock index, so they can
                 // never be sourced separately (rule 16).
                 ABBandRocks.ForBand(map, bands, band, out List<ThingDef> bandRocks,
-                    out List<Perlin> bandNoises);
+                    out List<Perlin> bandNoises, out TerrainDef bandGravel);
                 if (band < bands.surfaceBand)
                 {
                     // depth 1 = the level immediately below the surface. Ore richness and
                     // cave openness both scale with it.
-                    FillRock(map, rect, bandRocks, bandNoises, bands.surfaceBand - band);
+                    FillRock(map, rect, bandRocks, bandNoises, bandGravel, bands.surfaceBand - band);
                     ABGenProfile.Phase("FillRock band " + band, phase.Elapsed.TotalMilliseconds);
                     GeologicalLandformsCompat.ProbeSurfacePhase(map, surf, ref surfWatch,
                         "FillRock+ScatterOres band " + band);
@@ -708,7 +713,10 @@ namespace AsAboveSoBelow
                     // Then optionally hollow it back out into a living cave system.
                     // Runs on the filled rock deliberately: the carve reads and destroys
                     // the rock it opens, and the untouched remainder becomes the walls.
-                    ABCavernGen.Generate(map, bands, band);
+                    if (carveBasements)
+                    {
+                        ABCavernGen.Generate(map, bands, band, bands.basementBiome, bandRocks, bandNoises, bandGravel);
+                    }
                     ABGenProfile.Phase("CavernGen band " + band, phase.Elapsed.TotalMilliseconds);
                     GeologicalLandformsCompat.ProbeSurfacePhase(map, surf, ref surfWatch,
                         "ABCavernGen band " + band);
@@ -804,7 +812,7 @@ namespace AsAboveSoBelow
         // painted on at t=0.
 
         private static void FillRock(Map map, CellRect rect, List<ThingDef> rocks,
-            List<Perlin> noises, int depth)
+            List<Perlin> noises, TerrainDef fallbackGravel, int depth)
         {
             TerrainGrid terrain = map.terrainGrid;
             foreach (IntVec3 c in rect)
@@ -814,11 +822,6 @@ namespace AsAboveSoBelow
                     continue;
                 }
                 ThingDef rock = rocks[ABRockGen.PickIndex(noises, c)];
-                // §99.A2: the biome's own gravel, not a hardcoded Gravel. Vanilla writes
-                // `biomeDef.gravelTerrain ?? TerrainDefOf.Gravel` (MapGenUtility:651);
-                // Pyroclastic Conflagration wants AB_VolcanicGravel and would otherwise
-                // have had correct obsidian stone standing on wrong ground.
-                TerrainDef fallbackGravel = ABBandRocks.GravelAt(map, c);
                 // KEEP vanilla's rock when it is exactly the rock we would spawn.
                 // RocksFromGrid has already filled the mountainous share of this band, so a
                 // destroy+respawn pair here is pure waste whenever the def matches - and the

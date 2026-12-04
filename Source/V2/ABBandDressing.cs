@@ -9,71 +9,14 @@ using Verse;
 
 namespace AsAboveSoBelow
 {
-    /// <summary>
-    /// §99 BAND DRESSING - "every level is a real level, not a stage set".
-    ///
-    /// THE REPORT. "Upper bands (and lower) devoid of rock chunks, vegetation (too sparse for
-    /// biome) and features (lakes, vents, etc) including Odyssey landmarks and Vanilla
-    /// Landmarks Expanded. Steam Geysers, Helixian Gas Vents, and Boulders from Regrowth 2."
-    ///
-    /// THE DIAGNOSIS, and it is not one bug but three with a common root.
-    ///
-    ///   (1) THE CARVE IS TOTAL, AND IT RUNS LAST. Every vanilla and modded genstep generates
-    ///       across the whole 126x896 map - SteamGeysers at order 950, RockChunks at 970, mod
-    ///       vents and boulders alongside them - and then our postfix on
-    ///       <c>GenerateContentsIntoMap</c> erases every non-surface band and rebuilds it.
-    ///       Nothing re-places what it erased, so the only content a band has ever had is
-    ///       what ABSkyBandGen and ABCavernGen seed themselves. That is by construction, and
-    ///       it has been by construction since V2 existed.
-    ///
-    ///   (2) THE INITIAL PLANT PASS IS DELIBERATELY SUPPRESSED on doomed bands
-    ///       (<c>Patch_WildPlantSpawner_ABSkipDoomedBands</c>, a real and correct perf fix -
-    ///       it was planting three bands' worth of carve fodder). So band vegetation was only
-    ///       ever our own seeders' constants: 0.16 * plantDensity on the sky plateau, thinned
-    ///       as far as 0.30 by the alpine rim curve, and 0.08 * plantDensity in caverns.
-    ///       Vanilla's own desired-plant count is far above that. Hence "too sparse for
-    ///       biome" - an exact description of the cause.
-    ///
-    ///   (3) ⚠⚠ AND THE GROUND LEVEL WAS SHORT TOO, WHICH NOBODY HAD REPORTED.
-    ///       <c>GenStep_Scatterer.CountFromPer10kCells</c> squares <c>map.Size.x</c> and never
-    ///       reads <c>Size.z</c>, so a 126x896 map is issued the count a 126x126 map would get
-    ///       - one band's worth - and vanilla then spreads it uniformly over seven bands. The
-    ///       surface has been receiving roughly ONE SEVENTH of its correct geyser, chunk and
-    ///       vent count, with the other six sevenths generated straight into the carve's path.
-    ///       See <c>Patch_GenStep_ABSurfaceBandScope</c>: confining the original pass to the
-    ///       surface band fixes the ground level and deletes the wasted work in one move.
-    ///
-    /// THE FIX. Re-run the real gensteps, once per non-surface band, under ABBandScope - so
-    /// each band is dressed by the same code that dresses the ground, with the same counts and
-    /// the same validators. GENERALISED, NOT ENUMERATED (the user's explicit choice): the
-    /// pass auto-detects what ran and subtracts a blocklist, rather than naming defs. That is
-    /// what makes unlisted and future mods work, and it is not a theoretical benefit -
-    /// ReGrowth 2's boulders are a TRANSPILER on <c>GenStep_RockChunks</c> with no def of
-    /// their own, so nothing name-based could ever have found them, and running vanilla's
-    /// genstep gets them for free.
-    ///
-    /// ⚠ WHAT IS DELIBERATELY EXCLUDED, AND WHY EACH ONE (rule 33: say which clause).
-    ///   * <c>isJunk</c> - vanilla's own flag on every ancient-wreckage scatterer
-    ///     (AncientPollutionJunk, AncientTuneller, ScarlandsJunk*, AncientMiscDebris). The
-    ///     user's rule is that wreckage belongs on the ground level only, and vanilla already
-    ///     marks exactly that content. Rule 54: search the capability.
-    ///   * <c>nearPlayerStart</c> / <c>nearMapCenter</c> - both name a place that exists only
-    ///     on the ground level. Colony-anchored content is not band content.
-    ///   * ruins, shrines, monoliths, quest and mech-cluster scatterers - structures, not
-    ///     scenery. §ABStructureFit exists because these fit badly across seams; multiplying
-    ///     them by band count would multiply that problem too.
-    ///   * mineable lumps - ABOreGen already owns basement ore and ABSkyBandGen owns plateau
-    ///     ore, both with their own depth-scaled density. Two authors, one grid (rule 16).
-    ///   * anima and other special trees - gated separately and always-on, see ABGroundOnly.
-    ///
-    /// ⚠ IT RUNS INSIDE THE CARVE WINDOW, WHICH IS NOT AN IMPLEMENTATION DETAIL.
-    /// <c>ABAirSpawnGuard</c>'s whole job is moving things OUT of non-surface bands, and it is
-    /// live the moment <c>bands.Banded</c> becomes true. Dressing a band with the guard armed
-    /// would relocate every geyser we place straight back onto the surface - the same trap
-    /// §57 recorded when the carve first moved in-window and 18,075 basement rocks walked
-    /// upstairs. Running under <c>CarveInProgress</c> is what makes the dressing pass the
-    /// authority on its own bands, exactly as the carve is on its.
-    /// </summary>
+    /// <summary>Declares that a scatter worker supports floor-local replay.</summary>
+    public sealed class ABBandScatterExtension : DefModExtension
+    {
+        // An opted-in scatterer must use the scoped placement API and make only floor-local
+        // writes. Its Generate must leave map-wide state and per-run worker state intact.
+    }
+
+    /// <summary>Replays supported decoration on rebuilt floors before basement refog.</summary>
     internal static class ABBandDressing
     {
         /// <summary>Exactly the gensteps that RAN for this map, captured from
@@ -201,7 +144,7 @@ namespace AsAboveSoBelow
                         Stopwatch stopwatch = Stopwatch.StartNew();
                         if (FeaturesEnabled)
                         {
-                            DressFeatures(map, i, rect, sky);
+                            DressFeatures(map, bands, i, rect, sky);
                         }
 
                         if (FloraParityEnabled && num > 0f)
@@ -228,7 +171,7 @@ namespace AsAboveSoBelow
             }
         }
 
-        private static void DressFeatures(Map map, int band, CellRect rect, bool sky)
+        private static void DressFeatures(Map map, ABBandMap bands, int band, CellRect rect, bool sky)
         {
             // §99 TIER 2 FIRST. Mutators write TERRAIN and both later passes validate
             // against terrain, so running them after the scatterers would let a geyser be
@@ -243,7 +186,7 @@ namespace AsAboveSoBelow
                 // able to cut through it, not be buried under it. Both are terrain, and
                 // terrain order is authorship order (rule 39: last write wins, so decide
                 // deliberately who writes last).
-                BiomeDef biome = ABBandRocks.BiomeOfBand(map, ABBands.CompOf(map), band);
+                BiomeDef biome = ABBandRocks.BiomeOfBand(map, bands, band);
                 ABBandBiomeTerrain.PaintBand(map, rect, biome, band);
                 ABBandMutators.DressBand(map, band);
             }
@@ -257,6 +200,22 @@ namespace AsAboveSoBelow
                 ABBandScope.Pop();
             }
 
+            // Native scatterers may reserve a rectangle. Reservations from the ground
+            // must survive replay, and each floor needs its own list for step-to-step spacing.
+            List<CellRect> groundReservations = MapGenerator.UsedRects;
+            MapGenerator.SetVar(MapGenerator.UsedRectsName, new List<CellRect>());
+            try
+            {
+                ReplayScatters(map, band, rect, sky);
+            }
+            finally
+            {
+                MapGenerator.SetVar(MapGenerator.UsedRectsName, groundReservations);
+            }
+        }
+
+        private static void ReplayScatters(Map map, int band, CellRect rect, bool sky)
+        {
             for (int i = 0; i < ranSteps.Count; i++)
             {
                 GenStepDef def = ranSteps[i].def;
@@ -266,7 +225,8 @@ namespace AsAboveSoBelow
                     continue;
                 }
                 int before = map.listerThings.AllThings.Count;
-                ABBandScope.Push(map, rect, sky);
+                Patch_GenStep_Scatterer_ABBandScopeCell.ResetSweepBudget();
+                ABBandScope.Push(map, rect, sky, guardTerrain: true);
                 try
                 {
                     // Vanilla reseeds per genstep so two maps with the same seed agree.
@@ -434,16 +394,8 @@ namespace AsAboveSoBelow
         // Selection
         // -------------------------------------------------------------------
 
-        /// <summary>Type-name fragments, matched against the genStep's runtime type. Matching
-        /// on NAME rather than on a type list is what lets a mod's own subclass of a blocked
-        /// family stay blocked - the alternative is an <c>is</c> chain that a mod can walk
-        /// straight out of by deriving one level deeper.</summary>
-        private static readonly string[] BlockedTypeFragments =
-        {
-            "Ruin", "Shrine", "Monolith", "Cluster", "Quest", "Sleeping", "Danger",
-            "LumpsMineable", "Wreck", "Junk", "Ancient", "Prefab", "Structure", "Settlement"
-        };
-
+        // Preserve legacy exclusions for declarative stock scatter defs. Foreign
+        // worker classes require an explicit floor-local contract.
         private static readonly string[] BlockedDefFragments =
         {
             "Ruin", "Shrine", "Monolith", "Ancient", "Wreck", "Junk", "Mech", "Cluster",
@@ -451,56 +403,45 @@ namespace AsAboveSoBelow
             "Vehicle", "Quarry", "Lumps", "Ore"
         };
 
-        /// <summary>
-        /// ⚠ THE ORDER OF THESE CLAUSES IS THE POLICY, so it is worth reading top to bottom:
-        /// capability first (what vanilla itself says this step is), then shape, then names.
-        /// Names are last because they are the least reliable and the most likely to
-        /// mis-hit - they exist only to catch mods that set none of the flags.
-        /// </summary>
         private static bool Eligible(GenStepDef def, GenStep step)
         {
             if (def == null || step == null)
             {
                 return false;
             }
-            // The cell-walking chunk generator. Not a Scatterer, and the single most
-            // important step in the whole pass: it is both vanilla's loose rock AND
-            // ReGrowth 2's boulders (their transpiler lives inside it).
-            if (step is GenStep_RockChunks)
+
+            Type type = step.GetType();
+            if (type == typeof(GenStep_RockChunks))
             {
                 return true;
             }
-            GenStep_Scatterer sc = step as GenStep_Scatterer;
-            if (sc == null)
+            if (!(step is GenStep_Scatterer scatterer) || scatterer.isJunk
+                || scatterer.nearPlayerStart || scatterer.nearMapCenter)
             {
                 return false;
             }
-            if (sc.isJunk)
+            if (def.GetModExtension<ABBandScatterExtension>() != null)
             {
-                return false; // ancient wreckage: ground level only, by the user's rule
+                return true;
             }
-            if (sc.nearPlayerStart || sc.nearMapCenter)
+
+            if (type != typeof(GenStep_ScatterThings) && type != typeof(GenStep_ScatterGroup)
+                && type != typeof(GenStep_ScatterGeysers) && type != typeof(GenStep_GeothermalVents)
+                && type != typeof(GenStep_ScatterCaveDebris) && type != typeof(GenStep_ScatterRoadDebris))
             {
-                return false; // colony-anchored, and neither place exists off the surface
+                return false;
             }
-            string type = step.GetType().Name;
-            for (int i = 0; i < BlockedTypeFragments.Length; i++)
+
+            // Item placement can merge with a stack through GenPlace without going through
+            // GenSpawn. The native routines above cover buildings, plants and floor filth.
+            if (step is GenStep_ScatterThings single && single.thingDef?.category == ThingCategory.Item)
             {
-                if (type.IndexOf(BlockedTypeFragments[i], StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    return false;
-                }
+                return false;
             }
-            string name = def.defName ?? string.Empty;
-            for (int i = 0; i < BlockedDefFragments.Length; i++)
-            {
-                if (name.IndexOf(BlockedDefFragments[i], StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    return false;
-                }
-            }
-            return true;
+            return !Array.Exists(BlockedDefFragments,
+                fragment => def.defName.IndexOf(fragment, StringComparison.OrdinalIgnoreCase) >= 0);
         }
+
     }
 
     /// <summary>
