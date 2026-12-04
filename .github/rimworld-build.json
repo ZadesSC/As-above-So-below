@@ -1,0 +1,31 @@
+{
+  "assemblies": [
+    "1.7/Assemblies/AsAboveSoBelow.dll",
+    "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll"
+  ],
+  "assemblyMode": "committed",
+  "commands": [],
+  "defaultBranch": "main",
+  "dependencyNotes": [
+    "The core DLL needs Workshop compat references and the ramps DLL needs Vehicle Framework to rebuild, so CI packages the committed DLLs (see #106)."
+  ],
+  "include": [
+    "About",
+    "1.7",
+    "Defs",
+    "Languages",
+    "Textures",
+    "LoadFolders.xml",
+    "LICENSE"
+  ],
+  "schemaVersion": 1,
+  "slug": "AsAboveSoBelow",
+  "sourceGlobs": [
+    "Source/**/*.cs",
+    "Source/**/*.csproj"
+  ],
+  "supportedVersions": [
+    "1.7"
+  ],
+  "versionScheme": "semver"
+}
