@@ -88,6 +88,8 @@ namespace AsAboveSoBelow
         /// during the dressing pass.</summary>
         internal static bool GuardTerrain;
 
+        internal static bool ScopeRockChunkTerrain;
+
         /// <summary>Terrain writes refused, by clause, so "the mutator did nothing" is never
         /// an unfalsifiable observation (rule 33 / rule 31: say WHICH clause).</summary>
         internal static int terrainRefusedOutOfBand;
@@ -146,7 +148,7 @@ namespace AsAboveSoBelow
         /// never offer the cell (rule 14: ask what is at the destination).
         /// </summary>
         internal static void Push(Map map, CellRect rect, bool rejectAir,
-            bool guardTerrain = false)
+            bool guardTerrain = false, bool rockChunkPlacement = false)
         {
             if (depth != 0)
             {
@@ -163,6 +165,7 @@ namespace AsAboveSoBelow
             depth = 1;
             Active = true;
             GuardTerrain = guardTerrain;
+            ScopeRockChunkTerrain = rockChunkPlacement;
         }
 
         internal static void Pop()
@@ -175,6 +178,7 @@ namespace AsAboveSoBelow
             depth = 0;
             Active = false;
             GuardTerrain = false;
+            ScopeRockChunkTerrain = false;
             scopedMap = null;
             randomOrder = null;
         }
@@ -244,6 +248,7 @@ namespace AsAboveSoBelow
                 depth = 0;
                 Active = false;
                 GuardTerrain = false;
+                ScopeRockChunkTerrain = false;
                 scopedMap = null;
                 randomOrder = null;
             }
@@ -346,6 +351,31 @@ namespace AsAboveSoBelow
 
         internal static int roofRejections;
 
+    }
+
+    // Rock chunk extensions can clear a footprint after checking its terrain and
+    // before calling GenSpawn. Give those validators an unavailable tile across the seam.
+    [HarmonyPatch(typeof(GridsUtility), nameof(GridsUtility.GetTerrain))]
+    internal static class Patch_GetTerrain_ABRockChunkScope
+    {
+        private static bool Prefix(IntVec3 c, Map map, ref TerrainDef __result)
+        {
+            if (!ABBandScope.ScopeRockChunkTerrain || !ABBandScope.AppliesTo(map)
+                || ABBandScope.Rect.Contains(c) || ABDefOf.AB_OpenAir == null)
+            {
+                return true;
+            }
+
+            __result = ABDefOf.AB_OpenAir;
+            return false;
+        }
+    }
+
+    [HarmonyPatch(typeof(RoofGrid), nameof(RoofGrid.SetRoof))]
+    internal static class Patch_SetRoof_ABBandScope
+    {
+        private static bool Prefix(Map ___map, IntVec3 c) =>
+            !ABBandScope.GuardTerrain || !ABBandScope.AppliesTo(___map) || ABBandScope.Rect.Contains(c);
     }
 
     // Native ScatterThings may clear an irregular area before trying to spawn its result.

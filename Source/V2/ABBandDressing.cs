@@ -226,7 +226,8 @@ namespace AsAboveSoBelow
                 }
                 int before = map.listerThings.AllThings.Count;
                 Patch_GenStep_Scatterer_ABBandScopeCell.ResetSweepBudget();
-                ABBandScope.Push(map, rect, sky, guardTerrain: true);
+                ABBandScope.Push(map, rect, sky, guardTerrain: true,
+                    rockChunkPlacement: step is GenStep_RockChunks);
                 try
                 {
                     // Vanilla reseeds per genstep so two maps with the same seed agree.
@@ -480,7 +481,7 @@ namespace AsAboveSoBelow
                 nameof(GenStep_RockChunks.Generate));
         }
 
-        private static void Prefix(Map map, out bool __state)
+        private static void Prefix(Map map, MethodBase __originalMethod, out bool __state)
         {
             __state = false;
             // Every scatterer Generate passes through here - vanilla's own pass AND the
@@ -501,7 +502,8 @@ namespace AsAboveSoBelow
                 {
                     return; // ordinary unbanded generation
                 }
-                ABBandScope.Push(map, surface, false);
+                ABBandScope.Push(map, surface, false,
+                    rockChunkPlacement: __originalMethod.DeclaringType == typeof(GenStep_RockChunks));
                 __state = true;
             }
             catch
