@@ -13,6 +13,7 @@ namespace AsAboveSoBelow
     /// line or hit-test against a real cell on another floor lands a whole Slot away from
     /// where that floor is shown.
     /// </summary>
+    [StaticConstructorOnStartup]
     public static class ABUIGeometry
     {
         /// <summary>
@@ -67,23 +68,51 @@ namespace AsAboveSoBelow
         /// Drop-in for <c>GenDraw.DrawLineBetween(Vector3, Vector3)</c> in selection link
         /// lines (blueprint to building, minified item to blueprint, and so on). When the two
         /// ends are on different floors it lifts both into the viewed floor, draws the line
-        /// cyan and labels each end that is not on the viewed floor with its level. Otherwise
-        /// it draws exactly what vanilla draws.
+        /// cyan and labels each end that is not on the viewed floor with its level. When both
+        /// ends are on a floor seen through the viewed one, it draws vanilla's line lifted
+        /// into view. Otherwise it draws exactly what vanilla draws.
         /// </summary>
         public static void DrawLinkLine(Vector3 a, Vector3 b)
         {
-            bool drawn = false;
+            if (!RouteLinkLine(ref a, ref b))
+            {
+                GenDraw.DrawLineBetween(a, b);
+            }
+        }
+
+        /// <summary>Drop-in for <c>GenDraw.DrawLineBetween(Vector3, Vector3, SimpleColor, float)</c>.
+        /// The caller's colour is kept unless the ends are on different floors.</summary>
+        public static void DrawLinkLine(Vector3 a, Vector3 b, SimpleColor color, float lineWidth)
+        {
+            if (!RouteLinkLine(ref a, ref b))
+            {
+                GenDraw.DrawLineBetween(a, b, color, lineWidth);
+            }
+        }
+
+        /// <summary>Drop-in for <c>GenDraw.DrawLineBetween(Vector3, Vector3, Material, float)</c>.
+        /// The caller's material is kept unless the ends are on different floors.</summary>
+        public static void DrawLinkLine(Vector3 a, Vector3 b, Material mat, float lineWidth)
+        {
+            if (!RouteLinkLine(ref a, ref b))
+            {
+                GenDraw.DrawLineBetween(a, b, mat, lineWidth);
+            }
+        }
+
+        /// <summary>True when the line was drawn as a cross-floor link. Otherwise the caller
+        /// draws its own line between <paramref name="a"/> and <paramref name="b"/>, which
+        /// may have been lifted into the viewed floor.</summary>
+        private static bool RouteLinkLine(ref Vector3 a, ref Vector3 b)
+        {
             try
             {
-                drawn = TryDrawCrossBandLink(a, b);
+                return TryDrawCrossBandLink(ref a, ref b);
             }
             catch (Exception e)
             {
                 Log.ErrorOnce(ABLog.Tag + " link line draw threw: " + e, 762195990);
-            }
-            if (!drawn)
-            {
-                GenDraw.DrawLineBetween(a, b);
+                return false;
             }
         }
 
@@ -95,7 +124,7 @@ namespace AsAboveSoBelow
         internal static Material LinkLineMat => linkLineMat ??= SolidColorMaterials.NewSolidColorMaterial(
             new Color(0.3f, 0.95f, 1f, 0.85f), ShaderDatabase.Transparent);
 
-        private static bool TryDrawCrossBandLink(Vector3 a, Vector3 b)
+        private static bool TryDrawCrossBandLink(ref Vector3 a, ref Vector3 b)
         {
             if (!ABGuard.On(ABGuard.Rendering))
             {
@@ -115,15 +144,27 @@ namespace AsAboveSoBelow
             }
             int bandA = bands.BandOf(cellA);
             int bandB = bands.BandOf(cellB);
+            int viewBand = ABBandView.CurrentBand(map);
             if (bandA == bandB)
             {
+                // Both ends on one floor. Lift them only when that floor is another one and
+                // either end shows through the viewed floor, the same test the selection
+                // brackets use. The caller then draws its own line.
+                if (bandA != viewBand
+                    && (ABBelowOverlays.TryLocalizeToView(map, a, out _)
+                        || ABBelowOverlays.TryLocalizeToView(map, b, out _)))
+                {
+                    a = LiftToView(bands, viewBand, a);
+                    b = LiftToView(bands, viewBand, b);
+                }
                 return false;
             }
-            int viewBand = ABBandView.CurrentBand(map);
             Vector3 liftedA = LiftToView(bands, viewBand, a);
             Vector3 liftedB = LiftToView(bands, viewBand, b);
-            // Over the floor's darkness and roof overlays, as vanilla's own end altitudes put
-            // the line under them on a dark floor.
+            // Meta-overlay altitude, as vanilla's turret forced-target line uses. Set together
+            // with the solid material after vanilla's cyan at the ends' own altitudes read as
+            // dark teal on rock. On a level -1 floor the line still draws darker than on the
+            // surface.
             liftedA.y = liftedB.y = AltitudeLayer.MetaOverlays.AltitudeFor();
             // Zero length when one end is straight above the other; GenDraw then draws
             // nothing and the tag is the only cue.
