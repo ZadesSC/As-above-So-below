@@ -28,12 +28,11 @@ namespace AsAboveSoBelow
     /// crop honest.
     ///
     /// MOST OF THIS IS NOT HARMONY. Map Preview ships public integration points for exactly
-    /// this scenario - their own <c>ModCompat_BetterMapSizes</c> uses them - so the size half
-    /// is two field assignments:
-    ///   <c>MapSizeUtility.MaxMapSize</c>    - the clamp, and also the preview widget's
-    ///                                         texture and pixel-buffer size.
-    ///   <c>MapSizeUtility.MapSizeOverride</c> - a Func consulted while choosing a landing
-    ///                                         site.
+    /// this scenario, so the size half uses two of them:
+    ///   <c>MapSizeUtility.MaxMapSize</c>        - the clamp, and also the size new preview
+    ///                                             widget textures are built at.
+    ///   <c>MapSizeUtility.MapSizeTransforms</c> - a list of size transforms applied inside
+    ///                                             <c>DetermineMapSize</c> before the clamp.
     /// Only the parts with no public hook are patched, and each patch is independent: any
     /// one failing to resolve leaves the others working.
     ///
@@ -88,6 +87,12 @@ namespace AsAboveSoBelow
         private static MethodInfo texCoordsGetter;
 
         private static MethodInfo onWorldTileSelected;
+
+        /// <summary>The 3-argument <c>DetermineMapSize</c>, bound to the same signature as
+        /// <c>OnWorldTileSelected</c>. Null when either signature has changed.</summary>
+        private static Func<RimWorld.Planet.World, RimWorld.Planet.PlanetTile, MapParent, IntVec2> sizeForTile;
+
+        private static bool sizeLookupFailureLogged;
 
         private static MethodInfo mapPosFromScreenPos;
 
@@ -176,6 +181,9 @@ namespace AsAboveSoBelow
             }
         }
 
+        private static readonly Type[] WindowArgs =
+            { typeof(RimWorld.Planet.World), typeof(RimWorld.Planet.PlanetTile), typeof(MapParent) };
+
         /// <summary>
         /// ⚠⚠ EVERY LOOKUP IS ISOLATED, AND THE CLASS BANNER'S INDEPENDENCE CLAIM DEPENDS
         /// ON IT.
@@ -228,9 +236,23 @@ namespace AsAboveSoBelow
                 Type windowType = AccessTools.TypeByName(WindowTypeName);
                 if (windowType != null)
                 {
-                    onWorldTileSelected = AccessTools.Method(windowType, "OnWorldTileSelected");
+                    // Exact signatures only. The window patch reads these arguments by
+                    // position and passes them straight to DetermineMapSize, so a changed
+                    // signature must leave the patch unarmed rather than bind the wrong thing.
+                    onWorldTileSelected = AccessTools.Method(windowType, "OnWorldTileSelected", WindowArgs);
                     windowPreviewWidget = AccessTools.Field(windowType, "_previewWidget");
                 }
+                MethodInfo determine = AccessTools.Method(sizeUtilType, "DetermineMapSize", WindowArgs);
+                if (determine != null && determine.ReturnType == typeof(IntVec2))
+                {
+                    sizeForTile = (Func<RimWorld.Planet.World, RimWorld.Planet.PlanetTile, MapParent, IntVec2>)
+                        Delegate.CreateDelegate(
+                            typeof(Func<RimWorld.Planet.World, RimWorld.Planet.PlanetTile, MapParent, IntVec2>),
+                            determine, false);
+                }
+                ABLog.Dev("Map Preview compat: OnWorldTileSelected="
+                    + (onWorldTileSelected != null ? "FOUND" : "absent")
+                    + " window size lookup=" + (sizeForTile != null ? "FOUND" : "absent") + ".");
             });
 
             Step("MapPreviewWidget", () =>
@@ -376,27 +398,41 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// Runs before <c>MapPreviewWindow.OnWorldTileSelected</c>. Returns the size that
-        /// call is about to preview, or (0, 0) if it can't be worked out.
+        /// Runs before <c>MapPreviewWindow.OnWorldTileSelected</c>, with that call's own
+        /// arguments. Returns the size that call is about to preview, or (0, 0) if it can't
+        /// be worked out.
         ///
         /// The window sets the request's TextureSize from its widget texture, and
         /// <c>QueuePreviewRequest</c> throws when MapSize exceeds TextureSize. The texture
         /// was sized when the window was built, so grow it here if the cap has risen since.
+        ///
+        /// The size comes from the same <c>DetermineMapSize(world, tile, parent)</c> call the
+        /// window makes next, so the two agree. When the lookup is unavailable or fails, the
+        /// texture and window are left alone and the failure is logged once.
         /// </summary>
-        internal static IntVec2 PrepareWindow(object window, object[] args)
+        internal static IntVec2 PrepareWindow(object window, RimWorld.Planet.World world,
+            RimWorld.Planet.PlanetTile tile, MapParent parent)
         {
-            if (determineMapSize == null || args == null)
+            if (sizeForTile == null)
+            {
+                SizeLookupFailed("DetermineMapSize(World, PlanetTile, MapParent) was not found");
+                return default;
+            }
+            if (world == null || !tile.Valid)
             {
                 return default;
             }
-            ParameterInfo[] ps = determineMapSize.GetParameters();
-            object[] call = new object[ps.Length];
-            for (int i = 0; i < ps.Length; i++)
+            IntVec2 size;
+            try
             {
-                Type wanted = ps[i].ParameterType;
-                call[i] = Array.Find(args, a => a != null && wanted.IsInstanceOfType(a));
+                size = sizeForTile(world, tile, parent);
             }
-            if (!(determineMapSize.Invoke(null, call) is IntVec2 size))
+            catch (Exception e)
+            {
+                SizeLookupFailed(e.GetType().Name + ": " + e.Message);
+                return default;
+            }
+            if (size.x <= 0 || size.z <= 0)
             {
                 return default;
             }
@@ -410,6 +446,17 @@ namespace AsAboveSoBelow
             return size;
         }
 
+        private static void SizeLookupFailed(string why)
+        {
+            if (sizeLookupFailureLogged)
+            {
+                return;
+            }
+            sizeLookupFailureLogged = true;
+            ABLog.Dev("Map Preview compat: could not work out the preview size (" + why
+                + "). The preview texture and window are left as Map Preview made them.");
+        }
+
         /// <summary>
         /// §56q  THE SUPPORTED SIZE HOOK, AND WHY IT REPLACED BOTH OF THE OLD ONES.
         ///
@@ -418,12 +465,9 @@ namespace AsAboveSoBelow
         /// <c>DetermineMapSize</c> before the clamp. It is the same hook their own VEF bridge
         /// uses, and it is strictly better than what we were doing:
         ///
-        ///   - The field we USED to set, <c>MapSizeOverride</c>, DOES NOT EXIST. It was
-        ///     renamed <c>GameInitMapSizeOverride</c>, so <c>AccessTools.Field</c> returned
-        ///     null and the assignment silently did nothing - for however many versions.
-        ///     Nothing broke, because the Harmony postfix below covered the same case, which
-        ///     is exactly why nobody noticed. (Its dead double-inflation guard,
-        ///     <c>AlreadyStacked</c>, is now live and used here.)
+        ///   - <c>MapSizeOverride</c> (and <c>GameInitMapSizeOverride</c>) only feed
+        ///     <c>DetermineMapSizeRaw</c> before a game exists, so they can't size a preview
+        ///     in play. The transform runs in both cases.
         ///   - The postfix REPLACED <c>__result</c> outright, discarding whatever the
         ///     transform chain had just agreed on. A player running Vanilla Expanded's
         ///     tile-mutator size overrides had them silently dropped on banded maps. A
@@ -797,16 +841,17 @@ namespace AsAboveSoBelow
         /// only the width needs restating, in the BAND's proportions.
         ///
         /// <paramref name="mapSize"/> is the size being previewed, from
-        /// <see cref="PrepareWindow"/>. A preview that is not our stack keeps their window.
+        /// <see cref="PrepareWindow"/>. A preview that is not our stack, or whose size is
+        /// unknown, keeps their window.
         /// </summary>
         internal static void FixWindowAspect(object windowObj, IntVec2 mapSize)
         {
             Window window = windowObj as Window;
-            if (window == null || lastBandHeight <= 0)
+            if (window == null || mapSize.z <= 0)
             {
                 return;
             }
-            if (mapSize.z > 0 && !TryBandRows(mapSize.z, out int _, out int _))
+            if (!TryBandRows(mapSize.z, out int _, out int _))
             {
                 return;
             }
@@ -909,14 +954,17 @@ namespace AsAboveSoBelow
             return MapPreviewCompat.OnWorldTileSelectedTarget;
         }
 
-        private static void Prefix(object __instance, object[] __args, out IntVec2 __state)
+        // Arguments by position: Resolve only arms this patch for the exact
+        // (World, PlanetTile, MapParent) signature.
+        private static void Prefix(object __instance, RimWorld.Planet.World __0,
+            RimWorld.Planet.PlanetTile __1, MapParent __2, out IntVec2 __state)
         {
             __state = default;
             try
             {
                 if (ABV2.Enabled && ABV2.BandCount > 1)
                 {
-                    __state = MapPreviewCompat.PrepareWindow(__instance, __args);
+                    __state = MapPreviewCompat.PrepareWindow(__instance, __0, __1, __2);
                 }
             }
             catch (Exception e)
