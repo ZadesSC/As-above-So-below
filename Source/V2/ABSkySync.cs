@@ -215,7 +215,7 @@ namespace AsAboveSoBelow
         // IS THAT EVERY VERSION OF IT PRODUCED THE SAME FIELD REPORT.
         //
         // History, because the direction of travel is the argument: the whole carved apron
-        // (ABWormholePather.LandingRadius, 2) was permanent -> "landings cannot be removed".
+        // (two cells wide) was permanent -> "landings cannot be removed".
         // §45 made landings ROOF-BACKED (CarveLanding lays real RoofConstructed on the origin
         // apron and the platform above is DERIVED from it) and shrank protection to a ring of
         // 1 -> "the roof retains an unremovable 4x4 landing near the top of the stairs",
@@ -231,8 +231,8 @@ namespace AsAboveSoBelow
         // the way in.
         //
         // ⚠ YES, A PLAYER CAN NOW STRAND A PAWN ON A STAIRCASE by removing every roof around
-        // it. That is deliberate. LandingCell already falls back to the anchor cell when no
-        // neighbour is usable, so the transit itself still completes; the pawn simply has
+        // it. That is deliberate. Crossing arrives on the footprint mouth even if no
+        // neighbour is usable; the pawn simply has
         // nowhere to step. Walling yourself in is a thing RimWorld lets you do, and a
         // predictable rule the player can see and undo beats an invisible one that quietly
         // refuses. SyncAbove still refuses to dissolve ground out from under a pawn or
@@ -397,9 +397,8 @@ namespace AsAboveSoBelow
             // ⚠ ROOF-HOLDING ONLY, NOT EVERY IMPASSABLE BUILDING (#21 follow-up). Any
             // impassable edifice used to qualify, so the top of a nutrient paste dispenser,
             // a geothermal generator or a ship part became a wall top and a wall could be
-            // built on it. A wall top is the top of something a structure can stand on:
-            // walls, doors and columns (the column rule is the "tile above is the connector"
-            // design in AB2_Columns.xml) and natural rock all hold roof; machines do not.
+            // built on it. A wall top is the top of a roof-holding edifice,
+            // such as an unroofed wall, door, column or natural rock.
             Building edifice = below.GetEdifice(map);
             if (flag && edifice != null && edifice.def != null && edifice.def.holdsRoof)
             {

@@ -7,65 +7,27 @@ using Verse.Noise;
 
 namespace AsAboveSoBelow
 {
-    /// <summary>
-    /// Turns a freshly filled solid-rock basement band into a Biomes! Caverns cave system:
-    /// one connected worm-carved tunnel network with chambers, floored with the cavern
-    /// biome's own terrain resolution (patch makers + fertility bands, so mycelial soil,
-    /// magma ash and crystal floors come out authentic), seeded with the biome's cave flora
-    /// and a small starting fauna population, plus Biomes! Caverns' own stalagmite and
-    /// crystal scatterers.
-    ///
-    /// Ported from V1's GenStep_ABCavernCarve. Three things had to change for V2, and they
-    /// are the whole reason this was not a copy-paste:
-    ///
-    ///  1. BAND SCOPING. V1's basement WAS the map, so it carved
-    ///     CellRect.WholeMap(map).ContractedBy(Margin). Here that rect spans all three
-    ///     bands - it would carve tunnels through the player's surface colony and the open
-    ///     sky. Every rect in this file is the basement band's own rect.
-    ///  2. THE BIOME. V1 assigned map.pocketTileInfo.PrimaryBiome, which vanilla
-    ///     deep-scribes. There is no per-band equivalent, so the choice is recorded on
-    ///     ABBandMap and served through ABBandEnv.BiomeOf via the BiomeAt patch
-    ///     (see ABBandBiome for why that is the honest choke point).
-    ///  3. FOREIGN GENSTEPS. Biomes! Caverns' scatterers pick cells map-wide; they are run
-    ///     through BiomesCavernsCompat.RunForeignGenStep, which confines their output to
-    ///     the band.
-    ///
-    /// Fog is not touched here: ABBandedGeneration re-fogs every sub-surface band after
-    /// carving, so the caves stay sealed and dark until someone mines into them, exactly
-    /// like a vanilla mountain interior.
-    /// </summary>
+    /// <summary>Carves and dresses a filled basement using the map's resolved cavern biome.</summary>
     public static class ABCavernGen
     {
         /// <summary>Solid border kept inside the band so the network never touches the band
         /// edge (no walk-ins from the gutter, and it mirrors the sealed-box feel).</summary>
         private const int Margin = 8;
 
-        public static void Generate(Map map, ABBandMap bands, int band)
+        internal static void Generate(Map map, ABBandMap bands, int band, BiomeDef biome,
+            List<ThingDef> rocks, List<Perlin> rockNoises, TerrainDef gravel)
         {
             if (map == null || bands == null || !ABGuard.On(ABGuard.LevelGen))
             {
                 return;
             }
-            ABSettings settings = ABMod.Settings;
-            string choice = settings?.basementBiomeChoice ?? BiomesCavernsCompat.RandomChoice;
-            if (choice == BiomesCavernsCompat.NoneChoice)
-            {
-                return; // the player explicitly asked for plain solid rock
-            }
-            // A null biome from here on means VANILLA CAVES, not "do nothing". That
-            // distinction is the whole of the "basements have no caves" report: the old code
-            // treated "no cavern biome available" as "carve nothing", so every player without
-            // Biomes! Caverns got a solid block of rock and no way to ask for anything else.
-            BiomeDef biome = choice == BiomesCavernsCompat.VanillaChoice
-                ? null
-                : BiomesCavernsCompat.Resolve(choice);
             // More cave the deeper you go. depth 1 = immediately below the surface, and the
             // player's setting is that level's baseline rather than a ceiling - so a third
             // basement reads as an open cave system instead of a slightly bigger warren.
             int depth = Mathf.Max(1, bands.surfaceBand - band);
-            float openness = Mathf.Clamp(settings?.cavernOpenness ?? 0.3f, 0.1f, 0.6f)
+            float openness = Mathf.Clamp(ABMod.Settings?.cavernOpenness ?? 0.3f, 0.1f, 0.6f)
                 * (1f + 0.35f * (depth - 1));
-            Carve(map, bands, band, biome, Mathf.Min(openness, 0.8f));
+            Carve(map, bands, band, biome, rocks, rockNoises, gravel, Mathf.Min(openness, 0.8f));
         }
 
         /// <param name="biome">The cavern biome to dress the caves with, or NULL for vanilla
@@ -73,16 +35,10 @@ namespace AsAboveSoBelow
         /// tunnel network but leave the tile's own rock terrain, flora and fauna exactly as
         /// vanilla would - which is what a player who does not run Biomes! Caverns expects a
         /// cave under a mountain to look like.</param>
-        private static void Carve(Map map, ABBandMap bands, int band, BiomeDef biome, float openness)
+        private static void Carve(Map map, ABBandMap bands, int band, BiomeDef biome,
+            List<ThingDef> rocks, List<Perlin> rockNoises, TerrainDef gravel, float openness)
         {
             bool vanillaCaves = biome == null;
-
-            // 1. Record the biome. Scribed on the band component, read back through
-            // ABBandEnv.BiomeOf - so plant regrowth, wildlife and ambience follow it for
-            // the life of the save without any of it leaking onto the surface band.
-            // Left null for vanilla caves, which is the same state the field has always had
-            // when no cavern biome was chosen, so every reader already handles it.
-            bands.basementBiome = biome;
 
             float chamberFreq = Mathf.Clamp(ABMod.Settings?.cavernChamberFreq ?? 0.02f, 0.01f, 0.05f);
             ABLog.Dev("Cave basement (band " + band + "): "
@@ -203,10 +159,6 @@ namespace AsAboveSoBelow
             // is missing. Scan order means later checks already see earlier pillars.
             // §99.A: this band's stone, from this band's biome - a cavern biome's pillars
             // must be that biome's rock, not the surface tile's.
-            ABBandRocks.ForBand(map, bands, band, out List<ThingDef> rocks,
-                out List<Perlin> rockNoises);
-            TerrainDef cavernGravel = ABBandRocks.GravelFor(map,
-                ABBandRocks.BiomeOfBand(map, bands, band));
             int pillars = 0;
             for (int i = 0; i < carvedList.Count; i++)
             {
@@ -217,7 +169,7 @@ namespace AsAboveSoBelow
                 }
                 ThingDef rock = rocks[ABRockGen.PickIndex(rockNoises, c)];
                 GenSpawn.Spawn(rock, c, map, WipeMode.Vanish);
-                grid.SetTerrain(c, rock.building?.naturalTerrain ?? cavernGravel);
+                grid.SetTerrain(c, rock.building?.naturalTerrain ?? gravel);
                 pillars++;
             }
             if (pillars > 0)
@@ -225,34 +177,13 @@ namespace AsAboveSoBelow
                 ABLog.Dev("Cavern carve: " + pillars + " support pillars added.");
             }
 
-            // 5. Biomes! Caverns dressing: stalagmites everywhere, crystals in the crystal
-            // biome. Both are self-contained scatterers with their own placement
-            // validators, and both are confined to this band by the compat wrapper.
             if (vanillaCaves)
             {
-                // Nothing below this line is vanilla: stalagmites and crystals are Biomes!
-                // Caverns scatterers, and the flora/fauna seeding reads a cavern biome's own
-                // lists. A vanilla cave is bare rock, and vanilla's own ambient spawners take
-                // it from here once the player mines in.
                 ABLog.Dev("Vanilla cave carve complete: " + carvedList.Count + " cells opened.");
                 return;
             }
 
-            CellRect bandRect = bands.RectOfBand(band);
-            float formations = Mathf.Clamp(ABMod.Settings?.cavernFormations ?? 1f, 0f, 2f);
-            int formationRuns = Mathf.FloorToInt(formations);
-            if (Rand.Chance(formations - formationRuns))
-            {
-                formationRuns++;
-            }
-            for (int fi = 0; fi < formationRuns; fi++)
-            {
-                BiomesCavernsCompat.RunForeignGenStep("BMT_ScatterStalagmiteGenerator", map, bandRect);
-            }
-            if (biome.defName == "BMT_CrystalCaverns")
-            {
-                BiomesCavernsCompat.RunForeignGenStep("BMT_CrystalsGenerator", map, bandRect);
-            }
+            ABCavernFormations.Scatter(map, bands.RectOfBand(band), ABBasementBiomes.ProfileFor(biome));
 
             // 6. Starting flora from the biome's own cave plant list, weighted by
             // commonality and gated by ABFloraPicker - which is to say by vanilla's own

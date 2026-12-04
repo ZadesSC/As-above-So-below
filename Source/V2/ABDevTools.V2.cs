@@ -37,7 +37,6 @@ namespace AsAboveSoBelow
             {
                 sb.AppendLine("bandCount=" + b.bandCount + " bandHeight=" + b.bandHeight
                     + " gutter=" + b.GutterRows + " slot=" + b.Slot
-                    + " (aligned to " + ABBandMap.SlotAlignment + ")"
                     + " surfaceBand=" + b.surfaceBand);
                 for (int i = 0; i < b.bandCount; i++)
                 {

@@ -133,9 +133,9 @@ public sealed class GrandStairRoutingScenario : Rwtf.Scenario
         object hold = ((IDictionary)Holding.GetValue(null))[walker.thingIDNumber];
         if (hold != null && !sawCrossing)
         {
-            var near = (Building_Door)AccessTools.Field(hold.GetType(), "near").GetValue(hold);
-            bool usedNative = (bool)AccessTools.Field(hold.GetType(), "nativePortal").GetValue(hold);
-            c.Check(link + " was used for the crossing", near.def.defName == link && usedNative == native);
+            object edge = AccessTools.Field(hold.GetType(), "link").GetValue(hold);
+            var near = (Building_Door)AccessTools.Field(edge.GetType(), "Near").GetValue(edge);
+            c.Check(link + " was used for the crossing", near.def.defName == link && native);
             sawCrossing = true;
         }
 

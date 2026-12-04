@@ -87,6 +87,9 @@ namespace AsAboveSoBelow
 
         private static LocalTargetInfo saved;
 
+        internal static LocalTargetInfo GameplayFocus(Stance_Busy stance)
+            => patched == stance ? saved : stance.focusTarg;
+
         /// <summary>Put the stance back. Idempotent, and safe to call when the swap never
         /// happened: writing the saved value over itself is a no-op.</summary>
         private static void Restore()

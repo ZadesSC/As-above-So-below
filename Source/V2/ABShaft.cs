@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using RimWorld;
 using UnityEngine;
 using Verse;
@@ -15,15 +15,18 @@ namespace AsAboveSoBelow
     {
         public bool valid;
 
+        // Horizontal ray endpoints in their respective bands.
+        internal Vector2 muzzle;
+        internal Vector2 aim;
+        internal Vector2 entryPoint;
+        internal bool forwardLean;
+        internal bool exposedTarget;
+
         /// <summary>The cell in the UPPER band the shot passes through. Invalid for
         /// <see cref="overhead"/> solutions, which do not use an opening at all.</summary>
         public IntVec3 opening;
 
-        /// <summary>The cell, in the TARGET's band, where the round enters that band: the
-        /// mouth of the last floor it crosses on the way down, or <see cref="opening"/>
-        /// itself on the way up. This is where a launch puts the projectile. For a shot one
-        /// level down it is <see cref="opening"/> translated; across several levels the
-        /// straight line crosses each floor at a different cell, so it is not.</summary>
+        /// <summary>The crossing cell where the ray reaches the target's band.</summary>
         public IntVec3 entry;
 
         /// <summary>Distance the rest of the game should believe. Feeds range checks AND
@@ -68,52 +71,8 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// THE CROSS-BAND FIRING GEOMETRY, and the only place it is computed.
-    ///
-    /// Everything else in the mod comes free from the banded design because hauling, needs,
-    /// work and storage are GRAPH problems and the wormhole RegionLink makes the graph
-    /// correct. Combat is the one GEOMETRY problem: GenSight and weapon range are flat 2D
-    /// cell maths, and a pawn one level up is literally one Slot (128 to 256 cells) north
-    /// behind an impassable gutter. Out of range, no line of sight, no target.
-    ///
-    /// TWO RULES LIVE HERE, AND WHICH ONE APPLIES DEPENDS ON HOW THE THING TRAVELS.
-    ///
-    /// THE BALLISTIC RULE (<see cref="TrySolve"/>): projectiles. Every level is
-    /// <see cref="StoreyHeight"/> tall and both participants stand <see cref="BodyHeight"/>
-    /// above their own floor, so the shot is a straight line in 3D. That line crosses each
-    /// floor between the two at ONE place, a fixed fraction of the way along the band-local
-    /// line, and that cell (give or take <see cref="CrossingSlack"/>) must be open air. Then:
-    ///   1. line of sight WITHIN THE UPPER BAND from the upper participant to the first
-    ///      crossing,
-    ///   2. for multi-level shots, line of sight within each intermediate band between the
-    ///      crossing that enters it and the crossing that leaves it,
-    ///   3. line of sight WITHIN THE LOWER BAND from the last crossing's mouth to the lower
-    ///      participant.
-    /// Range is the real 3D distance. A shooter standing back from a roof edge therefore
-    /// cannot hit someone at the foot of the wall (the line meets the roof, not the air past
-    /// its edge), and the round enters the target's band partway along its flight rather
-    /// than beside the target.
-    ///
-    /// ⚠ THE OLD BALCONY RULE (search outward from the TARGET's column for any opening the
-    /// shooter could see) made range meaningless from above: the opening it found sat over
-    /// the target, so a projectile launched from there flew 0-12 cells and walls on the
-    /// lower level never intercepted it. It survives only as <see cref="TrySolveArc"/>, for
-    /// jumps and destination abilities, which arc through a hole rather than flying straight.
-    ///
-    /// ⚠⚠ BOTH RULES ARE SYMMETRIC, AND THAT IS DELIBERATE. The mod is downward-only in its
-    /// RENDERING (TryResolveVisibleBelow, the see-through click rule, the below view), but
-    /// there is no reason for its PHYSICS to be. The same solution serves a colonist firing
-    /// down a stairwell and a raider firing back up it, so "upward combat" is not a second
-    /// code path that can rot - it is the same call with the arguments the other way round.
-    ///
-    /// ⚠ MORTARS DO NOT USE ANY OF THIS. By the user's call, anything whose projectile flies
-    /// overhead hits MAP COORDINATES: levels are ignored entirely, no opening is needed, and
-    /// range is measured on the band-local horizontal only - so minimum range still applies
-    /// horizontally and a mortar still cannot hit something directly beneath itself. That is
-    /// the `overhead` branch of TrySolve, and it also CLOSES A SHIPPED BUG: vanilla's
-    /// TryFindShootLineFromTo returns a shot line for any no-line-of-sight verb purely on
-    /// raw distance, and one Slot is well inside mortar range, so until now a mortar could
-    /// shell your basement through solid rock at 256 cells with no opening whatsoever.
+    /// Direct fire uses floor-plane intersections and line of sight in each visited band.
+    /// Overhead fire uses band-local range. Jumps and destination abilities use the arc solver.
     /// </summary>
     public static class ABShaft
     {
@@ -138,11 +97,6 @@ namespace AsAboveSoBelow
         /// at. One number for both ends keeps the crossing fraction a pure function of the
         /// level count: one level down, the line crosses the floor halfway along.</summary>
         public const float BodyHeight = 1f;
-
-        /// <summary>How far along the line, either side of the geometric crossing, an open
-        /// cell is still accepted. Covers the cell width and a pawn leaning over a lip; it is
-        /// what lets a one-cell hole be used at all.</summary>
-        public const float CrossingSlack = 1f;
 
         // Counters for `AB2: combat report`. Observe-only, by §36's rule: none of these may
         // ever be read by a decision.
@@ -178,25 +132,16 @@ namespace AsAboveSoBelow
                 + ") cacheHits=" + cacheHits;
         }
 
-        /// <summary>
-        /// Same-tick memo, because one shot is solved many times over: the AI scans
-        /// candidates, the verb re-validates on cast, the stance re-checks every tick and the
-        /// targeter re-asks every FRAME. Keyed on the two cells plus the range asked for.
-        ///
-        /// ⚠ SAME-TICK IS THE CORRECT LIFETIME, not "until something changes". The only
-        /// inputs are terrain and buildings, neither of which can change without a tick
-        /// passing - and a tick-stamped memo needs no invalidation hooks at all, which is one
-        /// less thing to be wrong. Frames while PAUSED reuse it happily, which is exactly the
-        /// case where the targeter asks hardest.
-        ///
-        /// ⚠ [ThreadStatic] rather than a lock: GetDrawParms already proved that this mod's
-        /// helpers get reached from worker threads, and a torn Dictionary is an unfindable
-        /// bug. A per-thread array costs 512 structs on the one or two threads that ask.
-        /// </summary>
+        // Cell-center solves are reused for the same map, tick, heights, and range.
         private const int CacheSize = 512;
+
+        // A slot can retain its identity token after a map unloads. The token has no Map reference.
+        private static readonly ConditionalWeakTable<Map, object> MapIdentities = new();
 
         private struct CacheEntry
         {
+            public object mapIdentity;
+
             public long key;
 
             public int tick;
@@ -349,6 +294,7 @@ namespace AsAboveSoBelow
                 return false;
             }
 
+            object mapIdentity = MapIdentities.GetValue(map, static _ => new object());
             long key = Key(map, root, target, overheadFire, arc);
             int now = Find.TickManager != null ? Find.TickManager.TicksGame : 0;
             if (cache == null)
@@ -358,7 +304,7 @@ namespace AsAboveSoBelow
             // The root occupies bits 34 and up; fold them in too, or every query for one target
             // shares a slot and a launch's first attempt evicts the cast's own answer.
             int slotIdx = (int)((key ^ (key >> 21) ^ (key >> 34) ^ (key >> 47)) & (CacheSize - 1));
-            if (cache[slotIdx].key == key && cache[slotIdx].tick == now
+            if (ReferenceEquals(cache[slotIdx].mapIdentity, mapIdentity) && cache[slotIdx].key == key && cache[slotIdx].tick == now
                 && cache[slotIdx].range == range && cache[slotIdx].minRange == minRange
                 && cache[slotIdx].rootHeight == rootHeight
                 && cache[slotIdx].targetHeight == targetHeight)
@@ -375,6 +321,7 @@ namespace AsAboveSoBelow
             {
                 misses++;
             }
+            cache[slotIdx].mapIdentity = mapIdentity;
             cache[slotIdx].key = key;
             cache[slotIdx].tick = now;
             cache[slotIdx].range = range;
@@ -563,315 +510,142 @@ namespace AsAboveSoBelow
             }
         }
 
-        [System.ThreadStatic]
-        private static IntVec3[] chain;
-
-        /// <summary>
-        /// THE BALLISTIC RULE. See the banner. The participants are reduced to the upper one
-        /// (A) and the lower one (B), and the line A-B is walked in A's band. A is hUpper
-        /// above its floor and B is hLower above its own, levels storeys down, so the line
-        /// meets floor k below A (k = 0 is A's own floor) at fraction
-        /// (hUpper + k * StoreyHeight) / (hUpper + levels * StoreyHeight - hLower).
-        /// ⚠ THE HEIGHTS ARE THE REAL ONES. With both at BodyHeight this is (1 + 2k) / (2 *
-        /// levels): one level down, halfway. A Combat Extended round leaves from the shooter's
-        /// real muzzle (0.46 for a drafted, crouching rifleman) and is aimed at the target's
-        /// body, so its line crosses about a quarter of the way out; legality checked at the
-        /// halfway point approved shots that every round put into the roof.
-        /// </summary>
         private static void SolveBallistic(Map map, ABBandMap bands, IntVec3 root,
             IntVec3 target, float horizontal, float range, float minRange,
             float rootHeight, float targetHeight, ref ABShotSolution sol)
         {
-            int levels = Mathf.Abs(sol.bandDelta);
-            float dist = Ballistic(horizontal, levels);
-            if (trace != null)
-            {
-                Trace("levels apart " + levels + ", band-local horizontal "
-                    + horizontal.ToString("0.0") + ", 3D distance " + dist.ToString("0.0")
-                    + " vs range " + range.ToString("0.0"));
-            }
-            if (dist > range || dist < minRange)
+            float distance = Ballistic(horizontal, sol.Levels);
+            if (distance > range || distance < minRange)
             {
                 if (trace != null)
                 {
-                    Trace(dist > range ? "REJECT: beyond maximum range"
-                        : "REJECT: inside minimum range");
+                    Trace("REJECT: 3D distance " + distance + " outside range " + minRange + ".." + range);
                 }
                 return;
             }
-            sol.distance = dist;
-
-            bool firingUp = sol.bandDelta > 0;
-            int upperBand = firingUp ? sol.targetBand : sol.rootBand;
-            int lowerBand = firingUp ? sol.rootBand : sol.targetBand;
-            IntVec3 upper = firingUp ? target : root;
-            IntVec3 lower = firingUp ? root : target;
-            IntVec3 lowerHere = bands.Translate(lower, upperBand);
-
-            Vector2 a = new Vector2(upper.x + 0.5f, upper.z + 0.5f);
-            Vector2 b = new Vector2(lowerHere.x + 0.5f, lowerHere.z + 0.5f);
-            float length = (b - a).magnitude;
-            if (length < 0.01f)
-            {
-                if (trace != null)
-                {
-                    Trace("REJECT: the two participants share a column; a straight shot would "
-                        + "have to pass through the upper one's own floor tile");
-                }
-                return;
-            }
-            Vector2 dir = (b - a) / length;
-            float hUpper = Mathf.Clamp(firingUp ? targetHeight : rootHeight, 0f, StoreyHeight);
-            float hLower = Mathf.Clamp(firingUp ? rootHeight : targetHeight, 0f, StoreyHeight);
-            float span = hUpper + levels * StoreyHeight - hLower;
-            if (span < 0.01f)
-            {
-                // One level, the upper end on its floor and the lower one a full storey up:
-                // the line lies in the floor plane and has no crossing point.
-                if (trace != null)
-                {
-                    Trace("REJECT: the line runs along the floor plane (span " + span.ToString("0.000") + ")");
-                }
-                return;
-            }
-            if (chain == null || chain.Length < levels)
-            {
-                chain = new IntVec3[Mathf.Max(levels, 4)];
-            }
-
-            // Candidates for the FIRST floor, nearest the geometric crossing first. Every
-            // later floor is resolved greedily from the same rule; across one level (the
-            // overwhelming case) there are no later floors.
-            float along0 = length * (hUpper / span);
-            if (trace != null)
-            {
-                Trace("upper participant " + upper + " (band " + upperBand + "), lower " + lower
-                    + " (band " + lowerBand + "); line crosses the first floor "
-                    + along0.ToString("0.0") + " of " + length.ToString("0.0") + " cells along");
-            }
-            if (firstFloor == null)
-            {
-                firstFloor = new List<IntVec3>();
-                laterFloor = new List<IntVec3>();
-                candidateDist = new List<float>();
-                candidateCenter = new List<float>();
-            }
-            CrossingCandidates(a, dir, length, along0, firstFloor);
-            for (int i = 0; i < firstFloor.Count; i++)
-            {
-                IntVec3 c0 = firstFloor[i];
-                if (!FloorOpen(map, bands, c0, upperBand))
-                {
-                    continue;
-                }
-                if (c0 != upper && !GenSight.LineOfSight(upper, c0, map, skipFirstCell: true))
-                {
-                    if (trace != null)
-                    {
-                        Trace(c0 + ": open, but no line of sight from " + upper
-                            + " within band " + upperBand);
-                    }
-                    continue;
-                }
-                chain[0] = c0;
-                if (!CompleteChain(map, bands, a, dir, length, levels, span, hUpper, upperBand,
-                        lower, lowerBand))
-                {
-                    continue;
-                }
-                crossings++;
-                sol.valid = true;
-                sol.opening = c0;
-                sol.entry = firingUp ? c0 : bands.Translate(chain[levels - 1], lowerBand);
-                if (levels > 1)
-                {
-                    // Every floor's own crossing, for the consumers that walk or mark each
-                    // leg (smoke, opening markers): across several levels they are not one
-                    // column (Fable #41 review, finding 4).
-                    sol.floors = new IntVec3[levels];
-                    for (int k = 0; k < levels; k++)
-                    {
-                        sol.floors[k] = bands.Translate(chain[k], upperBand - k);
-                    }
-                }
-                if (trace != null)
-                {
-                    Trace("ACCEPTED: opening " + c0 + ", round enters band " + sol.targetBand
-                        + " at " + sol.entry);
-                }
-                return;
-            }
-            if (trace != null)
-            {
-                Trace("REJECT: no open cell within " + CrossingSlack.ToString("0.0")
-                    + " of where the line crosses the floor of band " + upperBand
-                    + " with sight lines at both ends");
-            }
+            sol.distance = distance;
+            SolveRay(map, bands, root, target, Center(root), Center(target), rootHeight,
+                targetHeight, ref sol);
         }
 
-        /// <summary>Floors 1..levels-1 below the first crossing, then the lower leg.
-        /// chain[k] is held in the UPPER band's coordinates.</summary>
-        private static bool CompleteChain(Map map, ABBandMap bands, Vector2 a, Vector2 dir,
-            float length, int levels, float span, float hUpper, int upperBand, IntVec3 lower,
-            int lowerBand)
+        internal static bool TrySolveRay(Map map, ABBandMap bands, IntVec3 source, IntVec3 target,
+            Vector2 muzzle, Vector2 aim, float sourceHeight, float targetHeight, out ABShotSolution sol)
         {
-            for (int k = 1; k < levels; k++)
+            sol = default;
+            sol.rootBand = bands.BandOf(source);
+            sol.targetBand = bands.BandOf(target);
+            sol.bandDelta = sol.targetBand - sol.rootBand;
+            SolveRay(map, bands, source, target, muzzle, aim, sourceHeight, targetHeight, ref sol);
+            return sol.valid;
+        }
+
+        private static void SolveRay(Map map, ABBandMap bands, IntVec3 source, IntVec3 target,
+            Vector2 muzzle, Vector2 aim, float sourceHeight, float targetHeight, ref ABShotSolution sol)
+        {
+            bool up = sol.FiringUp;
+            int upperBand = up ? sol.targetBand : sol.rootBand;
+            int lowerBand = up ? sol.rootBand : sol.targetBand;
+            Vector2 upper = up ? aim : muzzle;
+            Vector2 lowerHere = up ? muzzle : aim;
+            lowerHere.y += (upperBand - lowerBand) * bands.Slot;
+            double upperHeight = Mathf.Clamp(up ? targetHeight : sourceHeight, 0f, StoreyHeight);
+            double lowerHeight = Mathf.Clamp(up ? sourceHeight : targetHeight, 0f, StoreyHeight);
+            int levels = sol.Levels;
+            double span = upperHeight + levels * StoreyHeight - lowerHeight;
+            if (levels == 0 || span <= 0d)
+            {
+                return;
+            }
+
+            IntVec3 prev = up ? target : source;
+            IntVec3 first = IntVec3.Invalid;
+            IntVec3[] floors = null;
+            for (int k = 0; k < levels; k++)
             {
                 int band = upperBand - k;
-                float along = length * ((hUpper + k * StoreyHeight) / span);
-                IntVec3 prev = bands.Translate(chain[k - 1], band);
-                bool found = false;
-                CrossingCandidates(a, dir, length, along, laterFloor);
-                for (int i = 0; i < laterFloor.Count && !found; i++)
+                Vector2 meet = AlongRay(upper, lowerHere, (upperHeight + k * StoreyHeight) / span);
+                meet.y -= k * bands.Slot;
+                IntVec3 cell = FloorCellAt(meet);
+                if (!FloorOpen(map, bands, cell, band) || !ClearSegment(map, prev, cell))
                 {
-                    IntVec3 ck = laterFloor[i];
-                    IntVec3 here = bands.Translate(ck, band);
-                    if (!FloorOpen(map, bands, here, band))
+                    return;
+                }
+                if ((up && k == 0) || (!up && k == levels - 1))
+                {
+                    sol.entryPoint = new Vector2(meet.x, up ? meet.y : meet.y - bands.Slot);
+                }
+                if (k == 0)
+                {
+                    first = cell;
+                    if (levels > 1)
                     {
-                        continue;
+                        floors = new IntVec3[levels];
                     }
-                    if (here != prev && !GenSight.LineOfSight(prev, here, map, skipFirstCell: true))
-                    {
-                        if (trace != null)
-                        {
-                            Trace(here + ": open, but no line of sight from " + prev
-                                + " within band " + band);
-                        }
-                        continue;
-                    }
-                    chain[k] = ck;
-                    found = true;
                 }
-                if (!found)
+                if (floors != null)
                 {
-                    if (trace != null)
-                    {
-                        Trace("no open cell where the line crosses the floor of band " + band);
-                    }
-                    return false;
+                    floors[k] = cell;
                 }
+                prev = bands.Translate(cell, band - 1);
             }
-            IntVec3 mouth = bands.Translate(chain[levels - 1], lowerBand);
-            if (mouth != lower && !GenSight.LineOfSight(mouth, lower, map, skipFirstCell: true))
+            if (!ClearSegment(map, prev, up ? source : target))
             {
-                if (trace != null)
-                {
-                    Trace(mouth + ": no line of sight from the crossing's mouth to " + lower
-                        + " within band " + lowerBand);
-                }
-                return false;
+                return;
             }
-            return true;
+
+            crossings++;
+            sol.valid = true;
+            sol.opening = first;
+            sol.entry = up ? first : prev;
+            sol.floors = floors;
+            sol.muzzle = muzzle;
+            sol.aim = aim;
         }
 
-        private static IntVec3 CellAt(Vector2 p)
+        internal static bool ClearSegment(Map map, IntVec3 from, IntVec3 to)
         {
-            return new IntVec3(Mathf.FloorToInt(p.x), 0, Mathf.FloorToInt(p.y));
+            if (from == to || GenSight.LineOfSight(from, to, map, skipFirstCell: true))
+            {
+                return true;
+            }
+            if (trace != null)
+            {
+                Trace("REJECT: no line of sight from " + from + " to " + to);
+            }
+            return false;
         }
 
-        [System.ThreadStatic]
-        private static List<IntVec3> firstFloor;
+        internal static Vector2 Center(IntVec3 cell) => new Vector2(cell.x + 0.5f, cell.z + 0.5f);
 
-        [System.ThreadStatic]
-        private static List<IntVec3> laterFloor;
-
-        [System.ThreadStatic]
-        private static List<float> candidateDist;
-
-        [System.ThreadStatic]
-        private static List<float> candidateCenter;
-
-        private const int SlackSamples = 64;
-
-        /// <summary>
-        /// The distinct cells the line passes through within <see cref="CrossingSlack"/> of
-        /// the geometric crossing at <paramref name="along"/>, clamped to the line itself and
-        /// nearest the crossing first. ⚠ THE WINDOW IS OPEN AT BOTH ENDS AND SAMPLED AT
-        /// MIDPOINTS, so a crossing that falls exactly on a cell boundary gets the same cells
-        /// on each side whichever way the shot runs (a closed window plus FloorToInt took two
-        /// cells on one side and one on the other, so a mirrored base accepted different
-        /// shots). Ties (a crossing on a boundary) go to the cell whose centre is nearer the
-        /// crossing, then to the one nearer the upper participant: both are properties of the
-        /// shot, not of the grid's orientation.
-        /// </summary>
-        private static void CrossingCandidates(Vector2 a, Vector2 dir, float length, float along,
-            List<IntVec3> cells)
+        internal static Vector2 AlongRay(Vector2 upper, Vector2 lower, double fraction)
         {
-            cells.Clear();
-            candidateDist.Clear();
-            candidateCenter.Clear();
-            float lo = Mathf.Max(0f, along - CrossingSlack);
-            float hi = Mathf.Min(length, along + CrossingSlack);
-            for (int i = 0; i < SlackSamples; i++)
-            {
-                float t = lo + (hi - lo) * ((i + 0.5f) / SlackSamples);
-                IntVec3 c = CellAt(a + dir * t);
-                float d = Mathf.Abs(t - along);
-                int idx = cells.IndexOf(c);
-                if (idx < 0)
-                {
-                    cells.Add(c);
-                    candidateDist.Add(d);
-                    candidateCenter.Add(Vector2.Dot(new Vector2(c.x + 0.5f, c.z + 0.5f) - a, dir));
-                }
-                else if (d < candidateDist[idx])
-                {
-                    candidateDist[idx] = d;
-                }
-            }
-            // Insertion sort: a handful of cells.
-            for (int i = 1; i < cells.Count; i++)
-            {
-                for (int j = i; j > 0 && Before(j, j - 1, along); j--)
-                {
-                    Swap(cells, j, j - 1);
-                    Swap(candidateDist, j, j - 1);
-                    Swap(candidateCenter, j, j - 1);
-                }
-            }
+            return new Vector2((float)(upper.x + ((double)lower.x - upper.x) * fraction),
+                (float)(upper.y + ((double)lower.y - upper.y) * fraction));
         }
 
-        private static bool Before(int x, int y, float along)
+        // Half-open cells: an exact edge belongs to the positive coordinate, on both axes.
+        // Evaluate aimed intersections upper-to-lower so reversing the shot gives the same point.
+        internal static IntVec3 FloorCellAt(Vector2 point)
         {
-            const float eps = 1e-4f;
-            if (Mathf.Abs(candidateDist[x] - candidateDist[y]) > eps)
-            {
-                return candidateDist[x] < candidateDist[y];
-            }
-            float cx = Mathf.Abs(candidateCenter[x] - along);
-            float cy = Mathf.Abs(candidateCenter[y] - along);
-            if (Mathf.Abs(cx - cy) > eps)
-            {
-                return cx < cy;
-            }
-            return candidateCenter[x] < candidateCenter[y];
+            return new IntVec3(Mathf.FloorToInt(point.x), 0, Mathf.FloorToInt(point.y));
         }
 
-        private static void Swap<T>(List<T> list, int x, int y)
-        {
-            T tmp = list[x];
-            list[x] = list[y];
-            list[y] = tmp;
-        }
-
-        /// <summary>Is <paramref name="cell"/> (already in <paramref name="band"/>'s
-        /// coordinates) an open-air floor tile a round can pass through?</summary>
-        private static bool FloorOpen(Map map, ABBandMap bands, IntVec3 cell, int band)
+        internal static bool FloorOpen(Map map, ABBandMap bands, IntVec3 cell, int band)
         {
             if (!cell.InBounds(map) || bands.BandOf(cell) != band || bands.InGutter(cell))
             {
                 if (trace != null)
                 {
-                    Trace(cell + ": off map, wrong band, or in the gutter");
+                    Trace(cell + ": outside floor band " + band);
                 }
                 return false;
             }
-            if (map.terrainGrid.TerrainAt(cell) != ABDefOf.AB_OpenAir)
+            TerrainDef terrain = map.terrainGrid.TerrainAt(cell);
+            if (terrain != ABDefOf.AB_OpenAir)
             {
                 if (trace != null)
                 {
-                    Trace(cell + ": terrain is " + map.terrainGrid.TerrainAt(cell).defName
-                        + ", not AB_OpenAir - the line meets solid floor here");
+                    Trace(cell + ": the line meets " + terrain.defName);
                 }
                 return false;
             }

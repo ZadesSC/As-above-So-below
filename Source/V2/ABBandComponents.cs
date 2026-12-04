@@ -12,8 +12,7 @@ namespace AsAboveSoBelow
     /// <summary>
     /// INTRA-BAND WALKABLE ISLANDS: "where could this pawn get to WITHOUT using a staircase".
     ///
-    /// Consumed by the landing choice (ABWormholePather.LandingCell: is an exit reachable from the
-    /// mouth), by the trip estimate behind band-aware distance ranking (ABWormhole.TryEstimateTrip,
+    /// Used by the trip estimate behind band-aware distance ranking (ABWormhole.TryEstimateTrip,
     /// ABBandDistance) and by same-island-first work selection (ABIslandWorkScope). See §34.
     ///
     /// ⚠⚠ THIS IS FLOODED OVER CELLS, NOT OVER REGIONS, AND THE FIRST VERSION GOT THAT WRONG

@@ -58,11 +58,12 @@ namespace AsAboveSoBelow
 
         /// <summary>The band's rock palette and its matching noise set.</summary>
         internal static void ForBand(Map map, ABBandMap bands, int band,
-            out List<ThingDef> rocks, out List<Perlin> noises)
+            out List<ThingDef> rocks, out List<Perlin> noises, out TerrainDef gravel)
         {
             Palette p = PaletteFor(map, BiomeOfBand(map, bands, band));
             rocks = p.rocks;
             noises = p.noises;
+            gravel = p.gravel;
         }
 
         /// <summary>The gravel this band's biome wants under its rock (§99.A2).</summary>
@@ -90,8 +91,12 @@ namespace AsAboveSoBelow
         {
             try
             {
+                if (band < bands.surfaceBand && !ABOrbitRules.InVacuum(map))
+                {
+                    return ABBandEnv.BasementBiomeOf(map, bands);
+                }
                 CellRect rect = bands.RectOfBand(band);
-                return ABBandEnv.BiomeOf(map, rect.CenterCell) ?? map.Biome;
+                return ABBandEnv.BiomeOf(map, bands, rect.CenterCell) ?? map.Biome;
             }
             catch
             {

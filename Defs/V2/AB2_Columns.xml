@@ -4,11 +4,10 @@
   <!--
     TYPED UTILITY COLUMNS (§62). Four buildables replace the thirty riser defs.
 
-    ⚠ THE COLUMN IS THE ONLY VISIBLE PIECE. It stands on its own level; the cell one Slot
-    up receives an INVISIBLE generated carrier (see ABColumnNetworks), never a building,
-    never a blocker. Modelled on vanilla's Column: holdsRoof is what makes ABSkySync
-    resolve the cell above as buildable (AB_WallTop unroofed, walkable AB_RoofSurface once
-    roofed around it), which is the whole "the tile above is the connector" design.
+    Each enabled network uses invisible carriers at the column's cell and one floor
+    above. Like the vanilla Column, the utility column supports roofs. ABSkySync
+    derives the upper cell as AB_WallTop when unroofed and walkable AB_RoofSurface
+    when it has a constructed roof below.
 
     ⚠ drawSize IS NOT DECOR. The art ships on a 1200x896 canvas with the column occupying
     a centered vertical band; drawSize x must stay 1.34 times y or the sprite squashes.
@@ -158,13 +157,8 @@
        supportsWallAttachments (vanilla walls do; some mod walls will not - that is the
        same limitation wall lamps live with).
 
-       ⚠ NO holdsRoof, TWICE OVER: RoofCollapseUtility walks the EDIFICE grid, so
-       holdsRoof on a non-edifice would be a lie nothing reads; and a 35-steel fixture
-       must not become a cheap roof prop that undercuts the column. EnsureRoof still
-       works unchanged: the riser lays RoofConstructed on its own cell, and the HOST
-       WALL is the adjacent edifice support that makes that roof legal. The §45 up-cell
-       rule then resolves the cell above as AB_RoofSurface exactly as it does over a
-       roofed column.
+       RoofCollapseUtility checks the edifice grid for supports. A roof over the
+       riser's room-side cell can use the host wall as its support.
 
        ⚠ CARRIER ART IS SUPPRESSED UNDER RISERS, same as under columns (§62.M). The
        first field test shipped the opposite: with the riser sprite hanging on the wall
@@ -176,11 +170,7 @@
        job: after the compat run the user revoked §62.J's visible column tops too, so
        NO carrier is drawn in normal view on any level, under either connector form.
        The fixture art carries the connection story; the network overlays still print
-       every carrier, which is where connectivity is read.
-
-       ⚠ KNOWN MICRO-EDGE: two risers may share a corner cell on two different walls.
-       EnsureRoof runs only in SpawnSetup, so removing the roof-laying one degrades the
-       up-cell until vanilla auto-roof or the player re-covers it. Accepted. -->
+       every carrier, which is where connectivity is read. -->
 
   <ThingDef Name="AB_WallRiserBase" ParentName="BuildingBase" Abstract="True">
     <thingClass>AsAboveSoBelow.Building_ABColumn</thingClass>

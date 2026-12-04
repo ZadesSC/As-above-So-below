@@ -26,74 +26,9 @@ namespace AsAboveSoBelow
     /// </summary>
     public static class ABMapSizeLimit
     {
-        /// <summary>
-        /// The offered sizes, and why these four.
-        ///
-        /// ⚠ THE 64 CONSTRAINT IS ON *SLOT*, NOT ON BAND HEIGHT. Slot is
-        /// `ceil((bandHeight + MinGutter) / 64) * 64` and has to be 64-aligned because
-        /// terrain shaders sample by world position (ABBandMap.SlotAlignment). The band
-        /// height itself only has to leave MinGutter rows under that boundary. The original
-        /// three sizes were all 64k-2 - the tightest possible fit - and for a long time that
-        /// coincidence was mistaken for the requirement. It is not one. 64k-2 is merely the
-        /// CHEAPEST point on the curve, not the only legal one, and that mistake is what
-        /// kept vanilla's own numbers off this list.
-        ///
-        ///   size  slot  gutter  cells/band  playable  waste
-        ///   126    128     2       16,128     15,876    1.6%
-        ///   190    192     2       36,480     36,100    1.0%
-        ///   254    256     2       65,024     64,516    0.8%
-        ///
-        /// ⚠ EVERY TIER IS NOW `slot - 2`, WHICH IS WHY THE LADDER LOOKS LIKE THIS.
-        /// There is exactly ONE maximally efficient height per 64-step - the one that sits
-        /// two rows under a slot boundary - so the efficient sizes are 62, 126, 190, 254,
-        /// 318, spaced exactly 64 apart. Anchoring on 190 therefore fixes the whole ladder;
-        /// there is nothing efficient BETWEEN these numbers, only heights that pay for a
-        /// slot they do not fill.
-        ///
-        /// The uniformity is the point, and it is worth more than the two vanilla-parity
-        /// numbers it replaced: every tier now has the same 2-row gutter and the same 3-cell
-        /// band-to-band gap, so gutter behaviour no longer changes with the player's size
-        /// pick. That used to be a hidden variable in our own testing - a gutter-crossing
-        /// bug reproduced at 126 and 190 and was GEOMETRICALLY IMPOSSIBLE at 250 (gap 7) and
-        /// 300 (gap 21), which is the trap §30a walked into.
-        ///
-        /// ⚠ WHAT REPLACING 250 AND 300 COST, STATED SO IT IS NOT REDISCOVERED AS A BUG:
-        ///  - 250 and 300 were vanilla's Medium and Large EXACTLY, and players recognise
-        ///    those numbers. 254 and 318 do not appear in vanilla's list. That parity is the
-        ///    one real thing given up here.
-        ///  - 254 is otherwise a strict upgrade on 250: 1.6% more cells per band buys
-        ///    playable 97.7% -> 99.2% and gutter 6 rows -> 2.
-        ///  - 318 would likewise beat 300 (93.8% -> 99.4%, reclaiming 18 dead rows a band)
-        ///    but is NOT offered: two levels of 318 is 203,520 cells, which exceeds even the
-        ///    old 192,000 budget. A second efficient size above 190 cannot exist while the
-        ///    budget goes DOWN. See CellBudget.
-        ///  - the wide gutter those tiers carried was genuine safety (§14: "a spatial helper
-        ///    that reaches 22 rows will cross a 2-row gutter"). At gap 3 every tier is now
-        ///    inside the reach of a foreign radius helper. Ours is clamped (§30a,
-        ///    ABPowerBandScope); a foreign one is not, and this is where that will show up.
-        ///
-        /// ⚠ 200 IS THE ONE NUMBER TO AVOID, and it is instructive: it lands just PAST the
-        /// 192 boundary, so slot 256, gutter 56, 51,200 cells for 40,000 playable - 21.9%
-        /// wasted, the worst point on the curve. Waste is a SAWTOOTH in size, not a smooth
-        /// function of it, so recompute the table before ever adding a size.
-        ///
-        /// ⚠ 62 IS THE MISSING FOURTH TIER AND IT IS DELIBERATELY ABSENT. It is efficient
-        /// (slot 64, gutter 2) and would extend the ladder downward, but it yields 3,844
-        /// playable cells - 11% of a 190 band - and `ABBandSafety.SeamMarginFor` already
-        /// takes 4 rows off each end, 13% of the band. 126 ALREADY produced "could not find
-        /// cell to generate at" from two scatterers, which is why that margin became derived
-        /// rather than a flat 10. Half of 126 is expected to starve generation, not merely
-        /// play cramped. Do not add it without measuring scatterer failures first.
-        ///
-        /// LEGACY SIZES. 250 and 300 are no longer OFFERED, but existing colonies on them
-        /// load and play normally: `bandHeight` is scribed per map and `SlotFor` is generic
-        /// arithmetic, not a table lookup. This array is consulted only by the new-game
-        /// chooser, Clamp and PlannedSize - never on the load path.
-        ///
-        /// This all matters because 1.6's PathGridJob is an IJobParallelFor over EVERY cell
-        /// of the map, so the stacked total - not the per-level size - is what the
-        /// pathfinder pays on a hot per-request path.
-        /// </summary>
+        /// <summary>Existing chooser tiers. New maps use two gutter rows at any size,
+        /// including custom sizes when the cap is disabled. The budget includes those
+        /// rows in every band because RimWorld's path grid spans the entire stack.</summary>
         public static readonly int[] Sizes = { 126, 190, 254 };
 
         // ================= THE LEVEL PLAN =================

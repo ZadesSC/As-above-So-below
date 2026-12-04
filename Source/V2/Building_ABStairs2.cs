@@ -48,10 +48,8 @@ namespace AsAboveSoBelow
     ///
     /// Subclasses Building_Door because a door cell is the only thing that becomes a
     /// RegionType.Portal region, and Portal is what lets ABWormhole join two bands
-    /// WITHOUT merging their rooms, temperatures or vacuum. Door behaviour proper is
-    /// suppressed (AlwaysOpen / FreePassage) - a stairwell is a hole, not a door - while
-    /// the inherited forbidden-passage and pawn-permission semantics are kept, because
-    /// those are exactly right for a shaft.
+    /// without merging their rooms, temperatures or vacuum. The connector stays open,
+    /// and native routing still checks whether either end is forbidden to the pawn.
     ///
     /// Spawning one does four things: carve a landing on the far side, spawn the
     /// counterpart directly above/below (bands are aligned 1:1, so the far cell is the
@@ -133,39 +131,9 @@ namespace AsAboveSoBelow
 
         protected override bool AlwaysOpen => true;
 
-        /// <summary>
-        /// ⚠ FALSE, AND THAT IS THE FIX FOR "MANHUNTER PACKS CLIMB THE STAIRS".
-        ///
-        /// FreePassage true means vanilla NEVER CONSULTS PERMISSION AT ALL:
-        /// `CanPhysicallyPass` short-circuits on it, so a factionless manhunter used the
-        /// stairwell exactly like a colonist and any colony with an unwalled stairwell had a
-        /// free route to every level. Returning false lets the permission check below run.
-        ///
-        /// ⚠ THIS DOES NOT RE-OPEN THE PATHING STALL DOCUMENTED IN SpawnSetup. That stall
-        /// needed `(!door.Open || door.TicksTillFullyOpened > 0)`, and the openInt latch set
-        /// there keeps Open true and TicksTillFullyOpened at 0 forever. FreePassage is not
-        /// part of that condition.
-        ///
-        /// ⚠ AND IT CHANGES ONLY THE PERMISSION SURFACE. Temperature equalization, region
-        /// type and the room graph all key off `openInt`, which is untouched - so the
-        /// stairwell remains physically and thermally the hole it always was.
-        /// </summary>
-        public override bool FreePassage => false;
+        // Directional connectors stay open. Skip vanilla's nearby-pawn scan in WillCloseSoon.
+        public override bool FreePassage => Open && ABLinkApproach.Directional(this);
 
-        /// <summary>
-        /// Vanilla's own door permission, restored. It already encodes exactly the wanted
-        /// behaviour and we do not need to invent any of it:
-        ///   colonists      - CanOpenAnyDoor, pass.
-        ///   colony animals - GenAI.MachinesLike(player, animal), pass.
-        ///   raiders        - humanlike, CanOpenAnyDoor, pass. Stairs are not a wall.
-        ///   manhunters and
-        ///   wild animals   - hostile to a player-factioned door, REFUSED.
-        ///
-        /// ⚠ THE EXPLICIT OVERRIDE STAYS RATHER THAN BEING DELETED so nobody restores
-        /// `=> true` to "fix pathing". Returning false here CANNOT cause the SpawnSetup
-        /// stall: that path is gated on `door.PawnCanOpen(pawn)` being TRUE, so a pawn we
-        /// refuse is excluded from the region and never approaches at all.
-        /// </summary>
         public override bool PawnCanOpen(Pawn p)
         {
             if (base.PawnCanOpen(p))
@@ -193,46 +161,8 @@ namespace AsAboveSoBelow
         {
             base.SpawnSetup(map, respawningAfterLoad);
 
-            // FORCE THE DOOR PERMANENTLY OPEN. This is the fix for pawns freezing beside a
-            // stairwell, and it is subtle enough to be worth spelling out.
-            //
-            // Pawn_PathFollower.NextCellDoorToWaitForOrManuallyOpen returns a door - making
-            // the pawn stand still in a Stance_Cooldown instead of stepping - when ALL of:
-            //     door.SlowsPawns && (!door.Open || door.TicksTillFullyOpened > 0)
-            //         && door.PawnCanOpen(pawn)
-            //
-            // Every one of those was true for a stairwell:
-            //   * SlowsPawns is `DoorPowerOn ? TicksToOpenNow > 20 : true` - a link has no
-            //     power comp, so it takes the unpowered branch and is ALWAYS true.
-            //   * PawnCanOpen is overridden to true here.
-            //   * Open is `openInt`, and openInt only ever flips inside Building_Door.Tick.
-            //     In the tickerType Never era (see history below) Tick NEVER RAN, so
-            //     openInt stayed false for the life of the building.
-            //
-            // So the pawn asked the door to open, waited TicksTillFullyOpened, the door
-            // could not possibly open, and it retried forever. Overriding AlwaysOpen did not
-            // help because AlwaysOpen only feeds StuckOpen and the auto-close logic - it
-            // never assigns openInt.
-            //
-            // Setting both fields directly is what a ticking door would have reached on its
-            // own. FreePassage/BlocksPawn were already correct, which is exactly why the
-            // diagnostics looked clean: links armed 9/9, CanReach true, a 15-node path
-            // found, every neighbour walkable - and a pawn that would not move.
-            //
-            // ⚠ HISTORY - THE TICKER IS NOW NORMAL, AND THE LATCH IS STILL REQUIRED.
-            // The def shipped <tickerType>Never</tickerType> for six windows, which made
-            // this latch the only thing keeping links open. But Building_Door.Tick is
-            // also where vanilla runs GenTemperature.EqualizeTemperaturesThroughBuilding,
-            // so a never-ticking link's portal room kept whatever temperature heat pushed
-            // into it FOREVER (field report: a stair end pinned at 716 C after a fire,
-            // burning every pawn that crossed; independently diagnosed by Workshop mod
-            // 3788710126). The ticker is Normal now and the latch's job shifted rather
-            // than vanished: it makes Open true from the FIRST tick (no 45-tick opening
-            // stall, and ABStairsPermission's "permanently Open by our own hand" premise
-            // holds from spawn), and the pin is one-way because AlwaysOpen=true keeps
-            // both close paths - the ticksUntilClose countdown and
-            // CanTryCloseAutomatically - unreachable. Nothing a tick does can un-open a
-            // link.
+            // AlwaysOpen prevents closing. Initialize the door fully open so the
+            // path follower never waits for an opening animation on approach.
             openInt = true;
             ticksSinceOpen = AlreadyFullyOpen;
 
@@ -444,7 +374,7 @@ namespace AsAboveSoBelow
 
         /// <summary>What a far end carves and checks: its own footprint, for every link type (#37) - vehicle ramps
         /// included. The player digs, roofs or floors the surroundings; a pawn arriving with no exit lands on the
-        /// footprint and works from there (ABWormholePather.LandingCell). A vehicle needs the player to dig its exit lane
+        /// footprint mouth and works from there. A vehicle needs the player to dig its exit lane
         /// (VehicleRamps' RampClearance) before it can use a ramp into rock.</summary>
         internal static CellRect LandingApron(Map map, CellRect footprint, ThingDef connector) =>
             footprint.ClipInsideMap(map);

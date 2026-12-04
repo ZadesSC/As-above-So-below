@@ -29,28 +29,9 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// V2 - creating a banded map.
-    ///
-    /// Two hooks on the single MapGenerator.GenerateMap entry point:
-    ///  - PREFIX inflates mapSize.z from h to bandCount * (h + Gutter) and records the
-    ///    intended layout. The caller's own IntVec3 is untouched (it is passed by value
-    ///    from Game.InitNewGame), so World.info.initialMapSize stays the SURFACE size -
-    ///    which matters, because every other map in the game is sized from it.
-    ///  - POSTFIX runs after every GenStep and carves the non-surface bands: vanilla has
-    ///    by then generated ordinary content across the whole tall map, and we overwrite
-    ///    everything outside the surface band with rock (below) and open air (above).
-    ///
-    /// Why carve after rather than constrain vanilla during: vanilla GenSteps are not
-    /// rect-scoped and there are dozens of them (plus modded ones). Letting them run and
-    /// then overwriting is O(cells) once at generation, and is robust against any GenStep
-    /// we have never heard of. The cost is a one-off ~3x generation time.
-    ///
-    /// KNOWN LIMITATION (documented, not hidden): the surface band is a horizontal slice
-    /// of a 3x-tall generated map, so tile features anchored to the MAP EDGE - coastlines
-    /// above all, and to a lesser degree rivers and roads - can land in a carved band and
-    /// be lost. Continuous noise (elevation, fertility, rock) slices correctly and looks
-    /// normal. The real fix is Stage 4 transplant (generate a normal map, move it into the
-    /// band), which is also the save-migration path.
+    /// Inflates player colony maps into a stack of floor bands. The pending layout guides
+    /// GenSteps until the in-window carve sets up the map component and fills the basement,
+    /// sky and gutter rows. Vanilla then finalizes the carved map.
     /// </summary>
     public static class ABBandedGeneration
     {
@@ -63,32 +44,25 @@ namespace AsAboveSoBelow
 
         private static PendingLayout pending;
 
-        /// <summary>The surface band's rect for a map that is CURRENTLY being generated.
-        ///
-        /// Needed because ABBandMap.Setup only runs in the GenerateMap postfix, so for the
-        /// whole duration of map generation <c>bands.Banded</c> is still false and every
-        /// band helper answers as if the map were ordinary. Anything that has to be
-        /// band-correct DURING generation has to read the pending layout instead.
-        /// </summary>
-        /// <summary>
-        /// Is a REAL map generation in flight for this map?
-        ///
-        /// ⚠ THIS IS NOT <c>TryPendingSurfaceRect</c> AND THE DIFFERENCE IS DELIBERATE.
-        /// That method answers "what is this map's band layout", and it answers for a MAP
-        /// PREVIEW too - by design, because every generation-time patch that shapes terrain
-        /// must produce the same answer in the preview as in the real thing, or the preview
-        /// is a picture of a different map.
-        ///
-        /// This one answers "is this the real colony being built", which is a different
-        /// question with a different consumer: anything that owns SHARED MUTABLE STATE.
-        /// Map Preview runs gensteps on a BACKGROUND THREAD, so a profiler, a counter or a
-        /// cache keyed on "generation is happening" must key on this, not on the layout.
-        /// </summary>
+        // Region generation must use the actual map, including when a GenStep reads
+        // regions on another map. Preview dimensions alone cannot authorize this change.
+        internal static bool InPendingGutter(Map map, IntVec3 cell)
+        {
+            PendingLayout layout = pending;
+            return layout != null && ReferenceEquals(map, MapGenerator.mapBeingGenerated)
+                && cell.z % ABBandMap.SlotFor(layout.bandHeight) >= layout.bandHeight;
+        }
+
+        /// <summary>Whether a real banded generation is pending and the caller has a map.
+        /// This is a shared generation flag for instrumentation. It does not identify the
+        /// map being generated or report inferred preview layouts.</summary>
         internal static bool RealGenerationInFlight(Map map)
         {
             return map != null && pending != null;
         }
 
+        /// <summary>Surface rectangle from the pending generation, or inferred from preview
+        /// dimensions. The pending branch assumes the caller is operating on the generated map.</summary>
         internal static bool TryPendingSurfaceRect(Map map, out CellRect surface, out int slot)
         {
             surface = default(CellRect);
@@ -126,7 +100,7 @@ namespace AsAboveSoBelow
         /// received exactly once instead of once per genstep patch.</summary>
         private static Map inferLoggedFor;
 
-        private static bool TryInferredSurfaceRect(Map map, out CellRect surface, out int slot)
+        internal static bool TryInferredSurfaceRect(Map map, out CellRect surface, out int slot)
         {
             surface = default;
             slot = 0;
@@ -319,10 +293,13 @@ namespace AsAboveSoBelow
         /// deliberately placing content into non-surface bands. See the long note at the
         /// assignment site in Carve.
         ///
-        /// A plain static, matching <c>ABSkySync.Suspended</c>: the carve runs on whichever
+        /// A map reference also identifies the colony to generation-time cell pickers.
+        /// Like <c>ABSkySync.Suspended</c>: the carve runs on whichever
         /// single thread is inside the generation window, and both flags share one lifetime.
         /// </summary>
-        internal static bool CarveInProgress;
+        internal static Map CarvingMap { get; private set; }
+
+        internal static bool CarveInProgress => CarvingMap != null;
 
         /// <summary>
         /// Carves INSIDE the generation window - the single biggest map-gen optimization
@@ -637,6 +614,10 @@ namespace AsAboveSoBelow
             // the surface tile's. Reset here rather than lazily - the cache is keyed on
             // BiomeDef, which is a global def, and carrying it between colonies would hand
             // this map the noise fields generated for the last one (rule 21).
+            string caveChoice = ABMod.Settings?.basementBiomeChoice ?? ABBasementBiomes.RandomChoice;
+            bool carveBasements = bands.surfaceBand > 0 && caveChoice != ABBasementBiomes.NoneChoice;
+            bands.basementBiome = carveBasements ? ABBasementBiomes.Resolve(map, caveChoice) : null;
+
             ABBandRocks.Reset();
             ABBandBiomeTerrain.Reset();
             List<ThingDef> rocks = Find.World.NaturalRockTypesIn(map.Tile).ToList();
@@ -662,19 +643,20 @@ namespace AsAboveSoBelow
             //
             // The carve is the authority on where band content goes. Nothing may second-
             // guess it while it runs.
-            CarveInProgress = true;
+            CarvingMap = map;
             try
             {
-                CarveInner(map, bands, rocks, noises);
+                CarveInner(map, bands, rocks, noises, carveBasements);
             }
             finally
             {
-                CarveInProgress = false;
+                CarvingMap = null;
                 ABSkySync.Suspended = false;
             }
         }
 
-        private static void CarveInner(Map map, ABBandMap bands, List<ThingDef> rocks, List<Perlin> noises)
+        private static void CarveInner(Map map, ABBandMap bands, List<ThingDef> rocks,
+            List<Perlin> noises, bool carveBasements)
         {
             // §56.11 PROBE: the surface band must be untouched by every phase below. Sampled
             // after each one so a violation names its own culprit instead of being inferred
@@ -718,12 +700,12 @@ namespace AsAboveSoBelow
                 // ABRockGen.PickIndex indexes the noise list by rock index, so they can
                 // never be sourced separately (rule 16).
                 ABBandRocks.ForBand(map, bands, band, out List<ThingDef> bandRocks,
-                    out List<Perlin> bandNoises);
+                    out List<Perlin> bandNoises, out TerrainDef bandGravel);
                 if (band < bands.surfaceBand)
                 {
                     // depth 1 = the level immediately below the surface. Ore richness and
                     // cave openness both scale with it.
-                    FillRock(map, rect, bandRocks, bandNoises, bands.surfaceBand - band);
+                    FillRock(map, rect, bandRocks, bandNoises, bandGravel, bands.surfaceBand - band);
                     ABGenProfile.Phase("FillRock band " + band, phase.Elapsed.TotalMilliseconds);
                     GeologicalLandformsCompat.ProbeSurfacePhase(map, surf, ref surfWatch,
                         "FillRock+ScatterOres band " + band);
@@ -731,7 +713,10 @@ namespace AsAboveSoBelow
                     // Then optionally hollow it back out into a living cave system.
                     // Runs on the filled rock deliberately: the carve reads and destroys
                     // the rock it opens, and the untouched remainder becomes the walls.
-                    ABCavernGen.Generate(map, bands, band);
+                    if (carveBasements)
+                    {
+                        ABCavernGen.Generate(map, bands, band, bands.basementBiome, bandRocks, bandNoises, bandGravel);
+                    }
                     ABGenProfile.Phase("CavernGen band " + band, phase.Elapsed.TotalMilliseconds);
                     GeologicalLandformsCompat.ProbeSurfacePhase(map, surf, ref surfWatch,
                         "ABCavernGen band " + band);
@@ -827,7 +812,7 @@ namespace AsAboveSoBelow
         // painted on at t=0.
 
         private static void FillRock(Map map, CellRect rect, List<ThingDef> rocks,
-            List<Perlin> noises, int depth)
+            List<Perlin> noises, TerrainDef fallbackGravel, int depth)
         {
             TerrainGrid terrain = map.terrainGrid;
             foreach (IntVec3 c in rect)
@@ -837,11 +822,6 @@ namespace AsAboveSoBelow
                     continue;
                 }
                 ThingDef rock = rocks[ABRockGen.PickIndex(noises, c)];
-                // §99.A2: the biome's own gravel, not a hardcoded Gravel. Vanilla writes
-                // `biomeDef.gravelTerrain ?? TerrainDefOf.Gravel` (MapGenUtility:651);
-                // Pyroclastic Conflagration wants AB_VolcanicGravel and would otherwise
-                // have had correct obsidian stone standing on wrong ground.
-                TerrainDef fallbackGravel = ABBandRocks.GravelAt(map, c);
                 // KEEP vanilla's rock when it is exactly the rock we would spawn.
                 // RocksFromGrid has already filled the mountainous share of this band, so a
                 // destroy+respawn pair here is pure waste whenever the def matches - and the
@@ -879,8 +859,8 @@ namespace AsAboveSoBelow
             ABOreGen.ScatterOres(map, rect, Mathf.Min(density, 30f));
         }
 
-        /// <summary>The seam rows. Impassable open air, permanently fogged, no roof - so
-        /// no region, room or temperature zone can ever span two bands implicitly.</summary>
+        /// <summary>Fill the seam rows with impassable, unroofed open air. The gutter region
+        /// filter keeps these cells out of rooms and prevents links through the seam.</summary>
         private static void CarveGutters(Map map, ABBandMap bands)
         {
             TerrainDef air = ABDefOf.AB_OpenAir;

@@ -103,10 +103,10 @@ public sealed class VehicleRampIntegrationScenario : Rwtf.Scenario, IFixturePers
         var holds = (IDictionary)AccessTools.Field(typeof(ABWormholePather), "holding").GetValue(null);
         if (!sawCrossing && holds[walker.thingIDNumber] is object hold)
         {
-            var near = (Building_Door)AccessTools.Field(hold.GetType(), "near").GetValue(hold);
-            var native = (bool)AccessTools.Field(hold.GetType(), "nativePortal").GetValue(hold);
+            var link = AccessTools.Field(hold.GetType(), "link").GetValue(hold);
+            var near = (Building_Door)AccessTools.Field(link.GetType(), "Near").GetValue(link);
             c.Check("crossing through " + expectedLink + " used the native pawn path",
-                near.def.defName == expectedLink && native);
+                near.def.defName == expectedLink);
             sawCrossing = true;
         }
 

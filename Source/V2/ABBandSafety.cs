@@ -22,9 +22,9 @@ namespace AsAboveSoBelow
     /// in it - and on a banded map the honest answer to that question is about the STACK,
     /// not about the level the player is standing on. Two different fixes follow from that:
     ///
-    ///   ANCHOR  - a cell picked from the whole map (random cell, edge cell) is remapped
-    ///             into the surface band. Patched at the finder, so the caller never sees a
-    ///             void cell at all.
+    ///   ANCHOR  - a cell picked from the whole map is picked on one floor instead, so the
+    ///             caller never sees a gap cell. Random cells: ABRandomFloors. Edge cells:
+    ///             ABFloorEdgeCells.
     ///   FIELD   - a distance measured from the map's extent (CloseToEdge) is re-based onto
     ///             the cell's OWN band. One patch fixes every generator that declares a
     ///             "keep away from the edge" margin, because they all funnel through it.
@@ -287,101 +287,6 @@ namespace AsAboveSoBelow
             return result.InBounds(map);
         }
 
-        /// <summary>
-        /// Perimeter cell of the surface band, optionally on one specific side.
-        ///
-        /// THE single surface-edge finder. There were two: this one, and a byte-for-byte
-        /// equivalent in ABBandEnv.ABBandEdges with the same 200-attempt loop and the same
-        /// deterministic sweep fallback, differing only in that it re-picked a random side
-        /// per attempt instead of taking one. That distinction is real - a validator that
-        /// rejects an entire side must not trap the search on it - so it is preserved as a
-        /// NULLABLE dir rather than merged away: null means "any side, re-rolled every
-        /// attempt", which is what the no-dir vanilla overloads mean.
-        ///
-        /// The dir overloads of the vanilla edge finders mean "the north edge of the world",
-        /// and on a banded map that is the surface band's north row, not the top of the sky.
-        /// </summary>
-        public static bool TryRandomSurfaceEdgeCell(Map map, Rot4? dir,
-            Predicate<IntVec3> validator, out IntVec3 result)
-        {
-            result = IntVec3.Invalid;
-            ABBandMap bands = ABBands.CompOf(map);
-            if (bands == null || !bands.Banded)
-            {
-                return false;
-            }
-            CellRect r = bands.RectOfBand(bands.surfaceBand);
-            for (int attempt = 0; attempt < 200; attempt++)
-            {
-                IntVec3 c = EdgeOf(r, dir);
-                if (c.InBounds(map) && (validator == null || validator(c)))
-                {
-                    result = c;
-                    return true;
-                }
-            }
-            foreach (IntVec3 c in EdgeCells(r, dir))
-            {
-                if (c.InBounds(map) && (validator == null || validator(c)))
-                {
-                    result = c;
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        /// <summary>A random cell on one side of the rect. A null dir re-rolls the side, which
-        /// is the same distribution as picking uniformly among the four sides and then
-        /// uniformly along it - exactly what the no-dir finder did before the merge.</summary>
-        private static IntVec3 EdgeOf(CellRect r, Rot4? dir)
-        {
-            Rot4 d = dir ?? new Rot4(Rand.RangeInclusive(0, 3));
-            if (d == Rot4.North)
-            {
-                return new IntVec3(Rand.RangeInclusive(r.minX, r.maxX), 0, r.maxZ);
-            }
-            if (d == Rot4.South)
-            {
-                return new IntVec3(Rand.RangeInclusive(r.minX, r.maxX), 0, r.minZ);
-            }
-            if (d == Rot4.East)
-            {
-                return new IntVec3(r.maxX, 0, Rand.RangeInclusive(r.minZ, r.maxZ));
-            }
-            return new IntVec3(r.minX, 0, Rand.RangeInclusive(r.minZ, r.maxZ));
-        }
-
-        /// <summary>Deterministic sweep fallback, so a validator that rejects almost
-        /// everything still gets an answer instead of silently failing. A null dir walks the
-        /// WHOLE perimeter, matching what the no-dir finder swept.</summary>
-        private static IEnumerable<IntVec3> EdgeCells(CellRect r, Rot4? dir)
-        {
-            if (!dir.HasValue)
-            {
-                foreach (IntVec3 c in r.EdgeCells)
-                {
-                    yield return c;
-                }
-                yield break;
-            }
-            Rot4 d = dir.Value;
-            if (d == Rot4.North || d == Rot4.South)
-            {
-                int z = d == Rot4.North ? r.maxZ : r.minZ;
-                for (int x = r.minX; x <= r.maxX; x++)
-                {
-                    yield return new IntVec3(x, 0, z);
-                }
-                yield break;
-            }
-            int px = d == Rot4.East ? r.maxX : r.minX;
-            for (int z2 = r.minZ; z2 <= r.maxZ; z2++)
-            {
-                yield return new IntVec3(px, 0, z2);
-            }
-        }
-
         // ---- the sweep -----------------------------------------------------
 
         /// <summary>
@@ -549,8 +454,9 @@ namespace AsAboveSoBelow
                     || c.z > band.maxZ - edgeDist;
                 return false;
             }
-            catch
+            catch (Exception e)
             {
+                Log.ErrorOnce(ABLog.Tag + " V2: band-local CloseToEdge threw (vanilla used): " + e, 447120949);
                 return true;
             }
         }
@@ -646,67 +552,6 @@ namespace AsAboveSoBelow
             }
         }
     }
-
-    /// <summary>The dir overload of the edge finder. Its sibling (no dir) is already
-    /// redirected in ABBandEnv; this one is how pawn groups that insist on entering from a
-    /// particular side arrive, and left alone it hands back the top of the sky band or the
-    /// basement floor for North/South.</summary>
-    [HarmonyPatch(typeof(CellFinder), nameof(CellFinder.RandomEdgeCell),
-        new Type[] { typeof(Rot4), typeof(Map) })]
-    public static class Patch_CellFinder_ABRandomEdgeCellDir
-    {
-        private static bool Prefix(Rot4 dir, Map map, ref IntVec3 __result)
-        {
-            if (!ABBandEdges.NeedsRedirect(map))
-            {
-                return true;
-            }
-            if (ABBandSafety.TryRandomSurfaceEdgeCell(map, dir, null, out IntVec3 c))
-            {
-                __result = c;
-                return false;
-            }
-            return true;
-        }
-    }
-
-    [HarmonyPatch(typeof(CellFinder), nameof(CellFinder.TryFindRandomEdgeCellWith),
-        new Type[] { typeof(Predicate<IntVec3>), typeof(Map), typeof(Rot4), typeof(float), typeof(IntVec3) },
-        new ArgumentType[] { ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Out })]
-    public static class Patch_CellFinder_ABTryFindRandomEdgeCellWithDir
-    {
-        private static bool Prefix(Predicate<IntVec3> validator, Map map, Rot4 dir,
-            ref IntVec3 result, ref bool __result)
-        {
-            if (!ABBandEdges.NeedsRedirect(map))
-            {
-                return true;
-            }
-            __result = ABBandSafety.TryRandomSurfaceEdgeCell(map, dir, validator, out result);
-            return false;
-        }
-    }
-
-    /// <summary>"A random cell on the map" means a random cell on the LEVEL. Unpatched it
-    /// lands in a seam roughly (gutter rows / slot) of the time and in an unrelated band the
-    /// rest, which is how strays end up in the void with no edge finder involved.</summary>
-    [HarmonyPatch(typeof(CellFinder), nameof(CellFinder.RandomCell))]
-    public static class Patch_CellFinder_ABRandomCell
-    {
-        private static bool Prefix(Map map, ref IntVec3 __result)
-        {
-            ABBandMap bands = ABBands.CompOf(map);
-            if (bands == null || !bands.Banded)
-            {
-                return true;
-            }
-            CellRect s = bands.RectOfBand(bands.surfaceBand);
-            __result = new IntVec3(
-                Rand.RangeInclusive(s.minX, s.maxX), 0,
-                Rand.RangeInclusive(s.minZ, s.maxZ));
-            return false;
-        }
-    }
 }
 
 namespace AsAboveSoBelow
@@ -724,35 +569,6 @@ namespace AsAboveSoBelow
             int x = Math.Min(v.x - band.minX, band.maxX - v.x);
             int z = Math.Min(v.z - band.minZ, band.maxZ - v.z);
             __result = Math.Max(0, Math.Min(x, z));
-            return false;
-        }
-    }
-
-    [HarmonyPatch(typeof(CellFinder), nameof(CellFinder.RandomNotEdgeCell))]
-    internal static class Patch_CellFinder_ABRandomNotEdgeCell
-    {
-        private static bool Prefix(int minEdgeDistance, Map map, ref IntVec3 __result)
-        {
-            ABBandMap bands = ABBands.CompOf(map);
-            CellRect surface;
-            if (bands != null && bands.Banded)
-            {
-                surface = bands.RectOfBand(bands.surfaceBand);
-            }
-            else if (!ABBandedGeneration.TryPendingSurfaceRect(map, out surface, out _))
-            {
-                return true;
-            }
-
-            int margin = Math.Max(0, minEdgeDistance);
-            if (margin > (surface.Width - 1) / 2 || margin > (surface.Height - 1) / 2)
-            {
-                __result = IntVec3.Invalid;
-                return false;
-            }
-
-            __result = new IntVec3(Rand.RangeInclusive(surface.minX + margin, surface.maxX - margin),
-                0, Rand.RangeInclusive(surface.minZ + margin, surface.maxZ - margin));
             return false;
         }
     }

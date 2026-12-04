@@ -53,7 +53,7 @@ namespace AsAboveSoBelow
         /// number: large enough that the pod clears the screen edge before it would have
         /// touched our floor, small enough that a pod one level down is on screen for most
         /// of its descent.</summary>
-        private const int PassThroughTicksPerLevel = 18;
+        internal const int PassThroughTicksPerLevel = 18;
 
         /// <summary>One layer above WorldClipper, which is where the band curtain and
         /// vanilla's map-edge clipper both draw. Anything at this altitude is over the
@@ -173,6 +173,12 @@ namespace AsAboveSoBelow
                     // to it separately. Zero on the pod's own level, where vanilla's shadow
                     // is already right.
                     ShadowLiftZ = levelsAbove * slot;
+                    if (levelsAbove > 0 && s.def.skyfaller?.reversed != true)
+                    {
+                        IntVec3 shadowCell = s.Position + new IntVec3(0, 0, levelsAbove * slot);
+                        SuppressShadow = shadowCell.InBounds(map)
+                            && shadowCell.GetTerrain(map) == ABDefOf.AB_OpenAir;
+                    }
                     s.DrawNowAt(pos);
                 }
                 catch (Exception e)
@@ -183,6 +189,7 @@ namespace AsAboveSoBelow
                 {
                     Relaying = false;
                     ShadowLiftZ = 0f;
+                    SuppressShadow = false;
                 }
             }
         }
@@ -288,7 +295,7 @@ namespace AsAboveSoBelow
                 }
                 if (ABSkyfallerRelay.SuppressShadow)
                 {
-                    return false; // lands above the view: its floor is our ceiling
+                    return false; // The destination floor is above the view or the shadow would sit in open air.
                 }
                 if (ABSkyfallerRelay.ShadowLiftZ == 0f)
                 {

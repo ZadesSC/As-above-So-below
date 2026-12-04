@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using AsAboveSoBelow;
 using HarmonyLib;
 using RimWorld;
@@ -2843,12 +2844,9 @@ public sealed class LandingPlans : LandingCase
 }
 
 /// <summary>
-/// A directional link whose far end has no usable exit outside its footprint lands the arriving pawn ON that footprint
-/// (the mouth, else another free footprint cell), never outside it. Before, LandingCell refused (the AASB Landing
-/// Safety rule), the crossing was cancelled as Incompletable, and region reachability offered the same job again: a
-/// loop. Covers a front the player walled off on today's apron (with open, unreachable space beyond the wall - Landing
-/// Safety's wrong-side-of-a-wall case), a far end sealed in rock (as a forced spawn with no apron leaves it: here the
-/// carved apron is refilled with natural rock), and two pawns arriving at once.
+/// A sealed directional link still lands arrivals at the mouth. This lets a pawn dig
+/// or deconstruct an adjacent obstruction and lets two arrivals use the footprint
+/// even if the first pawn stays on the mouth.
 /// </summary>
 public sealed class LandingFallback : LandingCase
 {
@@ -2871,7 +2869,6 @@ public sealed class LandingFallback : LandingCase
     private readonly List<IntVec3> _beyond = new List<IntVec3>();
     private Thing _frontWall;
     private Pawn _builder, _miner, _a, _b;
-    private int _fallbacks0;
     private bool _shotMouth;
 
     public static void EndPrefix(Pawn_JobTracker __instance, JobCondition condition)
@@ -2968,7 +2965,7 @@ public sealed class LandingFallback : LandingCase
         ABBands.CompOf(map).Open(0);
 
         // 1. Today's apron, then the player walls the far end in: walls on the carved ring, and open space beyond them
-        // (within LandingRadius of the anchor) that no path from the footprint reaches.
+        // (near the anchor) that no path from the footprint reaches.
         _walled = Link("AB2_StairsDown", At(30, Surface));
         var wFar = FarOf(_walled);
         _walledFoot = wFar.OccupiedRect();
@@ -3022,7 +3019,7 @@ public sealed class LandingFallback : LandingCase
         _jobs.Patch(AccessTools.Method(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.EndCurrentJob)),
             prefix: new HarmonyMethod(typeof(LandingFallback), nameof(EndPrefix)));
 
-        Do(() => { _fallbacks0 = ABWormholePather.FootprintLandings; View(_walledFoot.CenterCell, 5f); });
+        Do(() => View(_walledFoot.CenterCell, 5f));
         Do(() => Shot("fallback-01-walled-front-before"));
 
         // Phase 1: deconstruct the wall in front of the opening.
@@ -3090,7 +3087,7 @@ public sealed class LandingFallback : LandingCase
         });
 
         // Phase 3: two arrivals at a sealed stairs far end with no free exit. A is sent to the mouth and held there
-        // (drafted) once it lands; then B crosses and must be set down on a different footprint cell.
+        // (drafted) once it lands; then B crosses to the same mouth and walks to another footprint cell.
         var pairFar = FarOf(_pair);
         ABLinkApproach.TryGet(pairFar, out ABApproach pa);
         var pairMouth = pa.mouth;
@@ -3129,8 +3126,8 @@ public sealed class LandingFallback : LandingCase
                 new { a = firstA.pawn == null ? "none" : firstA.at.ToString(), mouth = pairMouth.ToString() });
             c.Check("two arrivals: A was held on the mouth while B crossed", _a.Position == pairMouth && _a.Drafted,
                 new { a = _a.Position.ToString() });
-            c.Check("two arrivals: B's first arrival was on another footprint cell, not A's",
-                firstB.pawn == _b && _pairFoot.Contains(firstB.at) && firstB.at != pairMouth,
+            c.Check("two arrivals: B's first arrival was also on the mouth",
+                firstB.pawn == _b && firstB.at == pairMouth,
                 new { b = firstB.pawn == null ? "none" : firstB.at.ToString(), mouth = pairMouth.ToString() });
             c.Check("two arrivals: both Goto orders succeeded before the return orders",
                 GotoSucceeded("pair", _a) && GotoSucceeded("pair", _b) && _b.Position == pairOther,
@@ -3158,8 +3155,6 @@ public sealed class LandingFallback : LandingCase
             Speed(TimeSpeed.Paused);
             c.Check("everyone came back up through the links", _pawns.All(p => ABBands.BandOf(map, p.Position) == 1),
                 new { pawns = _pawns.Select(p => p.LabelShort + " at " + p.Position).ToList() });
-            c.Check("every no-exit arrival used the footprint landing", ABWormholePather.FootprintLandings - _fallbacks0 >= 4,
-                new { count = ABWormholePather.FootprintLandings - _fallbacks0 });
         });
     }
 
@@ -3170,6 +3165,1279 @@ public sealed class LandingFallback : LandingCase
         _jobs?.UnpatchAll("aasb.test.landing-fallback");
         s_active = null;
         c.Check("screenshots taken", Shots.Count == 4, new { shots = Shots });
+    }
+}
+
+/// <summary>Issue #69: the opening is the first far cell, even with a pawn on it and a wall to walk around.</summary>
+public sealed class LandingDetour : LandingCase
+{
+    public override string Id => "landing.detour";
+    public override string Intent => "Cross occupied mouths at the planned cell, then walk around a wall to the ordered goal.";
+
+    private readonly Dictionary<Pawn, (IntVec3 position, int tick)> _firstArrival = new();
+    private readonly Dictionary<Pawn, int> _crossingStarted = new();
+    private static LandingDetour active;
+    private bool? _priorAnimation;
+    private Harmony _arrivalPatch;
+
+    public static void ObserveCrossing(Pawn pawn)
+    {
+        if (active?._firstArrival.ContainsKey(pawn) == true)
+            active._crossingStarted.TryAdd(pawn, Find.TickManager.TicksGame);
+    }
+
+    // Observe the physical landing before the pather resumes moving.
+    public static void ObserveLanding(Pawn p)
+    {
+        if (active?._firstArrival.TryGetValue(p, out var first) != true || first.position.IsValid
+            || ABBands.BandOf(p.Map, p.Position) != 0)
+            return;
+
+        active._firstArrival[p] = (p.Position, Find.TickManager.TicksGame);
+    }
+
+    private Pawn DraftedAt(Context c, string name, IntVec3 spawn, IntVec3 position)
+    {
+        Pawn pawn = c.SpawnPawn(name, "Colonist", spawn, Faction.OfPlayer);
+        pawn.drafter.Drafted = true;
+        pawn.Position = position;
+        pawn.Notify_Teleported();
+        return pawn;
+    }
+
+    protected override void Arrange(Context c)
+    {
+        _priorAnimation = ABMod.Settings.transitAnim;
+        active = this;
+        _arrivalPatch = new Harmony("aasb.test.landing-detour");
+        _arrivalPatch.Patch(AccessTools.Method(typeof(ABWormholePather), "CarryNative"),
+            prefix: new HarmonyMethod(typeof(LandingDetour), nameof(ObserveCrossing)));
+        _arrivalPatch.Patch(AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABStairAnim"), "NotifyCarried"),
+            prefix: new HarmonyMethod(typeof(LandingDetour), nameof(ObserveLanding)));
+
+        SurfacePlot(20, 90);
+        BasementRoom(20, 90);
+        foreach (var (def, x, animated, expectedTicks, capture) in new[]
+        {
+            ("AB2_LadderDown", 34, true, 110, false),
+            ("AB2_StairsDown", 57, true, 90, true),
+            ("AB2_StairsDown", 80, false, 0, false)
+        })
+        {
+            string label = def + (animated ? " (animated)" : " (instant)");
+            var near = Link(def, At(x, Surface));
+            var far = near.Counterparts.Single();
+            ABLinkApproach.TryGet(near, out ABApproach entry);
+            ABLinkApproach.TryGet(far, out ABApproach exit);
+            IntVec3 mouth = exit.mouth;
+            IntVec3 outside = exit.outside;
+            IntVec3 outward = exit.outward;
+            IntVec3 side = new IntVec3(outward.z, 0, outward.x);
+            var wall = Enumerable.Range(-2, 5).Select(i => outside + side * i)
+                .Select(cell => Build("Wall", cell, "BlocksGranite", Faction.OfPlayer)).ToArray();
+            IntVec3 goal = outside + outward;
+            var walker = DraftedAt(c, label + "-walker", entry.outside + entry.outward, entry.mouth);
+            var blockers = far.OccupiedRect().Cells.Select(cell =>
+                DraftedAt(c, label + "-blocker-" + cell, cell - outward * 3, cell)).ToArray();
+            var job = JobMaker.MakeJob(JobDefOf.Goto, goal);
+            bool tookDetour = false;
+
+            Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+            Do(() =>
+            {
+                ABMod.Settings.transitAnim = animated;
+                c.Check(label + " fixture: occupied mouth, intact wall and reachable detour",
+                    blockers.All(p => far.OccupiedRect().Contains(p.Position))
+                    && mouth.GetFirstPawn(Map) != null && !PawnUtility.ShouldCollideWithPawns(walker) && wall.All(t => !t.Position.Walkable(Map))
+                    && goal.Standable(Map) && Map.reachability.CanReach(mouth, goal, PathEndMode.OnCell,
+                        TraverseParms.For(walker, Danger.Deadly)));
+                if (capture)
+                {
+                    View(mouth, 6f);
+                    StartVideo("stairs-detour", 3);
+                }
+                _firstArrival[walker] = (IntVec3.Invalid, -1);
+                c.Check(label + " Goto accepted", walker.jobs.TryTakeOrderedJob(job));
+                Speed(TimeSpeed.Normal);
+            });
+            Until(label + " crosses", () => _firstArrival[walker].position.IsValid, 900);
+            Do(() =>
+            {
+                var first = _firstArrival[walker];
+                int elapsed = _crossingStarted.TryGetValue(walker, out int startTick) ? first.tick - startTick : -1;
+                c.Check(label + " crossed on schedule with the mouth still occupied",
+                    elapsed == expectedTicks && blockers.Any(p => p.Position == mouth) && walker.CurJob == job,
+                    new { expectedTicks, elapsed, startTick, arrivalTick = first.tick, jobRetained = walker.CurJob == job });
+                c.Check(label + " first far position is the planned mouth", first.position == mouth,
+                    new { mouth = mouth.ToString(), arrival = first.position.ToString(), goal = goal.ToString() });
+                if (capture)
+                {
+                    Speed(TimeSpeed.Paused);
+                    Shot("stairs-arrival-at-occupied-mouth");
+                }
+            });
+            Do(() => Speed(TimeSpeed.Normal));
+            Until(label + " walks around the wall", () =>
+            {
+                IntVec3 offset = walker.Position - outside;
+                tookDetour |= ABBands.BandOf(Map, walker.Position) == 0
+                    && Math.Abs(offset.x * side.x + offset.z * side.z) > 2;
+                return walker.Position == goal && walker.CurJob != job;
+            }, 1800);
+            Do(() =>
+            {
+                c.Check(label + " reached the original target via the detour while the wall stayed intact",
+                    walker.Position == goal && tookDetour && wall.All(t => t.Spawned && !t.Position.Walkable(Map)));
+                if (capture)
+                {
+                    StopVideo();
+                    Speed(TimeSpeed.Paused);
+                    Shot("stairs-detour-complete");
+                }
+            });
+        }
+    }
+
+    public override void Teardown(Context c)
+    {
+        _arrivalPatch?.UnpatchAll(_arrivalPatch.Id);
+        active = null;
+        if (_priorAnimation.HasValue)
+            ABMod.Settings.transitAnim = _priorAnimation.Value;
+        base.Teardown(c);
+    }
+}
+
+public sealed class LandingPawnBlocker : LandingCase
+{
+    public override string Id => "landing.pawn-blocker";
+    public override string Intent => "A vanilla pawn collision holds the only stair crossing until the planned mouth clears.";
+
+    private static LandingPawnBlocker active;
+    private readonly HashSet<Pawn_MindState> _combatStates = new();
+    private Harmony _harmony;
+    private bool? _priorAnimation;
+    private Pawn _walker;
+    private IntVec3 _firstFar;
+    private int _started, _arrived, _attempts;
+
+    // Controlled combat state for two friendly pawns with colliding jobs. The game's
+    // real movement predicate decides whether they block each other.
+    public static void MaintainCombatState(Pawn_MindState __instance)
+    {
+        if (active?._combatStates.Contains(__instance) == true)
+            __instance.anyCloseHostilesRecently = true;
+    }
+
+    public static void ObserveCrossing(Pawn pawn)
+    {
+        if (active == null || pawn != active._walker)
+            return;
+        if (active._attempts++ == 0)
+            active._started = GenTicks.TicksGame;
+    }
+
+    public static void ObserveLanding(Pawn p)
+    {
+        if (active == null || p != active._walker || active._firstFar.IsValid
+            || ABBands.BandOf(p.Map, p.Position) != Basement)
+            return;
+
+        active._firstFar = p.Position;
+        active._arrived = GenTicks.TicksGame;
+    }
+
+    protected override void Arrange(Context c)
+    {
+        _priorAnimation = ABMod.Settings.transitAnim;
+        active = this;
+        _harmony = new Harmony("aasb.test.landing-pawn-blocker");
+        _harmony.Patch(AccessTools.Method(typeof(Pawn_MindState), "MindStateTickInterval"),
+            postfix: new HarmonyMethod(typeof(LandingPawnBlocker), nameof(MaintainCombatState)));
+        _harmony.Patch(AccessTools.Method(typeof(ABWormholePather), "CarryNative"),
+            prefix: new HarmonyMethod(typeof(LandingPawnBlocker), nameof(ObserveCrossing)));
+        _harmony.Patch(AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABStairAnim"), "NotifyCarried"),
+            prefix: new HarmonyMethod(typeof(LandingPawnBlocker), nameof(ObserveLanding)));
+        var vanillaCollision = AccessTools.Method(typeof(Pawn_PathFollower), "WillCollideWithPawnAt");
+
+        SurfacePlot(22, 65);
+        BasementRoom(22, 65);
+        var stairs = Link("AB2_StairsDown", At(42, Surface));
+        ABLinkApproach.TryGet(stairs, out ABApproach near);
+        ABLinkApproach.TryGet(stairs.Counterparts.Single(), out ABApproach far);
+        IntVec3 entry = near.mouth;
+        IntVec3 exit = far.mouth;
+        IntVec3 start = near.outside + near.outward * 2;
+        IntVec3 goal = far.outside + far.outward * 2;
+        IntVec3 clear = exit + new IntVec3(4, 0, 0);
+        var walker = c.SpawnPawn("collision-walker", "Colonist", start, Faction.OfPlayer);
+        var blocker = c.SpawnPawn("collision-blocker", "Colonist", clear, Faction.OfPlayer);
+        walker.drafter.Drafted = blocker.drafter.Drafted = true;
+        Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+        bool VanillaBlocks() => (bool)vanillaCollision.Invoke(walker.pather, new object[] { exit, false, false });
+        void MoveBlocker(IntVec3 cell) => blocker.Position = cell;
+        foreach (bool animated in new[] { true, false })
+        {
+            string label = animated ? "animated" : "instant";
+            int readyTickOffset = animated ? 90 : 0;
+            var job = JobMaker.MakeJob(JobDefOf.Goto, goal);
+            job.collideWithPawns = true;
+            int released = -1;
+            bool heldThroughout = true;
+            PawnPath route = null;
+            int heldCursor = -1;
+            Do(() =>
+            {
+                walker.Position = entry;
+                walker.Notify_Teleported();
+                MoveBlocker(animated ? clear : exit);
+                var wait = JobMaker.MakeJob(JobDefOf.Wait);
+                wait.collideWithPawns = true;
+                blocker.jobs.StartJob(wait, JobCondition.InterruptForced);
+                _combatStates.Add(walker.mindState);
+                _combatStates.Add(blocker.mindState);
+                MaintainCombatState(walker.mindState);
+                MaintainCombatState(blocker.mindState);
+                _walker = walker;
+                _firstFar = IntVec3.Invalid;
+                _started = _arrived = -1;
+                _attempts = 0;
+                ABMod.Settings.transitAnim = animated;
+                c.Check(label + ": the goal is reachable through the only stair pair",
+                    entry.WalkableBy(Map, walker) && exit.WalkableBy(Map, walker) && goal.Standable(Map)
+                    && Map.reachability.CanReach(entry, goal, PathEndMode.OnCell, TraverseParms.For(walker, Danger.Deadly)),
+                    new { entry = entry.ToString(), exit = exit.ToString(), goal = goal.ToString() });
+                c.Check(label + ": order accepted at the entry", walker.jobs.TryTakeOrderedJob(job));
+                c.Check(label + ": vanilla movement sees the expected initial exit",
+                    VanillaBlocks() == !animated && exit.WalkableBy(Map, walker)
+                    && !walker.HostileTo(blocker));
+                Speed(TimeSpeed.Normal);
+            });
+            Until(label + ": crossing attempt started", () => _started >= 0, 900);
+            Do(() =>
+            {
+                if (animated)
+                {
+                    c.Check("animated: blocker arrives after the hold began",
+                        ABWormholePather.IsCrossing(walker) && c.Tick < _started + readyTickOffset && !VanillaBlocks());
+                    MoveBlocker(exit);
+                }
+                route = walker.pather.curPath;
+                heldCursor = route?.NodesConsumedCount ?? -1;
+                c.Check(label + ": occupant is a genuine vanilla blocker", blocker.Position == exit && VanillaBlocks(),
+                    new { walkerJob = walker.CurJobDef?.defName, blockerJob = blocker.CurJobDef?.defName,
+                        walkerCombat = PawnUtility.ShouldCollideWithPawns(walker), blockerCombat = PawnUtility.ShouldCollideWithPawns(blocker) });
+            });
+            Until(label + ": blocker outlasts the old timeout", () =>
+            {
+                heldThroughout &= VanillaBlocks() && walker.CurJob == job && walker.Position == entry
+                    && ABWormholePather.IsCrossing(walker) && walker.pather.Moving
+                    && route != null && ReferenceEquals(route, walker.pather.curPath)
+                    && route.NodesConsumedCount == heldCursor && walker.pather.nextCell == entry
+                    && walker.pather.curPathRequest == null && !_firstFar.IsValid;
+                return c.Tick >= _started + readyTickOffset + 60;
+            }, 900);
+            Do(() =>
+            {
+                c.Check(label + ": held past 30 ticks with one crossing attempt and the same order",
+                    heldThroughout && _attempts == 1 && VanillaBlocks() && c.Tick >= _started + readyTickOffset + 60,
+                    new { started = _started, readyTickOffset, waitedUntil = c.Tick, attempts = _attempts });
+                MoveBlocker(clear);
+                released = c.Tick;
+                c.Check(label + ": moving the blocker clears vanilla collision", !VanillaBlocks());
+            });
+            Until(label + ": original Goto walks to the far goal", () => walker.Position == goal && walker.CurJob != job, 1500);
+            Do(() =>
+            {
+                c.Check(label + ": first far position is the planned mouth at release",
+                    _firstFar == exit && _arrived == released + 1 && _attempts == 1,
+                    new { firstFar = _firstFar.ToString(), exit = exit.ToString(), released, arrived = _arrived, attempts = _attempts });
+                c.Check(label + ": original Goto got to the far goal", walker.Position == goal && walker.CurJob != job);
+                _combatStates.Clear();
+                walker.mindState.anyCloseHostilesRecently = false;
+                blocker.mindState.anyCloseHostilesRecently = false;
+            });
+        }
+    }
+
+    public override void Teardown(Context c)
+    {
+        _harmony?.UnpatchAll(_harmony.Id);
+        active = null;
+        if (_priorAnimation.HasValue)
+            ABMod.Settings.transitAnim = _priorAnimation.Value;
+        base.Teardown(c);
+    }
+}
+
+public class LandingOpposedCollision : LandingCase
+{
+    public override string Id => "landing.opposed-collision";
+    public override string Intent => "Two friendly pawns with mutually colliding Goto orders pass through the only connector.";
+
+    protected virtual bool ExerciseHandoff => false;
+    protected virtual bool ExerciseTouch => false;
+
+    private sealed class Traveler
+    {
+        public string Name;
+        public Pawn Pawn;
+        public IntVec3 Mouth, Exit, Goal, Step, Landing;
+        public int JobId = -1, Walks, Carries, Holds;
+        public JobCondition Result;
+        public IntVec3 EndPosition;
+    }
+
+    private static LandingOpposedCollision _active;
+    private static readonly MethodInfo VanillaCollision =
+        AccessTools.Method(typeof(Pawn_PathFollower), "WillCollideWithPawnAt");
+
+    private readonly Traveler[] _pair = { new() { Name = "opposed-collision-down" }, new() { Name = "opposed-collision-up" } };
+    private Harmony _harmony;
+    private bool _priorAnimation, _collision, _blockedLanding;
+    private Traveler _preferred, _other;
+    private int _reloadTick;
+
+    private Traveler FindTraveler(Pawn pawn) => _pair.FirstOrDefault(t => t.Pawn == pawn);
+    private static bool Blocks(Pawn pawn, IntVec3 cell) =>
+        (bool)VanillaCollision.Invoke(pawn.pather, new object[] { cell, false, false });
+
+    private static void CombatState(Pawn_MindState __instance)
+    {
+        if (_active?._pair.Any(t => t.Pawn?.mindState == __instance) == true)
+            __instance.anyCloseHostilesRecently = true;
+    }
+
+    private static void BeforeWalk(Pawn ___pawn, out IntVec3 __state) => __state = ___pawn.Position;
+
+    private static void AfterWalk(Pawn ___pawn, IntVec3 __state)
+    {
+        Traveler t = _active?.FindTraveler(___pawn);
+        if (t == null || ___pawn.CurJob?.loadID != t.JobId || t.Carries != 0
+            || __state != t.Mouth || ___pawn.Position == __state)
+            return;
+
+        t.Walks++;
+        t.Step = ___pawn.Position;
+        _active.Ctx.Event("opposed-yield-walk", new
+        {
+            pawn = t.Name, from = __state.ToString(), to = t.Step.ToString(), job = t.JobId,
+            tick = GenTicks.TicksGame
+        });
+    }
+
+    private static void OnCarryAttempt(Pawn pawn)
+    {
+        Traveler t = _active?.FindTraveler(pawn);
+        if (t != null && pawn.CurJob?.loadID == t.JobId)
+            t.Holds++;
+    }
+
+    private static void OnLanding(Pawn p)
+    {
+        Traveler t = _active?.FindTraveler(p);
+        if (t == null || p.CurJob?.loadID != t.JobId)
+            return;
+
+        t.Carries++;
+        t.Landing = p.Position;
+        bool blocked = Blocks(p, t.Landing);
+        _active._blockedLanding |= blocked;
+        _active.Ctx.Event("opposed-landing", new
+        {
+            pawn = t.Name, cell = t.Landing.ToString(), job = t.JobId, blocked, tick = GenTicks.TicksGame
+        });
+    }
+
+    private static void OnJobEnded(Pawn ___pawn, JobCondition condition)
+    {
+        Traveler t = _active?.FindTraveler(___pawn);
+        if (t == null || ___pawn.CurJob?.loadID != t.JobId)
+            return;
+
+        t.Result = condition;
+        t.EndPosition = ___pawn.Position;
+    }
+
+    protected override void Arrange(Context c)
+    {
+        _active = this;
+        _priorAnimation = ABMod.Settings.transitAnim;
+        _harmony = new Harmony("aasb.test." + Id);
+        HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(LandingOpposedCollision), name);
+        _harmony.Patch(AccessTools.Method(typeof(Pawn_MindState), "MindStateTickInterval"), postfix: Hook(nameof(CombatState)));
+        _harmony.Patch(AccessTools.Method(typeof(Pawn_PathFollower), "TryEnterNextPathCell"),
+            prefix: Hook(nameof(BeforeWalk)), postfix: Hook(nameof(AfterWalk)));
+        _harmony.Patch(AccessTools.Method(typeof(ABWormholePather), "CarryNative"), prefix: Hook(nameof(OnCarryAttempt)));
+        _harmony.Patch(AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABStairAnim"), "NotifyCarried"), prefix: Hook(nameof(OnLanding)));
+        _harmony.Patch(AccessTools.Method(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.EndCurrentJob)),
+            prefix: Hook(nameof(OnJobEnded)));
+
+        SurfacePlot(22, 65);
+        BasementRoom(22, 65);
+        var stairs = Link("AB2_StairsDown", At(42, Surface));
+        ABLinkApproach.TryGet(stairs, out ABApproach near);
+        ABLinkApproach.TryGet(stairs.Counterparts.Single(), out ABApproach far);
+        _pair[0].Mouth = _pair[1].Exit = near.mouth;
+        _pair[1].Mouth = _pair[0].Exit = far.mouth;
+        _pair[0].Goal = far.outside + far.outward * 2;
+        _pair[1].Goal = near.outside + near.outward * 2;
+        _pair[0].Pawn = c.SpawnPawn(_pair[0].Name, "Colonist", near.outside, Faction.OfPlayer);
+        _pair[1].Pawn = c.SpawnPawn(_pair[1].Name, "Colonist", far.outside, Faction.OfPlayer);
+        foreach (Traveler t in _pair)
+            t.Pawn.drafter.Drafted = true;
+        _preferred = _pair.OrderByDescending(t => t.Pawn.thingIDNumber).First();
+        _other = _pair.Single(t => t != _preferred);
+        Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+        if (ExerciseHandoff)
+        {
+            IntVec3 delta = _other.Goal - _preferred.Mouth;
+            IntVec3 replacement = _other.Goal + new IntVec3(Math.Sign(delta.z) * 3, 0, -Math.Sign(delta.x) * 3);
+            Do(() => StartOrders(c, animated: false));
+            Until("the preferred pawn starts its native local step before replacement", IsMovingAside, 450);
+            Do(() =>
+            {
+                Pawn pawn = _preferred.Pawn;
+                c.Check("replacement is issued during the temporary movement", IsMovingAside());
+                c.Check("replacement order accepted", pawn.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, replacement)));
+            });
+            Until("replacement finishes on its original floor and the other pawn crosses", () =>
+                _preferred.Pawn.Position == replacement && _preferred.Pawn.CurJobDef != JobDefOf.Goto
+                && _other.Result == JobCondition.Succeeded, 600);
+            Do(() =>
+            {
+                c.Check("replacing a yield never resumes the discarded Goto",
+                    _preferred.Carries == 0 && _preferred.Result == JobCondition.InterruptForced
+                    && _preferred.Pawn.Position == replacement && !ABWormholePather.IsCrossing(_preferred.Pawn));
+                StartOrders(c, animated: true);
+            });
+            Until("save with the local path moving and both pawns still at their mouths", IsMovingAside, 600);
+            return;
+        }
+
+        if (ExerciseTouch)
+        {
+            ExerciseTouchArrival(c, far.outside);
+            return;
+        }
+
+        Do(() => View(_preferred.Mouth, 7f));
+        foreach (bool animated in new[] { true, false })
+        {
+            string label = animated ? "animated" : "instant";
+            Do(() =>
+            {
+                if (animated)
+                    StartVideo("opposed-collision", 4);
+                StartOrders(c, animated);
+            });
+            Until(label + " colliding orders finish", Finished, 600);
+            Do(() =>
+            {
+                ConfirmFinished(c, label, _preferred);
+                if (animated)
+                    StopVideo();
+            });
+        }
+
+        Do(() =>
+        {
+            RestrictEgress(c, _preferred, _other);
+            StartOrders(c, animated: false);
+        });
+        Until("the other side yields when the preferred mouth has no safe bay", Finished, 600);
+        Do(() => ConfirmFinished(c, "one-sided bay", _other));
+
+        List<(IntVec3 cell, TerrainDef terrain)> reopened = null;
+        int heldSince = 0;
+        bool stayedHeld = true;
+        Do(() =>
+        {
+            reopened = RestrictEgress(c, _other, _preferred);
+            StartOrders(c, animated: false);
+        });
+        Until("both single-file mouths are held", () => _pair.All(t => ABWormholePather.IsCrossing(t.Pawn)), 300);
+        Do(() => heldSince = c.Tick);
+        Until("hard-blocked reciprocal holds wait", () =>
+        {
+            stayedHeld &= _pair.All(t => t.Pawn.Position == t.Mouth && t.Pawn.CurJob?.loadID == t.JobId
+                && Blocks(t.Pawn, t.Exit) && t.Pawn.pather.Moving && t.Pawn.pather.curPath != null
+                && t.Pawn.pather.nextCell == t.Mouth && t.Pawn.pather.curPathRequest == null);
+            return c.Tick >= heldSince + 120;
+        }, 300);
+        Do(() =>
+        {
+            c.Check("two single-file mouths stay blocked with one path attempt each",
+                stayedHeld && _pair.All(t => t.Holds == 1 && t.Walks == 0 && t.Carries == 0));
+            foreach (var (cell, terrain) in reopened)
+                Map.terrainGrid.SetTerrain(cell, terrain);
+            Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        });
+        Until("the same blocked orders resume when a bay reopens", Finished, 600);
+        Do(() => ConfirmFinished(c, "reopened bay", _other));
+    }
+
+    private void ExerciseTouchArrival(Context c, IntVec3 benchCell)
+    {
+        Traveler worker = _pair[0];
+        Traveler yielder = _pair[1];
+        IntVec3 bay = yielder.Mouth + IntVec3.East;
+        Thing bench = null;
+        Do(() =>
+        {
+            bench = Build("TableButcher", benchCell, null, Faction.OfPlayer, Rot4.North);
+            Map.designationManager.AddDesignation(new Designation(bench, DesignationDefOf.Deconstruct));
+            RestrictEgress(c, worker, yielder);
+            RestrictEgress(c, yielder, worker, bay);
+            c.Check("both the stair mouth and its only bay satisfy the workbench Touch end condition",
+                ReachabilityImmediate.CanReachImmediate(worker.Exit, bench, Map, PathEndMode.Touch, worker.Pawn)
+                && ReachabilityImmediate.CanReachImmediate(bay, bench, Map, PathEndMode.Touch, worker.Pawn));
+            StartOrders(c, animated: false, touchTarget: bench);
+        });
+        Until("the worker starts deconstruction from the planned mouth", () => worker.Result != JobCondition.Ongoing
+            || worker.Pawn.CurJob?.loadID == worker.JobId && worker.Pawn.jobs.curDriver.CurToilIndex == 1, 600);
+        Do(() =>
+        {
+            c.Check("the original work order started deconstruction at the exact mouth without collision",
+                worker.Carries == 1 && worker.Landing == worker.Exit && !_blockedLanding
+                && worker.Pawn.Position == worker.Exit && worker.Pawn.CurJob?.loadID == worker.JobId
+                && worker.Pawn.jobs.curDriver.CurToilIndex == 1);
+            c.Check("the opposite traveler walked into the only bay under the original Goto",
+                yielder.Walks == 1 && yielder.Step == bay && yielder.Pawn.Position == bay
+                && yielder.Pawn.CurJob?.loadID == yielder.JobId);
+        });
+        Until("the original work order deconstructs the workbench", () =>
+            worker.Carries == 0 || worker.Result != JobCondition.Ongoing, 4500);
+        Do(() => c.Check("the workbench was deconstructed from the stair mouth",
+            bench.Destroyed && worker.Result == JobCondition.Succeeded && worker.EndPosition == worker.Exit));
+    }
+
+    private List<(IntVec3 cell, TerrainDef terrain)> RestrictEgress(Context c, Traveler waiting, Traveler arriving,
+        IntVec3? openCell = null)
+    {
+        // The only step from this mouth would plug the arriving traveler's exit.
+        IntVec3 delta = arriving.Goal - waiting.Mouth;
+        IntVec3 open = openCell ?? waiting.Mouth + new IntVec3(Math.Sign(delta.x), 0, Math.Sign(delta.z));
+        var changed = new List<(IntVec3, TerrainDef)>();
+        foreach (IntVec3 offset in GenAdj.AdjacentCells)
+        {
+            IntVec3 cell = waiting.Mouth + offset;
+            if (cell == open || !cell.Walkable(Map))
+                continue;
+
+            changed.Add((cell, cell.GetTerrain(Map)));
+            Map.terrainGrid.SetTerrain(cell, c.Def<TerrainDef>("WaterDeep"));
+        }
+
+        Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        c.Check(waiting.Name + " mouth now has a single walkable way out",
+            open.Walkable(Map) && GenAdj.AdjacentCells.Count(offset => (waiting.Mouth + offset).Walkable(Map)) == 1);
+        return changed;
+    }
+
+    private void StartOrders(Context c, bool animated, Thing touchTarget = null)
+    {
+        _collision = _blockedLanding = false;
+        ABMod.Settings.transitAnim = animated;
+        foreach (Traveler t in _pair)
+        {
+            t.JobId = -1;
+            t.Walks = t.Carries = t.Holds = 0;
+            t.Step = t.Landing = t.EndPosition = IntVec3.Invalid;
+            t.Result = JobCondition.Ongoing;
+            t.Pawn.Position = t.Mouth;
+            t.Pawn.Notify_Teleported();
+            CombatState(t.Pawn.mindState);
+        }
+
+        foreach (Traveler t in _pair)
+        {
+            bool touch = touchTarget != null && t == _pair[0];
+            LocalTargetInfo goal = touch ? new LocalTargetInfo(touchTarget) : new LocalTargetInfo(t.Goal);
+            var endMode = touch ? PathEndMode.Touch : PathEndMode.OnCell;
+            Job job = JobMaker.MakeJob(touch ? JobDefOf.Deconstruct : JobDefOf.Goto, goal);
+            job.collideWithPawns = true;
+            bool reachable = Map.reachability.CanReach(t.Mouth, goal, endMode, TraverseParms.For(t.Pawn, Danger.Deadly));
+            bool accepted = reachable && t.Pawn.jobs.TryTakeOrderedJob(job);
+            c.Check(t.Name + " original order is reachable and accepted from its mouth",
+                reachable && accepted && t.Pawn.CurJob == job,
+                new { mouth = t.Mouth.ToString(), goal = goal.ToString(), reachable, accepted });
+            t.JobId = job.loadID;
+        }
+
+        _collision = _pair.All(t => t.Pawn.Position == t.Mouth && Blocks(t.Pawn, t.Exit))
+            && !_pair[0].Pawn.HostileTo(_pair[1].Pawn);
+        c.Check("both original orders start with genuine reciprocal vanilla collisions", _collision);
+        Speed(TimeSpeed.Normal);
+    }
+
+    private bool IsMovingAside() => _pair.All(t => t.Pawn.Position == t.Mouth && ABWormholePather.IsCrossing(t.Pawn))
+        && _preferred.Pawn.pather.Moving && _preferred.Pawn.pather.Destination.Cell != _preferred.Goal;
+
+    private bool Finished() => _pair.All(t => t.Result != JobCondition.Ongoing);
+
+    private void ConfirmFinished(Context c, string label, Traveler yielder)
+    {
+        c.Check(label + " original job IDs succeeded at their original destinations",
+            _collision && _pair.All(t => t.Result == JobCondition.Succeeded && t.EndPosition == t.Goal),
+            _pair.Select(t => new { t.Name, t.Result, end = t.EndPosition.ToString(), goal = t.Goal.ToString() }).ToArray());
+        c.Check(label + " both original jobs used their exact planned mouths without a true blocked landing",
+            !_blockedLanding && _pair.All(t => t.Carries == 1 && t.Landing == t.Exit),
+            _pair.Select(t => new { t.Name, t.Carries, landing = t.Landing.ToString(), exit = t.Exit.ToString() }).ToArray());
+        c.Check(label + " only the designated pawn took a native adjacent walking step to yield",
+            yielder.Walks == 1 && yielder.Step.AdjacentTo8Way(yielder.Mouth)
+            && ABBands.SameBand(c.Map, yielder.Step, yielder.Mouth)
+            && _pair.Single(t => t != yielder).Walks == 0,
+            _pair.Select(t => new { t.Name, t.Walks, step = t.Step.ToString() }).ToArray());
+    }
+
+    protected override void Verify(Context c)
+    {
+        if (ExerciseHandoff)
+        {
+            _reloadTick = c.Tick;
+            c.Check("save checkpoint captures the temporary move under both original orders",
+                IsMovingAside() && _pair.All(t => t.Pawn.CurJob?.loadID == t.JobId && t.Carries == 0));
+        }
+    }
+
+    public override void AfterReload(Context c)
+    {
+        if (!ExerciseHandoff)
+            return;
+
+        foreach (Traveler t in _pair)
+        {
+            Pawn loaded = c.Subject<Pawn>(t.Name);
+            c.Check(t.Name + " loaded at the mouth with its original Goto",
+                !ReferenceEquals(t.Pawn, loaded) && loaded.Position == t.Mouth && loaded.CurJob?.loadID == t.JobId);
+            t.Pawn = loaded;
+            CombatState(loaded.mindState);
+        }
+        c.Wait(Finished, 600, 20, "original colliding orders never finished after the reload");
+        ConfirmFinished(c, "reloaded", _preferred);
+        c.Check("post-load exercise advanced game ticks", c.Tick > _reloadTick);
+    }
+
+    public override void Teardown(Context c)
+    {
+        _harmony?.UnpatchAll(_harmony.Id);
+        foreach (Traveler t in _pair)
+        {
+            if (t.Pawn?.mindState != null)
+                t.Pawn.mindState.anyCloseHostilesRecently = false;
+        }
+        _active = null;
+        ABMod.Settings.transitAnim = _priorAnimation;
+        base.Teardown(c);
+    }
+}
+
+public sealed class LandingOpposedCollisionTouch : LandingOpposedCollision
+{
+    public override string Id => "landing.opposed-collision-touch";
+    public override string Intent => "An opposed traveler yields into the only bay while the worker starts a Touch toil from the mouth.";
+    protected override bool ExerciseTouch => true;
+}
+
+public sealed class LandingOpposedCollisionHandoff : LandingOpposedCollision
+{
+    public override string Id => "landing.opposed-collision-handoff";
+    public override string Intent => "A replacement or reload during a native sidestep preserves only the active order.";
+    protected override bool ExerciseHandoff => true;
+}
+
+/// <summary>Issue #69: opposed crossings make progress, and a stale route replans from the entry.</summary>
+public sealed class LandingMouthTraffic : LandingCase
+{
+    public override string Id => "landing.mouth-traffic";
+    public override string Intent => "Resolve opposed grand-stair orders and replan around a mouth blocked during a hold.";
+
+    private Pawn AtMouth(Context c, string name, ABApproach approach)
+    {
+        var pawn = c.SpawnPawn(name, "Colonist", approach.outside + approach.outward, Faction.OfPlayer);
+        pawn.drafter.Drafted = true;
+        pawn.Position = approach.mouth;
+        pawn.Notify_Teleported();
+        return pawn;
+    }
+
+    protected override void Arrange(Context c)
+    {
+        SurfacePlot(22, 87);
+        BasementRoom(22, 87);
+        var stairs = Link("AB2_GrandStairsDown", At(35, Surface));
+        var stairFar = stairs.Counterparts.Single();
+        ABLinkApproach.TryGet(stairs, out ABApproach top);
+        ABLinkApproach.TryGet(stairFar, out ABApproach bottom);
+        var down = AtMouth(c, "opposed-down", top);
+        var up = AtMouth(c, "opposed-up", bottom);
+        IntVec3 downGoal = bottom.outside + bottom.outward * 2;
+        IntVec3 upGoal = top.outside + top.outward * 2;
+        Job downJob = JobMaker.MakeJob(JobDefOf.Goto, downGoal);
+        Job upJob = JobMaker.MakeJob(JobDefOf.Goto, upGoal);
+        bool heldTogether = false;
+
+        var blocked = Link("AB2_LadderDown", At(61, Surface));
+        var alternate = Link("AB2_LadderDown", At(77, Surface));
+        ABLinkApproach.TryGet(blocked, out ABApproach entry);
+        ABLinkApproach.TryGet(blocked.Counterparts.Single(), out ABApproach exit);
+        ABLinkApproach.TryGet(alternate.Counterparts.Single(), out ABApproach alternateExit);
+        var rerouted = AtMouth(c, "rerouted-walker", entry);
+        IntVec3 rerouteGoal = exit.outside + exit.outward * 2;
+        Job rerouteJob = JobMaker.MakeJob(JobDefOf.Goto, rerouteGoal);
+        IntVec3 firstFar = IntVec3.Invalid;
+        IntVec3 topMouth = top.mouth;
+        IntVec3 bottomMouth = bottom.mouth;
+        IntVec3 entryMouth = entry.mouth;
+        IntVec3 exitMouth = exit.mouth;
+        IntVec3 alternateMouth = alternateExit.mouth;
+        Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+        Do(() =>
+        {
+            bool orderedDown = down.jobs.TryTakeOrderedJob(downJob);
+            bool orderedUp = up.jobs.TryTakeOrderedJob(upJob);
+            c.Check("opposed orders accepted from occupied mouths",
+                orderedDown && orderedUp && down.Position == topMouth && up.Position == bottomMouth);
+            Speed(TimeSpeed.Normal);
+        });
+        Until("opposed orders finish", () =>
+        {
+            heldTogether |= ABWormholePather.IsCrossing(down) && ABWormholePather.IsCrossing(up);
+            return down.Position == downGoal && down.CurJob != downJob && up.Position == upGoal && up.CurJob != upJob;
+        }, 1800);
+        Do(() =>
+        {
+            c.Check("both grand-stair travelers held simultaneously and finished their original orders",
+                heldTogether && down.Position == downGoal && up.Position == upGoal);
+            c.Check("reroute order accepted", rerouted.jobs.TryTakeOrderedJob(rerouteJob));
+        });
+        Until("selected mouth is held", () => ABWormholePather.IsCrossing(rerouted), 900);
+        Do(() =>
+        {
+            c.Check("original ladder selected before changing the far mouth",
+                rerouted.Position == entryMouth && exitMouth.WalkableBy(Map, rerouted));
+            Map.terrainGrid.SetTerrain(exitMouth, c.Def<TerrainDef>("WaterDeep"));
+            c.Check("only the old exit became impassable", !exitMouth.WalkableBy(Map, rerouted)
+                && entryMouth.WalkableBy(Map, rerouted) && alternateMouth.WalkableBy(Map, rerouted));
+        });
+        Until("original order finishes using the alternate mouth", () =>
+        {
+            if (ABBands.BandOf(Map, rerouted.Position) == 0 && !firstFar.IsValid)
+            {
+                firstFar = rerouted.Position;
+                c.Check("replan kept the original job", rerouted.CurJob == rerouteJob);
+            }
+            return rerouted.Position == rerouteGoal && rerouted.CurJob != rerouteJob;
+        }, 1800);
+        Do(() => c.Check("the same order entered at the alternate ladder and reached its original goal",
+            firstFar == alternateMouth && rerouted.Position == rerouteGoal,
+            new { first = firstFar.ToString(), alternate = alternateMouth.ToString(),
+                actual = rerouted.Position.ToString(), goal = rerouteGoal.ToString() }));
+    }
+}
+
+public sealed class LandingRetainedInvalidation : LandingCase
+{
+    public override string Id => "landing.retained-invalidation";
+    public override string Intent => "Exercise retained holds through despawn, stale exit steps, a shared mouth, and a moving destination.";
+
+    private static LandingRetainedInvalidation active;
+    private Harmony observations;
+    private bool originalAnimation;
+    private Pawn walker;
+    private int jobId;
+    private readonly List<JobCondition> jobEnds = new();
+    private readonly List<(IntVec3 position, IntVec3 start)> requests = new();
+    private readonly List<IntVec3> landings = new();
+
+    private bool Observes(Pawn pawn) => pawn == walker && pawn.CurJob?.loadID == jobId;
+
+    private static void OnRequest(Pawn ___pawn, PathRequest __result)
+    {
+        if (active?.Observes(___pawn) == true)
+            active.requests.Add((___pawn.Position, __result.Start));
+    }
+
+    private static void OnJobEnd(Pawn ___pawn, JobCondition condition)
+    {
+        if (active?.walker == ___pawn && (active.Observes(___pawn) || condition == JobCondition.Errored))
+            active.jobEnds.Add(condition);
+    }
+
+    private static void OnLanding(Pawn p)
+    {
+        if (active?.Observes(p) == true)
+            active.landings.Add(p.Position);
+    }
+
+    private Pawn PlaceWalker(Context c, string name, ABApproach approach)
+    {
+        var pawn = c.SpawnPawn(name, "Colonist", approach.outside + approach.outward, Faction.OfPlayer);
+        pawn.drafter.Drafted = true;
+        return pawn;
+    }
+
+    private void Order(Context c, Pawn pawn, LocalTargetInfo goal, string label)
+    {
+        walker = pawn;
+        var order = JobMaker.MakeJob(JobDefOf.Goto, goal);
+        jobId = order.loadID;
+        jobEnds.Clear();
+        requests.Clear();
+        landings.Clear();
+        c.Check(label + " order accepted", pawn.jobs.TryTakeOrderedJob(order));
+    }
+
+    protected override void Arrange(Context c)
+    {
+        originalAnimation = ABMod.Settings.transitAnim;
+        active = this;
+        observations = new Harmony("aasb.test." + Id);
+        var type = typeof(LandingRetainedInvalidation);
+        observations.Patch(AccessTools.Method(typeof(Pawn_PathFollower), "GenerateNewPathRequest"),
+            postfix: new HarmonyMethod(type, nameof(OnRequest)));
+        observations.Patch(AccessTools.Method(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.EndCurrentJob)),
+            prefix: new HarmonyMethod(type, nameof(OnJobEnd)));
+        observations.Patch(AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABStairAnim"), "NotifyCarried"),
+            prefix: new HarmonyMethod(type, nameof(OnLanding)));
+        var isAnimating = AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABStairAnim"), "IsAnimating");
+
+        SurfacePlot(26, 80);
+        BasementRoom(26, 80);
+        var stairs = Link("AB2_StairsDown", At(34, Surface));
+        ABLinkApproach.TryGet(stairs, out ABApproach entry);
+        ABLinkApproach.TryGet(stairs.Counterparts.Single(), out ABApproach exit);
+        var removed = PlaceWalker(c, "despawned-walker", entry);
+        IntVec3 respawn = entry.outside + entry.outward;
+        IntVec3 entryMouth = entry.mouth;
+        IntVec3 exitMouth = exit.mouth;
+        IntVec3 goal = exit.outside + exit.outward;
+        int removedAt = 0;
+        Do(() =>
+        {
+            ABMod.Settings.transitAnim = true;
+            Order(c, removed, goal, "despawn");
+            Speed(TimeSpeed.Normal);
+        });
+        Until("pawn holds its claimed path at the stair", () => ABWormholePather.IsCrossing(removed), 900);
+        Do(() =>
+        {
+            var follower = removed.pather;
+            var driver = removed.jobs.curDriver;
+            c.Check("despawn starts in an animated retained hold", removed.Position == entryMouth
+                && follower.curPath?.Peek(1) == exitMouth && follower.curPathRequest == null
+                && (bool)isAnimating.Invoke(null, new object[] { removed }) && removed.CurJob?.loadID == jobId);
+            removed.DeSpawn();
+            removedAt = c.Tick;
+            c.Check("vanilla interrupts the job and releases its follower and path", !removed.Spawned
+                && removed.pather == null && removed.CurJob == null && follower.curPath == null
+                && follower.curPathRequest == null && driver.ended && jobEnds.Count == 0,
+                new { removed.Spawned, followerRemoved = removed.pather == null, currentJob = removed.CurJob?.ToString(),
+                    pathReleased = follower.curPath == null, requestReleased = follower.curPathRequest == null, driver.ended,
+                    jobEnds = jobEnds.Select(j => j.ToString()) });
+            c.Check("despawn immediately drops the hold and animation", !ABWormholePather.IsCrossing(removed)
+                && !(bool)isAnimating.Invoke(null, new object[] { removed }));
+        });
+        Until("despawn remains in force across game ticks", () => c.Tick >= removedAt + 5, 300);
+        Do(() =>
+        {
+            c.Check("despawned pawn stayed at the entry and was never carried",
+                !removed.Spawned && removed.Position == entryMouth && landings.Count == 0);
+            GenSpawn.Spawn(removed, respawn, Map);
+            removed.drafter.Drafted = true;
+            c.Check("respawn creates an idle follower without reviving the original order", removed.Spawned
+                && removed.Position == respawn && removed.CurJob?.loadID != jobId && !removed.pather.Moving
+                && !ABWormholePather.IsCrossing(removed) && !(bool)isAnimating.Invoke(null, new object[] { removed }));
+        });
+        Until("past the former hold delay", () => c.Tick >= removedAt + 130, 400);
+        Do(() => c.Check("respawned pawn has no stale crossing movement",
+            removed.Position == respawn && landings.Count == 0 && jobEnds.Count == 0,
+            new { position = removed.Position.ToString(), landings = landings.Select(p => p.ToString()),
+                jobEnds = jobEnds.Select(j => j.ToString()) }));
+
+        ArrangeBlockedStep(c, 49, diagonal: false);
+        ArrangeBlockedStep(c, 69, diagonal: true);
+        ArrangeMovingTarget(c, respawn, entryMouth, goal);
+        ArrangeSharedMouth(c);
+        Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+    }
+
+    private void ArrangeBlockedStep(Context c, int x, bool diagonal)
+    {
+        var link = Link("AB2_LadderDown", At(x, Surface));
+        ABLinkApproach.TryGet(link, out ABApproach from);
+        ABLinkApproach.TryGet(link.Counterparts.Single(), out ABApproach to);
+        IntVec3 entry = from.mouth;
+        IntVec3 exit = to.mouth;
+        IntVec3 outside = to.outside;
+        var side = new IntVec3(to.outward.z, 0, to.outward.x);
+        IntVec3 goal = diagonal ? to.outside + side : to.outside + to.outward * 2;
+        string label = diagonal ? "diagonal flank" : "ordinary tile";
+        Pawn pawn = PlaceWalker(c, label + "-walker", from);
+        IntVec3 blocked = IntVec3.Invalid;
+        bool steppedOnBlocked = false;
+        Do(() => Order(c, pawn, goal, label));
+        Until(label + " order holds its original path", () => ABWormholePather.IsCrossing(pawn), 900);
+        Do(() =>
+        {
+            PawnPath path = pawn.pather.curPath;
+            IntVec3 step = path?.NodesLeftCount > 2 ? path.Peek(2) : IntVec3.Invalid;
+            bool matches = pawn.Position == entry && path?.Peek(1) == exit
+                && pawn.pather.curPathRequest == null && step.IsValid && step.WalkableBy(Map, pawn)
+                && exit.AdjacentToDiagonal(step) == diagonal && (!diagonal || step == goal);
+            c.Check(label + " fixture has the expected walkable first step beyond the intact mouth", matches,
+                new { step = step.ToString(), mouth = exit.ToString(), goal = goal.ToString() });
+            if (!matches)
+                return;
+
+            blocked = diagonal ? outside : step;
+            requests.Clear();
+            Map.terrainGrid.SetTerrain(blocked, c.Def<TerrainDef>("WaterDeep"));
+            c.Check(label + " invalidation preserves the mouth and a detour",
+                !blocked.WalkableBy(Map, pawn) && exit.WalkableBy(Map, pawn)
+                && (!diagonal || (step.WalkableBy(Map, pawn)
+                    && PathUtility.BlocksDiagonalMovement(blocked.x, blocked.z, Map.pathing.For(pawn), false)))
+                && Map.reachability.CanReach(exit, goal, PathEndMode.OnCell, TraverseParms.For(pawn, Danger.Deadly)));
+        });
+        Until(label + " order finishes", () =>
+        {
+            steppedOnBlocked |= pawn.Position == blocked;
+            return pawn.CurJob?.loadID != jobId;
+        }, 1300);
+        Do(() =>
+        {
+            c.Check(label + " first replacement request starts at the physical far mouth",
+                requests.Count > 0 && requests[0] == (exit, exit),
+                new { mouth = exit.ToString(), requests = requests.Select(r => new
+                    { position = r.position.ToString(), start = r.start.ToString() }) });
+            c.Check(label + " same order landed once and reached its goal by detour", !steppedOnBlocked
+                && landings.SequenceEqual(new[] { exit }) && jobEnds.SequenceEqual(new[] { JobCondition.Succeeded })
+                && pawn.Position == goal, new { landings = landings.Select(p => p.ToString()),
+                    jobEnds = jobEnds.Select(j => j.ToString()), position = pawn.Position.ToString() });
+        });
+    }
+
+    private void ArrangeMovingTarget(Context c, IntVec3 resumeCell,
+        IntVec3 entry, IntVec3 originalGoal)
+    {
+        var destination = GenSpawn.Spawn(ThingDefOf.Steel, originalGoal, Map);
+        IntVec3 movedGoal = resumeCell + IntVec3.East * 3;
+        Pawn pawn = c.SpawnPawn("moving-target-walker", "Colonist", resumeCell + IntVec3.West, Faction.OfPlayer);
+        pawn.drafter.Drafted = true;
+        Do(() => Order(c, pawn, destination, "moving target"));
+        Until("moving target order holds at the stair", () => ABWormholePather.IsCrossing(pawn), 900);
+        Do(() =>
+        {
+            c.Check("the order tracks the target thing across floors", pawn.Position == entry
+                && pawn.pather.Destination.Thing == destination && pawn.pather.curPath?.LastNode == originalGoal,
+                new { position = pawn.Position.ToString(), destination = pawn.pather.Destination.ToString() });
+            requests.Clear();
+            destination.Position = movedGoal;
+        });
+        Until("moving target order finishes", () => pawn.CurJob?.loadID != jobId, 1300);
+        Do(() => c.Check("same order replans from the entry to the moved target",
+            requests.Count > 0 && requests[0] == (entry, entry) && landings.Count == 0
+            && jobEnds.SequenceEqual(new[] { JobCondition.Succeeded }) && pawn.Position == movedGoal,
+            new { requests = requests.Select(r => r.start.ToString()), position = pawn.Position.ToString() }));
+    }
+
+    private void ArrangeSharedMouth(Context c)
+    {
+        SkyPlot(73, 80);
+        var bottom = Link("AB2_LadderUp", At(76, Basement));
+        var middle = bottom.Counterparts.Single();
+        var top = LoneEnd("AB2_LadderDown", At(76, Sky));
+        // Older saves can share a middle ladder between the floors above and below.
+        var add = AccessTools.Method(typeof(Building_ABStairs2), "AddCounterpart");
+        add.Invoke(top, new object[] { middle });
+        add.Invoke(middle, new object[] { top });
+        ABWormhole.Link(top, middle);
+        ABLinkApproach.TryGet(bottom, out ABApproach bottomApproach);
+        ABLinkApproach.TryGet(middle, out ABApproach middleApproach);
+        ABLinkApproach.TryGet(top, out ABApproach topApproach);
+        IntVec3 middleMouth = middleApproach.mouth;
+        IntVec3 goal = topApproach.mouth;
+        Pawn pawn = PlaceWalker(c, "shared-mouth-walker", bottomApproach);
+        Do(() => Order(c, pawn, goal, "shared mouth"));
+        Until("shared mouth order holds at the first ladder", () => ABWormholePather.IsCrossing(pawn), 900);
+        Do(() =>
+        {
+            var path = pawn.pather.curPath;
+            c.Check("claimed path has two consecutive portal edges and ends at the far mouth",
+                path?.NodesLeftCount == 3 && path.Peek(1) == middleMouth && path.Peek(2) == goal);
+            requests.Clear();
+        });
+        Until("shared mouth order finishes", () => pawn.CurJob?.loadID != jobId, 1300);
+        Do(() => c.Check("the second portal and mouth arrival keep the order without another request",
+            landings.SequenceEqual(new[] { middleMouth, goal }) && jobEnds.SequenceEqual(new[] { JobCondition.Succeeded })
+            && requests.Count == 0 && pawn.Position == goal, new { landings = landings.Select(p => p.ToString()),
+                requests = requests.Select(r => r.start.ToString()), position = pawn.Position.ToString() }));
+    }
+
+    public override void Teardown(Context c)
+    {
+        observations?.UnpatchAll(observations.Id);
+        active = null;
+        ABMod.Settings.transitAnim = originalAnimation;
+        base.Teardown(c);
+    }
+}
+
+public sealed class LandingRetainedRoute : LandingCase
+{
+    public override string Id => "landing.retained-route";
+    public override string Intent => "Walk one claimed native path across three levels in either animation mode.";
+
+    private static LandingRetainedRoute active;
+    private Harmony observations;
+    private Pawn walker;
+    private bool originalAnimation, originalFollow;
+    private int jobId = -1;
+    private int arrivals, successfulEnds;
+    private PawnPath route;
+    private readonly List<(int tick, IntVec3 from, bool afterClaim)> requests = new();
+    private readonly List<(IntVec3 entry, int cursor, bool retained)> entries = new();
+    private readonly List<(IntVec3 exit, int cursor, bool retained, bool snapped)> exits = new();
+
+    private bool Observes(Pawn pawn) => pawn == walker && pawn.CurJob?.loadID == jobId;
+
+    private static void OnRequest(Pawn ___pawn)
+    {
+        if (active?.Observes(___pawn) == true)
+            active.requests.Add((GenTicks.TicksGame, ___pawn.pather.nextCell, active.route != null));
+    }
+
+    private static void OnSetup(Pawn ___pawn, PawnPath ___curPath)
+    {
+        if (active?.Observes(___pawn) == true)
+            active.route ??= ___curPath;
+    }
+
+    private static void OnEntry(Pawn pawn)
+    {
+        if (active?.Observes(pawn) == true)
+        {
+            PawnPath path = pawn.pather.curPath;
+            active.entries.Add((pawn.Position, path.NodesConsumedCount, ReferenceEquals(path, active.route)));
+        }
+    }
+
+    private static void OnExit(Pawn p)
+    {
+        if (active?.Observes(p) == true)
+        {
+            PawnPath path = p.pather.curPath;
+            bool snapped = Vector3.Distance(p.Drawer.tweener.TweenedPos, p.Position.ToVector3Shifted()) < 1f;
+            active.exits.Add((p.Position, path?.NodesConsumedCount ?? -1, ReferenceEquals(path, active.route)
+                && path != null && path.Peek(0) == p.Position && p.pather.nextCell == p.Position, snapped));
+        }
+    }
+
+    private static void OnArrival(Pawn ___pawn)
+    {
+        if (active?.Observes(___pawn) == true)
+            active.arrivals++;
+    }
+
+    private static void OnEnd(Pawn ___pawn, JobCondition condition)
+    {
+        if (active?.Observes(___pawn) == true && condition == JobCondition.Succeeded)
+            active.successfulEnds++;
+    }
+
+    protected override void Arrange(Context c)
+    {
+        originalAnimation = ABMod.Settings.transitAnim;
+        originalFollow = Find.CameraDriver.config.followSelected;
+        active = this;
+        observations = new Harmony("aasb.test." + Id);
+        void Observe(Type type, string method, string hook) => observations.Patch(AccessTools.Method(type, method),
+            prefix: new HarmonyMethod(typeof(LandingRetainedRoute), hook));
+        Observe(typeof(Pawn_PathFollower), "GenerateNewPathRequest", nameof(OnRequest));
+        Observe(typeof(Pawn_PathFollower), "SetupMoveIntoNextCell", nameof(OnSetup));
+        Observe(typeof(Pawn_PathFollower), "PatherArrived", nameof(OnArrival));
+        Observe(typeof(Pawn_JobTracker), nameof(Pawn_JobTracker.EndCurrentJob), nameof(OnEnd));
+        Observe(typeof(ABWormholePather), "CarryNative", nameof(OnEntry));
+        Observe(AccessTools.TypeByName("AsAboveSoBelow.ABStairAnim"), "NotifyCarried", nameof(OnExit));
+
+        SurfacePlot(30, 70);
+        BasementRoom(30, 70);
+        SkyPlot(30, 70);
+        var lower = Link("AB2_StairsDown", At(40, Surface));
+        var upper = Link("AB2_StairsUp", At(52, Surface));
+        ABLinkApproach.TryGet(lower, out ABApproach lowerSurface);
+        ABLinkApproach.TryGet(lower.Counterparts.Single(), out ABApproach lowerBasement);
+        ABLinkApproach.TryGet(upper, out ABApproach upperSurface);
+        ABLinkApproach.TryGet(upper.Counterparts.Single(), out ABApproach upperSky);
+        IntVec3 home = lowerBasement.outside + lowerBasement.outward;
+        IntVec3 skyGoal = upperSky.outside + upperSky.outward;
+        walker = c.SpawnPawn("retained-route-walker", "Colonist", home, Faction.OfPlayer);
+        walker.drafter.Drafted = true;
+        Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+        foreach (var (animated, start, goal, firstEntry, firstExit, secondEntry, secondExit) in new[]
+        {
+            (true, home, skyGoal, lowerBasement.mouth, lowerSurface.mouth, upperSurface.mouth, upperSky.mouth),
+            (false, skyGoal, home, upperSky.mouth, upperSurface.mouth, lowerSurface.mouth, lowerBasement.mouth)
+        })
+        {
+            string label = animated ? "animated" : "instant";
+            Do(() => View(start, 10f));
+            Do(() =>
+            {
+                ABMod.Settings.transitAnim = animated;
+                Find.CameraDriver.config.followSelected = true;
+                Select(walker);
+                route = null;
+                requests.Clear();
+                arrivals = successfulEnds = 0;
+                entries.Clear();
+                exits.Clear();
+                c.Check(label + " fixture has a reachable cross-level goal", walker.Position == start
+                    && goal.Standable(Map) && walker.CanReach(goal, PathEndMode.OnCell, Danger.Deadly));
+                Job order = JobMaker.MakeJob(JobDefOf.Goto, goal);
+                // Observe from before the ordered job starts its first request.
+                jobId = order.loadID;
+                if (animated)
+                    StartVideo("retained-route", 4);
+                c.Check(label + " Goto accepted", walker.jobs.TryTakeOrderedJob(order));
+                Speed(TimeSpeed.Normal);
+            });
+            Until(label + " Goto ends", () => successfulEnds > 0 || walker.CurJob?.loadID != jobId, 2200);
+            Do(() =>
+            {
+                c.Check(label + " crossed both planned mouth pairs",
+                    entries.Select(e => e.entry).SequenceEqual(new[] { firstEntry, secondEntry })
+                    && exits.Select(e => e.exit).SequenceEqual(new[] { firstExit, secondExit }),
+                    new { entries = entries.Select(e => e.entry.ToString()), exits = exits.Select(e => e.exit.ToString()) });
+                c.Check(label + " both crossings keep the first claimed path and advance one node each",
+                    entries.Count == 2 && exits.Count == 2 && entries.All(e => e.retained)
+                    && exits.All(e => e.retained) && exits[0].cursor == entries[0].cursor + 1
+                    && exits[1].cursor == entries[1].cursor + 1 && entries[1].cursor > exits[0].cursor,
+                    new { entryCursors = entries.Select(e => e.cursor), exitCursors = exits.Select(e => e.cursor),
+                        entryIdentity = entries.Select(e => e.retained), exitIdentity = exits.Select(e => e.retained) });
+                // Vanilla can retry an outstanding initial search before claiming a path.
+                // After the claim, neither crossing should send another path request.
+                c.Check(label + " no requests after the claim and one successful vanilla arrival",
+                    requests.Count > 0 && requests.All(r => !r.afterClaim) && arrivals == 1
+                    && successfulEnds == 1 && walker.Position == goal,
+                    new { requests = requests.Select(r => new { r.tick, from = r.from.ToString(), r.afterClaim }),
+                        arrivals, successfulEnds, position = walker.Position.ToString(), goal = goal.ToString() });
+                c.Check(label + " tween and selected camera reach the far floors",
+                    exits.Count == 2 && exits.All(e => e.snapped)
+                    && ABBandView.CurrentBand(Map) == ABBands.BandOf(Map, goal));
+                if (animated)
+                {
+                    Shot("retained-route-sky-arrival");
+                    StopVideo();
+                }
+            });
+        }
+    }
+
+    public override void Teardown(Context c)
+    {
+        observations?.UnpatchAll(observations.Id);
+        active = null;
+        ABMod.Settings.transitAnim = originalAnimation;
+        Find.CameraDriver.config.followSelected = originalFollow;
+        base.Teardown(c);
+    }
+}
+
+public sealed class LandingQueuedReload : LandingCase
+{
+    public override string Id => "landing.queued-reload";
+    public override string Intent => "Save during an occupied crossing and resume the same Goto from the loaded near side.";
+
+    private Pawn _walker;
+    private int _jobId;
+    private IntVec3 _entry, _exit, _goal;
+
+    protected override void Arrange(Context c)
+    {
+        SurfacePlot(31, 49);
+        BasementRoom(31, 49);
+        var ladder = Link("AB2_LadderDown", At(39, Surface));
+        ABLinkApproach.TryGet(ladder, out ABApproach entry);
+        ABLinkApproach.TryGet(ladder.Counterparts.Single(), out ABApproach exit);
+        _entry = entry.mouth;
+        _exit = exit.mouth;
+        _goal = exit.outside + exit.outward * 2;
+        _walker = c.SpawnPawn("saved-walker", "Colonist", entry.outside, Faction.OfPlayer);
+        _walker.drafter.Drafted = true;
+        Pawn blocker = c.SpawnPawn("saved-blocker", "Colonist", exit.outside, Faction.OfPlayer);
+        blocker.drafter.Drafted = true;
+        blocker.Position = _exit;
+        blocker.Notify_Teleported();
+        Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+
+        IntVec3 replacement = entry.outside + entry.outward * 2;
+        bool leftNearSide = false;
+        Do(() => OrderCrossing(c));
+        Until("first Goto is held", () => ABWormholePather.IsCrossing(_walker), 900);
+        Do(() => c.Check("replacement order accepted while the first Goto is held",
+            _walker.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, replacement))));
+        Until("replacement reaches the near-side target", () =>
+        {
+            leftNearSide |= ABBands.BandOf(Map, _walker.Position) != 1;
+            return _walker.Position == replacement && _walker.CurJobDef != JobDefOf.Goto;
+        }, 900);
+        Do(() =>
+        {
+            c.Check("the replaced order did not carry the walker", !leftNearSide
+                && _walker.Position == replacement && !ABWormholePather.IsCrossing(_walker));
+            OrderCrossing(c);
+        });
+        Until("a second order reaches its hold", () => ABWormholePather.IsCrossing(_walker), 900);
+        int cancelledAt = -1;
+        bool stayedAtEntry = true;
+        Do(() =>
+        {
+            _walker.jobs.EndCurrentJob(JobCondition.InterruptForced);
+            cancelledAt = c.Tick;
+        });
+        Until("cancelled order stays on the near side past its entry delay", () =>
+        {
+            stayedAtEntry &= _walker.Position == _entry && _walker.CurJob?.loadID != _jobId;
+            return c.Tick >= cancelledAt + 120;
+        }, 600);
+        Do(() =>
+        {
+            c.Check("cancelling a held Goto clears the crossing without arriving",
+                stayedAtEntry && !_walker.pather.Moving && !ABWormholePather.IsCrossing(_walker));
+            OrderCrossing(c);
+        });
+        Until("new order is held before save", () => ABWormholePather.IsCrossing(_walker), 900);
+    }
+
+    private void OrderCrossing(Context c)
+    {
+        Job job = JobMaker.MakeJob(JobDefOf.Goto, _goal);
+        c.Check("crossing order accepted", _walker.jobs.TryTakeOrderedJob(job));
+        _jobId = job.loadID;
+    }
+
+    protected override void Verify(Context c) => c.Check("checkpoint is on the near side mid-crossing",
+        ABWormholePather.IsCrossing(_walker) && _walker.Position == _entry && _walker.CurJob?.loadID == _jobId
+        && _exit.GetFirstPawn(Map) == c.Subject<Pawn>("saved-blocker"));
+
+    public override void AfterReload(Context c)
+    {
+        Pawn loaded = c.Subject<Pawn>("saved-walker");
+        c.Check("reloaded walker retained the original Goto and near mouth",
+            !ReferenceEquals(_walker, loaded) && loaded.Position == _entry && loaded.CurJob?.loadID == _jobId);
+        c.Wait(() => ABBands.BandOf(c.Map, loaded.Position) == 0, 600, 15, "saved crossing never resumed");
+        c.Check("resumed original Goto to the recorded mouth",
+            loaded.Position == _exit && loaded.CurJob?.loadID == _jobId,
+            new { position = loaded.Position.ToString(), mouth = _exit.ToString() });
+        c.Wait(() => loaded.Position == _goal && loaded.CurJob?.loadID != _jobId,
+            600, 15, "saved Goto never completed");
+        c.Check("saved Goto finished at its destination", loaded.Position == _goal);
     }
 }
 
@@ -3492,15 +4760,16 @@ public sealed class RoutingPortalDelay : LandingCase
     private bool? _anim;
     private readonly List<Building_ABStairs2> _custom = new List<Building_ABStairs2>();
 
-    public static void BeginPostfix(Pawn pawn, bool __result)
+    public static void BeginPrefix(Pawn pawn)
     {
-        if (s_active != null && __result && pawn == s_active._pawn && s_active._begun < 0)
+        if (s_active != null && pawn == s_active._pawn && s_active._begun < 0)
             s_active._begun = Find.TickManager.TicksGame;
     }
 
-    public static void CarryPrefix(Pawn pawn)
+    public static void ObserveArrival(Pawn p)
     {
-        if (s_active != null && pawn == s_active._pawn && s_active._carried < 0)
+        if (s_active != null && p == s_active._pawn && s_active._begun >= 0 && s_active._carried < 0
+            && ABBands.BandOf(p.Map, p.Position) == 0)
             s_active._carried = Find.TickManager.TicksGame;
     }
 
@@ -3589,8 +4858,10 @@ public sealed class RoutingPortalDelay : LandingCase
         s_active = this;
         _h = new Harmony("aasb.test.routing-portal-delay");
         var pather = AccessTools.TypeByName("AsAboveSoBelow.ABWormholePather");
-        _h.Patch(AccessTools.Method(pather, "BeginCrossing"), postfix: new HarmonyMethod(typeof(RoutingPortalDelay), nameof(BeginPostfix)));
-        _h.Patch(AccessTools.Method(pather, "CarryNow"), prefix: new HarmonyMethod(typeof(RoutingPortalDelay), nameof(CarryPrefix)));
+        _h.Patch(AccessTools.Method(pather, "CarryNative"),
+            prefix: new HarmonyMethod(typeof(RoutingPortalDelay), nameof(BeginPrefix)));
+        _h.Patch(AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABStairAnim"), "NotifyCarried"),
+            prefix: new HarmonyMethod(typeof(RoutingPortalDelay), nameof(ObserveArrival)));
 
         foreach (var (name, link, expected) in cases)
         {
@@ -3633,11 +4904,12 @@ public sealed class RoutingPortalDelay : LandingCase
         });
     }
 
-    protected override void Verify(Context c)
+    public override void Teardown(Context c)
     {
         _h?.UnpatchAll("aasb.test.routing-portal-delay");
         s_active = null;
         if (_anim.HasValue) ABMod.Settings.transitAnim = _anim.Value;
+        base.Teardown(c);
     }
 }
 

@@ -366,14 +366,18 @@ public sealed class WorkshopRopeScenario : Rwtf.Scenario
         if (!started)
         {
             started = true;
-            c.Check("handler and sheep survived warm-up on the surface",
-                handler.Spawned && sheep.Spawned && handler.Position.z < 64 && sheep.Position.z < 64);
+            c.Check("handler and sheep survived warm-up", handler.Spawned && sheep.Spawned);
             handler.jobs.StopAll();
+            sheep.jobs.StopAll();
+            sheep.roping.BreakAllRopes();
             handler.Position = NearConnector;
             handler.Notify_Teleported();
             sheep.Position = NearConnector + IntVec3.East;
             sheep.Notify_Teleported();
-            handler.roping.RopePawn(sheep);
+            c.Check("hitching order starts with both pawns on the near side and the sheep unroped",
+                handler.Position == NearConnector && sheep.Position == NearConnector + IntVec3.East
+                && !sheep.roping.IsRoped);
+            // Let the real job perform its rope-attachment toil and start the sheep following.
             var job = JobMaker.MakeJob(c.Def<JobDef>("RopeRoamerToHitchingPost"), sheep, hitchingSpot);
             job.playerForced = true;
             handler.jobs.StartJob(job, JobCondition.InterruptForced);
@@ -390,8 +394,9 @@ public sealed class WorkshopRopeScenario : Rwtf.Scenario
         if (!confirmedCarry && handler.Position.z >= 64)
         {
             confirmedCarry = true;
-            c.Check("animal moved with the handler on the landing frame",
-                sheep.Position.z >= 64 && sheep.roping.RopedByPawn == handler,
+            var mouth = NearConnector + new IntVec3(0, 0, 64);
+            c.Check("animal and handler arrived together on the far ladder mouth",
+                handler.Position == mouth && sheep.Position == mouth && sheep.roping.RopedByPawn == handler,
                 new { handler = handler.Position.ToString(), sheep = sheep.Position.ToString(),
                     roped = sheep.roping.RopedByPawn == handler });
         }

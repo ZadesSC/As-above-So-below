@@ -20,13 +20,9 @@ namespace AsAboveSoBelow
     /// PatherArrived, so the leg never completed, the job re-issued StartPath, TrySegment
     /// re-segmented, and the order read as doing nothing.
     ///
-    /// The delay is now BEFORE the hop again, by user request, and the #297 trap is avoided
-    /// by a different mechanism, which lives in ABWormholePather.BeginCrossing:
-    ///
-    ///   THE TRANSIT DECISION IS STILL MADE AND CONSUMED IN THE SAME TICK IT ALWAYS WAS.
-    ///   The record leaves `pending` exactly as before; nothing gates the carry. What is
-    ///   deferred is only the POSITION WRITE, by a self-contained timer that cannot decline
-    ///   to fire. The pawn is held by StopDead + StaggerFor, not by refusing an arrival.
+    /// ABWormholePather holds the pawn on the entry mouth with its native path intact.
+    /// It consumes the portal edge when the entry clip is ready and the exit is clear,
+    /// then this renderer starts the emerge clip at the pawn's new position.
     ///
     /// The payoff is that this file gets much smaller and much more honest:
     ///  - NO GHOST. During the entry clip the pawn is genuinely at the origin, so its own
@@ -472,25 +468,13 @@ namespace AsAboveSoBelow
             c.travelZ = 0f;
             if (far != null)
             {
-                // The far link's drawn mouth, relative to the cell the pawn was set down
-                // on. The emerge walks from there to zero, so the pawn climbs out of the
-                // opening instead of appearing beside it.
-                //
-                // ⚠ §85: THE MOUTH, NOT THE MIDDLE. This was TrueCenter - the centre of the
-                // whole building - so on a 2x2 staircase the clip began with the pawn drawn
-                // standing on the solid half of the art and walking out THROUGH it. The
-                // anchor is now the midpoint of the OPEN EDGE, which for a 1x1 ladder is
-                // still exactly TrueCenter. Combined with a landing cell one step outside
-                // that edge, the emerge is a single cell of travel out of the hole.
+                // Align the emerge clip to the drawn opening while the pawn
+                // resumes walking from its footprint mouth.
                 Vector2 a = ArtOff(far);
                 Vector3 mouth = ABLinkApproach.MouthPoint(far);
                 Vector3 landAt = landing.ToVector3Shifted();
                 c.ox = mouth.x + a.x - landAt.x;
                 c.oz = mouth.z + a.y - landAt.z;
-                // Exit direction = mouth -> landing, i.e. the walk we are about to draw.
-                // Equal to -far.Rotation.FacingCell whenever the landing is on the far
-                // link's entry side (rule 42); taken from the real vector so that it stays
-                // honest when LandingCell had to settle for somewhere else.
                 float ex = -c.ox;
                 float ez = -c.oz;
                 float el = Mathf.Sqrt(ex * ex + ez * ez);

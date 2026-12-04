@@ -342,11 +342,16 @@ namespace AsAboveSoBelow
             }
             else
             {
-                ABCombatV2.ShotHeights(verb, intended, out float rootHeight, out float targetHeight);
-                r.solved = ABCombatV2.TrySolveForLaunch(map, bands, c, originCell, intended,
-                    props != null && props.mustCastOnOpenGround,
-                    (verb?.caster ?? fLauncher?.GetValue(proj) as Thing) is Pawn,
-                    rootHeight, targetHeight, out sol);
+                r.solved = ABCombatV2.TryCastingLine(verb, out ShootLine line, out sol)
+                    && line.Source == c && intended == verb.CurrentTarget;
+                if (!r.solved)
+                {
+                    ABCombatV2.ShotHeights(verb, intended, out float rootHeight, out float targetHeight);
+                    r.solved = ABCombatV2.TrySolveForLaunch(map, bands, c, originCell, intended,
+                        props != null && props.mustCastOnOpenGround,
+                        (verb?.caster ?? fLauncher?.GetValue(proj) as Thing) is Pawn,
+                        rootHeight, targetHeight, out sol);
+                }
             }
             if (!r.solved)
             {
@@ -372,8 +377,7 @@ namespace AsAboveSoBelow
             Vector2 newOrigin;
             if (r.viaOpening)
             {
-                IntVec3 intVec = sol.entry;
-                newOrigin = new Vector2((float)intVec.x + 0.5f, (float)intVec.z + 0.5f);
+                newOrigin = sol.entryPoint;
             }
             else
             {
@@ -480,9 +484,8 @@ namespace AsAboveSoBelow
         /// CollisionVertical(caster).shotHeight - 0.46 for a drafted, crouching human) and the
         /// height CE's GetTargetHeight aims at on the target: for a pawn the average of its
         /// bottom (0.45) and middle (0.85) body regions, i.e. 0.65 of its height; for any other
-        /// thing the middle of its height range; for a bare cell, the ground. Cover and armour
-        /// can move CE's aim within the body; that variation is inside CrossingSlack at the
-        /// ranges CE weapons reach.
+        /// thing the middle of its height range; for a bare cell, the ground.
+        /// CE can adjust the actual point for cover and body-region selection at cast time.
         /// </summary>
         internal static bool TryShotHeights(Verb verb, LocalTargetInfo targ, ref float rootHeight, ref float targetHeight,
             bool nominalStandingTarget = false, IntVec3? rootCell = null)
@@ -1048,8 +1051,11 @@ namespace AsAboveSoBelow
 
                 if (ABCombatV2.TrySolve(__instance, root, targ, out var sol, out var source, out var dest))
                 {
-                    targetPos = (targ.HasThing ? targ.Thing.TrueCenter() : targ.Cell.ToVector3Shifted());
+                    targetPos = sol.overhead
+                        ? (targ.HasThing ? targ.Thing.TrueCenter() : targ.Cell.ToVector3Shifted())
+                        : new Vector3(sol.aim.x, 0f, sol.aim.y);
                     resultingLine = new ShootLine(source, dest);
+                    ABCombatV2.CaptureCastingLine(__instance, root, targ, resultingLine, sol);
                     ABCECompat.ceShotsSolved++;
                     if ((source != root && __instance.caster is Pawn) || (dest != targ.Cell && targ.Thing is Pawn))
                     {
@@ -1227,6 +1233,63 @@ namespace AsAboveSoBelow
             return TargetMethod() != null;
         }
 
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> input)
+        {
+            var code = new List<CodeInstruction>(input);
+            MethodInfo center = AccessTools.Method(typeof(GenThing), nameof(GenThing.TrueCenter), new[] { typeof(Thing) });
+            FieldInfo estimate = AccessTools.Field(ABCECompat.VerbCE, "estimatedTargDist");
+            int sourceReads = code.FindAll(i => i.Calls(center)).Count;
+            int distanceReads = code.FindAll(i => i.opcode == OpCodes.Ldfld && Equals(i.operand, estimate)).Count;
+            if (sourceReads != 1 || distanceReads != 1)
+            {
+                Log.Warning(ABLog.Tag + " could not locate the CE cross-floor aim source and distance.");
+                return code;
+            }
+            var rewritten = new List<CodeInstruction>(code.Count + 4);
+            foreach (CodeInstruction item in code)
+            {
+                if (item.Calls(center))
+                {
+                    rewritten.Add(new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(item).MoveBlocksFrom(item));
+                    rewritten.Add(new CodeInstruction(OpCodes.Call, AccessTools.Method(
+                        typeof(Patch_CE_ShiftTarget_ABCrossBand), nameof(Muzzle))));
+                }
+                else
+                {
+                    rewritten.Add(item);
+                    if (item.opcode == OpCodes.Ldfld && Equals(item.operand, estimate))
+                    {
+                        rewritten.Add(new CodeInstruction(OpCodes.Ldarg_0));
+                        rewritten.Add(new CodeInstruction(OpCodes.Ldarg_2));
+                        rewritten.Add(new CodeInstruction(OpCodes.Call, AccessTools.Method(
+                            typeof(Patch_CE_ShiftTarget_ABCrossBand), nameof(AdjustDistance))));
+                    }
+                }
+            }
+            return rewritten;
+        }
+
+        private static Vector3 Muzzle(Thing caster, Verb verb)
+        {
+            if (ABCombatV2.TryCastingLine(verb, out _, out ABShotSolution sol))
+            {
+                return new Vector3(sol.muzzle.x, 0f, sol.muzzle.y);
+            }
+            return caster.TrueCenter();
+        }
+
+        private static float AdjustDistance(float estimatedDistance, Verb verb, Vector3 targetHere)
+        {
+            if (!ABCombatV2.TryCastingLine(verb, out _, out ABShotSolution sol))
+            {
+                return estimatedDistance;
+            }
+            // Keep CE's range-estimation error and correct the geometric distance it is applied to.
+            Vector2 target = new Vector2(targetHere.x, targetHere.z);
+            float nominal = (targetHere.ToIntVec3() - verb.caster.Position).LengthHorizontal;
+            return Mathf.Max(0f, estimatedDistance + (target - sol.muzzle).magnitude - nominal);
+        }
+
         private static void Prefix(Verb __instance, ref Vector3 __1)
         {
             try
@@ -1253,6 +1316,27 @@ namespace AsAboveSoBelow
             catch (Exception e)
             {
                 ABGuard.Disable(ABGuard.Combat, e, "CE cross-band aim vector");
+            }
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class Patch_CE_ShotRotation_ABCrossBand
+    {
+        private static MethodBase TargetMethod()
+        {
+            return ABCECompat.VerbCE == null ? null : AccessTools.DeclaredMethod(
+                ABCECompat.VerbCE, "ShotRotation", new[] { typeof(Vector3), typeof(Vector3) });
+        }
+
+        private static bool Prepare() => TargetMethod() != null;
+
+        private static void Prefix(Verb __instance, ref Vector3 __0)
+        {
+            if (ABCombatV2.TryCastingLine(__instance, out _, out ABShotSolution sol))
+            {
+                __0.x = sol.muzzle.x;
+                __0.z = sol.muzzle.y;
             }
         }
     }
@@ -1309,6 +1393,7 @@ namespace AsAboveSoBelow
                     return;
                 }
 
+                ABCEFlight.MarkReturnRound(__instance, false);
                 Map map = __0.Map;
                 ABBandMap bands = ABBands.CompOf(map);
                 if (bands == null || !bands.Banded)
@@ -1348,6 +1433,11 @@ namespace AsAboveSoBelow
                 // shooter's band.
                 Vector3 aim = (intended.HasThing && intended.Thing.Spawned && intended.Thing.Map == map)
                     ? intended.Thing.TrueCenter() : intended.Cell.ToVector3Shifted();
+                if (ABCombatV2.TryCastingLine(verb, out _, out ABShotSolution shot)
+                    && shot.exposedTarget && intended == verb.CurrentTarget)
+                {
+                    ABCEFlight.MarkReturnRound(__instance, true);
+                }
                 Vector2 aimHere = new Vector2(aim.x, aim.z + (bandFrom - bandTo) * bands.Slot);
                 float dist = Mathf.Max(0.5f, (aimHere - __1).magnitude);
                 ABCECompat.fMinCollision.SetValue(__instance, ABCECompat.MinCollisionFor(dist));

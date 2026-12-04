@@ -207,12 +207,7 @@ namespace AsAboveSoBelow
 
             if (num < 0)
             {
-                if (bands.basementBiome != null)
-                {
-                    return bands.basementBiome;
-                }
-
-                return undergroundBiome ?? (undergroundBiome = DefDatabase<BiomeDef>.GetNamedSilentFail("AB_Underground")) ?? map.Biome;
+                return BasementBiomeOf(map, bands);
             }
 
             if (ABMod.Settings != null && ABMod.Settings.skyBiomeInherit)
@@ -222,6 +217,10 @@ namespace AsAboveSoBelow
 
             return skyBiome ?? (skyBiome = DefDatabase<BiomeDef>.GetNamedSilentFail("AB_OpenSky")) ?? map.Biome;
         }
+
+        internal static BiomeDef BasementBiomeOf(Map map, ABBandMap bands) =>
+            bands.basementBiome ?? (undergroundBiome ??= DefDatabase<BiomeDef>.GetNamedSilentFail("AB_Underground"))
+            ?? map.Biome;
 
         /// <summary>Temperature offset for a level, preferring the colony's own snapshot.
         /// Pass the band component wherever it is already in hand - the temperature patch
@@ -353,74 +352,6 @@ namespace AsAboveSoBelow
                 // happy path and turns a permanently invisible failure into a reported one.
                 Log.ErrorOnce(ABLog.Tag + " V2: band temperature offset threw: " + e, 118843305);
             }
-        }
-    }
-
-    /// <summary>
-    /// Map-edge semantics.
-    ///
-    /// RegionMaker sets touchesMapEdge only at z==0 and z==Size.z-1, which on a banded map
-    /// are the BASEMENT's bottom row and the SKY's top row. Left alone, raids, caravan
-    /// exits and wandering animals would try to enter through the basement floor, and the
-    /// surface band would only be enterable from its x edges.
-    ///
-    /// These patches redirect edge-cell selection to the surface band's own perimeter,
-    /// which is what "the edge of the world" means to the player.
-    /// </summary>
-    public static class ABBandEdges
-    {
-        public static bool NeedsRedirect(Map map)
-        {
-            return map != null && ABBands.Banded(map);
-        }
-
-        /// <summary>Perimeter cells of the surface band, treated as the map edge - ANY side.
-        ///
-        /// Forwards to the single implementation in ABBandSafety. This used to be a second
-        /// copy of it: same 200-attempt loop, same deterministic perimeter sweep, same
-        /// random-side pick spelled as a switch instead of a Rot4. The two lived in different
-        /// files behind different helper classes purely because the dir and no-dir vanilla
-        /// overloads were band-corrected at different times, and a fix to one would not have
-        /// reached the other. A null dir preserves this version's distinguishing behaviour
-        /// exactly - the side is re-rolled on every attempt, so a validator that rejects one
-        /// whole side cannot trap the search.</summary>
-        public static bool TryRandomSurfaceEdgeCell(Map map, Predicate<IntVec3> validator, out IntVec3 result)
-        {
-            return ABBandSafety.TryRandomSurfaceEdgeCell(map, null, validator, out result);
-        }
-    }
-
-    [HarmonyPatch(typeof(CellFinder), nameof(CellFinder.RandomEdgeCell), new Type[] { typeof(Map) })]
-    public static class Patch_CellFinder_ABRandomEdgeCell
-    {
-        private static bool Prefix(Map map, ref IntVec3 __result)
-        {
-            if (!ABBandEdges.NeedsRedirect(map))
-            {
-                return true;
-            }
-            if (ABBandEdges.TryRandomSurfaceEdgeCell(map, null, out IntVec3 c))
-            {
-                __result = c;
-                return false;
-            }
-            return true;
-        }
-    }
-
-    [HarmonyPatch(typeof(CellFinder), nameof(CellFinder.TryFindRandomEdgeCellWith),
-        new Type[] { typeof(Predicate<IntVec3>), typeof(Map), typeof(float), typeof(IntVec3) },
-        new ArgumentType[] { ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Out })]
-    public static class Patch_CellFinder_ABTryFindRandomEdgeCellWith
-    {
-        private static bool Prefix(Predicate<IntVec3> validator, Map map, ref IntVec3 result, ref bool __result)
-        {
-            if (!ABBandEdges.NeedsRedirect(map))
-            {
-                return true;
-            }
-            __result = ABBandEdges.TryRandomSurfaceEdgeCell(map, validator, out result);
-            return false;
         }
     }
 }

@@ -270,10 +270,8 @@ namespace AsAboveSoBelow
         /// <summary>Ore lumps per 10k basement cells.</summary>
         public float basementOreDensity = 6f;
 
-        /// <summary>Which Biomes! Caverns biome the basement is carved as: a defName,
-        /// "Random" for a weighted pick, or "None" for plain solid rock. Ignored entirely
-        /// when Biomes! Caverns is not loaded.</summary>
-        public string basementBiomeChoice = BiomesCavernsCompat.RandomChoice;
+        /// <summary>The saved biome defName or a sentinel for random, vanilla or solid rock.</summary>
+        public string basementBiomeChoice = ABBasementBiomes.RandomChoice;
 
         /// <summary>How much of the basement the tunnel network opens up.</summary>
         public float cavernOpenness = 0.3f;
@@ -284,38 +282,20 @@ namespace AsAboveSoBelow
         /// <summary>How many passes of Biomes! Caverns' stalagmite scatterer to run.</summary>
         public float cavernFormations = 1f;
 
-        // ---- cross-level travel (arrivals and departures) -------------------
-        // Read at DECISION time only (an arrival being resolved, an exit being picked),
-        // never cached into map state - which is what makes every one of these safe to
-        // flip mid-save. Defaults per the user's call: UPPER routes on, LOWER routes off,
-        // for every category - ridge paths are the default fiction, tunnel raids are the
-        // opt-in spice.
+        // ---- map edges (arrivals and departures) ------------------------------
+        // Which floors' edges are map edges on a banded map: every floor (the default) or
+        // the ground floor only. One setting for entries and exits alike. Applied the
+        // moment it changes (ABFloorEdges.ApplyMode re-flags the live regions in place),
+        // so it is safe to flip mid-save. Replaces the old master switch and its twelve
+        // per-category arrive/leave toggles; configs that still carry those keys load
+        // fine, the keys are simply not read any more.
 
-        public bool crossLevelTravel = true;
+        public ABEdgeMode edgeMode = ABEdgeMode.AllFloors;
 
-        public bool raiderArriveUpper = true;
-
-        public bool raiderArriveLower;
-
-        public bool raiderLeaveUpper = true;
-
-        public bool raiderLeaveLower;
-
-        public bool friendlyArriveUpper = true;
-
-        public bool friendlyArriveLower;
-
-        public bool friendlyLeaveUpper = true;
-
-        public bool friendlyLeaveLower;
-
-        public bool animalArriveUpper = true;
-
-        public bool animalArriveLower;
-
-        public bool animalLeaveUpper = true;
-
-        public bool animalLeaveLower;
+        // Which floors random cells come from on a banded map (ABRandomFloors): a random
+        // floor (the default) or the ground floor only. Read on every pick, so a change
+        // applies at once. Independent of edgeMode.
+        public ABRandomFloorMode randomFloorMode = ABRandomFloorMode.AllFloors;
 
         // --------------------------------------------------------------------
 
@@ -323,26 +303,23 @@ namespace AsAboveSoBelow
         /// defName to its in-game label so the button never shows a raw defName.</summary>
         private string LabelForBiomeChoice()
         {
-            if (basementBiomeChoice == BiomesCavernsCompat.NoneChoice)
+            if (basementBiomeChoice == ABBasementBiomes.NoneChoice)
             {
                 return "AB_BasementBiomeNone".Translate();
             }
-            if (basementBiomeChoice == BiomesCavernsCompat.VanillaChoice)
+            if (basementBiomeChoice == ABBasementBiomes.VanillaChoice)
             {
                 return "AB_BasementBiomeVanilla".Translate();
             }
-            if (string.IsNullOrEmpty(basementBiomeChoice)
-                || basementBiomeChoice == BiomesCavernsCompat.RandomChoice)
+            ABBasementBiomeDef selected = ABBasementBiomes.Options()
+                .Find(def => def.biome.defName == basementBiomeChoice);
+            if (selected != null)
             {
-                // "Random" with no cavern biomes available resolves to vanilla caves, and
-                // the button must say so - a label that promises a cavern the generator will
-                // not produce is the kind of quiet lie that gets reported as a bug.
-                return BiomesCavernsCompat.Active
-                    ? "AB_BasementBiomeRandom".Translate()
-                    : "AB_BasementBiomeVanilla".Translate();
+                return selected.biome.LabelCap.ToString();
             }
-            BiomeDef def = DefDatabase<BiomeDef>.GetNamedSilentFail(basementBiomeChoice);
-            return def != null ? def.LabelCap.ToString() : basementBiomeChoice;
+            return ABBasementBiomes.HasRandomChoice
+                ? "AB_BasementBiomeRandom".Translate()
+                : "AB_BasementBiomeVanilla".Translate();
         }
 
         private static readonly Color WarnRed = new Color(1f, 0.25f, 0.25f);
@@ -369,23 +346,12 @@ namespace AsAboveSoBelow
             Scribe_Values.Look(ref bandLandmarks, "bandLandmarks", true);
             Scribe_Values.Look(ref basementOreDensity, "basementOreDensity", 6f);
             Scribe_Values.Look(ref basementBiomeChoice, "basementBiomeChoice",
-                BiomesCavernsCompat.RandomChoice);
+                ABBasementBiomes.RandomChoice);
             Scribe_Values.Look(ref cavernOpenness, "cavernOpenness", 0.3f);
             Scribe_Values.Look(ref cavernChamberFreq, "cavernChamberFreq", 0.02f);
             Scribe_Values.Look(ref cavernFormations, "cavernFormations", 1f);
-            Scribe_Values.Look(ref crossLevelTravel, "crossLevelTravel", true);
-            Scribe_Values.Look(ref raiderArriveUpper, "raiderArriveUpper", true);
-            Scribe_Values.Look(ref raiderArriveLower, "raiderArriveLower", false);
-            Scribe_Values.Look(ref raiderLeaveUpper, "raiderLeaveUpper", true);
-            Scribe_Values.Look(ref raiderLeaveLower, "raiderLeaveLower", false);
-            Scribe_Values.Look(ref friendlyArriveUpper, "friendlyArriveUpper", true);
-            Scribe_Values.Look(ref friendlyArriveLower, "friendlyArriveLower", false);
-            Scribe_Values.Look(ref friendlyLeaveUpper, "friendlyLeaveUpper", true);
-            Scribe_Values.Look(ref friendlyLeaveLower, "friendlyLeaveLower", false);
-            Scribe_Values.Look(ref animalArriveUpper, "animalArriveUpper", true);
-            Scribe_Values.Look(ref animalArriveLower, "animalArriveLower", false);
-            Scribe_Values.Look(ref animalLeaveUpper, "animalLeaveUpper", true);
-            Scribe_Values.Look(ref animalLeaveLower, "animalLeaveLower", false);
+            Scribe_Values.Look(ref edgeMode, "edgeMode", ABEdgeMode.AllFloors);
+            Scribe_Values.Look(ref randomFloorMode, "randomFloorMode", ABRandomFloorMode.AllFloors);
             Scribe_Values.Look(ref depthFalloff, "depthFalloff", true);
             Scribe_Values.Look(ref depthFalloffPerLevel, "depthFalloffPerLevel",
                 ABDepthView.DefaultFalloff);
@@ -923,25 +889,25 @@ namespace AsAboveSoBelow
                 List<FloatMenuOption> opts = new List<FloatMenuOption>
                 {
                     new FloatMenuOption("AB_BasementBiomeVanilla".Translate(),
-                        () => basementBiomeChoice = BiomesCavernsCompat.VanillaChoice),
+                        () => basementBiomeChoice = ABBasementBiomes.VanillaChoice),
                     new FloatMenuOption("AB_BasementBiomeNone".Translate(),
-                        () => basementBiomeChoice = BiomesCavernsCompat.NoneChoice)
+                        () => basementBiomeChoice = ABBasementBiomes.NoneChoice)
                 };
-                if (BiomesCavernsCompat.Active)
+                if (ABBasementBiomes.HasRandomChoice)
                 {
                     opts.Insert(0, new FloatMenuOption("AB_BasementBiomeRandom".Translate(),
-                        () => basementBiomeChoice = BiomesCavernsCompat.RandomChoice));
-                    foreach (BiomeDef b in BiomesCavernsCompat.CavernBiomes())
-                    {
-                        BiomeDef local = b;
-                        opts.Add(new FloatMenuOption(local.LabelCap,
-                            () => basementBiomeChoice = local.defName));
-                    }
+                        () => basementBiomeChoice = ABBasementBiomes.RandomChoice));
+                }
+                foreach (ABBasementBiomeDef profile in ABBasementBiomes.Options())
+                {
+                    BiomeDef biome = profile.biome;
+                    opts.Add(new FloatMenuOption(biome.LabelCap,
+                        () => basementBiomeChoice = biome.defName));
                 }
                 Find.WindowStack.Add(new FloatMenu(opts));
             }
 
-            if (basementBiomeChoice != BiomesCavernsCompat.NoneChoice)
+            if (basementBiomeChoice != ABBasementBiomes.NoneChoice)
             {
                 list.Label("AB_CavernOpenness".Translate(cavernOpenness.ToString("0.00")));
                 cavernOpenness = list.Slider(cavernOpenness, 0.1f, 0.6f);
@@ -949,10 +915,8 @@ namespace AsAboveSoBelow
                 list.Label("AB_CavernChamberFreq".Translate(cavernChamberFreq.ToString("0.000")));
                 cavernChamberFreq = list.Slider(cavernChamberFreq, 0.01f, 0.05f);
 
-                // Formations are Biomes! Caverns scatterers; a vanilla cave has none, so the
-                // slider would be a lie in both of the other two states.
-                if (BiomesCavernsCompat.Active
-                    && basementBiomeChoice != BiomesCavernsCompat.VanillaChoice)
+                if (ABBasementBiomes.HasAdjustableFormations
+                    && basementBiomeChoice != ABBasementBiomes.VanillaChoice)
                 {
                     list.Label("AB_CavernFormations".Translate(cavernFormations.ToString("0.0")));
                     cavernFormations = list.Slider(cavernFormations, 0f, 2f);
@@ -963,59 +927,57 @@ namespace AsAboveSoBelow
         // ---- diagnostics tab -------------------------------------------------
 
         /// <summary>
-        /// Cross-level travel for NPCs: who may arrive on, and leave via, levels other than
-        /// the surface. Twelve toggles plus a master switch, per the user's spec - "a robust
-        /// set of toggles" - arranged as three category blocks so the rows read as sentences:
-        /// raiders / arrive via upper levels / arrive via lower levels / leave via...
-        ///
-        /// ⚠ EVERY ONE OF THESE IS READ AT DECISION TIME, so flipping them mid-save is safe
-        /// and takes effect on the next arrival or departure. The proportional band choice
-        /// itself has no slider on purpose: weights come from each level's standable edge
-        /// capacity, so terrain does the tuning (user's call).
+        /// Map edges: which floors' edges raiders, visitors, traders and animals may walk in
+        /// and out by. One choice for entries and exits alike. Clicking applies it at once
+        /// to every loaded map (no region rebuild, so room temperatures survive). Below it,
+        /// which floors random events and sky arrivals use.
         /// </summary>
         private void DoArrivals(Listing_Standard list)
         {
-            list.CheckboxLabeled("AB_ArrivalsMaster".Translate(), ref crossLevelTravel,
-                "AB_ArrivalsMasterTip".Translate());
+            Text.Font = GameFont.Medium;
+            list.Label("AB_EdgeModeHeading".Translate());
+            Text.Font = GameFont.Small;
+            if (list.RadioButton("AB_EdgeModeAll".Translate(),
+                    edgeMode == ABEdgeMode.AllFloors, 8f, "AB_EdgeModeAllTip".Translate())
+                && edgeMode != ABEdgeMode.AllFloors)
+            {
+                ABFloorEdges.ApplyMode(ABEdgeMode.AllFloors);
+            }
+            if (list.RadioButton("AB_EdgeModeGround".Translate(),
+                    edgeMode == ABEdgeMode.GroundFloorOnly, 8f, "AB_EdgeModeGroundTip".Translate())
+                && edgeMode != ABEdgeMode.GroundFloorOnly)
+            {
+                ABFloorEdges.ApplyMode(ABEdgeMode.GroundFloorOnly);
+            }
+            list.Gap(6f);
             Text.Font = GameFont.Tiny;
             GUI.color = Color.gray;
-            list.Label("AB_ArrivalsNote".Translate());
+            list.Label("AB_EdgeModeNote".Translate());
             GUI.color = Color.white;
             Text.Font = GameFont.Small;
-            list.GapLine();
 
-            if (!crossLevelTravel)
-            {
-                return; // the twelve below are inert; hiding them says so better than text
-            }
-
-            DoArrivalCategory(list, "AB_CatRaiders",
-                ref raiderArriveUpper, ref raiderArriveLower,
-                ref raiderLeaveUpper, ref raiderLeaveLower);
-            DoArrivalCategory(list, "AB_CatFriendlies",
-                ref friendlyArriveUpper, ref friendlyArriveLower,
-                ref friendlyLeaveUpper, ref friendlyLeaveLower);
-            DoArrivalCategory(list, "AB_CatAnimals",
-                ref animalArriveUpper, ref animalArriveLower,
-                ref animalLeaveUpper, ref animalLeaveLower);
-        }
-
-        private static void DoArrivalCategory(Listing_Standard list, string headerKey,
-            ref bool arriveUpper, ref bool arriveLower, ref bool leaveUpper,
-            ref bool leaveLower)
-        {
+            list.Gap(18f);
             Text.Font = GameFont.Medium;
-            list.Label(headerKey.Translate());
+            list.Label("AB_RandomModeHeading".Translate());
             Text.Font = GameFont.Small;
-            list.CheckboxLabeled("AB_ArriveUpper".Translate(), ref arriveUpper,
-                "AB_ArriveUpperTip".Translate());
-            list.CheckboxLabeled("AB_ArriveLower".Translate(), ref arriveLower,
-                "AB_ArriveLowerTip".Translate());
-            list.CheckboxLabeled("AB_LeaveUpper".Translate(), ref leaveUpper,
-                "AB_LeaveUpperTip".Translate());
-            list.CheckboxLabeled("AB_LeaveLower".Translate(), ref leaveLower,
-                "AB_LeaveLowerTip".Translate());
-            list.GapLine();
+            if (list.RadioButton("AB_RandomModeAll".Translate(),
+                    randomFloorMode == ABRandomFloorMode.AllFloors, 8f, "AB_RandomModeAllTip".Translate())
+                && randomFloorMode != ABRandomFloorMode.AllFloors)
+            {
+                ABRandomFloors.ApplyMode(ABRandomFloorMode.AllFloors);
+            }
+            if (list.RadioButton("AB_RandomModeGround".Translate(),
+                    randomFloorMode == ABRandomFloorMode.GroundFloorOnly, 8f, "AB_RandomModeGroundTip".Translate())
+                && randomFloorMode != ABRandomFloorMode.GroundFloorOnly)
+            {
+                ABRandomFloors.ApplyMode(ABRandomFloorMode.GroundFloorOnly);
+            }
+            list.Gap(6f);
+            Text.Font = GameFont.Tiny;
+            GUI.color = Color.gray;
+            list.Label("AB_RandomModeNote".Translate());
+            GUI.color = Color.white;
+            Text.Font = GameFont.Small;
         }
 
         private void DoDiagnostics(Listing_Standard list)

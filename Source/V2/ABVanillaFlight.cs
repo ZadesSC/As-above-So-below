@@ -30,21 +30,7 @@ namespace AsAboveSoBelow
     ///     band the round leaves, the part after it in the band it enters (phase 2 finding 1).
     ///     Off-camera rounds step up to 15 ticks at a time; every crossing inside a step is
     ///     handled in order.
-    ///   * FLOOR IN THE WAY: if the cell where the line crosses a floor is not open air (an
-    ///     unsolved round: a burst that keeps firing after its target moved, a wild miss that
-    ///     drifts off the opening), the round's destination becomes that point and it lands
-    ///     there, on the floor it could not pass. A solved round's crossing at the opening
-    ///     legality chose is also accepted within one cell of that opening (vanilla's muzzle
-    ///     is the caster's draw position, which for a 2x2 turret is not the cell legality
-    ///     solved from); a round whose line misses both lands on the floor.
-    ///
-    /// ⚠ VANILLA'S FIRST-5-CELLS RULE NOW COUNTS FROM THE REAL SHOOTER. InterceptChanceFactor
-    /// FromDistance measures from <c>origin</c>, and origin moves by whole Slots, so its
-    /// band-local position stays the muzzle. Under phase 1 origin was the crossing itself,
-    /// which made anything within 5 cells of it unhittable.
-    ///
-    /// The plan is saved with the round (<see cref="Patch_Projectile_ABSaveFlightPlan"/>);
-    /// origin and destination are vanilla's own saved fields.
+    ///   * If the round's actual crossing intersects solid floor, its flight ends there.
     /// </summary>
     public static class ABVanillaFlight
     {
@@ -97,12 +83,10 @@ namespace AsAboveSoBelow
         public static int planned;
         public static int crossed;
         public static int landedOnFloor;
-        public static int slackUsed;
         public static int stepErrors;
 
         public static void ResetCounters()
         {
-            slackUsed = 0;
             stepErrors = 0;
             planned = 0;
             crossed = 0;
@@ -112,7 +96,7 @@ namespace AsAboveSoBelow
         public static string CounterReport()
         {
             return "vanilla flight: planned=" + planned + " crossed=" + crossed
-                + " landedOnFloor=" + landedOnFloor + " slackUsed=" + slackUsed + " stepErrors=" + stepErrors;
+                + " landedOnFloor=" + landedOnFloor + " stepErrors=" + stepErrors;
         }
 
         public static bool TryGetPlan(Projectile p, out FlightPlan plan)
@@ -170,6 +154,11 @@ namespace AsAboveSoBelow
             float slot = bands.Slot;
             Vector3 origin = OriginRef(p);
             Vector3 dest = DestinationRef(p);
+            if (st.useAim)
+            {
+                dest.x = st.sol.aim.x;
+                dest.z = st.sol.aim.y;
+            }
             // The target's point, seen from the shooter's band. Its y is one storey per level
             // BELOW the ground, whichever way the round flies: origin keeps vanilla's muzzle
             // altitude (~8.45), so the flight takes vanilla's time for the same horizontal shot
@@ -181,33 +170,19 @@ namespace AsAboveSoBelow
             for (int k = 0; k < levels; k++)
             {
                 float f = (2f * k + 1f) / (2f * levels);
-                Vector3 meet = PositionAt(p, f);
-                IntVec3 cellHere = meet.ToIntVec3();
-                // The floor being crossed: going down, the floor of the band the round is in
-                // at that moment; going up, the floor of the band it enters.
+                Vector2 from = new Vector2(origin.x, origin.z);
+                Vector2 to = new Vector2(destHere.x, destHere.z);
+                Vector2 meet = dir < 0
+                    ? ABShaft.AlongRay(from, to, (2d * k + 1d) / (2d * levels))
+                    : ABShaft.AlongRay(to, from, (2d * (levels - 1 - k) + 1d) / (2d * levels));
+                IntVec3 cellHere = ABShaft.FloorCellAt(meet);
                 int floorBand = dir < 0 ? st.bandFrom - k : st.bandFrom + k + 1;
-                // A solved round is also accepted within one cell of the opening legality
-                // chose: vanilla's muzzle is the caster's draw position, which for a 2x2 turret
-                // is not the cell legality solved from, so its line can pass beside a one-cell
-                // hole. ⚠ `opening` is a cell in the UPPER band and it is the floor crossed
-                // nearest the upper participant: crossing k == 0 firing down, k == levels - 1
-                // firing up. The comparison is made in that band. Any round whose own line
-                // does not reach open air or that opening (an unsolved round, or a wild or
-                // forced miss far enough off the aimed line) lands on the floor.
-                bool open = OpenNear(map, bands, cellHere, floorBand, destHere - origin);
-                if (!open && st.solved && st.sol.opening.IsValid && k == (dir < 0 ? 0 : levels - 1))
-                {
-                    IntVec3 inUpper = bands.Translate(cellHere, bands.BandOf(st.sol.opening));
-                    if (Mathf.Max(Mathf.Abs(inUpper.x - st.sol.opening.x), Mathf.Abs(inUpper.z - st.sol.opening.z)) <= 1)
-                    {
-                        open = true;
-                        slackUsed++;
-                    }
-                }
+                IntVec3 floor = bands.Translate(cellHere, floorBand);
+                bool open = ABShaft.FloorOpen(map, bands, floor, floorBand);
                 if (!open)
                 {
                     // FLOOR IN THE WAY: land where the line meets it.
-                    Vector3 landing = new Vector3(meet.x, -ABShaft.StoreyHeight * k, meet.z);
+                    Vector3 landing = new Vector3(meet.x, -ABShaft.StoreyHeight * k, meet.y);
                     DestinationRef(p) = landing;
                     for (int j = 0; j < plan.fractions.Count; j++)
                     {
@@ -231,24 +206,6 @@ namespace AsAboveSoBelow
             int finalBand = st.bandFrom + dir * plan.fractions.Count;
             ABCombatRelay.Register(p, st.launcher, st.bandFrom, finalBand, st.solved ? st.sol : default(ABShotSolution));
             return text + ", " + plan.fractions.Count + " crossing(s), " + ticks + " ticks";
-        }
-
-        /// <summary>Open air at the cell where the line crosses the floor, or within one cell
-        /// of it along the line (the slack legality allows).</summary>
-        private static bool OpenNear(Map map, ABBandMap bands, IntVec3 cellHere, int floorBand, Vector3 along)
-        {
-            Vector3 step = along.Yto0().normalized;
-            foreach (float s in new[] { 0f, -1f, 1f })
-            {
-                IntVec3 c = (cellHere.ToVector3Shifted() + step * s).ToIntVec3();
-                IntVec3 there = bands.Translate(c, floorBand);
-                if (there.InBounds(map) && !bands.InGutter(there) && bands.BandOf(there) == floorBand
-                    && map.terrainGrid.TerrainAt(there) == ABDefOf.AB_OpenAir)
-                {
-                    return true;
-                }
-            }
-            return false;
         }
 
         /// <summary>

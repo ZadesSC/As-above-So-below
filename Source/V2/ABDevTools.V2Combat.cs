@@ -36,7 +36,7 @@ namespace AsAboveSoBelow
             StringBuilder stringBuilder = new StringBuilder();
             stringBuilder.AppendLine("V2 combat report:");
             stringBuilder.AppendLine("  guard: combat=" + ABGuard.On(ABGuard.Combat) + " rendering=" + ABGuard.On(ABGuard.Rendering) + " clickThrough=" + ABBelowClickThrough.Enabled);
-            stringBuilder.AppendLine("  geometry rule: ballistic storeyHeight=" + ABShaft.StoreyHeight + " bodyHeight=" + ABShaft.BodyHeight + " crossingSlack=" + ABShaft.CrossingSlack + "; arc driftPerLevel=" + ABShaft.MaxDriftPerLevel + " verticalCostPerLevel=" + ABShaft.VerticalCostPerLevel);
+            stringBuilder.AppendLine("  geometry rule: ballistic storeyHeight=" + ABShaft.StoreyHeight + " bodyHeight=" + ABShaft.BodyHeight + "; arc driftPerLevel=" + ABShaft.MaxDriftPerLevel + " verticalCostPerLevel=" + ABShaft.VerticalCostPerLevel);
             stringBuilder.AppendLine("  shaft: " + ABShaft.CounterReport() + " leanSolves=" + ABCombatV2.leanSolves + " unsolvedLaunches=" + ABCombatV2.unsolvedLaunches);
             stringBuilder.AppendLine("  " + ABVanillaFlight.CounterReport());
             stringBuilder.AppendLine("  " + ABCombatCover.CounterReport() + " largePawnsCrossSight=" + LargePawnsCompat.crossAnswered);
@@ -50,7 +50,6 @@ namespace AsAboveSoBelow
             stringBuilder.AppendLine("  " + ABBandLeapAI.CounterReport());
             stringBuilder.AppendLine("  " + ABCombatAbilities.CounterReport());
             stringBuilder.AppendLine("  " + ABBandSenses.CounterReport());
-            stringBuilder.AppendLine("  " + ABBandArrivals.CounterReport());
             stringBuilder.AppendLine("  defend-base anchors moved onto the pawns' level: " + Patch_LordMaker_ABDefendBaseAnchor.anchorsMoved);
             stringBuilder.AppendLine(VanillaGravshipCompat.CounterReport());
             stringBuilder.AppendLine("  " + ABCECompat.CounterReport());
@@ -84,7 +83,6 @@ namespace AsAboveSoBelow
             ABBandLeapAI.ResetCounters();
             ABCombatAbilities.ResetCounters();
             ABBandSenses.ResetCounters();
-            ABBandArrivals.ResetCounters();
             ABCECompat.ResetCounters();
             ABCEFlight.ResetCounters();
             ABVanillaFlight.ResetCounters();

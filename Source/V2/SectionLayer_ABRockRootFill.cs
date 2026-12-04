@@ -6,7 +6,7 @@ using Verse;
 
 namespace AsAboveSoBelow;
 [StaticConstructorOnStartup]
-public class SectionLayer_ABRockRootFill : SectionLayer
+public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
 {
     private const string ShadowFixId = "Antisodium.shadowfix";
     private static bool broken;
@@ -151,7 +151,7 @@ public class SectionLayer_ABRockRootFill : SectionLayer
         return result;
     }
 
-    public override void Regenerate()
+    protected override void RegenerateGeometry()
     {
         ClearSubMeshes(MeshParts.All);
         shadeSub = null;
@@ -203,13 +203,14 @@ public class SectionLayer_ABRockRootFill : SectionLayer
                     }
 
                     bool flag4 = building != null && (building.def.mineable || (building.def.building != null && building.def.building.isNaturalRock));
-                    if ((!flag4 & flag) && SectionLayer_ABMountainCap.LedgeRockTile && aBBandMap.LevelOf(intVec) > 0 && IsOpenLedge(terrainGrid.TerrainAt(intVec), aB_MountainTop) && TryPickLedgeGround(map, aBBandMap, terrainGrid, aB_MountainTop, intVec, out var def, out var sample, out var fromDrop) && SectionLayer_ABMountainCap.LedgeInteriorTileFor(map, aBBandMap, intVec) != null)
+                    if ((!flag4 & flag) && SectionLayer_ABMountainCap.LedgeRockTile && aBBandMap.LevelOf(intVec) > 0 && IsOpenLedge(terrainGrid.TerrainAt(intVec), aB_MountainTop) && TryPickLedgeGround(map, aBBandMap, terrainGrid, aB_MountainTop, intVec, out var def, out var sample, out int drop) && SectionLayer_ABMountainCap.LedgeInteriorTileFor(map, aBBandMap, intVec) != null)
                     {
                         Material material = terrainGrid.GetMaterial(def, sample.IsValid && sample.IsPolluted(map) && def.graphicPolluted != BaseContent.BadGraphic, sample.IsValid ? terrainGrid.ColorAt(sample) : null);
                         Material material2 = GroundClone(material);
                         if (material2 != null)
                         {
-                            AddQuad(GetSubMesh(material2), intVec, y, fromDrop ? DropTone : White);
+                            AddQuad(ProjectedSubMesh(material2, drop), intVec - new IntVec3(0, 0, drop),
+                                y, drop > 0 ? DropTone : White);
                             flag3 = true;
                         }
                     }
@@ -221,7 +222,7 @@ public class SectionLayer_ABRockRootFill : SectionLayer
 
                     bool mineable = building.def.mineable;
                     bool flag5 = roofGrid.Roofed(intVec);
-                    if ((mineable & flag) && aBBandMap.LevelOf(intVec) > 0 && terrainGrid.TerrainAt(intVec) == aB_MountainTop && IsExposedEdge(map, aBBandMap, flag, innerArray, cellIndices, roofGrid, intVec) && TryPickGround(map, aBBandMap, terrainGrid, building, intVec, out var def2, out var sample2, out var tile, out var fromDrop2))
+                    if ((mineable & flag) && aBBandMap.LevelOf(intVec) > 0 && terrainGrid.TerrainAt(intVec) == aB_MountainTop && IsExposedEdge(map, aBBandMap, flag, innerArray, cellIndices, roofGrid, intVec) && TryPickGround(map, aBBandMap, terrainGrid, building, intVec, out var def2, out var sample2, out var tile, out int dropBelowRoot))
                     {
                         if (tile != null)
                         {
@@ -238,7 +239,8 @@ public class SectionLayer_ABRockRootFill : SectionLayer
                             Material material5 = GroundClone(material4);
                             if (material5 != null)
                             {
-                                AddQuad(GetSubMesh(material5), intVec, y, fromDrop2 ? DropTone : White);
+                                AddQuad(ProjectedSubMesh(material5, dropBelowRoot), intVec - new IntVec3(0, 0, dropBelowRoot),
+                                    y, dropBelowRoot > 0 ? DropTone : White);
                                 flag3 = true;
                             }
                         }
@@ -279,6 +281,7 @@ public class SectionLayer_ABRockRootFill : SectionLayer
         catch (Exception ex)
         {
             broken = true;
+            ClearProjectedMeshes();
             ClearSubMeshes(MeshParts.All);
             shadeSub = null;
             Log.Error("[As above, So below] Rock root fill failed and is off for this session (rock corners fall back to vanilla). Details: " + ex);
@@ -351,11 +354,11 @@ public class SectionLayer_ABRockRootFill : SectionLayer
         return t != null && (t == mountainTop || ABMinedRockLookup.TryGetMinedRockDef(t, out rockDef));
     }
 
-    internal static bool TryPickLedgeGround(Map map, ABBandMap bands, TerrainGrid terrain, TerrainDef mountainTop, IntVec3 c, out TerrainDef def, out IntVec3 sample, out bool fromDrop)
+    internal static bool TryPickLedgeGround(Map map, ABBandMap bands, TerrainGrid terrain, TerrainDef mountainTop, IntVec3 c, out TerrainDef def, out IntVec3 sample, out int drop)
     {
         def = null;
         sample = IntVec3.Invalid;
-        fromDrop = false;
+        drop = 0;
         int num = bands.BandOf(c);
         for (int i = 0; i < Search.Length; i++)
         {
@@ -373,9 +376,8 @@ public class SectionLayer_ABRockRootFill : SectionLayer
 
             if (ABBands.ShowsBelow(terrainDef))
             {
-                if (TryGroundSeenThrough(map, bands, terrain, mountainTop, c, intVec, null, out def, out sample))
+                if (TryGroundSeenThrough(map, bands, terrain, mountainTop, c, intVec, null, out def, out sample, out drop))
                 {
-                    fromDrop = true;
                     return true;
                 }
             }
@@ -390,12 +392,12 @@ public class SectionLayer_ABRockRootFill : SectionLayer
         return false;
     }
 
-    internal static bool TryPickGround(Map map, ABBandMap bands, TerrainGrid terrain, Building b, IntVec3 c, out TerrainDef def, out IntVec3 sample, out Material tile, out bool fromDrop)
+    internal static bool TryPickGround(Map map, ABBandMap bands, TerrainGrid terrain, Building b, IntVec3 c, out TerrainDef def, out IntVec3 sample, out Material tile, out int drop)
     {
         def = null;
         sample = IntVec3.Invalid;
         tile = null;
-        fromDrop = false;
+        drop = 0;
         TerrainDef aB_MountainTop = ABDefOf.AB_MountainTop;
         TerrainDef terrainDef = b.def.building?.naturalTerrain;
         int num = bands.BandOf(c);
@@ -421,9 +423,8 @@ public class SectionLayer_ABRockRootFill : SectionLayer
 
             if (ABBands.ShowsBelow(terrainDef2))
             {
-                if (TryGroundSeenThrough(map, bands, terrain, aB_MountainTop, c, intVec, terrainDef, out def, out sample))
+                if (TryGroundSeenThrough(map, bands, terrain, aB_MountainTop, c, intVec, terrainDef, out def, out sample, out drop))
                 {
-                    fromDrop = true;
                     return true;
                 }
 
@@ -461,11 +462,12 @@ public class SectionLayer_ABRockRootFill : SectionLayer
         return false;
     }
 
-    private static bool TryGroundSeenThrough(Map map, ABBandMap bands, TerrainGrid terrain, TerrainDef mountainTop, IntVec3 c, IntVec3 n, TerrainDef rough, out TerrainDef def, out IntVec3 sample)
+    private static bool TryGroundSeenThrough(Map map, ABBandMap bands, TerrainGrid terrain, TerrainDef mountainTop, IntVec3 c, IntVec3 n, TerrainDef rough, out TerrainDef def, out IntVec3 sample, out int drop)
     {
+        drop = 0;
         def = null;
         sample = IntVec3.Invalid;
-        if (!ABBands.TryResolveVisibleFrom(map, bands, n, requireUnfogged: true, out var below, out var drop))
+        if (!ABBands.TryResolveVisibleFrom(map, bands, n, requireUnfogged: true, out var below, out int visibleDrop))
         {
             return false;
         }
@@ -473,12 +475,13 @@ public class SectionLayer_ABRockRootFill : SectionLayer
         TerrainDef terrainDef = terrain.TerrainAt(below);
         if (terrainDef != null && !terrainDef.dontRender && !terrainDef.IsWater && terrainDef != mountainTop)
         {
+            drop = visibleDrop;
             def = terrainDef;
             sample = below;
             return true;
         }
 
-        IntVec3 intVec = new IntVec3(c.x, 0, c.z - drop);
+        IntVec3 intVec = new IntVec3(c.x, 0, c.z - visibleDrop);
         if (!intVec.InBounds(map) || bands.InGutter(intVec) || map.fogGrid.IsFogged(intVec))
         {
             return false;
@@ -487,6 +490,7 @@ public class SectionLayer_ABRockRootFill : SectionLayer
         TerrainDef terrainDef2 = terrain.TerrainAt(intVec);
         if (terrainDef2 == mountainTop && rough != null)
         {
+            drop = visibleDrop;
             def = rough;
             sample = IntVec3.Invalid;
             return true;
@@ -494,6 +498,7 @@ public class SectionLayer_ABRockRootFill : SectionLayer
 
         if (terrainDef2 != null && !terrainDef2.dontRender && !terrainDef2.IsWater && terrainDef2 != mountainTop)
         {
+            drop = visibleDrop;
             def = terrainDef2;
             sample = intVec;
             return true;

@@ -29,7 +29,7 @@ namespace AsAboveSoBelow
     /// render-queue contest against below content (V1's hardest-won rendering lesson).
     /// </summary>
     [StaticConstructorOnStartup]
-    public class SectionLayer_ABBelowV2 : SectionLayer
+    public class SectionLayer_ABBelowV2 : ABProjectedSectionLayer
     {
         /// <summary>Below content draws at FULL brightness and FULL size - no artificial
         /// dim, no "fake zoom out" shrink.
@@ -90,7 +90,7 @@ namespace AsAboveSoBelow
 
         public override bool Visible => ABGuard.On(ABGuard.Rendering);
 
-        public override void Regenerate()
+        protected override void RegenerateGeometry()
         {
             ClearSubMeshes(MeshParts.All);
             if (!ABGuard.On(ABGuard.Rendering))
@@ -224,6 +224,7 @@ namespace AsAboveSoBelow
             }
             catch (Exception e)
             {
+                ClearProjectedMeshes();
                 ABGuard.Disable(ABGuard.Rendering, e, "V2 below layer");
             }
         }
@@ -327,15 +328,17 @@ namespace AsAboveSoBelow
             }
 
             Material material = DepthQueue(MaterialFor(map, cellTerrain), depth, levels);
-            LayerSubMesh layerSubMesh = ((material != null) ? GetSubMesh(material) : null);
+            // Water uses source XZ for surface effects and translated clip position to
+            // sample the depth pass, which still writes at the viewing band's cells.
+            int drop = above.z - below.z;
+            LayerSubMesh layerSubMesh = ProjectedSubMesh(material, drop);
             if (layerSubMesh == null)
             {
                 return false;
             }
 
-            int num = above.z - below.z;
             bool flag = terrainDef == ABDefOf.AB_MountainTop;
-            bool flag2 = slot > 0 && num > slot && ABMinedRockLookup.TryGetMinedRockDef(terrainDef, out var _);
+            bool flag2 = slot > 0 && drop > slot && ABMinedRockLookup.TryGetMinedRockDef(terrainDef, out var _);
             bool flag3 = flag | flag2;
             bool flag4 = false;
             if (mayErode && SectionLayer_ABMountainCap.MassFieldFadeEnabled && SectionLayer_ABMountainCap.TryMassFillCoverage(map, below, flag3, fanCovered))
@@ -348,10 +351,10 @@ namespace AsAboveSoBelow
                 else if (TryBackdropTerrain(map, terrainGrid, below, out backdrop))
                 {
                     Material material2 = MaterialFor(map, backdrop);
-                    LayerSubMesh layerSubMesh2 = ((material2 != null) ? GetSubMesh(material2) : null);
-                    if (layerSubMesh2 != null)
+                    LayerSubMesh backdropMesh = ProjectedSubMesh(material2, drop);
+                    if (backdropMesh != null)
                     {
-                        AddQuad(layerSubMesh2, above, altitude, BelowTint);
+                        AddQuad(backdropMesh, below, altitude, BelowTint);
                         flag4 = true;
                         laidOpaque = true;
                     }
@@ -360,33 +363,18 @@ namespace AsAboveSoBelow
 
             if (flag4)
             {
-                ABNineFan.AddFan(layerSubMesh, above.x, above.z, altitude, fanCovered, BelowTint, BelowTintClear);
+                ABNineFan.AddFan(layerSubMesh, below.x, below.z, altitude, fanCovered, BelowTint, BelowTintClear);
             }
             else
             {
-                int count = layerSubMesh.verts.Count;
-                layerSubMesh.verts.Add(new Vector3(above.x, altitude, above.z));
-                layerSubMesh.verts.Add(new Vector3(above.x, altitude, above.z + 1));
-                layerSubMesh.verts.Add(new Vector3(above.x + 1, altitude, above.z + 1));
-                layerSubMesh.verts.Add(new Vector3(above.x + 1, altitude, above.z));
-                for (int i = 0; i < 4; i++)
-                {
-                    layerSubMesh.colors.Add(BelowTint);
-                }
-
-                layerSubMesh.tris.Add(count);
-                layerSubMesh.tris.Add(count + 1);
-                layerSubMesh.tris.Add(count + 2);
-                layerSubMesh.tris.Add(count);
-                layerSubMesh.tris.Add(count + 2);
-                layerSubMesh.tris.Add(count + 3);
+                AddQuad(layerSubMesh, below, altitude, BelowTint);
                 laidOpaque = true;
             }
 
             PrintBelowTerrainEdges(map, terrainGrid, below, above, cellTerrain, depth, levels);
-            if (flag3 && !SectionLayer_ABMountainCap.EmitMassSilhouetteAt(this, map, below, num, altitude + 0.02f, fanCovered, meadowAdj))
+            if (flag3 && !SectionLayer_ABMountainCap.EmitMassSilhouetteAt(this, map, below, drop, altitude + 0.02f, fanCovered, meadowAdj))
             {
-                SectionLayer_ABMountainCap.EmitMassRepresentationAt(this, map, below, num, altitude);
+                SectionLayer_ABMountainCap.EmitMassRepresentationAt(this, map, below, drop, altitude);
             }
 
             return true;
@@ -601,14 +589,15 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            float x = above.x;
-            float z = above.z;
+            float x = below.x;
+            float z = below.z;
+            int drop = above.z - below.z;
             foreach (CellTerrain other in edgeSet)
             {
                 // Depth-queued with the base fill it belongs to, or a fade from a DEEP level
                 // would out-queue a nearer level's floor and bleed up through it.
                 Material mat = DepthQueue(MaterialFor(map, other), depth, levels);
-                LayerSubMesh sub = mat != null ? GetSubMesh(mat) : null;
+                LayerSubMesh sub = ProjectedSubMesh(mat, drop);
                 if (sub == null)
                 {
                     continue;

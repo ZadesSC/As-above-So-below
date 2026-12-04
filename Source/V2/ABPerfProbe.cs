@@ -513,13 +513,12 @@ namespace AsAboveSoBelow
             // their base's declared method, so two patches cover the whole family.
             yield return AccessTools.DeclaredMethod(typeof(SectionLayer_Things), "Regenerate");
             yield return AccessTools.DeclaredMethod(typeof(SectionLayer_Terrain), "Regenerate");
-            // Ours: every below layer declares its own.
-            yield return AccessTools.DeclaredMethod(typeof(SectionLayer_ABBelowV2), "Regenerate");
+            // The terrain, snow, and sand projections share one regeneration entry point.
+            yield return AccessTools.DeclaredMethod(typeof(ABProjectedSectionLayer), "Regenerate");
             yield return AccessTools.DeclaredMethod(typeof(SectionLayer_ABMountainCap), "Regenerate");
             yield return AccessTools.DeclaredMethod(typeof(SectionLayer_ABBelowLighting), "Regenerate");
             yield return AccessTools.DeclaredMethod(typeof(SectionLayer_ABBelowShadows), "Regenerate");
             yield return AccessTools.DeclaredMethod(typeof(SectionLayer_ABBelowEdgeShadows), "Regenerate");
-            yield return AccessTools.DeclaredMethod(typeof(SectionLayer_ABBelowSnow), "Regenerate");
             yield return AccessTools.DeclaredMethod(typeof(SectionLayer_ABBelowWatergen), "Regenerate");
         }
 
