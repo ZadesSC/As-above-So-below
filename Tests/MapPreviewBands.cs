@@ -29,7 +29,13 @@ using Verse;
 //   premise-plain    Levels off, 126 wide: the same empty tile previews as an ordinary 126x126 map.
 //   failsafe-stack, failsafe-regular
 //                    The capped previews again with the window patch's size lookup made to throw. Nothing throws,
-//                    the stack is still cropped, and Map Preview keeps its own 35x250 window for the stack.
+//                    the stack is still cropped, and the window is still squared from the queued request's size.
+//   fresh-unarmed, fresh-growth-fails
+//                    The cap is put back to its startup value and Map Preview builds a new window with a 1,024-row
+//                    texture. The 254x1792 stack is then previewed with the texture growth path missing, and then
+//                    with growing the texture failing. Map Preview must clamp the preview to 254x1024, as it does
+//                    without this bridge, and must not throw "Map size exceeds max preview size".
+// Every preview must be opened by world selection, not by the scenario's direct-call fallback.
 // The hover is driven through the widget's MapPosFromScreenPos and MakeTooltip, which is what its tooltip
 // delegate calls. The mouse itself is not moved.
 //
@@ -61,6 +67,8 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
     private Action restore;
     private readonly List<string> missingShots = new List<string>();
     private readonly List<string> previewed = new List<string>();
+    private readonly List<string> directCalls = new List<string>();
+    private readonly List<string> exceedErrors = new List<string>();
     private TerrainDef[] previewStackSurface, previewPlain;
 
     public override void Setup(Context c)
@@ -91,7 +99,8 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
     public override void Assert(Context c)
     {
         c.Check("the preview script ran to the end", failure == null, new { failure });
-        c.Check("every preview was shown", previewed.Count == 10, new { previewed });
+        c.Check("every preview was shown", previewed.Count == 12, new { previewed });
+        c.Check("every preview was opened by world selection", directCalls.Count == 0, new { directCalls });
         c.Check("every screenshot was written", missingShots.Count == 0, new { missingShots });
     }
 
@@ -193,7 +202,7 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
         settings.verboseLogging = true;
         try
         {
-            foreach (var _ in Preview(c, "failsafe-stack", emptyTile, 126, 896, 384, 126, 250f, 35f)) yield return null;
+            foreach (var _ in Preview(c, "failsafe-stack", emptyTile, 126, 896, 384, 126, 250f)) yield return null;
             foreach (var _ in Preview(c, "failsafe-regular", settlementTile, 250, 250, 0, 250, 250f)) yield return null;
             c.Check("failsafe: the lookup failure was recorded", (bool)logged.GetValue(null));
         }
@@ -203,6 +212,59 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
             logged.SetValue(null, false);
             settings.verboseLogging = verbose;
         }
+
+        // Fresh windows at the startup cap, with the 254x1792 stack and texture growth unavailable.
+        settings.unclampMapSize = true;
+        world.info.initialMapSize = new IntVec3(254, 1, 254);
+        FieldInfo widgetTexture = AccessTools.Field(typeof(MapPreviewCompat), "widgetTexture");
+        object realWidgetTexture = widgetTexture.GetValue(null);
+        FieldInfo growthFailed = AccessTools.Field(typeof(MapPreviewCompat), "textureGrowthFailed");
+        FieldInfo capField = AccessTools.Field(SizeType, "MaxMapSize");
+        var startupCap = (IntVec2)AccessTools.Field(typeof(MapPreviewCompat), "startupCap").GetValue(null);
+        object raisedCap = capField.GetValue(null);
+        Application.LogCallback watch = (message, trace, type) =>
+        {
+            if (message != null && message.Contains("exceeds max preview size")) exceedErrors.Add(message);
+        };
+        Application.logMessageReceived += watch;
+        try
+        {
+            lookup.SetValue(null, null);
+            foreach (var _ in FreshWindow(capField, startupCap)) yield return null;
+            foreach (var _ in Preview(c, "fresh-unarmed", emptyTile, 254, 1024, 0, 1024, 250f, 62f)) yield return null;
+            c.Check("fresh-unarmed: the cap stayed at its startup value",
+                capField.GetValue(null).Equals(startupCap), new { cap = capField.GetValue(null).ToString() });
+            lookup.SetValue(null, realLookup);
+
+            widgetTexture.SetValue(null, AccessTools.Method(typeof(MapPreviewBandsScenario), nameof(NoTexture)));
+            growthFailed.SetValue(null, false);
+            foreach (var _ in FreshWindow(capField, startupCap)) yield return null;
+            foreach (var _ in Preview(c, "fresh-growth-fails", emptyTile, 254, 1024, 0, 1024, 250f, 62f)) yield return null;
+            c.Check("fresh-growth-fails: the failure was recorded and the cap put back",
+                (bool)growthFailed.GetValue(null) && capField.GetValue(null).Equals(startupCap),
+                new { cap = capField.GetValue(null).ToString() });
+            c.Check("fresh windows: Map Preview never refused a request as too large", exceedErrors.Count == 0,
+                new { exceedErrors });
+        }
+        finally
+        {
+            Application.logMessageReceived -= watch;
+            lookup.SetValue(null, realLookup);
+            widgetTexture.SetValue(null, realWidgetTexture);
+            growthFailed.SetValue(null, false);
+            capField.SetValue(null, raisedCap);
+        }
+    }
+
+    private static Texture2D NoTexture() => null;
+
+    /// <summary>Put the cap back to its startup value and close the window, so the next selection builds a new
+    /// window whose texture is the startup size.</summary>
+    private IEnumerable<object> FreshWindow(FieldInfo capField, IntVec2 startupCap)
+    {
+        capField.SetValue(null, startupCap);
+        (AccessTools.Property(WindowType, "Instance").GetValue(null) as Window)?.Close(false);
+        for (int i = 0; i < 5; i++) yield return null;
     }
 
     /// <summary>Generate real colony maps on the previewed tile and compare their terrain with the previews.</summary>
@@ -357,6 +419,7 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
                 // Map Preview did not react to the selection (no world interface on this run): call it directly.
                 pushed = true;
                 route = "direct call";
+                directCalls.Add(name);
                 window = (Window)Activator.CreateInstance(WindowType);
                 Find.WindowStack.Add(window);
                 AccessTools.Method(WindowType, "OnWorldTileSelected").Invoke(window,
@@ -383,6 +446,9 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
 
         c.Check(name + ": the preview map is " + sizeX + "x" + sizeZ, map.Size.x == sizeX && map.Size.z == sizeZ,
             new { map = map.Size.ToString(), cap = cap.ToString(), texture = texture.width + "x" + texture.height });
+        if (name.StartsWith("fresh"))
+            c.Check(name + ": the window's texture is the startup 1,024 rows", texture.height == 1024,
+                new { texture = texture.width + "x" + texture.height });
         // The widget disposes this map on the next preview, so copy the drawn rows now.
         if (name == "capped-stack" && map.Size.z == sizeZ)
             previewStackSurface = Terrain(map, firstRow, rows);
