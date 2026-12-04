@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build:
-    uses: ZadesSC/HighDensityHydroponics/.github/workflows/rimworld-ci.yml@d182a2c9da6ea5859cc63363310c18a206ff0466
+    uses: ZadesSC/HighDensityHydroponics/.github/workflows/rimworld-ci.yml@86aad59d8a89a3b63410c409a0579aeae7f08b84
     with:
       channel: dev
-      tooling-ref: d182a2c9da6ea5859cc63363310c18a206ff0466
+      tooling-ref: 86aad59d8a89a3b63410c409a0579aeae7f08b84

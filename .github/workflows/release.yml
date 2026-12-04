@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'vMAJOR.MINOR.PATCH[-beta.N]; must match About.xml modVersion'
+        description: 'vMAJOR.MINOR.PATCH, or with -alpha.N/-beta.N/-rc.N for a prerelease; must match About.xml modVersion'
         type: string
         required: true
       channel:
@@ -26,8 +26,8 @@ jobs:
   release:
     permissions:
       contents: write
-    uses: ZadesSC/HighDensityHydroponics/.github/workflows/rimworld-release.yml@d182a2c9da6ea5859cc63363310c18a206ff0466
+    uses: ZadesSC/HighDensityHydroponics/.github/workflows/rimworld-release.yml@86aad59d8a89a3b63410c409a0579aeae7f08b84
     with:
       channel: ${{ github.event_name == 'push' && (contains(github.ref_name, '-') && 'prerelease' || 'stable') || inputs.channel }}
       version: ${{ inputs.version || '' }}
-      tooling-ref: d182a2c9da6ea5859cc63363310c18a206ff0466
+      tooling-ref: 86aad59d8a89a3b63410c409a0579aeae7f08b84
