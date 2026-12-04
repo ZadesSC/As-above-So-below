@@ -120,9 +120,12 @@ namespace AsAboveSoBelow
 
         private static Material linkLineMat;
 
-        /// <summary>Solid cyan. Vanilla's cyan line texture reads as dark teal on rock.</summary>
-        internal static Material LinkLineMat => linkLineMat ??= SolidColorMaterials.NewSolidColorMaterial(
-            new Color(0.3f, 0.95f, 1f, 0.85f), ShaderDatabase.Transparent);
+        /// <summary>Vanilla's line material (its texture and shader, so its transparency),
+        /// tinted a brighter cyan than vanilla's own <c>Color.cyan</c> line.</summary>
+        internal static Material LinkLineMat => linkLineMat ??= MaterialPool.MatFrom(GenDraw.LineTexPath,
+            ShaderDatabase.Transparent, LinkLineColor);
+
+        internal static readonly Color LinkLineColor = new Color(0.4f, 1f, 1f);
 
         private static bool TryDrawCrossBandLink(ref Vector3 a, ref Vector3 b)
         {
@@ -161,10 +164,9 @@ namespace AsAboveSoBelow
             }
             Vector3 liftedA = LiftToView(bands, viewBand, a);
             Vector3 liftedB = LiftToView(bands, viewBand, b);
-            // Meta-overlay altitude, as vanilla's turret forced-target line uses. Set together
-            // with the solid material after vanilla's cyan at the ends' own altitudes read as
-            // dark teal on rock. On a level -1 floor the line still draws darker than on the
-            // surface.
+            // Meta-overlay altitude, as vanilla's turret forced-target line uses. On level -1
+            // every line, vanilla's included, shows about half as bright as on the surface,
+            // whatever its altitude.
             liftedA.y = liftedB.y = AltitudeLayer.MetaOverlays.AltitudeFor();
             // Zero length when one end is straight above the other; GenDraw then draws
             // nothing and the tag is the only cue.

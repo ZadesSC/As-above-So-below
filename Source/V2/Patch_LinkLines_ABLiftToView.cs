@@ -79,13 +79,20 @@ namespace AsAboveSoBelow
             foreach ((string typeName, string methodName, string[] argNames) in Targets)
             {
                 Type type = AccessTools.TypeByName(typeName);
+                if (type == null)
+                {
+                    continue; // not in this game version
+                }
                 Type[] args = argNames == null ? Type.EmptyTypes : argNames.Select(AccessTools.TypeByName).ToArray();
-                MethodInfo method = type == null || args.Contains(null)
-                    ? null
-                    : AccessTools.DeclaredMethod(type, methodName, args);
+                MethodInfo method = args.Contains(null) ? null : AccessTools.DeclaredMethod(type, methodName, args);
                 if (method != null)
                 {
                     yield return method;
+                }
+                else
+                {
+                    Log.WarningOnce(ABLog.Tag + " link lines: " + typeName + "." + methodName + " not found; its link "
+                        + "line to another floor will run off the viewed floor.", (typeName + methodName).GetHashCode() ^ 762195994);
                 }
             }
             foreach ((string typeName, string outer) in Lambdas)
@@ -95,41 +102,37 @@ namespace AsAboveSoBelow
                 {
                     continue;
                 }
-                MethodInfo lambda = FindLambda(type, outer);
-                if (lambda != null)
+                List<MethodInfo> lambdas = FindLambdas(type, outer);
+                foreach (MethodInfo lambda in lambdas)
                 {
                     yield return lambda;
                 }
-                else
+                if (lambdas.Count == 0)
                 {
-                    Log.Warning(ABLog.Tag + " link lines: no lambda in " + type.Name + "." + outer
-                        + " draws a line; its link line to another floor will run off the viewed floor.");
+                    Log.WarningOnce(ABLog.Tag + " link lines: no lambda in " + type.Name + "." + outer
+                        + " draws a line; its link line to another floor will run off the viewed floor.",
+                        (typeName + outer).GetHashCode() ^ 762195995);
                 }
             }
         }
 
-        /// <summary>The lambda written in <paramref name="outer"/> that calls one of the swapped
+        /// <summary>Every lambda written in <paramref name="outer"/> that calls one of the swapped
         /// overloads. Lambdas that capture only <c>this</c> are methods of the type itself; the
-        /// others live in nested closure classes. Null unless exactly one matches.</summary>
-        private static MethodInfo FindLambda(Type type, string outer)
+        /// others live in nested closure classes.</summary>
+        private static List<MethodInfo> FindLambdas(Type type, string outer)
         {
             string prefix = "<" + outer + ">";
             const BindingFlags all = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public
                 | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
-            MethodInfo found = null;
+            var found = new List<MethodInfo>();
             foreach (Type t in new[] { type }.Concat(type.GetNestedTypes(BindingFlags.NonPublic | BindingFlags.Public)))
             {
                 foreach (MethodInfo m in t.GetMethods(all))
                 {
-                    if (!m.Name.StartsWith(prefix, StringComparison.Ordinal) || !DrawsLine(m))
+                    if (m.Name.StartsWith(prefix, StringComparison.Ordinal) && DrawsLine(m))
                     {
-                        continue;
+                        found.Add(m);
                     }
-                    if (found != null)
-                    {
-                        return null;
-                    }
-                    found = m;
                 }
             }
             return found;
