@@ -103,6 +103,7 @@ namespace AsAboveSoBelow
         }
 
         private static MethodInfo rebuildAll;
+        private static bool rebuildResolved;
 
         /// <summary>Rebuild every RimIOT network when a column edge changes, since the
         /// host only rebuilds on its own topology changes.</summary>
@@ -112,8 +113,9 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            if (rebuildAll == null)
+            if (!rebuildResolved)
             {
+                rebuildResolved = true;
                 MethodInfo m = AccessTools.Method(manager, "RebuildAllNetworks");
                 rebuildAll = m != null && m.GetParameters().Length == 0 ? m : null;
             }

@@ -17,12 +17,11 @@ namespace AsAboveSoBelow
     /// one Slot away already has a network and it differs, the two merge exactly as if the
     /// carriers were adjacent.
     ///
-    /// ⚠ ORDER COVERS ITSELF. On the mass path (map load: RegisterConduit(mass) then a
-    /// dirty RegenGrid inits every conduit) and on the live path (toggle spawns own-cell
-    /// then up-cell), one carrier of the pair always initialises second, sees the first's
-    /// network, and performs the merge. A partner with a null network just means we are the
-    /// first of the pair - skip, the second visit does the work. An edge that changes while
-    /// both carriers stay spawned sets `dirty` through NotifyCarriersChanged instead.
+    /// One carrier of a pair always initialises second and does the merge. The partner's
+    /// network is read from the host's cell grid, not from the partner's `network` field,
+    /// which the host leaves stale after merges and full rebuilds; a null cell means the
+    /// partner has not initialised yet and will merge on its own turn. An edge that changes
+    /// while both carriers stay spawned sets `dirty` through NotifyCarriersChanged instead.
     ///
     /// ⚠ DISCONNECT FORCES THE HOST'S OWN FULL REBUILD. `RemoveConduit`'s split logic
     /// refloods from CARDINAL neighbours only, so it cannot see the cross-band union it is
@@ -43,6 +42,7 @@ namespace AsAboveSoBelow
         internal static Type conduitComp;
         internal static FieldInfo fNetwork;   // AbstractDefenseComp/CompDefenseConduit.network
         internal static FieldInfo fDirty;     // DefenseGridMapComponent.dirty (public bool)
+        internal static FieldInfo fByCell;    // DefenseGridMapComponent.networksByCell
         internal static MethodInfo mergeNetworks; // private MergeNetworks(a, b)
 
         internal static int inits;
@@ -74,8 +74,9 @@ namespace AsAboveSoBelow
             }
             fNetwork = AccessTools.Field(conduitComp, "network");
             fDirty = AccessTools.Field(mapComp, "dirty");
+            fByCell = AccessTools.Field(mapComp, "networksByCell");
             mergeNetworks = AccessTools.Method(mapComp, "MergeNetworks");
-            if (fNetwork == null || fDirty == null || mergeNetworks == null)
+            if (fNetwork == null || fDirty == null || fByCell == null || mergeNetworks == null)
             {
                 Log.Warning(ABLog.Tag + " Eccentric Defense Grid is present but its internals "
                     + "did not resolve; cross-level defense grid is disabled.");
@@ -99,6 +100,23 @@ namespace AsAboveSoBelow
                 fDirty.SetValue(host, true);
                 rebuildsForced++;
             }
+        }
+
+        /// <summary>The network the host's cell grid has for <paramref name="t"/>, or null
+        /// when the cell is not initialised yet. The conduit's own `network` field is not
+        /// usable here: the host leaves it on the old network after a merge until the merged
+        /// network next ticks, and on the cleared old network after a full rebuild.</summary>
+        internal static object NetworkAt(object host, Thing t)
+        {
+            Array grid = fByCell.GetValue(host) as Array;
+            Map map = t.Map;
+            if (grid == null || map == null)
+            {
+                return null;
+            }
+            // The host indexes cells as x + z * width, the same as CellIndices.
+            int index = map.cellIndices.CellToIndex(t.Position);
+            return index >= 0 && index < grid.Length ? grid.GetValue(index) : null;
         }
 
         /// <summary>Is this thing one of OUR generated Defense Grid carriers?</summary>
@@ -178,7 +196,7 @@ namespace AsAboveSoBelow
                     {
                         continue;
                     }
-                    object theirs = EccentricGridCompat.fNetwork.GetValue(partnerComp);
+                    object theirs = EccentricGridCompat.NetworkAt(__instance, partners[i]);
                     if (theirs == null)
                     {
                         // We are the first of the pair to initialise; the partner's own

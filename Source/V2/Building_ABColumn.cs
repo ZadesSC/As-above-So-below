@@ -170,7 +170,7 @@ namespace AsAboveSoBelow
             }
             if (networks.Count > 0 && ABGuard.On(ABGuard.Utilities))
             {
-                ABColumnLink.Notify("PipeSystem", () => Patch_PipeSystem_ABRiserLink.RebuildAll(map, networks));
+                ABColumnLink.Notify(map, "PipeSystem", () => Patch_PipeSystem_ABRiserLink.RebuildAll(map, networks));
             }
             reconciled.Add(map, null);
         }

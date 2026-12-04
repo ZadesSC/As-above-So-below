@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using RimWorld;
 using Verse;
 
 namespace AsAboveSoBelow
@@ -124,21 +125,21 @@ namespace AsAboveSoBelow
             // One host failing should not skip the others.
             if (!afterLoad)
             {
-                Notify("power", () => Patch_PowerNetMaker_ABRiserLink.NotifyCarriersChanged(carriers));
-                Notify("RimIOT", () => RimIOTCompat.NotifyCarriersChanged(map, network));
+                Notify(map, "power", () => Patch_PowerNetMaker_ABRiserLink.NotifyCarriersChanged(carriers));
+                Notify(map, "RimIOT", () => RimIOTCompat.NotifyCarriersChanged(map, network));
             }
-            Notify("Dubwise", () => Patch_DubsPipes_ABRiserLink.NotifyCarriersChanged(map, carriers));
+            Notify(map, "Dubwise", () => Patch_DubsPipes_ABRiserLink.NotifyCarriersChanged(map, carriers));
             if (!skipPipeSystem)
             {
-                Notify("PipeSystem", () => Patch_PipeSystem_ABRiserLink.NotifyEdgeChanged(map, lowerCell, up, network));
+                Notify(map, "PipeSystem", () => Patch_PipeSystem_ABRiserLink.NotifyEdgeChanged(map, lowerCell, up, network));
             }
-            Notify("Eccentric", () => EccentricGridCompat.NotifyCarriersChanged(map, carriers));
+            Notify(map, "Eccentric", () => EccentricGridCompat.NotifyCarriersChanged(map, carriers));
         }
 
         /// <summary>Runs one host's rebuild. A failure is logged and skipped rather than
         /// tripping the Utilities guard, which would also stop AppendPartners and leave
         /// every later rebuild without cross-floor links.</summary>
-        internal static void Notify(string host, Action notify)
+        internal static void Notify(Map map, string host, Action notify)
         {
             try
             {
@@ -146,10 +147,20 @@ namespace AsAboveSoBelow
             }
             catch (Exception e)
             {
-                Log.ErrorOnce(ABLog.Tag + " column edge rebuild for " + host + " threw: " + e,
-                    ("AB column edge " + host).GetHashCode());
+                // Once per host and map, and again after an in-game hour, so a
+                // repeat on another map or later on is still reported.
+                int tick = Find.TickManager?.TicksGame ?? 0;
+                string key = host + "/" + (map?.uniqueID ?? -1);
+                if (!lastErrorTick.TryGetValue(key, out int last) || tick - last >= GenDate.TicksPerHour)
+                {
+                    lastErrorTick[key] = tick;
+                    Log.Error(ABLog.Tag + " column edge rebuild for " + host + " on map "
+                        + (map?.uniqueID ?? -1) + " threw: " + e);
+                }
             }
         }
+
+        private static readonly Dictionary<string, int> lastErrorTick = new Dictionary<string, int>();
 
         private static void AddCarrier(Map map, IntVec3 cell, ThingDef carrier, List<Thing> into)
         {

@@ -331,7 +331,7 @@ namespace AsAboveSoBelow
                 {
                     continue;
                 }
-                if (netOverflow != null && (float)netOverflow.GetValue(net) > 0f)
+                if (netOverflow != null && netToOverflow != null && (float)netOverflow.GetValue(net) > 0f)
                 {
                     ThingComp heir = comps[0];
                     if (netConnectors.GetValue(net) is IList members)
@@ -358,7 +358,7 @@ namespace AsAboveSoBelow
             createNets.Invoke(manager, new[] { list, def });
             foreach (KeyValuePair<ThingComp, float> pair in overflow)
             {
-                if (netToOverflow != null && compPipeNet.GetValue(pair.Key) is object rebuilt)
+                if (compPipeNet.GetValue(pair.Key) is object rebuilt)
                 {
                     netToOverflow.Invoke(rebuilt, new object[] { pair.Value, true });
                 }
