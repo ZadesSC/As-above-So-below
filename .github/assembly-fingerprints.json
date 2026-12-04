@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "e63f8d897c2910c3c11c8feb47878c578086b73082c7f72aa0cec022d3a528ca",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "910f61ca715ece2afd1db5efd799867525b6bc6876760b8588dc8a6d0d74dc81",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -23,7 +23,7 @@
     "Source/Compat/ImmersiveOpeningCompat.cs": "f6976c91516fa1df7cb8e3c10d147b23a491201c223a654021a35869c28855fa",
     "Source/Compat/KCSGCompat.cs": "65f1756c28ece6a23a889029456d222eee149fc1da3fb9080db5f3ee166b97fa",
     "Source/Compat/LargePawnsCompat.cs": "3ba708e7de2f9431c69eb0301ca4e75fb077d81ae13e1149f87ebb4610ed7abb",
-    "Source/Compat/MapPreviewCompat.cs": "edbb21b5515918f11582009f41ef968b69fad8660fb8a915c21aeb95ac4c1ecb",
+    "Source/Compat/MapPreviewCompat.cs": "6a0014d6b51b62a5f6c5c3b27715aad3f5bee39028650e26dde5c76d24423784",
     "Source/Compat/Patch_CE_AdjustShotHeight_ABTargetLevel.cs": "accdb4da8d8cddc59c8b4e4ab8e63ea123d95cef4e319d39360c8e01430e3497",
     "Source/Compat/Patch_CE_CoverWalk_ABTargetLevel.cs": "54beb66346410d3477ed34944d3b3b674e945faadb1aa3177d1d2b17ab0e008d",
     "Source/Compat/Patch_CE_FireArc_ABBandLocalBearing.cs": "537ac58ab9b76b41222e224ea8767db6fd13eb27a2c04cd0e6f2280804998974",
