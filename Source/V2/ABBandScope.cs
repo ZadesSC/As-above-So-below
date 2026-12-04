@@ -337,16 +337,28 @@ namespace AsAboveSoBelow
                         return false;
                     }
                 }
-                foreach (Thing thing in cell.GetThingList(map))
+                if (HasStraddlingThing(map, cell, def))
                 {
-                    if (thing.def.Size != IntVec2.One && GenSpawn.SpawningWipes(def, thing.def)
-                        && !thing.OccupiedRect().FullyContainedWithin(scopedRect))
-                    {
-                        return false;
-                    }
+                    return false;
                 }
             }
             return true;
+        }
+
+        // Call only for cells inside the active scope on this map. A pre-clear validator
+        // has no wipe filter because the caller can despawn every occupant directly.
+        internal static bool HasStraddlingThing(Map map, IntVec3 cell, ThingDef spawning = null)
+        {
+            foreach (Thing thing in cell.GetThingList(map))
+            {
+                if (thing.def.Size != IntVec2.One
+                    && (spawning == null || GenSpawn.SpawningWipes(spawning, thing.def))
+                    && !thing.OccupiedRect().FullyContainedWithin(scopedRect))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         internal static int roofRejections;
@@ -354,14 +366,16 @@ namespace AsAboveSoBelow
     }
 
     // Rock chunk extensions can clear a footprint after checking its terrain and
-    // before calling GenSpawn. Give those validators an unavailable tile across the seam.
+    // before calling GenSpawn. Reject tiles outside the floor or occupied by things
+    // that extend past it, so validation stops the clear before any thing is despawned.
     [HarmonyPatch(typeof(GridsUtility), nameof(GridsUtility.GetTerrain))]
     internal static class Patch_GetTerrain_ABRockChunkScope
     {
         private static bool Prefix(IntVec3 c, Map map, ref TerrainDef __result)
         {
             if (!ABBandScope.ScopeRockChunkTerrain || !ABBandScope.AppliesTo(map)
-                || ABBandScope.Rect.Contains(c) || ABDefOf.AB_OpenAir == null)
+                || ABDefOf.AB_OpenAir == null
+                || (ABBandScope.Rect.Contains(c) && !ABBandScope.HasStraddlingThing(map, c)))
             {
                 return true;
             }

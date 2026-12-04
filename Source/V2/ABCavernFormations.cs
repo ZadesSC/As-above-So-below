@@ -76,7 +76,7 @@ namespace AsAboveSoBelow
                 onlyOnStartingMap = template.onlyOnStartingMap,
                 minPollution = template.minPollution,
                 allowMechanoidDatacoreReadOrLost = template.allowMechanoidDatacoreReadOrLost,
-                warnOnFail = false
+                warnOnFail = template.warnOnFail
             };
             try
             {
