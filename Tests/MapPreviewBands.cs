@@ -27,6 +27,11 @@ using Verse;
 //   tall-stack-100, tall-stack-800, tall-regular-800
 //                    The same previews at both ends of Map Preview's window size slider.
 //   premise-plain    Levels off, 126 wide: the same empty tile previews as an ordinary 126x126 map.
+//   nonsquare-tall, nonsquare-wide
+//                    Three levels, budget lifted, and a test MapSizeTransform asking for 160x220, then 220x160. The
+//                    preview must be 160x666 (220x486), cropped to the middle level at its true width, in a 181x250
+//                    (250x181) window with the level's proportions. The real colony is then generated at the same size and must be
+//                    the same size as the preview, with the same surface terrain.
 //   failsafe-stack, failsafe-regular
 //                    The capped previews again with the window patch's size lookup made to throw. Nothing throws,
 //                    the stack is still cropped, and the window is still squared from the queued request's size.
@@ -69,7 +74,8 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
     private readonly List<string> previewed = new List<string>();
     private readonly List<string> directCalls = new List<string>();
     private readonly List<string> exceedErrors = new List<string>();
-    private TerrainDef[] previewStackSurface, previewPlain;
+    private TerrainDef[] previewStackSurface, previewPlain, lastSurface;
+    private IntVec3 lastPreviewSize;
 
     public override void Setup(Context c)
     {
@@ -99,7 +105,7 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
     public override void Assert(Context c)
     {
         c.Check("the preview script ran to the end", failure == null, new { failure });
-        c.Check("every preview was shown", previewed.Count == 12, new { previewed });
+        c.Check("every preview was shown", previewed.Count == 14, new { previewed });
         c.Check("every preview was opened by world selection", directCalls.Count == 0, new { directCalls });
         c.Check("every screenshot was written", missingShots.Count == 0, new { missingShots });
     }
@@ -176,6 +182,30 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
         world.info.initialMapSize = new IntVec3(250, 1, 250);
         foreach (var _ in Premise(c, emptyTile)) yield return null;
 
+        // Non-square levels: another mod's MapSizeTransform asks for a non-square map on the empty tile. Three
+        // levels, budget lifted so the size is kept.
+        settings.upperLevels = 1;
+        settings.lowerLevels = 1;
+        settings.unclampMapSize = true;
+        var transforms = (System.Collections.IList)AccessTools.Field(SizeType, "MapSizeTransforms").GetValue(null);
+        Delegate force = Delegate.CreateDelegate(SizeType.GetNestedType("MapSizeTransform"),
+            AccessTools.Method(typeof(MapPreviewBandsScenario), nameof(ForceSize)));
+        transforms.Insert(0, force);
+        forcedTile = emptyTile;
+        try
+        {
+            foreach (var _ in NonSquare(c, "nonsquare-tall", emptyTile, 160, 220)) yield return null;
+            foreach (var _ in NonSquare(c, "nonsquare-wide", emptyTile, 220, 160)) yield return null;
+        }
+        finally
+        {
+            transforms.Remove(force);
+            forcedSize = default;
+            settings.upperLevels = 3;
+            settings.lowerLevels = 3;
+            settings.unclampMapSize = false;
+        }
+
         settings.unclampMapSize = true;
         world.info.initialMapSize = new IntVec3(254, 1, 254);
         foreach (var _ in Preview(c, "tall-stack", emptyTile, 254, 1792, 768, 254, 250f)) yield return null;
@@ -187,8 +217,9 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
         foreach (var _ in Preview(c, "tall-stack-800", emptyTile, 254, 1792, 768, 254, 800f)) yield return null;
         foreach (var _ in Preview(c, "tall-regular-800", settlementTile, 254, 254, 0, 254, 800f)) yield return null;
 
-        // Fail-safe: make the window patch's size lookup throw. The preview must still work, the window keeps Map
-        // Preview's own 126:896 shape, and the failure is logged once (see game.log with verbose logging on).
+        // Fail-safe: make the window patch's size lookup throw. The preview must still work, the window is still
+        // squared from the queued request's size, and the failure is logged once (see game.log with verbose logging
+        // on).
         settings.unclampMapSize = false;
         world.info.initialMapSize = new IntVec3(250, 1, 250);
         windowSize.SetValue(250f);
@@ -227,14 +258,27 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
             if (message != null && message.Contains("exceeds max preview size")) exceedErrors.Add(message);
         };
         Application.logMessageReceived += watch;
+        MethodInfo selectTile = AccessTools.Method(WindowType, "OnWorldTileSelected");
+        MethodInfo windowPrefix = AccessTools.Method(typeof(Patch_MapPreview_ABWindowAspect), "Prefix");
+        FieldInfo installed = AccessTools.Field(typeof(MapPreviewCompat), "textureGrowthInstalled");
+        var harmony = new Harmony("aasb.test.map-preview-bands");
+        bool unpatched = false;
         try
         {
-            lookup.SetValue(null, null);
+            // Unarmed: take the window prefix off, so the transform's Harmony.GetPatchInfo check finds it missing.
+            growthFailed.SetValue(null, false);
+            installed.SetValue(null, false);
+            harmony.Unpatch(selectTile, windowPrefix);
+            unpatched = true;
+            c.Check("fresh-unarmed: the window prefix is off",
+                Harmony.GetPatchInfo(selectTile)?.Prefixes.All(p => p.PatchMethod != windowPrefix) ?? true);
             foreach (var _ in FreshWindow(capField, startupCap)) yield return null;
             foreach (var _ in Preview(c, "fresh-unarmed", emptyTile, 254, 1024, 0, 1024, 250f, 62f)) yield return null;
             c.Check("fresh-unarmed: the cap stayed at its startup value",
                 capField.GetValue(null).Equals(startupCap), new { cap = capField.GetValue(null).ToString() });
-            lookup.SetValue(null, realLookup);
+            harmony.Patch(selectTile, prefix: new HarmonyMethod(windowPrefix));
+            unpatched = false;
+            installed.SetValue(null, false);
 
             widgetTexture.SetValue(null, AccessTools.Method(typeof(MapPreviewBandsScenario), nameof(NoTexture)));
             growthFailed.SetValue(null, false);
@@ -249,6 +293,8 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
         finally
         {
             Application.logMessageReceived -= watch;
+            if (unpatched) harmony.Patch(selectTile, prefix: new HarmonyMethod(windowPrefix));
+            installed.SetValue(null, false);
             lookup.SetValue(null, realLookup);
             widgetTexture.SetValue(null, realWidgetTexture);
             growthFailed.SetValue(null, false);
@@ -257,6 +303,61 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
     }
 
     private static Texture2D NoTexture() => null;
+
+    private static PlanetTile forcedTile;
+    private static IntVec2 forcedSize;
+
+    /// <summary>A size transform standing in for a mod that makes non-square maps.</summary>
+    private static IntVec2 ForceSize(World world, PlanetTile tile, IntVec2 size)
+    {
+        return forcedSize.x > 0 && tile == forcedTile ? forcedSize : size;
+    }
+
+    /// <summary>Preview a non-square colony on the tile, then generate the real colony at the same size and compare
+    /// sizes and surface terrain.</summary>
+    private IEnumerable<object> NonSquare(Context c, string name, PlanetTile tile, int x, int z)
+    {
+        forcedSize = new IntVec2(x, z);
+        int slot = ABBandMap.SlotFor(z);
+        int bands = ABMapSizeLimit.BandCountFor(tile), surface = ABMapSizeLimit.SurfaceBandFor(tile);
+        // GenUI.Rounded truncates, as it does for Map Preview's own window.
+        float scale = 250f / Math.Max(x, z);
+        foreach (var _ in Preview(c, name, tile, x, bands * slot, surface * slot, z,
+            Mathf.Floor(z * scale), Mathf.Floor(x * scale))) yield return null;
+        TerrainDef[] preview = lastSurface;
+        forcedSize = default;
+
+        IntVec3 realSize = default;
+        TerrainDef[] real = null;
+        Settlement home = SettleUtility.AddNewHome(tile, Faction.OfPlayer);
+        Map map = null;
+        try
+        {
+            map = MapGenerator.GenerateMap(new IntVec3(x, 1, z), home, home.MapGeneratorDef);
+            realSize = map.Size;
+            if (realSize.x == x && realSize.z == bands * slot)
+                real = Terrain(map, surface * slot, z);
+        }
+        finally
+        {
+            if (map != null) Current.Game.DeinitAndRemoveMap(map, false);
+            if (home.Spawned) home.Destroy();
+        }
+        c.Check(name + ": the preview is the size the real colony map generates at",
+            lastPreviewSize.x == realSize.x && lastPreviewSize.z == realSize.z,
+            new { preview = lastPreviewSize.ToString(), real = realSize.ToString() });
+        float match = preview != null && real != null ? Match(preview, real) : 0f;
+        c.Event("premise-nonsquare", new { name, match, preview = lastPreviewSize.ToString(), real = realSize.ToString() });
+        c.Check(name + ": the cropped preview matches the real colony surface cell by cell", match >= 0.9f,
+            new { match, surfaceMix = real == null ? null : Mix(real) });
+        if (media && preview != null && real != null)
+        {
+            WriteTerrain(c, name + "-preview-surface.png", preview, x);
+            WriteTerrain(c, name + "-real-surface.png", real, x);
+            WriteDiff(c, name + "-diff.png", preview, real, x);
+        }
+        for (int i = 0; i < 10; i++) yield return null;
+    }
 
     /// <summary>Put the cap back to its startup value and close the window, so the next selection builds a new
     /// window whose texture is the startup size.</summary>
@@ -366,25 +467,26 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
         return color;
     }
 
-    private void WriteTerrain(Context c, string file, TerrainDef[] cells)
+    private void WriteTerrain(Context c, string file, TerrainDef[] cells, int width = 0)
     {
-        WritePng(c, file, cells.Select(ColorOf).ToArray());
+        WritePng(c, file, cells.Select(ColorOf).ToArray(), width);
     }
 
-    private void WriteDiff(Context c, string file, TerrainDef[] a, TerrainDef[] b)
+    private void WriteDiff(Context c, string file, TerrainDef[] a, TerrainDef[] b, int width = 0)
     {
-        WritePng(c, file, a.Select((t, i) => t == b[i] ? new Color(0.92f, 0.92f, 0.92f) : new Color(0.85f, 0.1f, 0.1f)).ToArray());
+        WritePng(c, file, a.Select((t, i) => t == b[i] ? new Color(0.92f, 0.92f, 0.92f) : new Color(0.85f, 0.1f, 0.1f)).ToArray(), width);
     }
 
-    private void WritePng(Context c, string file, Color[] pixels)
+    private void WritePng(Context c, string file, Color[] pixels, int width = 0)
     {
-        int side = (int)Math.Round(Math.Sqrt(pixels.Length));
+        int w = width > 0 ? width : (int)Math.Round(Math.Sqrt(pixels.Length));
+        int h = pixels.Length / w;
         const int scale = 4;
-        var tex = new Texture2D(side * scale, side * scale, TextureFormat.RGB24, false);
-        var scaled = new Color[side * scale * side * scale];
-        for (int z = 0; z < side * scale; z++)
-            for (int x = 0; x < side * scale; x++)
-                scaled[z * side * scale + x] = pixels[(z / scale) * side + x / scale];
+        var tex = new Texture2D(w * scale, h * scale, TextureFormat.RGB24, false);
+        var scaled = new Color[w * scale * h * scale];
+        for (int z = 0; z < h * scale; z++)
+            for (int x = 0; x < w * scale; x++)
+                scaled[z * w * scale + x] = pixels[(z / scale) * w + x / scale];
         tex.SetPixels(scaled);
         tex.Apply();
         string path = Path.Combine(c.Output, file);
@@ -450,6 +552,8 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
             c.Check(name + ": the window's texture is the startup 1,024 rows", texture.height == 1024,
                 new { texture = texture.width + "x" + texture.height });
         // The widget disposes this map on the next preview, so copy the drawn rows now.
+        lastPreviewSize = map.Size;
+        lastSurface = map.Size.z >= firstRow + rows ? Terrain(map, firstRow, rows) : null;
         if (name == "capped-stack" && map.Size.z == sizeZ)
             previewStackSurface = Terrain(map, firstRow, rows);
         if (name == "premise-plain" && map.Size.z == sizeZ)
