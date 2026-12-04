@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "cf60967062bfbfd713aa8eae91b0dc4707f9d49593f6b78d5925ce988cc5477e",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "ba419ea0712325a3149b3a7c6379192313ea4a9bbacebbf3055ff1e6bdd6c059",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -197,7 +197,7 @@
     "Source/V2/ABStuckWatchdog.cs": "84a7890e3d15f7efc312b0a8bba22bec3e0720c162f761398539eec7489dd9d0",
     "Source/V2/ABTex.cs": "a888b6657b439c434a3336e1bf02af3c1e58d280b3585809f3260d588d42badf",
     "Source/V2/ABTextureTuner.cs": "bc35782046de07039fe531e59249695845c129873310f6c6487ad23b820f010b",
-    "Source/V2/ABUIGeometry.cs": "baeb3c8d94540d138876a53ead07233b19a1fcf35040c23162c301ef7d27a2a5",
+    "Source/V2/ABUIGeometry.cs": "07739ba2e832a752d7953afcca882467cbc81ec6911641e1e54fb8ca0914e0d6",
     "Source/V2/ABV2Debug.cs": "c39a788caaead781f4eabde9d9125e5142fc199f891778d10422e6c25fd00d91",
     "Source/V2/ABVanillaFlight.cs": "9cf931b274874d346b8b223320f20ac3e95042fcf5f9182043878f5fe19f7665",
     "Source/V2/ABVehicleRampExt.cs": "8243f57daddc82d6d2f6c0b551b8b731f77a7848a8b4a0cbd8652267256ffcfb",
@@ -220,7 +220,7 @@
     "Source/V2/Patch_FoodUtility_ABInnerScanContext.cs": "c67cecb77380c85ced8c925ce594de404eba7a51689c6d84c381033b966ccb8d",
     "Source/V2/Patch_GenClosest_ABGlobalReachableBandDistance.cs": "66245d5e7ae7f8ade8c30c0a00d7bc181b82274bf53201303e1ffb1c18264220",
     "Source/V2/Patch_GenDraw_ABLiftTargetHighlightThing.cs": "bbda64dbc8fbc8d69d5d1115b52a9c2a29c2678ea9c863166713c172cfa16fcc",
-    "Source/V2/Patch_LinkLines_ABLiftToView.cs": "83674ed7df9b595de625cfbb599b0ef8339d02206f1a236b45b6c8874c955b50",
+    "Source/V2/Patch_LinkLines_ABLiftToView.cs": "c7fb550fadd662b23aae92bd768d1210e28fee4b7ac370437d8bf65d235a7960",
     "Source/V2/Patch_LordMaker_ABDefendBaseAnchor.cs": "520b44cc4ba1cb178814455eb0c919140424539498103f7576b3e257040a3854",
     "Source/V2/Patch_MapGenUtility_ABBandBiomeAt.cs": "812c2f07dcea57719cbbfc7470de8bc72858b307d71f073f1bbd7715d8dc7f13",
     "Source/V2/Patch_SelectionBrackets_ABBelow.cs": "89134879ee5b5133b88d22235b0be6d5eb62702285f98750c0b6f22125a0bb07",
