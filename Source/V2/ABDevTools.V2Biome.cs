@@ -29,7 +29,7 @@ namespace AsAboveSoBelow
             }
             StringBuilder sb = new StringBuilder();
             sb.AppendLine("map biome (world tile): " + (map.Biome?.defName ?? "null"));
-            sb.AppendLine("Biomes! Caverns loaded: " + BiomesCavernsCompat.Active
+            sb.AppendLine("Eligible basement biomes: " + ABBasementBiomes.Options().Count
                 + "  |  setting: " + (ABMod.Settings?.basementBiomeChoice ?? "?"));
 
             ABBandMap b = ABBands.CompOf(map);

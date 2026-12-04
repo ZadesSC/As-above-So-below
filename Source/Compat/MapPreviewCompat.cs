@@ -56,6 +56,8 @@ namespace AsAboveSoBelow
 
         private const string ApiTypeName = "MapPreview.MapPreviewAPI";
 
+        private const string GeneratorTypeName = "MapPreview.MapPreviewGenerator";
+
         // MapSeedRerollWindow's own layout constants, reproduced because the postfix has to
         // re-derive the row count from a corrected element height. Their names, their values:
         // WindowMargin 20, ElementSpacing 20, and a 70px header strip (a 50px toolbar plus
@@ -101,6 +103,13 @@ namespace AsAboveSoBelow
         private static FieldInfo rerollMapSize;
 
         private static PropertyInfo apiIsGeneratingPreview;
+
+        private static Func<Map> previewMapOnCurrentThread;
+
+        internal static bool IsGeneratingMap(Map map)
+        {
+            return previewMapOnCurrentThread != null && ReferenceEquals(previewMapOnCurrentThread(), map);
+        }
 
         private static PropertyInfo resultMapSize;
 
@@ -247,6 +256,17 @@ namespace AsAboveSoBelow
                 if (apiType != null)
                 {
                     apiIsGeneratingPreview = AccessTools.Property(apiType, "IsGeneratingPreview");
+                }
+            });
+
+            Step("MapPreviewGenerator", () =>
+            {
+                Type generatorType = AccessTools.TypeByName(GeneratorTypeName);
+                MethodInfo getter = generatorType == null ? null
+                    : AccessTools.PropertyGetter(generatorType, "GeneratingMapOnCurrentThread");
+                if (getter != null)
+                {
+                    previewMapOnCurrentThread = (Func<Map>)getter.CreateDelegate(typeof(Func<Map>));
                 }
             });
 

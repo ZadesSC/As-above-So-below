@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using RimWorld;
 using UnityEngine;
@@ -19,17 +20,9 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// Random cells on a banded map (issue #65).
-    ///
-    /// `CellFinder.RandomCell` and `CellFinder.RandomNotEdgeCell` pick a floor, then a cell
-    /// on it. In "All floors" mode the floor is uniform; in "Ground floor only" mode, and
-    /// while the map is being generated, it is the ground floor. Neither ever returns a cell
-    /// in the gap between floors. In play an "All floors" pick that lands on open air is
-    /// redrawn on the same floor a few times, then taken from the ground floor instead, so
-    /// a caller that uses the cell unchecked does not get an impassable one.
-    ///
-    /// The ground-floor branch makes no extra Rand call, so generation and "Ground floor
-    /// only" consume the same random numbers as before this change.
+    /// Random cells on a banded map. Generation picks from the ground floor, or the
+    /// active floor during decoration replay. In play the setting controls floor choice.
+    /// "All floors" picks redraw open air on the chosen floor before falling back to ground.
     /// </summary>
     public static class ABRandomFloors
     {
@@ -69,14 +62,46 @@ namespace AsAboveSoBelow
             ABLog.Dev("Random floor mode set to " + mode + ".");
         }
 
-        /// <summary>True while the map is being generated: the gensteps, the carve and band
-        /// dressing, and the tick-0 decoration window. Random cells stay on the ground floor
-        /// then, as they always have.</summary>
+        /// <summary>During generation and tick-0 decoration, live-map pickers default to ground.</summary>
         internal static bool Generating(Map map)
         {
-            return ABBandedGeneration.RealGenerationInFlight(map)
-                || ABBandedGeneration.CarveInProgress
-                || ABAirSpawnGuard.DecorationWindowOpenFor(map);
+            return map != null && (ReferenceEquals(map, ABBandedGeneration.CarvingMap)
+                || (ReferenceEquals(map, MapGenerator.mapBeingGenerated)
+                    && ABBandedGeneration.RealGenerationInFlight(map))
+                || ABAirSpawnGuard.DecorationWindowOpenFor(map));
+        }
+
+        /// <summary>Placement bounds for the original generation pass and floor replay.</summary>
+        internal static bool TryGenerationRect(Map map, out CellRect rect)
+        {
+            if (ABBandScope.AppliesTo(map))
+            {
+                rect = ABBandScope.Rect;
+                return true;
+            }
+            if (map != null)
+            {
+                if (ReferenceEquals(map, ABBandedGeneration.CarvingMap))
+                {
+                    ABBandMap bands = ABBands.CompOf(map);
+                    rect = bands.RectOfBand(bands.surfaceBand);
+                    return true;
+                }
+                if (ReferenceEquals(map, MapGenerator.mapBeingGenerated))
+                {
+                    // Preview sets mapBeingGenerated too, but builds its own stacked map.
+                    if (MapPreviewCompat.IsGeneratingMap(map))
+                    {
+                        return ABBandedGeneration.TryInferredSurfaceRect(map, out rect, out _);
+                    }
+                    if (ABBandedGeneration.RealGenerationInFlight(map))
+                    {
+                        return ABBandedGeneration.TryPendingSurfaceRect(map, out rect, out _);
+                    }
+                }
+            }
+            rect = default;
+            return false;
         }
 
         /// <summary>True when a random cell on this map may come from any floor.</summary>
@@ -186,6 +211,11 @@ namespace AsAboveSoBelow
         {
             try
             {
+                if (ABRandomFloors.TryGenerationRect(map, out CellRect rect))
+                {
+                    __result = ABRandomFloors.CellIn(rect);
+                    return false;
+                }
                 ABBandMap bands = ABBands.CompOf(map);
                 if (bands == null || !bands.Banded)
                 {
@@ -210,26 +240,19 @@ namespace AsAboveSoBelow
             try
             {
                 int margin = Math.Max(0, minEdgeDistance);
-                ABBandMap bands = ABBands.CompOf(map);
-                if (bands != null && bands.Banded)
+                if (ABRandomFloors.TryGenerationRect(map, out CellRect rect))
                 {
-                    __result = ABRandomFloors.RandomNotEdgeCell(map, bands, margin);
+                    __result = ABRandomFloors.MarginFits(rect, margin)
+                        ? ABRandomFloors.NotEdgeCellIn(rect, margin)
+                        : IntVec3.Invalid;
                     return false;
                 }
-                // Not banded yet: a banded map being generated, a Map Preview of one, or an
-                // ordinary map. Outside a real generation, a map no taller than it is wide
-                // skips the layout lookup: a stack of square floors is always taller. A wide
-                // map from a map-size mod can be a stack too, so the shortcut is off while a
-                // real generation is running.
-                if (map == null
-                    || (!ABBandedGeneration.RealGenerationInFlight(map) && map.Size.z <= map.Size.x)
-                    || !ABBandedGeneration.TryPendingSurfaceRect(map, out CellRect surface, out _))
+                ABBandMap bands = ABBands.CompOf(map);
+                if (bands == null || !bands.Banded)
                 {
                     return true;
                 }
-                __result = ABRandomFloors.MarginFits(surface, margin)
-                    ? ABRandomFloors.NotEdgeCellIn(surface, margin)
-                    : IntVec3.Invalid;
+                __result = ABRandomFloors.RandomNotEdgeCell(map, bands, margin);
                 return false;
             }
             catch (Exception e)
@@ -241,10 +264,58 @@ namespace AsAboveSoBelow
         }
     }
 
-    /// <summary>`map.Center` is the centre of the whole stack. "Near the centre of the map"
-    /// (caravan centre arrivals, infestations, some drop-pod fallbacks) means near the ground
-    /// floor's centre, with vanilla's starting radius for a map that size. Not during
-    /// generation, which is left as it was.</summary>
+    [HarmonyPatch(typeof(CellFinder), nameof(CellFinder.TryFindRandomCell))]
+    internal static class Patch_CellFinder_ABTryFindRandomCell
+    {
+        private static readonly Func<Map, IntVec3> RandomCell = CellFinder.RandomCell;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static IntVec3 PickInRect(Map map, CellRect rect)
+        {
+            // Call indirectly so the JIT cannot inline past the Harmony patches on RandomCell.
+            IntVec3 cell = RandomCell(map);
+            return cell.IsValid && rect.Contains(cell) ? cell : ABRandomFloors.CellIn(rect);
+        }
+
+        private static bool Prefix(Map map, Predicate<IntVec3> validator, ref IntVec3 result, ref bool __result)
+        {
+            if (!ABRandomFloors.TryGenerationRect(map, out CellRect rect))
+            {
+                return true;
+            }
+
+            // Match vanilla's attempts, uniform exhaustive choice and random result on failure.
+            for (int i = 0; i < 1000; i++)
+            {
+                result = PickInRect(map, rect);
+                if (validator == null || validator(result))
+                {
+                    __result = true;
+                    return false;
+                }
+            }
+
+            var matches = new List<IntVec3>();
+            for (int x = rect.minX; x <= rect.maxX; x++)
+            {
+                for (int z = rect.minZ; z <= rect.maxZ; z++)
+                {
+                    var cell = new IntVec3(x, 0, z);
+                    if (validator(cell))
+                    {
+                        matches.Add(cell);
+                    }
+                }
+            }
+
+            __result = matches.Count > 0;
+            result = __result ? matches.RandomElement() : PickInRect(map, rect);
+            return false;
+        }
+    }
+
+    /// <summary>In play, centre searches use the ground floor's centre and vanilla's
+    /// starting radius for a map that size. ABStructureFit handles Map.Center during generation.</summary>
     [HarmonyPatch(typeof(RCellFinder), nameof(RCellFinder.TryFindRandomCellNearTheCenterOfTheMapWith))]
     internal static class Patch_RCellFinder_ABNearGroundCentre
     {

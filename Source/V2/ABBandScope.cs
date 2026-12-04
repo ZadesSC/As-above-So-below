@@ -18,15 +18,17 @@ namespace AsAboveSoBelow
     /// their own, so the only way to get them is to run vanilla's genstep and let their IL
     /// ride along. Rule 54: search the capability, not the name.
     ///
-    /// So instead of rewriting the gensteps, we lie to them about the map. THREE funnels
+    /// So instead of rewriting the gensteps, we scope their placement queries. These funnels
     /// carry essentially every genstep's idea of "where can I put things":
     ///
     ///   1. <c>Map.AllCells</c>          - the cell-walking gensteps (RockChunks, Plants,
     ///                                     Snow, most terrain mutators, most mod gensteps).
     ///   2. <c>cellsInRandomOrder</c>    - the same, shuffled (GenStep_Plants uses this one).
     ///   3. <c>GenStep_Scatterer.TryFindScatterCell</c> - the whole scatterer family.
+    ///   4. <c>CellFinder</c>'s random picks and <c>TryFindRandomCell</c>'s exhaustive
+    ///       fallback use the same rectangle through <c>ABRandomFloors.TryGenerationRect</c>.
     ///
-    /// Redirect those three at one rect and an astonishing amount of foreign generation code
+    /// Redirect those queries at one rect and an astonishing amount of foreign generation code
     /// becomes band-aware for free, including code that has not been written yet. That is the
     /// same "find the one virtual everything funnels through" move that made a single patch
     /// cover nine coastal mutators (§56), applied to generation instead of terrain.
@@ -49,12 +51,10 @@ namespace AsAboveSoBelow
     ///     return Mathf.RoundToInt((float)(mapSize * mapSize) / (float)num);
     ///
     /// It never looks at <c>map.Size.z</c> and never looks at <c>map.Area</c>. On our 126x896
-    /// map that yields the count a 126x126 map would get - ONE BAND'S WORTH - which vanilla
-    /// then spreads uniformly over all seven bands. So the ground level has been receiving
-    /// roughly one SEVENTH of its correct geyser/chunk/vent count since V2 existed, and the
-    /// other six sevenths were being generated into bands the carve was about to erase. The
-    /// user reported the visible half of that ("upper bands devoid of features"); this is the
-    /// invisible half. See <c>Patch_GenStep_Scatterer_ABSurfaceCount</c> in ABBandDressing.
+    /// map that yields the count a 126x126 map would get: one band's worth. Before the
+    /// original scatter pass was scoped to ground, vanilla spread those placements across
+    /// the full stack and the carve erased most of them. See
+    /// <c>Patch_GenStep_ABSurfaceBandScope</c> in ABBandDressing.
     ///
     /// ⚠ SINGLE-SLOT, NOT A STACK, AND IT ASSERTS. Nested band scopes would mean two answers
     /// to "which band am I on" (rule 57: two "which side" answers = one wrong), so Push on a
@@ -62,10 +62,9 @@ namespace AsAboveSoBelow
     /// half-taken scope unwinds cleanly - the same discipline as ABGLContextBorrow (§56r).
     ///
     /// ⚠ INERT BY DEFAULT. <c>Active</c> is a plain static bool checked before anything else
-    /// in every patch below, so outside the few hundred milliseconds of the dressing pass the
-    /// cost of all of this is one static bool read on <c>Map.AllCells</c>. It is never armed
-    /// outside the generation window and never armed on the Map Preview thread (the dressing
-    /// pass runs inside the carve, which previews never reach).
+    /// in every patch below, so outside a scoped genstep the cost is one static bool read
+    /// on <c>Map.AllCells</c>. The dressing pass runs inside the real colony carve. Stacked
+    /// previews resolve their original placement rectangle through <c>ABRandomFloors</c>.
     /// </summary>
     internal static class ABBandScope
     {
@@ -88,6 +87,8 @@ namespace AsAboveSoBelow
         /// carve itself and must not pay a reference compare for a guard that is only armed
         /// during the dressing pass.</summary>
         internal static bool GuardTerrain;
+
+        internal static bool ScopeRockChunkTerrain;
 
         /// <summary>Terrain writes refused, by clause, so "the mutator did nothing" is never
         /// an unfalsifiable observation (rule 33 / rule 31: say WHICH clause).</summary>
@@ -147,7 +148,7 @@ namespace AsAboveSoBelow
         /// never offer the cell (rule 14: ask what is at the destination).
         /// </summary>
         internal static void Push(Map map, CellRect rect, bool rejectAir,
-            bool guardTerrain = false)
+            bool guardTerrain = false, bool rockChunkPlacement = false)
         {
             if (depth != 0)
             {
@@ -164,6 +165,7 @@ namespace AsAboveSoBelow
             depth = 1;
             Active = true;
             GuardTerrain = guardTerrain;
+            ScopeRockChunkTerrain = rockChunkPlacement;
         }
 
         internal static void Pop()
@@ -176,6 +178,7 @@ namespace AsAboveSoBelow
             depth = 0;
             Active = false;
             GuardTerrain = false;
+            ScopeRockChunkTerrain = false;
             scopedMap = null;
             randomOrder = null;
         }
@@ -244,6 +247,8 @@ namespace AsAboveSoBelow
                     + ", rect=" + scopedRect + "). Force-releasing.");
                 depth = 0;
                 Active = false;
+                GuardTerrain = false;
+                ScopeRockChunkTerrain = false;
                 scopedMap = null;
                 randomOrder = null;
             }
@@ -289,25 +294,157 @@ namespace AsAboveSoBelow
             }
             return randomOrder;
         }
-        internal static bool RefusesSpawnAt(Map map, IntVec3 c)
+        internal static bool AllowsSpawn(Map map, IntVec3 cell, Rot4 rotation, ThingDef def)
         {
-            if (!rejectOpenAir || !AppliesTo(map) || !c.InBounds(map))
+            if (!AppliesTo(map))
             {
-                return false;
+                return true;
             }
-
-            TerrainDef terrainDef = map.terrainGrid.TerrainAt(c);
-            if (terrainDef != ABDefOf.AB_RoofSurface && terrainDef != ABDefOf.AB_WallTop)
+            if (!def.randomizeRotationOnSpawn || def.Size == IntVec2.One)
             {
-                return false;
+                return AllowsFootprint(map, GenAdj.OccupiedRect(cell, rotation, def.Size), def);
             }
-
-            roofRejections++;
+            // GenSpawn rolls the actual rotation after the prefix. Even square footprints
+            // can shift their origin when rotated if their side length is even.
+            for (int i = 0; i < 4; i++)
+            {
+                if (!AllowsFootprint(map, GenAdj.OccupiedRect(cell, new Rot4(i), def.Size), def))
+                {
+                    return false;
+                }
+            }
             return true;
+        }
+
+        private static bool AllowsFootprint(Map map, CellRect footprint, ThingDef def)
+        {
+            if (!footprint.FullyContainedWithin(scopedRect))
+            {
+                return false;
+            }
+            foreach (IntVec3 cell in footprint)
+            {
+                if (!Allows(map, cell))
+                {
+                    return false;
+                }
+                if (rejectOpenAir)
+                {
+                    TerrainDef terrain = cell.GetTerrain(map);
+                    if (terrain == ABDefOf.AB_RoofSurface || terrain == ABDefOf.AB_WallTop)
+                    {
+                        roofRejections++;
+                        return false;
+                    }
+                }
+                if (HasStraddlingThing(map, cell, def))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // Call only for cells inside the active scope on this map. A pre-clear validator
+        // has no wipe filter because the caller can despawn every occupant directly.
+        internal static bool HasStraddlingThing(Map map, IntVec3 cell, ThingDef spawning = null)
+        {
+            foreach (Thing thing in cell.GetThingList(map))
+            {
+                if (thing.def.Size != IntVec2.One
+                    && (spawning == null || GenSpawn.SpawningWipes(spawning, thing.def))
+                    && !thing.OccupiedRect().FullyContainedWithin(scopedRect))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         internal static int roofRejections;
 
+    }
+
+    // Rock chunk extensions can clear a footprint after checking its terrain and
+    // before calling GenSpawn. Reject tiles outside the floor or occupied by things
+    // that extend past it, so validation stops the clear before any thing is despawned.
+    [HarmonyPatch(typeof(GridsUtility), nameof(GridsUtility.GetTerrain))]
+    internal static class Patch_GetTerrain_ABRockChunkScope
+    {
+        private static bool Prefix(IntVec3 c, Map map, ref TerrainDef __result)
+        {
+            if (!ABBandScope.ScopeRockChunkTerrain || !ABBandScope.AppliesTo(map)
+                || ABDefOf.AB_OpenAir == null
+                || (ABBandScope.Rect.Contains(c) && !ABBandScope.HasStraddlingThing(map, c)))
+            {
+                return true;
+            }
+
+            __result = ABDefOf.AB_OpenAir;
+            return false;
+        }
+    }
+
+    [HarmonyPatch(typeof(RoofGrid), nameof(RoofGrid.SetRoof))]
+    internal static class Patch_SetRoof_ABBandScope
+    {
+        private static bool Prefix(Map ___map, IntVec3 c) =>
+            !ABBandScope.GuardTerrain || !ABBandScope.AppliesTo(___map) || ABBandScope.Rect.Contains(c);
+    }
+
+    // Native ScatterThings may clear an irregular area before trying to spawn its result.
+    [HarmonyPatch(typeof(GenStep_ScatterThings), "IsRotationValid")]
+    internal static class Patch_ScatterThings_ABBandFootprint
+    {
+        private static bool Prefix(GenStep_ScatterThings __instance, IntVec3 loc, Rot4 rot, Map map) =>
+            !ABBandScope.Active || ABBandScope.AllowsSpawn(map, loc, rot, __instance.thingDef);
+    }
+
+    [HarmonyPatch(typeof(ScatterDebrisUtility), nameof(ScatterDebrisUtility.CanPlaceThingAt))]
+    internal static class Patch_ScatterDebris_ABBandFootprint
+    {
+        private static bool Prefix(IntVec3 c, Rot4 rot, Map map, ThingDef thingDef) =>
+            !ABBandScope.Active || ABBandScope.AllowsSpawn(map, c, rot, thingDef);
+    }
+
+    [HarmonyPatch(typeof(GridShapeMaker), nameof(GridShapeMaker.IrregularLump))]
+    internal static class Patch_IrregularLump_ABBandScope
+    {
+        private static void Prefix(Map map, ref Predicate<IntVec3> validator)
+        {
+            if (!ABBandScope.AppliesTo(map))
+            {
+                return;
+            }
+            Predicate<IntVec3> original = validator;
+            CellRect rect = ABBandScope.Rect;
+            validator = cell => ABBandScope.Allows(map, cell)
+                && (cell.GetEdifice(map)?.OccupiedRect().FullyContainedWithin(rect) ?? true)
+                && (original == null || original(cell));
+        }
+    }
+
+    // FilthMaker can thicken an existing thing before it ever calls GenSpawn.
+    [HarmonyPatch(typeof(FilthMaker), nameof(FilthMaker.TryMakeFilth), new Type[]
+    {
+        typeof(IntVec3), typeof(Map), typeof(ThingDef), typeof(IEnumerable<string>),
+        typeof(bool), typeof(Filth), typeof(FilthSourceFlags)
+    }, new ArgumentType[]
+    {
+        ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Normal, ArgumentType.Normal,
+        ArgumentType.Normal, ArgumentType.Out, ArgumentType.Normal
+    })]
+    internal static class Patch_FilthMaker_ABBandScope
+    {
+        private static bool Prefix(IntVec3 c, Map map, ref Filth outFilth)
+        {
+            if (!ABBandScope.Active || ABBandScope.Allows(map, c))
+            {
+                return true;
+            }
+            outFilth = null;
+            return false;
+        }
     }
 
     /// <summary>

@@ -270,10 +270,8 @@ namespace AsAboveSoBelow
         /// <summary>Ore lumps per 10k basement cells.</summary>
         public float basementOreDensity = 6f;
 
-        /// <summary>Which Biomes! Caverns biome the basement is carved as: a defName,
-        /// "Random" for a weighted pick, or "None" for plain solid rock. Ignored entirely
-        /// when Biomes! Caverns is not loaded.</summary>
-        public string basementBiomeChoice = BiomesCavernsCompat.RandomChoice;
+        /// <summary>The saved biome defName or a sentinel for random, vanilla or solid rock.</summary>
+        public string basementBiomeChoice = ABBasementBiomes.RandomChoice;
 
         /// <summary>How much of the basement the tunnel network opens up.</summary>
         public float cavernOpenness = 0.3f;
@@ -305,26 +303,23 @@ namespace AsAboveSoBelow
         /// defName to its in-game label so the button never shows a raw defName.</summary>
         private string LabelForBiomeChoice()
         {
-            if (basementBiomeChoice == BiomesCavernsCompat.NoneChoice)
+            if (basementBiomeChoice == ABBasementBiomes.NoneChoice)
             {
                 return "AB_BasementBiomeNone".Translate();
             }
-            if (basementBiomeChoice == BiomesCavernsCompat.VanillaChoice)
+            if (basementBiomeChoice == ABBasementBiomes.VanillaChoice)
             {
                 return "AB_BasementBiomeVanilla".Translate();
             }
-            if (string.IsNullOrEmpty(basementBiomeChoice)
-                || basementBiomeChoice == BiomesCavernsCompat.RandomChoice)
+            ABBasementBiomeDef selected = ABBasementBiomes.Options()
+                .Find(def => def.biome.defName == basementBiomeChoice);
+            if (selected != null)
             {
-                // "Random" with no cavern biomes available resolves to vanilla caves, and
-                // the button must say so - a label that promises a cavern the generator will
-                // not produce is the kind of quiet lie that gets reported as a bug.
-                return BiomesCavernsCompat.Active
-                    ? "AB_BasementBiomeRandom".Translate()
-                    : "AB_BasementBiomeVanilla".Translate();
+                return selected.biome.LabelCap.ToString();
             }
-            BiomeDef def = DefDatabase<BiomeDef>.GetNamedSilentFail(basementBiomeChoice);
-            return def != null ? def.LabelCap.ToString() : basementBiomeChoice;
+            return ABBasementBiomes.HasRandomChoice
+                ? "AB_BasementBiomeRandom".Translate()
+                : "AB_BasementBiomeVanilla".Translate();
         }
 
         private static readonly Color WarnRed = new Color(1f, 0.25f, 0.25f);
@@ -351,7 +346,7 @@ namespace AsAboveSoBelow
             Scribe_Values.Look(ref bandLandmarks, "bandLandmarks", true);
             Scribe_Values.Look(ref basementOreDensity, "basementOreDensity", 6f);
             Scribe_Values.Look(ref basementBiomeChoice, "basementBiomeChoice",
-                BiomesCavernsCompat.RandomChoice);
+                ABBasementBiomes.RandomChoice);
             Scribe_Values.Look(ref cavernOpenness, "cavernOpenness", 0.3f);
             Scribe_Values.Look(ref cavernChamberFreq, "cavernChamberFreq", 0.02f);
             Scribe_Values.Look(ref cavernFormations, "cavernFormations", 1f);
@@ -894,25 +889,25 @@ namespace AsAboveSoBelow
                 List<FloatMenuOption> opts = new List<FloatMenuOption>
                 {
                     new FloatMenuOption("AB_BasementBiomeVanilla".Translate(),
-                        () => basementBiomeChoice = BiomesCavernsCompat.VanillaChoice),
+                        () => basementBiomeChoice = ABBasementBiomes.VanillaChoice),
                     new FloatMenuOption("AB_BasementBiomeNone".Translate(),
-                        () => basementBiomeChoice = BiomesCavernsCompat.NoneChoice)
+                        () => basementBiomeChoice = ABBasementBiomes.NoneChoice)
                 };
-                if (BiomesCavernsCompat.Active)
+                if (ABBasementBiomes.HasRandomChoice)
                 {
                     opts.Insert(0, new FloatMenuOption("AB_BasementBiomeRandom".Translate(),
-                        () => basementBiomeChoice = BiomesCavernsCompat.RandomChoice));
-                    foreach (BiomeDef b in BiomesCavernsCompat.CavernBiomes())
-                    {
-                        BiomeDef local = b;
-                        opts.Add(new FloatMenuOption(local.LabelCap,
-                            () => basementBiomeChoice = local.defName));
-                    }
+                        () => basementBiomeChoice = ABBasementBiomes.RandomChoice));
+                }
+                foreach (ABBasementBiomeDef profile in ABBasementBiomes.Options())
+                {
+                    BiomeDef biome = profile.biome;
+                    opts.Add(new FloatMenuOption(biome.LabelCap,
+                        () => basementBiomeChoice = biome.defName));
                 }
                 Find.WindowStack.Add(new FloatMenu(opts));
             }
 
-            if (basementBiomeChoice != BiomesCavernsCompat.NoneChoice)
+            if (basementBiomeChoice != ABBasementBiomes.NoneChoice)
             {
                 list.Label("AB_CavernOpenness".Translate(cavernOpenness.ToString("0.00")));
                 cavernOpenness = list.Slider(cavernOpenness, 0.1f, 0.6f);
@@ -920,10 +915,8 @@ namespace AsAboveSoBelow
                 list.Label("AB_CavernChamberFreq".Translate(cavernChamberFreq.ToString("0.000")));
                 cavernChamberFreq = list.Slider(cavernChamberFreq, 0.01f, 0.05f);
 
-                // Formations are Biomes! Caverns scatterers; a vanilla cave has none, so the
-                // slider would be a lie in both of the other two states.
-                if (BiomesCavernsCompat.Active
-                    && basementBiomeChoice != BiomesCavernsCompat.VanillaChoice)
+                if (ABBasementBiomes.HasAdjustableFormations
+                    && basementBiomeChoice != ABBasementBiomes.VanillaChoice)
                 {
                     list.Label("AB_CavernFormations".Translate(cavernFormations.ToString("0.0")));
                     cavernFormations = list.Slider(cavernFormations, 0f, 2f);

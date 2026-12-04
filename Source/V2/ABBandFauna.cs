@@ -27,14 +27,9 @@ namespace AsAboveSoBelow
     /// When auditing a vanilla system for band inflation, the question is not "does it read
     /// map.Area" but "does what it reads discount uninhabitable cells".
     ///
-    /// The cap applies in play only. `DesiredTotalAnimalWeight` is read by
-    /// `AnimalEcosystemFull`, which gates `WildAnimalSpawnerTick` (ongoing repopulation) and
-    /// is the loop condition of `GenStep_Animals`. During `GenStep_Animals` the map is not
-    /// banded yet (`ABBandMap.Setup` runs after the gensteps), so this postfix returns early
-    /// and the starting herd is sized for the whole stack. The gensteps place it across the
-    /// whole stack, and the carve then clears every floor but the ground floor, so about one
-    /// floor's share survives (measured on a 126-wide three-floor temperate forest: a starting
-    /// weight of 2.5 to 4.4 against a one-floor target of 5.9).
+    /// `AnimalEcosystemFull` uses this cap both for `GenStep_Animals` and ongoing
+    /// repopulation. Generation uses the pending ground rectangle before `ABBandMap.Setup`.
+    /// Vanilla can still finish the group that reaches the target weight.
     ///
     /// ⚠ THE SPAWN RATE IS DELIBERATELY LEFT ALONE. `WildAnimalSpawnerTick` fires on
     /// `TicksGame % 1213 == 0` and spawns ONE animal against `Rand.Chance(0.0269f *
@@ -67,16 +62,17 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
-                ABBandMap bands = ABBands.CompOf(map);
-                if (bands == null || !bands.Banded)
+                CellRect floor;
+                if (!ABRandomFloors.TryGenerationRect(map, out floor))
                 {
-                    return;
+                    ABBandMap bands = ABBands.CompOf(map);
+                    if (bands == null || !bands.Banded)
+                    {
+                        return;
+                    }
+                    floor = bands.RectOfBand(bands.surfaceBand);
                 }
-                // A slice is one band's rect: `map.Size.x * bandHeight`. Every band is the
-                // same height by construction (RectOfBand is `(0, band * Slot, Size.x,
-                // bandHeight)`), so "the surface band" here means "any band" - it is named
-                // for readability, not because the surface is special.
-                int slice = bands.RectOfBand(bands.surfaceBand).Area;
+                int slice = floor.Area;
                 int area = map.Area;
                 // `slice >= area` means a single-band map (or a gutterless degenerate one):
                 // the scale would be >= 1 and this would INFLATE the population. Never let
