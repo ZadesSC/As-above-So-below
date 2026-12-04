@@ -73,8 +73,9 @@ namespace AsAboveSoBelow
             Swapped[name] = swapped;
             if (swapped == 0)
             {
-                Log.Warning(ABLog.Tag + " link lines: no GenDraw.DrawLineBetween(Vector3, Vector3) call found in "
-                    + name + "; its link line to another floor will run off the viewed floor.");
+                Log.WarningOnce(ABLog.Tag + " link lines: no GenDraw.DrawLineBetween(Vector3, Vector3) call found in "
+                    + name + "; its link line to another floor will run off the viewed floor.",
+                    name.GetHashCode() ^ 762195993);
             }
             return codes;
         }
@@ -89,9 +90,11 @@ namespace AsAboveSoBelow
     {
         private static readonly List<(Vector3 pos, string text)> Pending = new List<(Vector3, string)>();
 
+        private static readonly Dictionary<int, string> TextByLevel = new Dictionary<int, string>();
+
         private static int frame = -1;
 
-        private static Map map;
+        private static int mapId = -1;
 
         private static readonly Color TextColor = new Color(0.55f, 0.95f, 1f);
 
@@ -102,8 +105,12 @@ namespace AsAboveSoBelow
                 Pending.Clear();
                 frame = Time.frameCount;
             }
-            map = onMap;
-            string text = "AB_LinkLineLevel".Translate(level);
+            mapId = onMap.uniqueID;
+            if (!TextByLevel.TryGetValue(level, out string text))
+            {
+                text = "AB_LinkLineLevel".Translate(level);
+                TextByLevel[level] = text;
+            }
             for (int i = 0; i < Pending.Count; i++)
             {
                 if (Pending[i].text == text && (Pending[i].pos - pos).sqrMagnitude < 0.01f)
@@ -114,12 +121,19 @@ namespace AsAboveSoBelow
             Pending.Add((pos, text));
         }
 
-        /// <summary>Labels queued this frame, for tests.</summary>
-        internal static int CountThisFrame => frame == Time.frameCount ? Pending.Count : 0;
-
         internal static void DrawOnGUI()
         {
-            if (frame != Time.frameCount || Pending.Count == 0 || map != Find.CurrentMap)
+            if (Pending.Count == 0)
+            {
+                return;
+            }
+            if (frame != Time.frameCount)
+            {
+                Pending.Clear(); // a frame with no link lines: drop the stale tags
+                return;
+            }
+            Map map = Find.CurrentMap;
+            if (map == null || map.uniqueID != mapId)
             {
                 return;
             }
@@ -134,8 +148,9 @@ namespace AsAboveSoBelow
         }
     }
 
-    [HarmonyPatch(typeof(MapInterface), nameof(MapInterface.MapInterfaceOnGUI_BeforeMainTabs))]
-    public static class Patch_MapInterface_ABLinkLineLabels
+    /// <summary>Draws the tags with the other thing labels, so the HUD draws over them.</summary>
+    [HarmonyPatch(typeof(ThingOverlays), nameof(ThingOverlays.ThingOverlaysOnGUI))]
+    public static class Patch_ThingOverlays_ABLinkLineLabels
     {
         private static void Postfix()
         {

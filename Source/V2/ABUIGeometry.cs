@@ -87,6 +87,14 @@ namespace AsAboveSoBelow
             }
         }
 
+        private const float LinkLineWidth = 0.25f;
+
+        private static Material linkLineMat;
+
+        /// <summary>Solid cyan. Vanilla's cyan line texture reads as dark teal on rock.</summary>
+        internal static Material LinkLineMat => linkLineMat ??= SolidColorMaterials.NewSolidColorMaterial(
+            new Color(0.3f, 0.95f, 1f, 0.85f), ShaderDatabase.Transparent);
+
         private static bool TryDrawCrossBandLink(Vector3 a, Vector3 b)
         {
             if (!ABGuard.On(ABGuard.Rendering))
@@ -114,16 +122,26 @@ namespace AsAboveSoBelow
             int viewBand = ABBandView.CurrentBand(map);
             Vector3 liftedA = LiftToView(bands, viewBand, a);
             Vector3 liftedB = LiftToView(bands, viewBand, b);
+            // Over the floor's darkness and roof overlays, as vanilla's own end altitudes put
+            // the line under them on a dark floor.
+            liftedA.y = liftedB.y = AltitudeLayer.MetaOverlays.AltitudeFor();
             // Zero length when one end is straight above the other; GenDraw then draws
-            // nothing and the label is the only cue.
-            GenDraw.DrawLineBetween(liftedA, liftedB, SimpleColor.Cyan);
-            if (bandA != viewBand)
+            // nothing and the tag is the only cue.
+            GenDraw.DrawLineBetween(liftedA, liftedB, LinkLineMat, LinkLineWidth);
+            try
             {
-                ABLinkLineLabels.Add(map, liftedA, bands.LevelOf(cellA));
+                if (bandA != viewBand)
+                {
+                    ABLinkLineLabels.Add(map, liftedA, bands.LevelOf(cellA));
+                }
+                if (bandB != viewBand)
+                {
+                    ABLinkLineLabels.Add(map, liftedB, bands.LevelOf(cellB));
+                }
             }
-            if (bandB != viewBand)
+            catch (Exception e)
             {
-                ABLinkLineLabels.Add(map, liftedB, bands.LevelOf(cellB));
+                Log.ErrorOnce(ABLog.Tag + " link line tag threw: " + e, 762195992);
             }
             return true;
         }
