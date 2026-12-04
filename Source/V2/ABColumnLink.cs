@@ -111,26 +111,34 @@ namespace AsAboveSoBelow
             {
                 return;
             }
+            List<Thing> carriers = new List<Thing>(2);
+            AddCarrier(map, lowerCell, network.carrier, carriers);
+            IntVec3 up = IntVec3.Invalid;
+            if (TryPartnerCells(map, lowerCell, out IntVec3 partner, out _))
+            {
+                up = partner;
+                AddCarrier(map, up, network.carrier, carriers);
+            }
+            // One host failing should not skip the others.
+            if (!afterLoad)
+            {
+                Notify("power", () => Patch_PowerNetMaker_ABRiserLink.NotifyCarriersChanged(carriers));
+                Notify("RimIOT", () => RimIOTCompat.NotifyCarriersChanged(map, network));
+            }
+            Notify("Dubwise", () => Patch_DubsPipes_ABRiserLink.NotifyCarriersChanged(map, carriers));
+            Notify("PipeSystem", () => Patch_PipeSystem_ABRiserLink.NotifyEdgeChanged(map, lowerCell, up, network));
+            Notify("Eccentric", () => EccentricGridCompat.NotifyCarriersChanged(map, carriers));
+        }
+
+        private static void Notify(string host, Action notify)
+        {
             try
             {
-                List<Thing> carriers = new List<Thing>(2);
-                AddCarrier(map, lowerCell, network.carrier, carriers);
-                if (TryPartnerCells(map, lowerCell, out IntVec3 up, out _))
-                {
-                    AddCarrier(map, up, network.carrier, carriers);
-                }
-                if (!afterLoad)
-                {
-                    Patch_PowerNetMaker_ABRiserLink.NotifyCarriersChanged(carriers);
-                    RimIOTCompat.NotifyCarriersChanged(map, network);
-                }
-                Patch_DubsPipes_ABRiserLink.NotifyCarriersChanged(map, carriers);
-                Patch_PipeSystem_ABRiserLink.NotifyCarriersChanged(map, carriers);
-                EccentricGridCompat.NotifyCarriersChanged(map, carriers);
+                notify();
             }
             catch (Exception e)
             {
-                ABGuard.Disable(ABGuard.Utilities, e, "column edge change", null);
+                ABGuard.Disable(ABGuard.Utilities, e, "column edge change (" + host + ")", null);
             }
         }
 

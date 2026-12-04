@@ -123,16 +123,28 @@ namespace AsAboveSoBelow
                     columns.Add(column);
                 }
             }
+            var restored = new HashSet<Building_ABColumn>();
             foreach (Building_ABColumn column in columns)
             {
-                column.EnsureCarriers();
+                if (column.EnsureCarriers())
+                {
+                    restored.Add(column);
+                }
             }
-            // A carrier that loaded before its column found no edge when it registered.
+            // A carrier that loaded before its column found no edge when it registered. A
+            // carrier spawned here registers alone, so every host hears about those edges.
             foreach (Building_ABColumn column in columns)
             {
                 if (column.Spawned)
                 {
-                    NotifyEdges(map, column.Position, column.enabled, true);
+                    bool spawnedHere = restored.Contains(column);
+                    NotifyEdges(map, column.Position, column.enabled, !spawnedHere);
+                    // Its own-cell carrier is also the top of the edge from the floor below.
+                    if (spawnedHere && ABColumnLink.TryPartnerCells(map, column.Position, out _, out IntVec3 below)
+                        && below.IsValid)
+                    {
+                        NotifyEdges(map, below, column.enabled, false);
+                    }
                 }
             }
         }
@@ -325,8 +337,10 @@ namespace AsAboveSoBelow
 
         // ------------------------------------------------------------------ carriers
 
-        private void EnsureCarriers()
+        /// <summary>Spawn any missing carriers; true when one was spawned.</summary>
+        private bool EnsureCarriers()
         {
+            bool spawned = false;
             bool hasUp = TryUpCell(out IntVec3 up);
             for (int i = 0; i < enabled.Count; i++)
             {
@@ -335,12 +349,13 @@ namespace AsAboveSoBelow
                 {
                     continue;
                 }
-                EnsureCarrierAt(Map, Position, n);
+                spawned |= EnsureCarrierAt(Map, Position, n);
                 if (hasUp)
                 {
-                    EnsureCarrierAt(Map, up, n);
+                    spawned |= EnsureCarrierAt(Map, up, n);
                 }
             }
+            return spawned;
         }
 
         private void RemoveCarriers(Map map)
@@ -365,13 +380,14 @@ namespace AsAboveSoBelow
             }
         }
 
-        private static void EnsureCarrierAt(Map map, IntVec3 cell, ABNetwork n)
+        private static bool EnsureCarrierAt(Map map, IntVec3 cell, ABNetwork n)
         {
             if (map == null || !cell.InBounds(map) || CarrierAt(map, cell, n) != null)
             {
-                return;
+                return false;
             }
             GenSpawn.Spawn(n.carrier, cell, map);
+            return true;
         }
 
         /// <summary>⚠ Carriers are destroyable=false, so Destroy() LOGS AN ERROR by design

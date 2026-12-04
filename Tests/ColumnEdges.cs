@@ -19,13 +19,17 @@ using Verse;
 //                            deconstructing it splits 2-3 off with their own battery; removing the floor-0
 //                            column leaves 1-3 live. Stack B (x=34): upper column built first, then the one
 //                            below. Stack C (x=46): floor-1 column switched off. The reload checks A split
-//                            (columns on 0 and 2), B joined and C split.
+//                            (columns on 0 and 2), B joined and C split. Stack D (x=60): a lone column switched
+//                            off and removed, so both its carriers despawn.
 //   aasb.column-edges.pipes  Needs at least one of Dubs Bad Hygiene (sewage, x=20), Dubs Central Heating
 //                            (heating, x=34) or VE Chemfuel (chemfuel, x=48); run each alone, since DBH and DCH
 //                            together share DubCore and fail rwtf's input identity. On four floors: columns on 0
 //                            and 2 keep 0-1 and 2-3 apart, a floor-1 column joins them, switching it off or
 //                            deconstructing it splits them again, removing the floor-0 column leaves 1-3 joined.
-//                            The reload checks columns on 0 and 2 still split.
+//                            A lone stack (x+6, floors 0-2) has one column switched off and removed, then the
+//                            upper column built before the lower one, then the floor-1 column switched off.
+//                            The reload checks both stacks. Every net check also needs exactly one registered
+//                            net to list the floor's probe pipe or conduit.
 
 public sealed class ColumnEdgesFixture : FixtureProvider
 {
@@ -76,7 +80,7 @@ public sealed class ColumnEdgesFixture : FixtureProvider
         {
             for (int floor = 0; floor < Floors; floor++)
             {
-                foreach (var cell in new CellRect(14, 20 + 64 * floor, 46, 22))
+                foreach (var cell in Cleared(floor))
                 {
                     foreach (var thing in cell.GetThingList(map).ToArray())
                     {
@@ -84,29 +88,32 @@ public sealed class ColumnEdgesFixture : FixtureProvider
                         if (thing.def.destroyable) thing.Destroy();
                         else thing.DeSpawn();
                     }
-                    // A roof keeps the floor above solid, so things placed there stay put.
-                    map.roofGrid.SetRoof(cell, floor < Floors - 1 ? RoofDefOf.RoofConstructed : null);
+                    map.roofGrid.SetRoof(cell, null);
                     map.terrainGrid.SetTerrain(cell, c.Def<TerrainDef>(floor == 0 ? "Concrete" : "AB_RoofSurface"));
                     map.fogGrid.Unfog(cell);
                 }
+            }
+            // Supports first, then roofs: a roof set while its supports are missing can be
+            // queued to collapse, which crushes the probe pipes on that floor.
+            for (int floor = 0; floor < Floors - 1; floor++)
+            {
+                foreach (int x in new[] { 15, 21, 27, 33, 39, 45, 51, 57, 63, 69 })
+                {
+                    foreach (int z in new[] { 26, 36 })
+                    {
+                        var support = ThingMaker.MakeThing(c.Def<ThingDef>("Column"), ThingDefOf.Steel);
+                        support.SetFaction(Faction.OfPlayer);
+                        GenSpawn.Spawn(support, new IntVec3(x, 0, z + 64 * floor), map);
+                    }
+                }
+                // A roof keeps the floor above solid, so things placed there stay put.
+                foreach (var cell in Cleared(floor))
+                    map.roofGrid.SetRoof(cell, RoofDefOf.RoofConstructed);
             }
         }
         finally
         {
             roofSync.SetValue(null, previousRoofSync);
-        }
-        // Vanilla columns hold the roofs up; a collapsed roof leaves open air on the floor above.
-        for (int floor = 0; floor < Floors - 1; floor++)
-        {
-            foreach (int x in new[] { 15, 21, 27, 33, 39, 45, 51, 57 })
-            {
-                foreach (int z in new[] { 26, 36 })
-                {
-                    var support = ThingMaker.MakeThing(c.Def<ThingDef>("Column"), ThingDefOf.Steel);
-                    support.SetFaction(Faction.OfPlayer);
-                    GenSpawn.Spawn(support, new IntVec3(x, 0, z + 64 * floor), map);
-                }
-            }
         }
         foreach (var research in c.Def<ThingDef>("PowerConduit").researchPrerequisites ?? new List<ResearchProjectDef>())
         {
@@ -116,6 +123,8 @@ public sealed class ColumnEdgesFixture : FixtureProvider
         map.roofCollapseBuffer.Clear();
         map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
     }
+
+    private static CellRect Cleared(int floor) => new CellRect(14, 20 + 64 * floor, 56, 22);
 
     public override void Validate(Context c, string stage)
     {
@@ -128,7 +137,7 @@ public sealed class ColumnEdgesFixture : FixtureProvider
 
 public sealed class ColumnEdgesPowerScenario : Rwtf.Scenario
 {
-    private const int StackA = 20, StackB = 34, StackC = 46;
+    private const int StackA = 20, StackB = 34, StackC = 46, StackD = 60;
 
     private readonly List<(string label, Func<bool> run, int max)> steps = new List<(string, Func<bool>, int)>();
     private readonly List<string> timedOut = new List<string>();
@@ -168,6 +177,7 @@ public sealed class ColumnEdgesPowerScenario : Rwtf.Scenario
         {
             Floor(c, StackB, floor);
             Floor(c, StackC, floor);
+            Floor(c, StackD, floor);
         }
         foreach (int x in new[] { StackA, StackB, StackC })
         {
@@ -283,6 +293,32 @@ public sealed class ColumnEdgesPowerScenario : Rwtf.Scenario
             CheckNets("C floor-1 off: floors 0-1 joined", StackC, new[] { 0, 1 });
             CheckApart("C floor-1 off: floor 2 separate", StackC, 1, 2);
         });
+        // Stack D: a lone column whose carriers both despawn when it is switched off or removed.
+        Do(() => Column(StackD, 0));
+        Settle();
+        Do(() =>
+        {
+            CheckNets("D lone floor-0 column joins floors 0-1", StackD, new[] { 0, 1 });
+            CheckApart("D lone floor-0 column: floor 2 separate", StackD, 1, 2);
+        });
+        Do(() => ToggleOff(StackD, 0));
+        Settle();
+        Do(() =>
+        {
+            ctx.Check("D lone column off: no carriers left", Carrier(StackD, 0) == null && Carrier(StackD, 1) == null);
+            CheckApart("D lone column off: floors 0 and 1 separate", StackD, 0, 1);
+        });
+        Do(() => ToggleOn(StackD, 0));
+        Settle();
+        Do(() => CheckNets("D lone column back on joins floors 0-1", StackD, new[] { 0, 1 }));
+        Do(() => Deconstruct(StackD, 0));
+        Settle();
+        Do(() =>
+        {
+            ctx.Check("D lone column removed: no carriers left", Carrier(StackD, 0) == null && Carrier(StackD, 1) == null);
+            CheckApart("D lone column removed: floors 0 and 1 separate", StackD, 0, 1);
+        });
+
         Shots("pre-save", StackA, 1, 2);
     }
 
@@ -364,12 +400,21 @@ public sealed class ColumnEdgesPowerScenario : Rwtf.Scenario
 
     private static bool LampOn(int x, int floor) => Lamp(x, floor)?.PowerOn == true;
 
-    /// <summary>The floor's conduit sits on a registered net that lists it, so no floor is stranded.</summary>
+    /// <summary>Registered nets that list the floor's conduit.</summary>
+    private static int Holders(int x, int floor)
+    {
+        var probe = Probe(x, floor);
+        return probe == null ? -1 : Map.powerNetManager.AllNetsListForReading.Count(n => n.transmitters.Contains(probe));
+    }
+
+    /// <summary>Exactly one registered net lists the floor's conduit, and it is the conduit's own
+    /// net, so no floor is stranded or double counted.</summary>
     private static bool Live(int x, int floor)
     {
         var probe = Probe(x, floor);
         var net = probe?.PowerNet;
-        return net != null && Map.powerNetManager.AllNetsListForReading.Contains(net) && net.transmitters.Contains(probe);
+        return net != null && Holders(x, floor) == 1 && Map.powerNetManager.AllNetsListForReading.Contains(net)
+            && net.transmitters.Contains(probe);
     }
 
     private object Describe(int x, IEnumerable<int> floors) => floors.Select(f => new
@@ -377,6 +422,7 @@ public sealed class ColumnEdgesPowerScenario : Rwtf.Scenario
         floor = f,
         net = Net(x, f) == null ? 0 : Net(x, f).GetHashCode(),
         live = Live(x, f),
+        holders = Holders(x, f),
         lamp = LampOn(x, f),
         lampNet = Lamp(x, f)?.PowerNet == null ? 0 : Lamp(x, f).PowerNet.GetHashCode(),
         gain = Net(x, f)?.CurrentEnergyGainRate() ?? 0f,
@@ -579,6 +625,11 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
             {
                 Place(c, stack.pipe, new IntVec3(stack.x + 1, 0, 30 + 64 * floor));
                 Place(c, stack.pipe, new IntVec3(stack.x + 2, 0, 30 + 64 * floor));
+                if (floor < 3)
+                {
+                    Place(c, stack.pipe, new IntVec3(stack.x + LoneOffset + 1, 0, 30 + 64 * floor));
+                    Place(c, stack.pipe, new IntVec3(stack.x + LoneOffset + 2, 0, 30 + 64 * floor));
+                }
             }
         }
 
@@ -621,6 +672,66 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
         Do(() => Each(s => ColumnAt(s.x, 1).Destroy(DestroyMode.Deconstruct)));
         Settle();
         Do(() => Each(s => CheckSplit("4 columns on 0 and 2 again", s)));
+
+        // Lone stack (floors 0-2): one column whose carriers both despawn when it is
+        // switched off or removed.
+        Do(() => EachLone(l => Column(l.x, l.column, 0)));
+        Settle();
+        Do(() => EachLone(l =>
+        {
+            CheckNets("L lone floor-0 column joins floors 0-1", l, 0, 1);
+            CheckApart("L lone floor-0 column: floor 2 separate", l, 1, 2);
+        }));
+        Do(() => EachLone(l => Toggle(l, true, 0)));
+        Settle();
+        Do(() => EachLone(l =>
+        {
+            ctx.Check(l.network + " L lone column off: no carriers left", Carrier(l, 0) == null && Carrier(l, 1) == null);
+            CheckApart("L lone column off: floors 0 and 1 separate", l, 0, 1);
+        }));
+        Do(() => EachLone(l => Toggle(l, false, 0)));
+        Settle();
+        Do(() => EachLone(l => CheckNets("L lone column back on joins floors 0-1", l, 0, 1)));
+        Do(() => EachLone(l => ColumnAt(l.x, 0).Destroy(DestroyMode.Deconstruct)));
+        Settle();
+        Do(() => EachLone(l =>
+        {
+            ctx.Check(l.network + " L lone column removed: no carriers left", Carrier(l, 0) == null && Carrier(l, 1) == null);
+            CheckApart("L lone column removed: floors 0 and 1 separate", l, 0, 1);
+        }));
+        // Placement order: the upper column first, then the one below it.
+        Do(() => EachLone(l => Column(l.x, l.column, 1)));
+        Settle();
+        Do(() => EachLone(l =>
+        {
+            CheckNets("L5 upper column first joins floors 1-2", l, 1, 2);
+            CheckApart("L5 floor 0 separate before its column", l, 0, 1);
+        }));
+        Do(() => EachLone(l => Column(l.x, l.column, 0)));
+        Settle();
+        Do(() => EachLone(l => CheckNets("L5 column added below: floors 0-2 one net", l, 0, 1, 2)));
+        // Switched off for the reload: the floor-2 carrier goes, the floor-1 one stays.
+        Do(() => EachLone(l => Toggle(l, true, 1)));
+        Settle();
+        Do(() => EachLone(l => CheckSwitchedOff("L6 floor-1 column off", l)));
+    }
+
+    private const int LoneOffset = 6;
+
+    private static void EachLone(Action<(int x, string pipe, string column, string network)> action)
+    {
+        foreach (var stack in Stacks)
+            action((stack.x + LoneOffset, stack.pipe, stack.column, stack.network));
+    }
+
+    private void CheckApart(string name, (int x, string pipe, string column, string network) s, int a, int b) =>
+        ctx.Check(s.network + " " + name,
+            Net(s, a).live && Net(s, b).live && !ReferenceEquals(Net(s, a).net, Net(s, b).net), Describe(s));
+
+    private void CheckSwitchedOff(string name, (int x, string pipe, string column, string network) s)
+    {
+        CheckNets(name + ": floors 0-1 joined", s, 0, 1);
+        CheckApart(name + ": floor 2 separate", s, 1, 2);
     }
 
     private static void Each(Action<(int x, string pipe, string column, string network)> action)
@@ -648,10 +759,10 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
     private static Building_ABColumn ColumnAt(int x, int floor) =>
         ColumnCell(x, floor).GetThingList(Map).OfType<Building_ABColumn>().FirstOrDefault();
 
-    private void Toggle((int x, string pipe, string column, string network) s, bool expectOn)
+    private void Toggle((int x, string pipe, string column, string network) s, bool expectOn, int floor = 1)
     {
         string label = ABColumnNetworks.ById(s.network)?.LabelCap;
-        var toggle = ColumnAt(s.x, 1)?.GetGizmos().OfType<Command_Toggle>()
+        var toggle = ColumnAt(s.x, floor)?.GetGizmos().OfType<Command_Toggle>()
             .FirstOrDefault(g => label != null && g.defaultLabel != null && g.defaultLabel.Contains(label));
         ctx.Check(s.network + " toggle found and " + (expectOn ? "on" : "off"), toggle != null && toggle.isActive() == expectOn);
         toggle?.toggleAction();
@@ -663,8 +774,15 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
         return ColumnCell(s.x, floor).GetThingList(Map).FirstOrDefault(t => t.def == def);
     }
 
-    /// <summary>The pipe net at the floor's first pipe, and whether its map component still lists it.</summary>
     private static (object net, bool live) Net((int x, string pipe, string column, string network) s, int floor)
+    {
+        var (net, holders, registered) = Probe(s, floor);
+        return (net, net != null && registered && holders == 1);
+    }
+
+    /// <summary>The floor's first pipe: its net, how many registered nets list the pipe, and
+    /// whether its own net is registered. More than one holder is a duplicate net.</summary>
+    private static (object net, int holders, bool registered) Probe((int x, string pipe, string column, string network) s, int floor)
     {
         var pipe = new IntVec3(s.x + 1, 0, 30 + 64 * floor).GetThingList(Map).OfType<ThingWithComps>()
             .FirstOrDefault(t => t.def.defName == s.pipe);
@@ -673,25 +791,26 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
         {
             object resourceNet = AccessTools.Property(resource.GetType(), "PipeNet").GetValue(resource);
             var manager = Map.components.FirstOrDefault(m => m.GetType().FullName == "PipeSystem.PipeNetManager");
-            var registered = manager == null ? null
-                : AccessTools.Field(manager.GetType(), "pipeNets").GetValue(manager) as System.Collections.IList;
-            bool listed = resourceNet != null && registered != null && registered.Contains(resourceNet)
-                && (AccessTools.Field(resourceNet.GetType(), "connectors").GetValue(resourceNet) as System.Collections.IList).Contains(resource);
-            return (resourceNet, listed);
+            var nets = manager == null ? new List<object>()
+                : (AccessTools.Field(manager.GetType(), "pipeNets").GetValue(manager) as System.Collections.IList).Cast<object>().ToList();
+            int holders = nets.Count(n => (AccessTools.Field(n.GetType(), "connectors").GetValue(n) as System.Collections.IList).Contains(resource));
+            return (resourceNet, holders, resourceNet != null && nets.Contains(resourceNet));
         }
         var comp = pipe?.AllComps.FirstOrDefault(cp => cp.GetType().Name == "CompPipe");
         object net = comp == null ? null : AccessTools.Field(comp.GetType(), "pipeNetRef")?.GetValue(comp);
         if (net == null)
-            return (null, false);
+            return (null, -1, false);
         foreach (var component in Map.components)
         {
-            if (component.GetType().Namespace != comp.GetType().Namespace)
+            if (component.GetType().Namespace != comp.GetType().Namespace
+                || !(AccessTools.Field(component.GetType(), "PipeNets")?.GetValue(component) is Array nets))
                 continue;
-            if (AccessTools.Field(component.GetType(), "PipeNets")?.GetValue(component) is Array nets
-                && Array.IndexOf(nets, net) >= 0)
-                return (net, true);
+            var list = nets.Cast<object>().ToList();
+            int holders = list.Count(n => AccessTools.Field(n.GetType(), "PipedThings").GetValue(n) is System.Collections.IEnumerable things
+                && things.Cast<object>().Contains(pipe));
+            return (net, holders, list.Contains(net));
         }
-        return (net, false);
+        return (net, -1, false);
     }
 
     private object Describe((int x, string pipe, string column, string network) s) => Enumerable.Range(0, 4).Select(f => new
@@ -699,6 +818,7 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
         floor = f,
         net = Net(s, f).net == null ? 0 : Net(s, f).net.GetHashCode(),
         live = Net(s, f).live,
+        holders = Probe(s, f).holders,
         at = string.Join(",", new IntVec3(s.x + 1, 0, 30 + 64 * f).GetThingList(Map).Select(t => t.def.defName)),
         carrier = Carrier(s, f) != null,
         column = ColumnAt(s.x, f) != null
@@ -764,5 +884,6 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
         int start = c.Tick;
         c.Wait(() => c.Tick >= start + 60, 120, 60, "settle after reload");
         Each(s => CheckSplit("6 reload with columns on 0 and 2", s));
+        EachLone(l => CheckSwitchedOff("6 reload with the lone stack's floor-1 column off", l));
     }
 }

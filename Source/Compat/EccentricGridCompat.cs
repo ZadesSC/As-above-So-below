@@ -89,7 +89,7 @@ namespace AsAboveSoBelow
         /// runs as a conduit initialises, which does not happen when both carriers stay.</summary>
         internal static void NotifyCarriersChanged(Map map, List<Thing> carriers)
         {
-            if (!Resolve() || !carriers.Exists(IsOurCarrier))
+            if (!carriers.Exists(IsOurCarrier) || !Resolve())
             {
                 return;
             }
