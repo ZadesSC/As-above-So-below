@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using RimWorld;
 using UnityEngine;
@@ -266,6 +267,16 @@ namespace AsAboveSoBelow
     [HarmonyPatch(typeof(CellFinder), nameof(CellFinder.TryFindRandomCell))]
     internal static class Patch_CellFinder_ABTryFindRandomCell
     {
+        private static readonly Func<Map, IntVec3> RandomCell = CellFinder.RandomCell;
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static IntVec3 PickInRect(Map map, CellRect rect)
+        {
+            // Call indirectly so the JIT cannot inline past the Harmony patches on RandomCell.
+            IntVec3 cell = RandomCell(map);
+            return cell.IsValid && rect.Contains(cell) ? cell : ABRandomFloors.CellIn(rect);
+        }
+
         private static bool Prefix(Map map, Predicate<IntVec3> validator, ref IntVec3 result, ref bool __result)
         {
             if (!ABRandomFloors.TryGenerationRect(map, out CellRect rect))
@@ -276,7 +287,7 @@ namespace AsAboveSoBelow
             // Match vanilla's attempts, uniform exhaustive choice and random result on failure.
             for (int i = 0; i < 1000; i++)
             {
-                result = ABRandomFloors.CellIn(rect);
+                result = PickInRect(map, rect);
                 if (validator == null || validator(result))
                 {
                     __result = true;
@@ -298,7 +309,7 @@ namespace AsAboveSoBelow
             }
 
             __result = matches.Count > 0;
-            result = __result ? matches.RandomElement() : ABRandomFloors.CellIn(rect);
+            result = __result ? matches.RandomElement() : PickInRect(map, rect);
             return false;
         }
     }
