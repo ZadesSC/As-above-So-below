@@ -201,14 +201,14 @@ public abstract class LinkLinesCase : Rwtf.Scenario
 
     private static readonly List<Line> s_lines = new List<Line>();
     private static readonly List<(Vector3 pos, int level)> s_tags = new List<(Vector3, int)>();
-    private static Material s_cyan, s_white, s_linkMat;
+    private static Material s_white, s_linkMat;
     protected static Material s_orange;
 
     private static void LinePrefix(Vector3 A, Vector3 B, Material mat, float lineWidth)
     {
         s_lines.Add(new Line
         {
-            A = A, B = B, Cyan = mat == s_cyan || (s_linkMat != null && mat == s_linkMat), White = mat == s_white,
+            A = A, B = B, Cyan = s_linkMat != null && mat == s_linkMat, White = mat == s_white,
             Mat = mat, Width = lineWidth,
         });
     }
@@ -283,7 +283,6 @@ public abstract class LinkLinesCase : Rwtf.Scenario
         Find.TickManager.gameStartAbsTick +=
             ((12 - GenLocalDate.HourOfDay(_map) + 24) % 24) * GenDate.TicksPerHour;
 
-        s_cyan = (Material)AccessTools.Field(typeof(GenDraw), "LineMatCyan").GetValue(null);
         s_white = (Material)AccessTools.Field(typeof(GenDraw), "LineMatWhite").GetValue(null);
         s_orange = (Material)AccessTools.Method(typeof(GenDraw), "GetLineMat").Invoke(null, new object[] { SimpleColor.Orange });
         s_hover = null;
@@ -292,7 +291,7 @@ public abstract class LinkLinesCase : Rwtf.Scenario
         {
             s_tagTexts.Add("AB_LinkLineLevel".Translate(level));
         }
-        // The fix draws with its own solid cyan material; found by name so the pre-fix build still compiles.
+        // The fix draws with its own cyan material (vanilla's line texture, tinted); found by name so the pre-fix build still compiles.
         s_linkMat = AccessTools.Property(typeof(ABUIGeometry), "LinkLineMat")?.GetValue(null) as Material;
         _harmony = new Harmony("aasb.test.link-lines");
         _harmony.Patch(AccessTools.Method(typeof(GenDraw), nameof(GenDraw.DrawLineBetween),
@@ -945,12 +944,6 @@ public sealed class LinkLinesPhase2 : LinkLinesCase
         _bedHidden = Bed(At(12, Basement));
         _bpHidden = Reinstall(_bedHidden, At(24, Basement));
 
-        // Level 1 open over the plots seen through it.
-        OpenSky(36, 60, Z2);
-        OpenSky(135, 170, Z2);
-        OpenSky(40, 64, Z);
-        OpenSky(116, 140, Z);
-
         // L, row Z2: a surface reinstall with the bed under the level 1 floor of plot I and the blueprint in open air.
         _bedHalf = Bed(At(127, Surface, Z2));
         _bpHalf = Reinstall(_bedHalf, At(150, Surface, Z2));
@@ -1011,6 +1004,13 @@ public sealed class LinkLinesPhase2 : LinkLinesCase
         _bedXS = Bed(At(76, Surface, Z - 3));
         _bpXS = Reinstall(_bedXS, At(104, Basement, Z - 3));
 
+        // Level 1 open over the plots seen through it. Last, because clearing a surface plot under a mountain
+        // re-derives level 1 above it as mountain top (ABSkySync), and clearing the roof later does not undo that.
+        OpenSky(36, 60, Z2);
+        OpenSky(135, 170, Z2);
+        OpenSky(40, 64, Z);
+        OpenSky(116, 140, Z);
+
         if (_tree != null)
         {
             Do(() => View(At(18, Surface, Z2), 14f));
@@ -1064,6 +1064,7 @@ public sealed class LinkLinesPhase2 : LinkLinesCase
         Do(() => View(At(139, Sky, Z2), 16f));
         Record("p2-same-floor-half-hidden", () => _bpHalf);
         Do(() => View(At(127, Sky), 14f));
+        Do(() => LogColumn("p2-two-floors-down", _bpDeep.Position));
         Record("p2-two-floors-down", () => _bpDeep);
 
         LogLineMaterials();
@@ -1091,6 +1092,27 @@ public sealed class LinkLinesPhase2 : LinkLinesCase
             _map.roofGrid.SetRoof(cell, null);
             _map.fogGrid.Unfog(cell);
         }
+    }
+
+    private readonly Dictionary<string, bool> _columnShows = new Dictionary<string, bool>();
+
+    /// <summary>Logs what each level shows over <paramref name="cell"/>, for a see-through case that fails.</summary>
+    private void LogColumn(string name, IntVec3 cell)
+    {
+        var bands = ABBands.CompOf(_map);
+        var levels = Enumerable.Range(0, bands.bandCount).Select(band =>
+        {
+            var at = bands.Translate(cell, band);
+            return new
+            {
+                band, cell = at.ToString(), terrain = _map.terrainGrid.TerrainAt(at)?.defName,
+                roof = _map.roofGrid.RoofAt(at)?.defName, edifice = _map.edificeGrid[at]?.def.defName,
+                fogged = _map.fogGrid.IsFogged(at), gutter = bands.InGutter(at),
+            };
+        }).ToList();
+        var lifted = ABBelowOverlays.TryLocalizeToView(_map, cell.ToVector3Shifted(), out var local);
+        _columnShows[name] = lifted;
+        _c.Event("column", new { name, viewBand = ABBandView.CurrentBand(_map), lifted, local = local.ToString(), levels });
     }
 
     private static readonly FieldInfo ForcedTargetField = AccessTools.Field(typeof(Building_Turret), "forcedTarget");
@@ -1183,7 +1205,10 @@ public sealed class LinkLinesPhase2 : LinkLinesCase
         // behaviour: one visible end is enough, so the whole line is lifted (vanilla colour, no tag) and its bed end
         // lies on the level 1 floor over the hidden bed.
         SameFloor(c, "p2-same-floor-half-hidden", Up(_bpHalf.TrueCenter(), 1), Up(_bedHalf.TrueCenter(), 1));
-        // Same floor two levels below the viewed one, through open air on both: lifted two floors.
+        // Same floor two levels below the viewed one, through open air on both: lifted two floors. The first
+        // check is the fixture's own, so a column that doesn't show through reads as a fixture failure.
+        c.Check("p2-two-floors-down: the blueprint shows through both open floors (fixture)",
+            _columnShows.TryGetValue("p2-two-floors-down", out var shows) && shows);
         SameFloor(c, "p2-two-floors-down", Up(_bpDeep.TrueCenter(), 2), Up(_bedDeep.TrueCenter(), 2));
 
         // Side by side: the vanilla white line and the link line on each floor.

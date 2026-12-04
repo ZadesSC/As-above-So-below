@@ -65,12 +65,13 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// Drop-in for <c>GenDraw.DrawLineBetween(Vector3, Vector3)</c> in selection link
-        /// lines (blueprint to building, minified item to blueprint, and so on). When the two
-        /// ends are on different floors it lifts both into the viewed floor, draws the line
-        /// cyan and labels each end that is not on the viewed floor with its level. When both
-        /// ends are on a floor seen through the viewed one, it draws vanilla's line lifted
-        /// into view. Otherwise it draws exactly what vanilla draws.
+        /// Drop-in for <c>GenDraw.DrawLineBetween(Vector3, Vector3)</c> in link lines: selection
+        /// overlays (blueprint to building, minified item to blueprint, and so on), gizmo hovers
+        /// and a turret's forced target. When the two ends are on different floors it lifts both
+        /// into the viewed floor, draws the line cyan and labels each end that is not on the
+        /// viewed floor with its level. When both ends are on another floor and either end
+        /// shows through the viewed one, it draws vanilla's line lifted into view. Otherwise it
+        /// draws exactly what vanilla draws.
         /// </summary>
         public static void DrawLinkLine(Vector3 a, Vector3 b)
         {
