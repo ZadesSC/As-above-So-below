@@ -26,6 +26,7 @@
   <AB_BandLandmarksDesc>Re-runs the safe parts of the tile's landmark on every level - hot springs, marshy/sandy/fertile/muddy ground patches, obsidian deposits - so a landmark tile reads as one from top to bottom. Lakes, coasts, rivers, cave shaping and ruins are never copied upward: they need the ground level's geography to make sense.</AB_BandLandmarksDesc>
 
   <AB_GoToLevel>{0} (level {1})</AB_GoToLevel>
+  <AB_LinkLineLevel>Level {0}</AB_LinkLineLevel>
 
   <AB_LinkNeedsApproach>Must have at least one open cell directly beside it (not diagonal) for pawns to step in from.</AB_LinkNeedsApproach>
   <AB_LandingBlocked>The landing on level {0} is blocked by {1}.</AB_LandingBlocked>
