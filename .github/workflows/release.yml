@@ -1,0 +1,33 @@
+name: Create release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'vMAJOR.MINOR.PATCH, or with -alpha.N/-beta.N/-rc.N for a prerelease; must match About.xml modVersion'
+        type: string
+        required: true
+      channel:
+        description: 'Stable releases require main; prereleases may also use dev'
+        type: choice
+        options: [stable, prerelease]
+        default: stable
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: create-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    permissions:
+      contents: write
+    uses: ZadesSC/HighDensityHydroponics/.github/workflows/rimworld-release.yml@86aad59d8a89a3b63410c409a0579aeae7f08b84
+    with:
+      channel: ${{ github.event_name == 'push' && (contains(github.ref_name, '-') && 'prerelease' || 'stable') || inputs.channel }}
+      version: ${{ inputs.version || '' }}
+      tooling-ref: 86aad59d8a89a3b63410c409a0579aeae7f08b84
