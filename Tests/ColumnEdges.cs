@@ -28,8 +28,12 @@ using Verse;
 //                            deconstructing it splits them again, removing the floor-0 column leaves 1-3 joined.
 //                            A lone stack (x+6, floors 0-2) has one column switched off and removed, then the
 //                            upper column built before the lower one, then the floor-1 column switched off.
-//                            The reload checks both stacks. Every net check also needs exactly one registered
-//                            net to list the floor's probe pipe or conduit.
+//                            Two more stacks per network (z=34) are reload cases for carriers that load before
+//                            their column: columns built bottom, top, then middle (x+3), and three columns with
+//                            the middle one removed and rebuilt (x+8). The reload checks every stack. Every net
+//                            check also needs exactly one registered net to list the floor's probe pipe or
+//                            conduit, and after every settle and after the reload the whole host manager must be
+//                            consistent (no comp in two nets, none stranded, VE's net count in sync).
 
 public sealed class ColumnEdgesFixture : FixtureProvider
 {
@@ -466,11 +470,47 @@ public sealed class ColumnEdgesPowerScenario : Rwtf.Scenario
     private void Settle()
     {
         int until = -1;
+        int n = ++settles;
         steps.Add(("settle", () =>
         {
             if (until < 0) until = Find.TickManager.TicksGame + 10;
-            return Find.TickManager.TicksGame >= until;
+            if (Find.TickManager.TicksGame < until) return false;
+            CheckManager("power manager consistent after settle " + n);
+            return true;
         }, 600));
+    }
+
+    private int settles;
+
+    /// <summary>Every registered net's comps point back at it, no comp is in two nets, and every
+    /// spawned transmitter has a registered net.</summary>
+    private void CheckManager(string name)
+    {
+        var nets = Map.powerNetManager.AllNetsListForReading;
+        var problems = new List<string>();
+        var holder = new Dictionary<CompPower, PowerNet>();
+        foreach (var net in nets)
+        {
+            foreach (var comp in net.transmitters.Concat(net.connectors))
+            {
+                if (comp.PowerNet != net)
+                    problems.Add(comp.parent + " at " + comp.parent.Position + " listed by a net it is not on");
+                if (holder.TryGetValue(comp, out var other) && other != net)
+                    problems.Add(comp.parent + " at " + comp.parent.Position + " in two nets");
+                holder[comp] = net;
+            }
+        }
+        foreach (var building in Map.listerBuildings.allBuildingsColonist)
+        {
+            var comp = building.PowerComp;
+            if (comp == null || !comp.Props.transmitsPower || !building.Spawned)
+                continue;
+            if (comp.PowerNet == null || !nets.Contains(comp.PowerNet))
+                problems.Add(building + " at " + building.Position + " has no registered net");
+            else if (!comp.PowerNet.transmitters.Contains(comp))
+                problems.Add(building + " at " + building.Position + " not listed by its own net");
+        }
+        ctx.Check(name, problems.Count == 0, problems.Take(20).ToArray());
     }
 
     private static bool AllLit(int x) => Enumerable.Range(0, 4).All(f => LampOn(x, f));
@@ -576,6 +616,7 @@ public sealed class ColumnEdgesPowerScenario : Rwtf.Scenario
         CheckNets("6 reload: B floors 0-2 joined", StackB, new[] { 0, 1, 2 });
         CheckNets("6 reload: C floors 0-1 joined", StackC, new[] { 0, 1 });
         CheckApart("6 reload: C switched-off floor-1 column keeps floor 2 separate", StackC, 1, 2);
+        CheckManager("6 reload: power manager consistent");
         Prefs.PauseOnLoad = priorPause;
     }
 }
@@ -607,7 +648,12 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
 
     private static Map Map => Find.CurrentMap;
 
-    private static IntVec3 ColumnCell(int x, int floor) => new IntVec3(x, 0, 30 + 64 * floor);
+    private const int OrderA = 3, OrderB = 8, OrderZ = 34;
+
+    /// <summary>Base z of the stack whose column stands at <paramref name="x"/>.</summary>
+    private static int Z(int x) => AllStacks.Any(st => x == st.x + OrderA || x == st.x + OrderB) ? OrderZ : 30;
+
+    private static IntVec3 ColumnCell(int x, int floor) => new IntVec3(x, 0, Z(x) + 64 * floor);
 
     public override void Setup(Context c)
     {
@@ -629,6 +675,11 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
                 {
                     Place(c, stack.pipe, new IntVec3(stack.x + LoneOffset + 1, 0, 30 + 64 * floor));
                     Place(c, stack.pipe, new IntVec3(stack.x + LoneOffset + 2, 0, 30 + 64 * floor));
+                }
+                foreach (int offset in new[] { OrderA, OrderB })
+                {
+                    Place(c, stack.pipe, new IntVec3(stack.x + offset + 1, 0, OrderZ + 64 * floor));
+                    Place(c, stack.pipe, new IntVec3(stack.x + offset + 2, 0, OrderZ + 64 * floor));
                 }
             }
         }
@@ -714,7 +765,104 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
         Do(() => EachLone(l => Toggle(l, true, 1)));
         Settle();
         Do(() => EachLone(l => CheckSwitchedOff("L6 floor-1 column off", l)));
+
+        // Reload cases: columns whose carriers both exist before the column is built, so on
+        // load those carriers spawn before it.
+        Do(() => EachOrder(OrderA, s => Column(s.x, s.column, 0)));
+        Settle();
+        Do(() => EachOrder(OrderA, s => Column(s.x, s.column, 2)));
+        Settle();
+        Do(() => EachOrder(OrderA, s => CheckSplit("R1 bottom and top", s)));
+        Do(() => EachOrder(OrderA, s => Column(s.x, s.column, 1)));
+        Settle();
+        Do(() => EachOrder(OrderA, s => CheckNets("R1 bottom, top, then middle: floors 0-3 one net", s, 0, 1, 2, 3)));
+        Do(() => EachOrder(OrderB, s => { Column(s.x, s.column, 0); Column(s.x, s.column, 1); Column(s.x, s.column, 2); }));
+        Settle();
+        Do(() => EachOrder(OrderB, s => CheckNets("R2 three columns: floors 0-3 one net", s, 0, 1, 2, 3)));
+        Do(() => EachOrder(OrderB, s => ColumnAt(s.x, 1).Destroy(DestroyMode.Deconstruct)));
+        Settle();
+        Do(() => EachOrder(OrderB, s => CheckSplit("R2 middle removed", s)));
+        Do(() => EachOrder(OrderB, s => Column(s.x, s.column, 1)));
+        Settle();
+        Do(() => EachOrder(OrderB, s => CheckNets("R2 middle rebuilt: floors 0-3 one net", s, 0, 1, 2, 3)));
     }
+
+    private static void EachOrder(int offset, Action<(int x, string pipe, string column, string network)> action)
+    {
+        foreach (var stack in Stacks)
+            action((stack.x + offset, stack.pipe, stack.column, stack.network));
+    }
+
+    /// <summary>The whole host manager: for VE, every registered net's comps point back at it,
+    /// no comp or storage is in two nets, every spawned transmitting comp is in its registered
+    /// net, and the ticked net count matches the list. For Dubs, no thing is in two nets of one
+    /// pipe type.</summary>
+    private void CheckManager(string name)
+    {
+        var problems = new List<string>();
+        var manager = Map.components.FirstOrDefault(m => m.GetType().FullName == "PipeSystem.PipeNetManager");
+        if (manager != null)
+        {
+            var nets = (AccessTools.Field(manager.GetType(), "pipeNets").GetValue(manager) as System.Collections.IList).Cast<object>().ToList();
+            int count = (int)AccessTools.Field(manager.GetType(), "pipeNetsCount").GetValue(manager);
+            if (count != nets.Count)
+                problems.Add("pipeNetsCount " + count + " but " + nets.Count + " nets");
+            var resource = AccessTools.TypeByName("PipeSystem.CompResource");
+            var pipeNet = AccessTools.Property(resource, "PipeNet");
+            var transmits = AccessTools.Property(resource, "TransmitResourceNow");
+            var holder = new Dictionary<object, object>();
+            var storages = new Dictionary<object, object>();
+            foreach (var net in nets)
+            {
+                foreach (var comp in (AccessTools.Field(net.GetType(), "connectors").GetValue(net) as System.Collections.IList).Cast<object>())
+                {
+                    if (!ReferenceEquals(pipeNet.GetValue(comp), net))
+                        problems.Add(Where(comp) + " listed by a net it is not on");
+                    if (holder.TryGetValue(comp, out var other) && other != net)
+                        problems.Add(Where(comp) + " in two nets");
+                    holder[comp] = net;
+                }
+                foreach (var storage in (AccessTools.Field(net.GetType(), "storages").GetValue(net) as System.Collections.IList).Cast<object>())
+                {
+                    if (storages.TryGetValue(storage, out var other) && other != net)
+                        problems.Add(Where(storage) + " storage in two nets");
+                    storages[storage] = net;
+                }
+            }
+            foreach (var thing in Map.listerThings.AllThings.OfType<ThingWithComps>().Where(t => t.Spawned).ToList())
+            {
+                foreach (var comp in thing.AllComps.Where(cp => resource.IsInstanceOfType(cp) && (bool)transmits.GetValue(cp)))
+                {
+                    var net = pipeNet.GetValue(comp);
+                    if (net == null || !nets.Contains(net))
+                        problems.Add(Where(comp) + " has no registered net");
+                    else if (!holder.TryGetValue(comp, out var own) || own != net)
+                        problems.Add(Where(comp) + " not listed by its own net");
+                }
+            }
+        }
+        foreach (var component in Map.components)
+        {
+            if (!(AccessTools.Field(component.GetType(), "PipeNets")?.GetValue(component) is Array dubsNets))
+                continue;
+            var seen = new HashSet<(object, object)>();
+            foreach (var net in dubsNets.Cast<object>())
+            {
+                object type = Traverse.Create(net).Field("NetType").GetValue() ?? Traverse.Create(net).Property("NetType").GetValue();
+                if (!(AccessTools.Field(net.GetType(), "PipedThings")?.GetValue(net) is System.Collections.IEnumerable things))
+                    continue;
+                foreach (var thing in things.Cast<object>().Distinct())
+                {
+                    if (!seen.Add((type, thing)))
+                        problems.Add(component.GetType().Name + ": " + thing + " in two nets of type " + type);
+                }
+            }
+        }
+        ctx.Check(name, problems.Count == 0, problems.Take(20).ToArray());
+    }
+
+    private static string Where(object comp) =>
+        comp is ThingComp tc ? tc.parent + " at " + tc.parent.Position : comp?.ToString();
 
     private const int LoneOffset = 6;
 
@@ -784,7 +932,7 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
     /// whether its own net is registered. More than one holder is a duplicate net.</summary>
     private static (object net, int holders, bool registered) Probe((int x, string pipe, string column, string network) s, int floor)
     {
-        var pipe = new IntVec3(s.x + 1, 0, 30 + 64 * floor).GetThingList(Map).OfType<ThingWithComps>()
+        var pipe = new IntVec3(s.x + 1, 0, Z(s.x) + 64 * floor).GetThingList(Map).OfType<ThingWithComps>()
             .FirstOrDefault(t => t.def.defName == s.pipe);
         var resource = pipe?.AllComps.FirstOrDefault(cp => cp.GetType().FullName == "PipeSystem.CompResource");
         if (resource != null)
@@ -819,7 +967,7 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
         net = Net(s, f).net == null ? 0 : Net(s, f).net.GetHashCode(),
         live = Net(s, f).live,
         holders = Probe(s, f).holders,
-        at = string.Join(",", new IntVec3(s.x + 1, 0, 30 + 64 * f).GetThingList(Map).Select(t => t.def.defName)),
+        at = string.Join(",", new IntVec3(s.x + 1, 0, Z(s.x) + 64 * f).GetThingList(Map).Select(t => t.def.defName)),
         carrier = Carrier(s, f) != null,
         column = ColumnAt(s.x, f) != null
     }).ToArray();
@@ -840,13 +988,18 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
 
     private void Do(Action action) => steps.Add(("do", () => { action(); return true; }, 1));
 
+    private int settles;
+
     private void Settle()
     {
         int until = -1;
+        int n = ++settles;
         steps.Add(("settle", () =>
         {
             if (until < 0) until = Find.TickManager.TicksGame + 60;
-            return Find.TickManager.TicksGame >= until;
+            if (Find.TickManager.TicksGame < until) return false;
+            CheckManager("pipe managers consistent after settle " + n);
+            return true;
         }, 2000));
     }
 
@@ -885,5 +1038,8 @@ public sealed class ColumnEdgesPipesScenario : Rwtf.Scenario
         c.Wait(() => c.Tick >= start + 60, 120, 60, "settle after reload");
         Each(s => CheckSplit("6 reload with columns on 0 and 2", s));
         EachLone(l => CheckSwitchedOff("6 reload with the lone stack's floor-1 column off", l));
+        EachOrder(OrderA, s => CheckNets("6 reload: bottom, top, then middle keeps floors 0-3 one net", s, 0, 1, 2, 3));
+        EachOrder(OrderB, s => CheckNets("6 reload: middle removed and rebuilt keeps floors 0-3 one net", s, 0, 1, 2, 3));
+        CheckManager("6 reload: pipe managers consistent");
     }
 }

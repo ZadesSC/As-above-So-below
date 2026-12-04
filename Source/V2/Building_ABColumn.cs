@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Text;
 using HarmonyLib;
 using RimWorld;
@@ -76,20 +77,30 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>Tell hosts that this cell's upward edge changed for each network.</summary>
-        private static void NotifyEdges(Map map, IntVec3 cell, List<string> networks, bool afterLoad)
+        private static void NotifyEdges(Map map, IntVec3 cell, List<string> networks, bool afterLoad,
+            bool skipPipeSystem = false)
         {
             for (int i = 0; i < networks.Count; i++)
             {
                 ABNetwork n = ABColumnNetworks.ById(networks[i]);
                 if (n?.carrier != null)
                 {
-                    ABColumnLink.NotifyEdgeChanged(map, cell, n, afterLoad);
+                    ABColumnLink.NotifyEdgeChanged(map, cell, n, afterLoad, skipPipeSystem);
                 }
             }
         }
 
+        // Maps already reconciled. Map init calls this twice (the FinalizeInit prefix and
+        // ABBandMap.FinalizeInit); the second pass would only repeat the rebuilds.
+        private static readonly ConditionalWeakTable<Map, object> reconciled =
+            new ConditionalWeakTable<Map, object>();
+
         internal static void ReconcileCarriers(Map map)
         {
+            if (reconciled.TryGetValue(map, out _))
+            {
+                return;
+            }
             var seen = new HashSet<IntVec3>();
             var duplicates = new List<Thing>();
             foreach (ABNetwork network in ABColumnNetworks.All)
@@ -133,20 +144,35 @@ namespace AsAboveSoBelow
             }
             // A carrier that loaded before its column found no edge when it registered. A
             // carrier spawned here registers alone, so every host hears about those edges.
+            // VE pipes are rebuilt once for the whole map after the loop instead.
+            var networks = new HashSet<ABNetwork>();
             foreach (Building_ABColumn column in columns)
             {
                 if (column.Spawned)
                 {
                     bool spawnedHere = restored.Contains(column);
-                    NotifyEdges(map, column.Position, column.enabled, !spawnedHere);
+                    NotifyEdges(map, column.Position, column.enabled, !spawnedHere, true);
                     // Its own-cell carrier is also the top of the edge from the floor below.
                     if (spawnedHere && ABColumnLink.TryPartnerCells(map, column.Position, out _, out IntVec3 below)
                         && below.IsValid)
                     {
-                        NotifyEdges(map, below, column.enabled, false);
+                        NotifyEdges(map, below, column.enabled, false, true);
+                    }
+                    foreach (string id in column.enabled)
+                    {
+                        ABNetwork n = ABColumnNetworks.ById(id);
+                        if (n?.carrier != null)
+                        {
+                            networks.Add(n);
+                        }
                     }
                 }
             }
+            if (networks.Count > 0 && ABGuard.On(ABGuard.Utilities))
+            {
+                ABColumnLink.Notify("PipeSystem", () => Patch_PipeSystem_ABRiserLink.RebuildAll(map, networks));
+            }
+            reconciled.Add(map, null);
         }
 
         public override void DeSpawn(DestroyMode mode = DestroyMode.Vanish)

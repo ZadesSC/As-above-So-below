@@ -103,9 +103,11 @@ namespace AsAboveSoBelow
         /// the cell one floor up changed. A carrier that stays spawned gives the host no
         /// spawn or despawn to react to, so each adapter rebuilds from the spawned carriers
         /// at both ends. <paramref name="afterLoad"/> limits this to hosts that link
-        /// carriers while things spawn; the rest rebuild after load on their own.</summary>
+        /// carriers while things spawn; the rest rebuild after load on their own.
+        /// <paramref name="skipPipeSystem"/> is for callers that rebuild VE pipes once for
+        /// the whole map instead.</summary>
         public static void NotifyEdgeChanged(Map map, IntVec3 lowerCell, ABNetwork network,
-            bool afterLoad = false)
+            bool afterLoad = false, bool skipPipeSystem = false)
         {
             if (map == null || network?.carrier == null || !ABGuard.On(ABGuard.Utilities))
             {
@@ -126,11 +128,17 @@ namespace AsAboveSoBelow
                 Notify("RimIOT", () => RimIOTCompat.NotifyCarriersChanged(map, network));
             }
             Notify("Dubwise", () => Patch_DubsPipes_ABRiserLink.NotifyCarriersChanged(map, carriers));
-            Notify("PipeSystem", () => Patch_PipeSystem_ABRiserLink.NotifyEdgeChanged(map, lowerCell, up, network));
+            if (!skipPipeSystem)
+            {
+                Notify("PipeSystem", () => Patch_PipeSystem_ABRiserLink.NotifyEdgeChanged(map, lowerCell, up, network));
+            }
             Notify("Eccentric", () => EccentricGridCompat.NotifyCarriersChanged(map, carriers));
         }
 
-        private static void Notify(string host, Action notify)
+        /// <summary>Runs one host's rebuild. A failure is logged and skipped rather than
+        /// tripping the Utilities guard, which would also stop AppendPartners and leave
+        /// every later rebuild without cross-floor links.</summary>
+        internal static void Notify(string host, Action notify)
         {
             try
             {
@@ -138,7 +146,8 @@ namespace AsAboveSoBelow
             }
             catch (Exception e)
             {
-                ABGuard.Disable(ABGuard.Utilities, e, "column edge change (" + host + ")", null);
+                Log.ErrorOnce(ABLog.Tag + " column edge rebuild for " + host + " threw: " + e,
+                    ("AB column edge " + host).GetHashCode());
             }
         }
 
