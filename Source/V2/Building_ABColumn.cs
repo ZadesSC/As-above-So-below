@@ -13,8 +13,10 @@ namespace AsAboveSoBelow
     /// at their own cell and one floor above. Column defs support roofs like the
     /// vanilla column, and wall risers rely on nearby roof supports.
     ///
-    /// Each carrier registers with its native network on spawn. Dubs Central Heating also
-    /// rebuilds when a heating riser changes, since a shared carrier can stay in place.
+    /// Each carrier registers with its native network on spawn. Carriers only join across
+    /// floors where an enabled column stands in the lower cell (see ABColumnLink), so every
+    /// enable, disable, build and removal also notifies the host networks: a shared carrier
+    /// can stay spawned while its edge changes.
     ///
     /// ⚠ CARRIERS ARE SHARED WHERE COLUMNS STACK. Column A on band 0 owns carriers in its
     /// cell c0 and above in c1; a column B stacked on band 1 stands IN c1 and wants the
@@ -69,9 +71,21 @@ namespace AsAboveSoBelow
             if (!respawningAfterLoad)
             {
                 EnsureCarriers();
+                NotifyEdges(map, Position, enabled, false);
             }
-            if (IsNetworkEnabled(Patch_DubsPipes_ABRiserLink.DchHeatingNetworkId))
-                Patch_DubsPipes_ABRiserLink.NotifyHeatingRiserChanged(map);
+        }
+
+        /// <summary>Tell hosts that this cell's upward edge changed for each network.</summary>
+        private static void NotifyEdges(Map map, IntVec3 cell, List<string> networks, bool afterLoad)
+        {
+            for (int i = 0; i < networks.Count; i++)
+            {
+                ABNetwork n = ABColumnNetworks.ById(networks[i]);
+                if (n?.carrier != null)
+                {
+                    ABColumnLink.NotifyEdgeChanged(map, cell, n, afterLoad);
+                }
+            }
         }
 
         internal static void ReconcileCarriers(Map map)
@@ -113,16 +127,25 @@ namespace AsAboveSoBelow
             {
                 column.EnsureCarriers();
             }
+            // A carrier that loaded before its column found no edge when it registered.
+            foreach (Building_ABColumn column in columns)
+            {
+                if (column.Spawned)
+                {
+                    NotifyEdges(map, column.Position, column.enabled, true);
+                }
+            }
         }
 
         public override void DeSpawn(DestroyMode mode = DestroyMode.Vanish)
         {
             Map map = Map;
+            IntVec3 cell = Position;
             RemoveCarriers(map);
             RemoveLegacyRoof(map);
             base.DeSpawn(mode);
-            if (IsNetworkEnabled(Patch_DubsPipes_ABRiserLink.DchHeatingNetworkId))
-                Patch_DubsPipes_ABRiserLink.NotifyHeatingRiserChanged(map);
+            // After base.DeSpawn so this column no longer counts as the edge's owner.
+            NotifyEdges(map, cell, enabled, false);
         }
 
         public override void ExposeData()
@@ -221,8 +244,7 @@ namespace AsAboveSoBelow
                     EnsureCarrierAt(Map, up, n);
                 }
             }
-            if (n.id == Patch_DubsPipes_ABRiserLink.DchHeatingNetworkId)
-                Patch_DubsPipes_ABRiserLink.NotifyHeatingRiserChanged(Map);
+            ABColumnLink.NotifyEdgeChanged(Map, Position, n);
         }
 
         // ------------------------------------------------------------------- report

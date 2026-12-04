@@ -21,7 +21,8 @@ namespace AsAboveSoBelow
     /// dirty RegenGrid inits every conduit) and on the live path (toggle spawns own-cell
     /// then up-cell), one carrier of the pair always initialises second, sees the first's
     /// network, and performs the merge. A partner with a null network just means we are the
-    /// first of the pair - skip, the second visit does the work.
+    /// first of the pair - skip, the second visit does the work. An edge that changes while
+    /// both carriers stay spawned sets `dirty` through NotifyCarriersChanged instead.
     ///
     /// ⚠ DISCONNECT FORCES THE HOST'S OWN FULL REBUILD. `RemoveConduit`'s split logic
     /// refloods from CARDINAL neighbours only, so it cannot see the cross-band union it is
@@ -82,6 +83,22 @@ namespace AsAboveSoBelow
                 return false;
             }
             return true;
+        }
+
+        /// <summary>Queue the host's full rebuild when a column edge changes. Its merge only
+        /// runs as a conduit initialises, which does not happen when both carriers stay.</summary>
+        internal static void NotifyCarriersChanged(Map map, List<Thing> carriers)
+        {
+            if (!Resolve() || !carriers.Exists(IsOurCarrier))
+            {
+                return;
+            }
+            object host = map.GetComponent(mapComp);
+            if (host != null)
+            {
+                fDirty.SetValue(host, true);
+                rebuildsForced++;
+            }
         }
 
         /// <summary>Is this thing one of OUR generated Defense Grid carriers?</summary>

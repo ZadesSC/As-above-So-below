@@ -21,9 +21,10 @@ namespace AsAboveSoBelow
     /// ⚠ AND `NeighbourThingsCardinal` IS THE ONE FUNNEL. `RegisterConnector`,
     /// `UnregisterConnector` and `CreatePipeNetFrom` are the only three things that walk the
     /// graph, and all three ask this private method what is adjacent. Appending the
-    /// cross-level partner to its answer therefore reaches net creation, net merging on
-    /// build, and net splitting on deconstruct, with no further patches. This is the
-    /// "find the ONE method everything funnels through" rule paying off completely.
+    /// cross-level partner to its answer covers net creation and merging on build. It does
+    /// not cover splits: a despawning carrier has no map, so its partner is not found and
+    /// the far floor keeps a destroyed net. NotifyCarriersChanged rebuilds after any
+    /// column edge change instead.
     ///
     /// ⚠ NOT ONE FOREIGN TYPE APPEARS IN THIS FILE. `PipeSystem.PipeNetManager` is resolved
     /// by name in Prepare/TargetMethod and `__instance` is not taken at all; the postfix
@@ -70,15 +71,169 @@ namespace AsAboveSoBelow
         /// PatchAll time and takes every other patch in the assembly down with it.
         ///
         /// `__result` is a freshly built `List&lt;Thing&gt;` that the caller then scans for
-        /// CompResource, so mutating it in place is safe and is the whole patch: our
-        /// junction and breaker both carry a PipeSystem resource comp, so a partner added
-        /// here is discovered exactly as a physically adjacent pipe would be. Distance is
+        /// CompResource, so mutating it in place is safe and is the whole patch: carriers
+        /// carry a PipeSystem resource comp, so a partner added here is discovered exactly
+        /// as a physically adjacent pipe would be. Distance is
         /// never checked by the framework, which is why a partner three hundred cells away
         /// in +z is accepted without complaint.
         /// </summary>
         private static void Postfix(Thing thing, List<Thing> __result)
         {
             ABColumnLink.AppendPartners(thing, __result);
+        }
+
+        private static bool notifyResolved;
+        private static Type compResource;
+        private static PropertyInfo compPipeNet;      // CompResource.PipeNet
+        private static PropertyInfo compProps;        // CompResource.Props
+        private static FieldInfo propsPipeNet;        // CompProperties_Resource.pipeNet
+        private static FieldInfo netConnectors;       // PipeNet.connectors
+        private static PropertyInfo netDestroyed;     // PipeNet.Destroyed
+        private static PropertyInfo netOverflow;      // PipeNet.OverflowAmount
+        private static MethodInfo netDestroy;         // PipeNet.Destroy()
+        private static MethodInfo netToOverflow;      // PipeNet.DistributeToOverflow(float, bool)
+        private static FieldInfo managerNets;         // PipeNetManager.pipeNets
+        private static FieldInfo managerNetCount;     // PipeNetManager.pipeNetsCount
+        private static MethodInfo createNets;         // PipeNetManager.CreatePipeSystemNets
+
+        private static bool ResolveNotify()
+        {
+            if (notifyResolved)
+            {
+                return createNets != null;
+            }
+            notifyResolved = true;
+            Type manager = AccessTools.TypeByName("PipeSystem.PipeNetManager");
+            Type net = AccessTools.TypeByName("PipeSystem.PipeNet");
+            compResource = AccessTools.TypeByName("PipeSystem.CompResource");
+            Type props = AccessTools.TypeByName("PipeSystem.CompProperties_Resource");
+            if (manager == null || net == null || compResource == null || props == null)
+            {
+                return false;
+            }
+            compPipeNet = AccessTools.Property(compResource, "PipeNet");
+            compProps = AccessTools.Property(compResource, "Props");
+            propsPipeNet = AccessTools.Field(props, "pipeNet");
+            netConnectors = AccessTools.Field(net, "connectors");
+            netDestroyed = AccessTools.Property(net, "Destroyed");
+            netOverflow = AccessTools.Property(net, "OverflowAmount");
+            netDestroy = AccessTools.Method(net, "Destroy", Type.EmptyTypes);
+            netToOverflow = AccessTools.Method(net, "DistributeToOverflow", new[] { typeof(float), typeof(bool) });
+            managerNets = AccessTools.Field(manager, "pipeNets");
+            managerNetCount = AccessTools.Field(manager, "pipeNetsCount");
+            createNets = AccessTools.Method(manager, "CreatePipeSystemNets");
+            if (compPipeNet == null || compProps == null || propsPipeNet == null || netConnectors == null
+                || netDestroyed == null || netDestroy == null || managerNets == null
+                || managerNetCount == null || createNets == null)
+            {
+                Log.Warning(ABLog.Tag + " PipeSystem net rebuild members did not resolve; VE pipe "
+                    + "floors may stay joined or split until a pipe is rebuilt.");
+                createNets = null;
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>Rebuild the VE pipe nets around a changed column edge. The host's own
+        /// despawn rebuild only refloods from the removed pipe's same-floor neighbours, and
+        /// nothing rebuilds when both carriers stay spawned, so the nets holding either end
+        /// are destroyed and reflooded through the current edges.</summary>
+        internal static void NotifyCarriersChanged(Map map, List<Thing> carriers)
+        {
+            if (carriers.Count == 0 || !ResolveNotify())
+            {
+                return;
+            }
+            MapComponent manager = map.GetComponent(createNets.DeclaringType);
+            if (manager == null)
+            {
+                return;
+            }
+            Type listType = typeof(List<>).MakeGenericType(compResource);
+            Dictionary<object, IList> seedsByDef = new Dictionary<object, IList>();
+            HashSet<object> nets = new HashSet<object>();
+            HashSet<object> seen = new HashSet<object>();
+            for (int i = 0; i < carriers.Count; i++)
+            {
+                if (!(carriers[i] is ThingWithComps twc))
+                {
+                    continue;
+                }
+                for (int j = 0; j < twc.AllComps.Count; j++)
+                {
+                    ThingComp comp = twc.AllComps[j];
+                    if (!compResource.IsInstanceOfType(comp))
+                    {
+                        continue;
+                    }
+                    object def = propsPipeNet.GetValue(compProps.GetValue(comp));
+                    if (def == null)
+                    {
+                        continue;
+                    }
+                    if (!seedsByDef.TryGetValue(def, out IList seeds))
+                    {
+                        seeds = (IList)Activator.CreateInstance(listType);
+                        seedsByDef[def] = seeds;
+                    }
+                    AddSeed(map, comp, seeds, seen);
+                    object net = compPipeNet.GetValue(comp);
+                    if (net != null && nets.Add(net) && netConnectors.GetValue(net) is IList members)
+                    {
+                        // A destroyed net can still hold comps that point at it.
+                        foreach (object member in members)
+                        {
+                            if (member is ThingComp other && ReferenceEquals(
+                                propsPipeNet.GetValue(compProps.GetValue(other)), def))
+                            {
+                                AddSeed(map, other, seeds, seen);
+                            }
+                        }
+                    }
+                }
+            }
+            if (seedsByDef.Count == 0)
+            {
+                return;
+            }
+
+            float overflow = 0f;
+            object overflowDef = null;
+            foreach (object net in nets)
+            {
+                if ((bool)netDestroyed.GetValue(net))
+                {
+                    continue;
+                }
+                if (netOverflow != null && (float)netOverflow.GetValue(net) > 0f)
+                {
+                    overflow += (float)netOverflow.GetValue(net);
+                    overflowDef = AccessTools.Field(net.GetType(), "def")?.GetValue(net);
+                    netOverflow.SetValue(net, 0f);
+                }
+                netDestroy.Invoke(net, null);
+            }
+            foreach (KeyValuePair<object, IList> entry in seedsByDef)
+            {
+                object first = entry.Value.Count > 0 ? entry.Value[0] : null;
+                createNets.Invoke(manager, new[] { entry.Value, entry.Key });
+                if (overflow > 0f && first != null && ReferenceEquals(entry.Key, overflowDef)
+                    && netToOverflow != null && compPipeNet.GetValue(first) is object rebuilt)
+                {
+                    netToOverflow.Invoke(rebuilt, new object[] { overflow, true });
+                    overflow = 0f;
+                }
+            }
+            // The host ticks nets by this count and only resyncs it on merges.
+            managerNetCount.SetValue(manager, ((IList)managerNets.GetValue(manager)).Count);
+        }
+
+        private static void AddSeed(Map map, ThingComp comp, IList seeds, HashSet<object> seen)
+        {
+            if (comp.parent != null && comp.parent.Spawned && comp.parent.Map == map && seen.Add(comp))
+            {
+                seeds.Add(comp);
+            }
         }
     }
 

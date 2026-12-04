@@ -5,25 +5,15 @@ using Verse;
 namespace AsAboveSoBelow
 {
     /// <summary>
-    /// THE ONE PLACE THAT ANSWERS "what is this carrier joined to".
+    /// Decides which column carriers join across floors. Every host adapter asks
+    /// <see cref="AppendPartners"/> and adapts the answer to its own rebuild.
     ///
-    /// Every family's merge patch funnels through <see cref="AppendPartners"/>, because the
-    /// three network systems ask the same underlying question in three different shapes:
-    /// VEF walks a neighbour list, vanilla power floods over cardinal cells, and Dubwise
-    /// flood-fills a cell dictionary. Only the ANSWER is shared, so only the answer lives
-    /// here - each patch adapts it to its own caller.
+    /// A column spawns a carrier per enabled network in its own cell and in the cell one
+    /// floor up. Columns share carriers where they stack, so a spawned carrier does not mean
+    /// an edge exists. The edge between a cell and the cell one floor up exists only while
+    /// a spawned column in the lower cell has that network enabled.
     ///
-    /// The riser era's junction/breaker split is GONE. A column spawns one identical
-    /// invisible carrier per connected network in its own cell and in the cell one Slot up
-    /// (§62, rule 27): toggling a network spawns or despawns the pair, which every host
-    /// already handles natively through SpawnSetup/DeSpawn. So "is this end live" has
-    /// exactly one meaning - the carrier is spawned - and there is no flick state to read.
-    ///
-    /// ⚠ THE PARTNER CELL IS EXACTLY ONE SLOT AWAY IN Z, NOT ONE BAND "UP". Bands are
-    /// aligned 1:1 in x/z and stack by Slot (band height PLUS gutter), so the counterpart of
-    /// (x, z) is (x, z ± Slot). Stepping by bandHeight instead skews the offset by a growing
-    /// multiple of the gutter - the same arithmetic slip that has produced the single-step
-    /// descent bug nine times elsewhere in this mod.
+    /// Floors are one Slot apart in z (band height plus gutter), not one band height.
     /// </summary>
     public static class ABColumnLink
     {
@@ -54,12 +44,29 @@ namespace AsAboveSoBelow
             return up.IsValid || down.IsValid;
         }
 
-        /// <summary>Append every carrier this one is cross-level joined to.
-        ///
-        /// Symmetric by construction: the same carrier def sits at both ends of a link, so
-        /// whichever end a network rebuild starts from finds the other. That symmetry is
-        /// what makes the merge model work without any patch having to know which side it
-        /// is standing on.</summary>
+        /// <summary>True when a spawned column in <paramref name="lowerCell"/> has
+        /// <paramref name="network"/> enabled, which joins that cell to the one a floor up.</summary>
+        public static bool EdgeEnabled(Map map, IntVec3 lowerCell, string network)
+        {
+            if (map == null || !lowerCell.IsValid || !lowerCell.InBounds(map))
+            {
+                return false;
+            }
+            List<Thing> here = lowerCell.GetThingList(map);
+            for (int i = 0; i < here.Count; i++)
+            {
+                if (here[i] is Building_ABColumn column && column.Spawned
+                    && column.IsNetworkEnabled(network))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Append the carriers this one is joined to one floor up or down. The up
+        /// edge needs an enabled column in this cell and the down edge one in the cell
+        /// below, so both ends of an edge give the same answer.</summary>
         public static void AppendPartners(Thing t, List<Thing> into)
         {
             if (into == null || !ABGuard.On(ABGuard.Utilities))
@@ -77,12 +84,70 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
-                AddAt(t.Map, up, ext.network, into);
-                AddAt(t.Map, down, ext.network, into);
+                if (up.IsValid && EdgeEnabled(t.Map, t.Position, ext.network))
+                {
+                    AddAt(t.Map, up, ext.network, into);
+                }
+                if (down.IsValid && EdgeEnabled(t.Map, down, ext.network))
+                {
+                    AddAt(t.Map, down, ext.network, into);
+                }
             }
             catch (Exception e)
             {
                 ABGuard.Disable(ABGuard.Utilities, e, "column link", t);
+            }
+        }
+
+        /// <summary>Tell the host networks that the edge from <paramref name="lowerCell"/> to
+        /// the cell one floor up changed. A carrier that stays spawned gives the host no
+        /// spawn or despawn to react to, so each adapter rebuilds from the spawned carriers
+        /// at both ends. <paramref name="afterLoad"/> limits this to hosts that link
+        /// carriers while things spawn; the rest rebuild after load on their own.</summary>
+        public static void NotifyEdgeChanged(Map map, IntVec3 lowerCell, ABNetwork network,
+            bool afterLoad = false)
+        {
+            if (map == null || network?.carrier == null || !ABGuard.On(ABGuard.Utilities))
+            {
+                return;
+            }
+            try
+            {
+                List<Thing> carriers = new List<Thing>(2);
+                AddCarrier(map, lowerCell, network.carrier, carriers);
+                if (TryPartnerCells(map, lowerCell, out IntVec3 up, out _))
+                {
+                    AddCarrier(map, up, network.carrier, carriers);
+                }
+                if (!afterLoad)
+                {
+                    Patch_PowerNetMaker_ABRiserLink.NotifyCarriersChanged(carriers);
+                    RimIOTCompat.NotifyCarriersChanged(map, network);
+                }
+                Patch_DubsPipes_ABRiserLink.NotifyCarriersChanged(map, carriers);
+                Patch_PipeSystem_ABRiserLink.NotifyCarriersChanged(map, carriers);
+                EccentricGridCompat.NotifyCarriersChanged(map, carriers);
+            }
+            catch (Exception e)
+            {
+                ABGuard.Disable(ABGuard.Utilities, e, "column edge change", null);
+            }
+        }
+
+        private static void AddCarrier(Map map, IntVec3 cell, ThingDef carrier, List<Thing> into)
+        {
+            if (!cell.IsValid || !cell.InBounds(map))
+            {
+                return;
+            }
+            List<Thing> here = cell.GetThingList(map);
+            for (int i = 0; i < here.Count; i++)
+            {
+                if (here[i].def == carrier && here[i].Spawned)
+                {
+                    into.Add(here[i]);
+                    return;
+                }
             }
         }
 

@@ -19,10 +19,9 @@ namespace AsAboveSoBelow
     /// ⚠ THIS EXTENDS VANILLA'S ANSWER RATHER THAN REPLACING THE ALGORITHM, AND THE TRICK
     /// IS TO RE-USE THE ORIGINAL ON THE FAR SIDE. Rather than reimplementing the flood (and
     /// owning every future change to it), the postfix takes vanilla's component, finds any
-    /// riser in it whose partner is not yet included, and asks THE SAME METHOD for the
+    /// carrier in it whose partner is not yet included, and asks THE SAME METHOD for the
     /// partner's component. Unioning those gives the merged grid, and repeating until no new
-    /// partners appear gives the transitive closure - so a junction on level 0 feeding
-    /// breakers on +1 and -1, with another junction on +1 feeding +2, all end up as one net.
+    /// partners appear joins every floor reachable through enabled column edges.
     ///
     /// ⚠ AND THAT RE-ENTRY IS WHY THE GUARD IS `[ThreadStatic]` AND NOT OPTIONAL. Calling
     /// the method from its own postfix re-enters this postfix; without the latch that is
@@ -90,7 +89,7 @@ namespace AsAboveSoBelow
                 }
                 if (pending.Count == 0)
                 {
-                    return; // no riser reaches out of this grid - the overwhelming case
+                    return; // no carrier in this grid has a cross-floor partner
                 }
 
                 inMerge = true;
@@ -134,6 +133,22 @@ namespace AsAboveSoBelow
             }
         }
 
+        /// <summary>Rebuild the nets at both ends of a column edge. Vanilla's own
+        /// transmitter-changed rebuild only refloods the changed cell and its cardinal
+        /// neighbours, so a floor split off through a carrier elsewhere would be left with
+        /// no net unless both ends are notified.</summary>
+        internal static void NotifyCarriersChanged(List<Thing> carriers)
+        {
+            for (int i = 0; i < carriers.Count; i++)
+            {
+                CompPower power = (carriers[i] as ThingWithComps)?.GetComp<CompPower>();
+                if (power != null && power.Props.transmitsPower && carriers[i].Spawned)
+                {
+                    carriers[i].Map.powerNetManager.Notfiy_TransmitterTransmitsPowerNowChanged(power);
+                }
+            }
+        }
+
         /// <summary>Queue any cross-level partner of <paramref name="b"/> we have not already
         /// pulled in. `have` is checked here as well as at insertion so a pair that is
         /// already wholly inside one grid costs nothing. Only generated carriers (§62) can
@@ -150,9 +165,8 @@ namespace AsAboveSoBelow
             ABColumnLink.AppendPartners(b, partners);
             if (partners.Count == 0)
             {
-                // The carrier is in the grid but nothing answers one Slot away: either the
-                // column never spawned its upper carrier, or the cell above is a gutter or
-                // off the top band. The column report says which.
+                // No partner: no enabled column owns an edge here, the carrier at the
+                // other end is missing, or the cell is a gutter or off the top floor.
                 skip = "carrier at " + b.Position + " has no cross-band partner";
                 return;
             }

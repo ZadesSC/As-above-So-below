@@ -102,6 +102,22 @@ namespace AsAboveSoBelow
             return true;
         }
 
+        /// <summary>Rebuild every RimIOT network when a column edge changes, since the
+        /// host only rebuilds on its own topology changes.</summary>
+        internal static void NotifyCarriersChanged(Map map, ABNetwork network)
+        {
+            if (manager == null || network?.id != "RimIOT.Network")
+            {
+                return;
+            }
+            MethodInfo rebuild = AccessTools.Method(manager, "RebuildAllNetworks");
+            object host = map.GetComponent(manager);
+            if (host != null && rebuild != null && rebuild.GetParameters().Length == 0)
+            {
+                rebuild.Invoke(host, null);
+            }
+        }
+
         private static MethodBase TargetMethod()
         {
             return AccessTools.Method(manager, "RebuildAllNetworks");
