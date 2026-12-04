@@ -92,6 +92,8 @@ namespace AsAboveSoBelow
 
         private static MethodInfo mapPosFromScreenPos;
 
+        private static MethodInfo widgetPreviewMap;
+
         private static MethodInfo rerollUpdateElementSize;
 
         private static MethodInfo rerollTryAddElement;
@@ -231,6 +233,7 @@ namespace AsAboveSoBelow
                 if (widgetType != null)
                 {
                     mapPosFromScreenPos = AccessTools.Method(widgetType, "MapPosFromScreenPos");
+                    widgetPreviewMap = AccessTools.PropertyGetter(widgetType, "PreviewMap");
                 }
             });
 
@@ -643,7 +646,17 @@ namespace AsAboveSoBelow
             }
         }
 
-        /// <summary>The surface band's rows, from the cached band height alone.</summary>
+        /// <summary>The map a preview widget is showing, or null while it has none.</summary>
+        internal static Map PreviewMapOf(object widget)
+        {
+            return widget == null || widgetPreviewMap == null
+                ? null
+                : widgetPreviewMap.Invoke(widget, null) as Map;
+        }
+
+        /// <summary>The surface band's rows, from the cached band height alone. This says
+        /// nothing about any one preview: use the overload below before applying the rows
+        /// to a map.</summary>
         internal static bool TryBandRows(out int minZ, out int height)
         {
             minZ = 0;
@@ -887,10 +900,9 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// The hover tooltip names the terrain under the cursor, mapping screen position through
-    /// the FULL map height. With the view cropped to one band that lands several levels away
-    /// - it would cheerfully report open air over the sky band. Shifting the answer into the
-    /// surface band costs one add and keeps the tooltip honest.
+    /// The widget maps the cursor through the full height of its map. A stacked preview is
+    /// drawn cropped to the surface band, so move the row into that band. A preview that is
+    /// not a stack of the current layout keeps the widget's own answer.
     /// </summary>
     [HarmonyPatch]
     public static class Patch_MapPreview_ABTooltipCell
@@ -905,7 +917,7 @@ namespace AsAboveSoBelow
             return MapPreviewCompat.MapPosFromScreenPosTarget;
         }
 
-        private static void Postfix(Rect mapRect, Vector2 screenPos, ref IntVec3 __result)
+        private static void Postfix(object __instance, Rect mapRect, Vector2 screenPos, ref IntVec3 __result)
         {
             try
             {
@@ -913,16 +925,19 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
-                // The unvalidated overload: this runs after their own clamping, so the
-                // stacked height is no longer visible here - the cached band layout is the
-                // only thing to go on.
-                if (!MapPreviewCompat.TryBandRows(out int minZ, out int height) || height <= 1)
+                Map map = MapPreviewCompat.PreviewMapOf(__instance);
+                if (map == null)
+                {
+                    return;
+                }
+                // The caller reads the terrain grid at this cell with no bounds check.
+                if (!MapPreviewCompat.TryBandRows(map.Size.z, out int minZ, out int height) || height <= 1)
                 {
                     return;
                 }
                 float f = Mathf.Clamp01(1f - screenPos.y / mapRect.height);
                 int z = minZ + Mathf.Clamp(Mathf.RoundToInt(f * (height - 1)), 0, height - 1);
-                __result = new IntVec3(__result.x, 0, z);
+                __result = new IntVec3(__result.x, 0, Mathf.Clamp(z, 0, map.Size.z - 1));
             }
             catch (Exception e)
             {
