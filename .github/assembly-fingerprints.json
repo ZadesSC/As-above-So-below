@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "2a578d9229ee1b45a6709f560fd5ae606db8b1bc617461e4160a79b9e8060221",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "162a27c7ac6de765d7d20933b14e49a8a8c3e3602e345556c3f26a5c477d6535",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -23,7 +23,7 @@
     "Source/Compat/ImmersiveOpeningCompat.cs": "f6976c91516fa1df7cb8e3c10d147b23a491201c223a654021a35869c28855fa",
     "Source/Compat/KCSGCompat.cs": "65f1756c28ece6a23a889029456d222eee149fc1da3fb9080db5f3ee166b97fa",
     "Source/Compat/LargePawnsCompat.cs": "3ba708e7de2f9431c69eb0301ca4e75fb077d81ae13e1149f87ebb4610ed7abb",
-    "Source/Compat/MapPreviewCompat.cs": "2a665330d988980500e99a2fe585fffedb947ff6586b020d7a9caad9086c201a",
+    "Source/Compat/MapPreviewCompat.cs": "6f5a0a6060c30564d0f293b09536337b0bba3adf2b4fb887b696bfbd5b22e671",
     "Source/Compat/Patch_CE_AdjustShotHeight_ABTargetLevel.cs": "accdb4da8d8cddc59c8b4e4ab8e63ea123d95cef4e319d39360c8e01430e3497",
     "Source/Compat/Patch_CE_CoverWalk_ABTargetLevel.cs": "54beb66346410d3477ed34944d3b3b674e945faadb1aa3177d1d2b17ab0e008d",
     "Source/Compat/Patch_CE_FireArc_ABBandLocalBearing.cs": "537ac58ab9b76b41222e224ea8767db6fd13eb27a2c04cd0e6f2280804998974",
@@ -100,7 +100,7 @@
     "Source/V2/ABBandView.cs": "1ba026e0a782240ac4aa779c646e4955ed721499223782eea259052585794ef2",
     "Source/V2/ABBandWander.cs": "33442e8d304f568e5fe2974ca7fb52eeeb89e1650cefd2b9025d1ec923e602ed",
     "Source/V2/ABBandWeather.cs": "d0787e43432f30a9a9f8b7d64fe82ce6c3186919217da7d98de80443d0cee767",
-    "Source/V2/ABBandedGeneration.cs": "21d534b717e64dd1d328ab989966385819dd163f03d7eed3420f18fce2957e28",
+    "Source/V2/ABBandedGeneration.cs": "ae8269b5188add770362047c8daa5855587470081e24b223d8c1e2280f7b21e7",
     "Source/V2/ABBands.cs": "5c758f51a1b47e5b00d7cca2961890e7ac60d341bc897be4446ef6af93d3cb7f",
     "Source/V2/ABBasementBiomeDef.cs": "add0279b18b3a5c34c0b50e988195b0e208475522d153851858ccf7757b87f85",
     "Source/V2/ABBeamRay.cs": "cb7115f5812456d5369e526e273c25a667588e4b522bf154522707303be1b3f8",
