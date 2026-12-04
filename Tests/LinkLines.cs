@@ -12,7 +12,7 @@ using UnityEngine;
 using Verse;
 using Verse.AI.Group;
 
-// Issue #110, phase 1: selection link lines (reinstall/install blueprints, genepacks) between things on different
+// Issue #110: selection link lines (reinstall/install blueprints, genepacks) between things on different
 // floors. Standalone rwtf adapter (needs only Harmony and this mod); build it with
 // `rwtf build-extension --adapter Tests/LinkLines.cs` and run with `--rendered`, because the cases save screenshots.
 // Host config: fixtureContract mirrors LinkLinesFixture.Contract, fixtureMode "scenario",
@@ -25,8 +25,12 @@ using Verse.AI.Group;
 //                     (when Biotech is active), the level -1 link viewed from level 1 (both ends tagged), a tag
 //                     under the inspect pane, and the link with the rendering guard off (vanilla). The vertical
 //                     line trap is on throughout, except for the guard-off case.
-//   linklines.ordinary  A reinstall on an ordinary single-floor map (its own fixture, "aasb-link-lines-plain"):
-//                     the vanilla white line, untouched.
+//   linklines.phase2  Lines drawn through other GenDraw overloads or from gizmo hovers: a Gauranlen tree and its
+//                     colonist (Ideology), a control group's escort lines and a band node's tune hover (Biotech),
+//                     and a mortar's forced target, each across floors. Also lines whose ends share a floor other than
+//                     the viewed one: lifted with vanilla's colour when seen through open air, vanilla when hidden.
+//   linklines.ordinary  A reinstall and a mortar forced target on an ordinary single-floor map (its own fixture,
+//                     "aasb-link-lines-plain"): vanilla's lines, untouched.
 //
 // Map: 192 x 192, three bands of 62 rows in 64-row slots. Band 0 (z 0..61) is the basement, band 1 (z 64..125) the
 // surface, band 2 (z 128..189) the sky.
@@ -169,6 +173,7 @@ public sealed class LinkLinesPlainFixture : FixtureProvider
 
 /// <summary>Shared frame loop, recorders and checks. Each case selects one thing and records every line and level
 /// tag drawn over a few frames.</summary>
+[StaticConstructorOnStartup]
 public abstract class LinkLinesCase : Rwtf.Scenario
 {
     protected const int Basement = 0;
@@ -190,15 +195,52 @@ public abstract class LinkLinesCase : Rwtf.Scenario
     {
         public Vector3 A, B;
         public bool Cyan, White;
+        public Material Mat;
+        public float Width;
     }
 
     private static readonly List<Line> s_lines = new List<Line>();
     private static readonly List<(Vector3 pos, int level)> s_tags = new List<(Vector3, int)>();
     private static Material s_cyan, s_white, s_linkMat;
+    protected static Material s_orange;
 
-    private static void LinePrefix(Vector3 A, Vector3 B, Material mat)
+    private static void LinePrefix(Vector3 A, Vector3 B, Material mat, float lineWidth)
     {
-        s_lines.Add(new Line { A = A, B = B, Cyan = mat == s_cyan || (s_linkMat != null && mat == s_linkMat), White = mat == s_white });
+        s_lines.Add(new Line
+        {
+            A = A, B = B, Cyan = mat == s_cyan || (s_linkMat != null && mat == s_linkMat), White = mat == s_white,
+            Mat = mat, Width = lineWidth,
+        });
+    }
+
+    // Gizmo hovers draw their lines each frame the gizmo is under the mouse; the cases call them from here instead.
+    private static Action s_hover;
+
+    private static void SelectionOverlaysPostfix() => s_hover?.Invoke();
+
+    // Level tags must draw inside ThingOverlaysOnGUI: the colonist bar, main buttons and window stack (inspect
+    // pane, gizmos) all draw after it in UIRoot_Play.UIRootOnGUI, so they cover the tags.
+    private static bool s_inThingOverlays;
+    private static readonly HashSet<string> s_tagTexts = new HashSet<string>();
+    protected static int s_tagsInOverlays, s_tagsElsewhere;
+
+    private static void ThingOverlaysPrefix() => s_inThingOverlays = true;
+
+    private static void ThingOverlaysFinalizer() => s_inThingOverlays = false;
+
+    private static void ThingLabelPrefix(string text)
+    {
+        if (text != null && s_tagTexts.Contains(text))
+        {
+            if (s_inThingOverlays)
+            {
+                s_tagsInOverlays++;
+            }
+            else
+            {
+                s_tagsElsewhere++;
+            }
+        }
     }
 
     private static void TagPostfix(Vector3 pos, int level) => s_tags.Add((pos, level));
@@ -208,6 +250,9 @@ public abstract class LinkLinesCase : Rwtf.Scenario
         public string Name;
         public List<Line> Lines;
         public List<(Vector3 pos, int level)> Tags;
+        public int TagsInOverlays, TagsElsewhere;
+        /// <summary>Positions captured when recording ended, for things that can move.</summary>
+        public Vector3[] Ends;
     }
 
     protected readonly Dictionary<string, Seen> _seen = new Dictionary<string, Seen>();
@@ -240,12 +285,27 @@ public abstract class LinkLinesCase : Rwtf.Scenario
 
         s_cyan = (Material)AccessTools.Field(typeof(GenDraw), "LineMatCyan").GetValue(null);
         s_white = (Material)AccessTools.Field(typeof(GenDraw), "LineMatWhite").GetValue(null);
+        s_orange = (Material)AccessTools.Method(typeof(GenDraw), "GetLineMat").Invoke(null, new object[] { SimpleColor.Orange });
+        s_hover = null;
+        s_tagTexts.Clear();
+        for (var level = -3; level <= 3; level++)
+        {
+            s_tagTexts.Add("AB_LinkLineLevel".Translate(level));
+        }
         // The fix draws with its own solid cyan material; found by name so the pre-fix build still compiles.
         s_linkMat = AccessTools.Property(typeof(ABUIGeometry), "LinkLineMat")?.GetValue(null) as Material;
         _harmony = new Harmony("aasb.test.link-lines");
         _harmony.Patch(AccessTools.Method(typeof(GenDraw), nameof(GenDraw.DrawLineBetween),
                 new[] { typeof(Vector3), typeof(Vector3), typeof(Material), typeof(float) }),
             prefix: new HarmonyMethod(typeof(LinkLinesCase), nameof(LinePrefix)));
+        _harmony.Patch(AccessTools.Method(typeof(SelectionDrawer), nameof(SelectionDrawer.DrawSelectionOverlays)),
+            postfix: new HarmonyMethod(typeof(LinkLinesCase), nameof(SelectionOverlaysPostfix)));
+        _harmony.Patch(AccessTools.Method(typeof(ThingOverlays), nameof(ThingOverlays.ThingOverlaysOnGUI)),
+            prefix: new HarmonyMethod(typeof(LinkLinesCase), nameof(ThingOverlaysPrefix)),
+            finalizer: new HarmonyMethod(typeof(LinkLinesCase), nameof(ThingOverlaysFinalizer)));
+        _harmony.Patch(AccessTools.Method(typeof(GenMapUI), nameof(GenMapUI.DrawThingLabel),
+                new[] { typeof(Vector2), typeof(string), typeof(Color) }),
+            prefix: new HarmonyMethod(typeof(LinkLinesCase), nameof(ThingLabelPrefix)));
         // Found by name so this test also runs against a build without the fix (the "before" repro).
         var add = AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABLinkLineLabels"), "Add");
         if (add != null)
@@ -266,24 +326,34 @@ public abstract class LinkLinesCase : Rwtf.Scenario
 
     /// <summary>Select <paramref name="select"/> (resolved when the step runs), record what is drawn over ten
     /// frames, then take a screenshot named <paramref name="name"/>.</summary>
-    protected void Record(string name, Func<Thing> select)
+    protected void Record(string name, Func<Thing> select, Func<Action> hover = null,
+        Func<Vector3[]> ends = null)
     {
         Do(() =>
         {
             Find.Selector.ClearSelection();
             Find.Selector.Select(select(), false, false);
+            s_hover = hover?.Invoke();
             s_lines.Clear();
             s_tags.Clear();
+            s_tagsInOverlays = s_tagsElsewhere = 0;
         });
         Hold(10);
         Do(() =>
         {
-            _seen[name] = new Seen { Name = name, Lines = s_lines.ToList(), Tags = s_tags.ToList() };
+            _seen[name] = new Seen
+            {
+                Name = name, Lines = s_lines.ToList(), Tags = s_tags.ToList(), TagsInOverlays = s_tagsInOverlays,
+                TagsElsewhere = s_tagsElsewhere, Ends = ends?.Invoke(),
+            };
             _c.Event("seen", new
             {
                 name,
-                lines = s_lines.Select(l => new { a = l.A.ToString(), b = l.B.ToString(), l.Cyan, l.White }).Distinct()
-                    .ToList(),
+                lines = s_lines.Select(l => new
+                {
+                    a = l.A.ToString(), b = l.B.ToString(), l.Cyan, l.White, mat = l.Mat != null ? l.Mat.name : null,
+                    width = l.Width,
+                }).Distinct().ToList(),
                 tags = s_tags.Select(t => new { pos = t.pos.ToString(), t.level }).Distinct().ToList(),
                 trapHits = ABLineTrap.hits,
             });
@@ -303,8 +373,8 @@ public abstract class LinkLinesCase : Rwtf.Scenario
 
         var swapped = AccessTools.Field(AccessTools.TypeByName("AsAboveSoBelow.Patch_LinkLines_ABLiftToView"),
             "Swapped")?.GetValue(null) as Dictionary<string, int>;
-        c.Check("every phase-1 target had exactly one call swapped",
-            swapped != null && swapped.Count == 10 && swapped.Values.All(n => n == 1),
+        c.Check("every target had exactly one call swapped",
+            swapped != null && swapped.Count == ExpectedTargets && swapped.Values.All(n => n == 1),
             new { swapped = swapped?.Select(kv => kv.Key + "=" + kv.Value).ToList() });
 
         Verify(c);
@@ -312,9 +382,12 @@ public abstract class LinkLinesCase : Rwtf.Scenario
         c.Check("the vertical line trap caught nothing", ABLineTrap.hits == 0, new { ABLineTrap.hits });
     }
 
+    /// <summary>Ten phase 1 targets, three phase 2 methods and the band node's hover lambda.</summary>
+    private const int ExpectedTargets = 14;
+
     protected static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
 
-    private static bool Joins(Line l, Vector3 a, Vector3 b) =>
+    protected static bool Joins(Line l, Vector3 a, Vector3 b) =>
         (Vector3.Distance(Flat(l.A), Flat(a)) < 0.1f && Vector3.Distance(Flat(l.B), Flat(b)) < 0.1f)
         || (Vector3.Distance(Flat(l.A), Flat(b)) < 0.1f && Vector3.Distance(Flat(l.B), Flat(a)) < 0.1f);
 
@@ -351,7 +424,7 @@ public abstract class LinkLinesCase : Rwtf.Scenario
             && seen.Tags.Any(t => t.level == levelB && Vector3.Distance(Flat(t.pos), Flat(b)) < 0.1f), detail);
     }
 
-    protected void SameFloor(Context c, string name, Vector3 a, Vector3 b)
+    protected void SameFloor(Context c, string name, Vector3 a, Vector3 b, Material mat = null, string what = "white")
     {
         if (!_seen.TryGetValue(name, out var seen))
         {
@@ -360,13 +433,13 @@ public abstract class LinkLinesCase : Rwtf.Scenario
         }
 
         var detail = Detail(seen, a, b);
-        c.Check(name + ": the vanilla white line joins the two things",
-            seen.Lines.Any(l => l.White && Joins(l, a, b)), detail);
+        c.Check(name + ": the vanilla " + what + " line joins the two things",
+            seen.Lines.Any(l => (mat == null ? l.White : l.Mat == mat) && Joins(l, a, b)), detail);
         c.Check(name + ": nothing cyan and no level tag", !seen.Lines.Any(l => l.Cyan) && seen.Tags.Count == 0,
             detail);
     }
 
-    private static object Detail(Seen seen, Vector3 a, Vector3 b) => new
+    protected static object Detail(Seen seen, Vector3 a, Vector3 b) => new
     {
         expectA = a.ToString(), expectB = b.ToString(),
         lines = seen.Lines.Select(l => l.A + "-" + l.B + (l.Cyan ? " cyan" : l.White ? " white" : "")).Distinct()
@@ -378,6 +451,7 @@ public abstract class LinkLinesCase : Rwtf.Scenario
     {
         ABLineTrap.Enabled = false;
         Find.Selector.ClearSelection();
+        s_hover = null;
         _harmony?.UnpatchAll(_harmony.Id);
         Prefs.PauseOnLoad = _priorPause;
     }
@@ -396,6 +470,7 @@ public abstract class LinkLinesCase : Rwtf.Scenario
     {
         Messages.Clear();
         Find.Selector.ClearSelection();
+        s_hover = null;
         var bands = ABBands.CompOf(_map);
         if (bands != null && bands.Banded && !ABBandView.SetBand(_map, ABBands.BandOf(_map, at), false))
         {
@@ -521,9 +596,9 @@ public abstract class LinkLinesCase : Rwtf.Scenario
         CellRect.FromLimits(x0, z0 + floorOffset, x1, z1 + floorOffset).Cells;
 
     /// <summary>Open ground: gravel, no roof, explored. On a plain map, floorOffset 0 is the only floor.</summary>
-    protected void SurfacePlot(int x0, int x1, int floorOffset = Surface)
+    protected void SurfacePlot(int x0, int x1, int floorOffset = Surface, int zc = Z)
     {
-        foreach (var cell in Plot(x0, x1, floorOffset))
+        foreach (var cell in Plot(x0, x1, floorOffset, zc - 5, zc + 5))
         {
             ClearCell(cell);
             _map.terrainGrid.SetTerrain(cell, _c.Def<TerrainDef>("Gravel"));
@@ -534,9 +609,9 @@ public abstract class LinkLinesCase : Rwtf.Scenario
 
     /// <summary>A dug-out basement room under thick rock roof, with granite pillars along its north and south rows
     /// so the roof stands.</summary>
-    protected void BasementRoom(int x0, int x1)
+    protected void BasementRoom(int x0, int x1, int zc = Z)
     {
-        foreach (var cell in Plot(x0, x1, Basement))
+        foreach (var cell in Plot(x0, x1, Basement, zc - 5, zc + 5))
         {
             ClearCell(cell);
             _map.terrainGrid.SetTerrain(cell, _c.Def<TerrainDef>("Gravel"));
@@ -547,8 +622,8 @@ public abstract class LinkLinesCase : Rwtf.Scenario
         for (var x = x0; x <= x1 + 3; x += 4)
         {
             var px = Math.Min(x, x1);
-            GenSpawn.Spawn(_c.Def<ThingDef>("Granite"), At(px, Basement, Z - 5), _map);
-            GenSpawn.Spawn(_c.Def<ThingDef>("Granite"), At(px, Basement, Z + 5), _map);
+            GenSpawn.Spawn(_c.Def<ThingDef>("Granite"), At(px, Basement, zc - 5), _map);
+            GenSpawn.Spawn(_c.Def<ThingDef>("Granite"), At(px, Basement, zc + 5), _map);
         }
 
         _map.roofCollapseBuffer.Clear();
@@ -556,20 +631,20 @@ public abstract class LinkLinesCase : Rwtf.Scenario
 
     /// <summary>A walkable sky floor (rows Z-3..Z+3): a constructed roof on the surface below, held up by steel
     /// columns.</summary>
-    protected void SkyPlot(int x0, int x1)
+    protected void SkyPlot(int x0, int x1, int zc = Z)
     {
         for (var x = x0; x <= x1; x += 5)
         {
-            GenSpawn.Spawn(Make("Column", "Steel", Faction.OfPlayer), At(x, Surface, Z - 3), _map);
-            GenSpawn.Spawn(Make("Column", "Steel", Faction.OfPlayer), At(x, Surface, Z + 3), _map);
+            GenSpawn.Spawn(Make("Column", "Steel", Faction.OfPlayer), At(x, Surface, zc - 3), _map);
+            GenSpawn.Spawn(Make("Column", "Steel", Faction.OfPlayer), At(x, Surface, zc + 3), _map);
         }
 
-        foreach (var cell in Plot(x0, x1, Surface, Z - 3, Z + 3))
+        foreach (var cell in Plot(x0, x1, Surface, zc - 3, zc + 3))
         {
             _map.roofGrid.SetRoof(cell, RoofDefOf.RoofConstructed);
         }
 
-        foreach (var cell in Plot(x0, x1, Sky, Z - 3, Z + 3))
+        foreach (var cell in Plot(x0, x1, Sky, zc - 3, zc + 3))
         {
             foreach (var t in cell.GetThingList(_map).ToList())
             {
@@ -712,8 +787,231 @@ public sealed class LinkLinesMatrix : LinkLinesCase
         }
 
         CrossFloor(c, "tag-under-hud", _bpA.TrueCenter(), Up(_bedA.TrueCenter(), -1), 0);
+        // The HUD covering the tag is screenshot evidence; this checks the order that makes it so.
+        if (_seen.TryGetValue("tag-under-hud", out var hud))
+        {
+            c.Check("tag-under-hud: the tag drew inside ThingOverlaysOnGUI, before the HUD",
+                hud.TagsInOverlays > 0 && hud.TagsElsewhere == 0, new { hud.TagsInOverlays, hud.TagsElsewhere });
+        }
         BothTagged(c, "third-floor", Up(_bpA.TrueCenter(), 2), -1, Up(_bedA.TrueCenter(), 1), 0);
         SameFloor(c, "rendering-guard-off", _bpA.TrueCenter(), _bedA.TrueCenter());
+    }
+}
+
+public sealed class LinkLinesPhase2 : LinkLinesCase
+{
+    public override string Id => "linklines.phase2";
+
+    public override string Intent =>
+        "Issue #110 phase 2: tree, control group, band node and mortar lines to another floor, and lines on a floor "
+        + "seen through the viewed one";
+
+    public override FixtureProvider Fixture => new LinkLinesFixture();
+
+    // Second row of plots, clear of the first row's.
+    private const int Z2 = 48;
+
+    private Pawn _treePawn, _treePawnB, _mechanitor, _mechNear, _mechFar;
+    private Thing _tree, _treeB, _bandNode;
+    private Building_TurretGun _mortar;
+    private IntVec3 _mortarTarget;
+    private bool _orderAccepted;
+    private MechanitorControlGroup _group;
+    private Building _bedB, _bedHidden;
+    private Blueprint_Install _bpB, _bpHidden;
+
+    protected override void Arrange()
+    {
+        ABBands.CompOf(_map).Open(Basement);
+
+        // F, row Z2, x 8..30: Gauranlen tree on the surface, its colonist on level -1 (Ideology only).
+        SurfacePlot(8, 30, Surface, Z2);
+        BasementRoom(8, 30, Z2);
+        // F-B, row Z2, x 36..60: tree and colonist both on the surface, under open air.
+        SurfacePlot(36, 60, Surface, Z2);
+        if (ModsConfig.IdeologyActive)
+        {
+            _treePawn = Colonist(At(12, Basement, Z2));
+            _tree = Tree(At(24, Surface, Z2), _treePawn);
+            _treePawnB = Colonist(At(40, Surface, Z2));
+            _treeB = Tree(At(54, Surface, Z2), _treePawnB);
+        }
+
+        // G, row Z2, x 66..90: mechanitor on the surface escorted by one mech there and one on level -1.
+        // H, x 94..120: band node on level -1 tuned to that mechanitor.
+        SurfacePlot(66, 90, Surface, Z2);
+        BasementRoom(66, 120, Z2);
+        if (ModsConfig.BiotechActive)
+        {
+            _mechanitor = Colonist(At(70, Surface, Z2));
+            _mechanitor.health.AddHediff(HediffDefOf.MechlinkImplant,
+                _mechanitor.health.hediffSet.GetBrain());
+            PawnComponentsUtility.AddAndRemoveDynamicComponents(_mechanitor);
+            _mechNear = Mech(At(77, Surface, Z2 - 3));
+            _mechFar = Mech(At(84, Basement, Z2));
+            _group = _mechanitor.mechanitor?.GetControlGroup(_mechNear);
+            _group?.SetWorkMode(MechWorkModeDefOf.Escort);
+
+            _bandNode = GenSpawn.Spawn(Make("BandNode", null, Faction.OfPlayer), At(100, Basement, Z2), _map);
+            _bandNode.TryGetComp<CompBandNode>().tunedTo = _mechanitor;
+        }
+
+        // I, row Z2, x 124..170: mortar on a level 1 floor, forced onto open ground on the surface.
+        SurfacePlot(124, 170, Surface, Z2);
+        SkyPlot(124, 134, Z2);
+        _mortar = (Building_TurretGun)GenSpawn.Spawn(Make("Turret_Mortar", null, Faction.OfPlayer),
+            At(128, Sky, Z2), _map);
+        _mortarTarget = At(166, Surface, Z2);
+
+        // J, row Z, x 40..64: same-floor reinstall on the surface, seen from level 1 through open air.
+        SurfacePlot(40, 64);
+        _bedB = Bed(At(44, Surface));
+        _bpB = Reinstall(_bedB, At(58, Surface));
+
+        // K, row Z, x 8..30: same-floor reinstall on level -1, under the surface's solid ground.
+        SurfacePlot(8, 30);
+        BasementRoom(8, 30);
+        _bedHidden = Bed(At(12, Basement));
+        _bpHidden = Reinstall(_bedHidden, At(24, Basement));
+
+        if (_tree != null)
+        {
+            Do(() => View(At(18, Surface, Z2), 14f));
+            Record("p2-tree-other-floor", () => _tree, ends: () => new[] { _tree.TrueCenter(), _treePawn.TrueCenter() });
+            Do(() => View(At(47, Sky, Z2), 14f));
+            Record("p2-tree-seen-through", () => _treeB,
+                ends: () => new[] { _treeB.TrueCenter(), _treePawnB.TrueCenter() });
+        }
+
+        if (_group != null)
+        {
+            Do(() => View(At(77, Surface, Z2), 14f, -9f));
+            Record("p2-control-group", () => _mechanitor,
+                () => () => _group.WorkMode.Worker.DrawControlGroupMouseOverExtra(_group),
+                () => new[]
+                {
+                    _mechanitor.Position.ToVector3ShiftedWithAltitude(AltitudeLayer.MoteOverhead), _mechNear.DrawPos,
+                    _mechFar.DrawPos,
+                });
+        }
+
+        if (_bandNode != null)
+        {
+            Do(() => View(At(85, Basement, Z2), 18f));
+            Record("p2-band-node", () => _bandNode, () =>
+                {
+                    var tune = _bandNode.TryGetComp<CompBandNode>().CompGetGizmosExtra().OfType<Command_Action>()
+                        .FirstOrDefault(g => g.onHover != null);
+                    return tune?.onHover;
+                },
+                () => new[] { _bandNode.DrawPos, _mechanitor.DrawPos });
+        }
+
+        Do(() =>
+        {
+            _mortar.OrderAttack(new LocalTargetInfo(_mortarTarget));
+            _orderAccepted = ForcedTarget(_mortar) == new LocalTargetInfo(_mortarTarget);
+            if (!_orderAccepted)
+            {
+                ForcedTargetField.SetValue(_mortar, new LocalTargetInfo(_mortarTarget));
+            }
+
+            View(At(147, Sky, Z2), 26f, -16f);
+        });
+        Record("p2-mortar-forced-target", () => _mortar);
+
+        Do(() => View(At(51, Sky), 14f));
+        Record("p2-same-floor-seen-through", () => _bpB);
+        Do(() => View(At(18, Surface), 14f));
+        Record("p2-same-floor-hidden", () => _bpHidden);
+    }
+
+    private static readonly FieldInfo ForcedTargetField = AccessTools.Field(typeof(Building_Turret), "forcedTarget");
+
+    private static LocalTargetInfo ForcedTarget(Building_TurretGun t) => (LocalTargetInfo)ForcedTargetField.GetValue(t);
+
+    private Pawn Colonist(IntVec3 at)
+    {
+        var pawn = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+            forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+        GenSpawn.Spawn(pawn, at, _map);
+        pawn.drafter.Drafted = true; // stands still
+        return pawn;
+    }
+
+    private Pawn Mech(IntVec3 at)
+    {
+        var mech = PawnGenerator.GeneratePawn(new PawnGenerationRequest(_c.Def<PawnKindDef>("Mech_Lifter"),
+            Faction.OfPlayer, forceGenerateNewPawn: true));
+        GenSpawn.Spawn(mech, at, _map);
+        _mechanitor.relations.AddDirectRelation(PawnRelationDefOf.Overseer, mech);
+        if (mech.drafter != null)
+        {
+            mech.drafter.Drafted = true;
+        }
+
+        return mech;
+    }
+
+    private Thing Tree(IntVec3 at, Pawn connectTo)
+    {
+        var tree = (Plant)GenSpawn.Spawn(_c.Def<ThingDef>("Plant_TreeGauranlen"), at, _map);
+        tree.Growth = 1f;
+        tree.TryGetComp<CompTreeConnection>().ConnectToPawn(connectTo, 0.5f);
+        return tree;
+    }
+
+    protected override void Verify(Context c)
+    {
+        int slot = ABBands.CompOf(_map).Slot;
+        Vector3 Up(Vector3 v, int floors) => new Vector3(v.x, v.y, v.z + floors * slot);
+        Vector3[] Ends(string name) => _seen.TryGetValue(name, out var s) ? s.Ends : null;
+
+        c.Check("tree cases ran (Ideology active)", _tree != null);
+        if (_tree != null && Ends("p2-tree-other-floor") is Vector3[] t)
+        {
+            // Tree on the surface, colonist on level -1, viewing the surface.
+            CrossFloor(c, "p2-tree-other-floor", t[0], Up(t[1], 1), -1);
+        }
+
+        if (_treeB != null && Ends("p2-tree-seen-through") is Vector3[] tb)
+        {
+            // Both on the surface, viewed from level 1: vanilla's orange line, lifted into view, no tag.
+            SameFloor(c, "p2-tree-seen-through", Up(tb[0], 1), Up(tb[1], 1), s_orange, "orange");
+        }
+
+        c.Check("mech cases ran (Biotech active, control group found)", _group != null && _bandNode != null);
+        if (_group != null && Ends("p2-control-group") is Vector3[] g && _seen.TryGetValue("p2-control-group",
+                out var seen))
+        {
+            var name = "p2-control-group";
+            var detail = Detail(seen, g[0], Up(g[2], 1));
+            c.Check(name + ": both mechs are in the escort group",
+                _group.MechsForReading.Contains(_mechNear) && _group.MechsForReading.Contains(_mechFar),
+                new { mechs = _group.MechsForReading.Select(m => m.LabelShort).ToList() });
+            c.Check(name + ": the same-floor mech keeps vanilla's thin white line",
+                seen.Lines.Any(l => l.White && Mathf.Abs(l.Width - 0.1f) < 0.001f && Joins(l, g[0], g[1])), detail);
+            c.Check(name + ": a cyan line joins the mechanitor to the level -1 mech, lifted",
+                seen.Lines.Any(l => l.Cyan && Joins(l, g[0], Up(g[2], 1))), detail);
+            c.Check(name + ": only the level -1 mech is tagged",
+                seen.Tags.Distinct().Count() == 1 && seen.Tags.All(x => x.level == -1
+                    && Vector3.Distance(Flat(x.pos), Flat(Up(g[2], 1))) < 0.1f), detail);
+        }
+
+        if (_bandNode != null && Ends("p2-band-node") is Vector3[] b)
+        {
+            // Band node on level -1, its mechanitor on the surface, viewing level -1.
+            CrossFloor(c, "p2-band-node", b[0], Up(b[1], -1), 0);
+        }
+
+        c.Check("p2-mortar-forced-target: the mod accepts a forced target on another floor", _orderAccepted,
+            new { target = _mortarTarget.ToString(), now = ForcedTarget(_mortar).ToString() });
+        CrossFloor(c, "p2-mortar-forced-target", _mortar.TrueCenter(), Up(_mortarTarget.ToVector3Shifted(), 1), 0);
+
+        // Same floor seen through the viewed one: the vanilla line lifted into view, no tag.
+        SameFloor(c, "p2-same-floor-seen-through", Up(_bpB.TrueCenter(), 1), Up(_bedB.TrueCenter(), 1));
+        // Same floor hidden under the viewed one: vanilla's line where vanilla draws it.
+        SameFloor(c, "p2-same-floor-hidden", _bpHidden.TrueCenter(), _bedHidden.TrueCenter());
     }
 }
 
@@ -727,6 +1025,8 @@ public sealed class LinkLinesOrdinary : LinkLinesCase
 
     private Building _bed;
     private Blueprint_Install _bp;
+    private Building_TurretGun _mortar;
+    private IntVec3 _target;
 
     protected override void Arrange()
     {
@@ -735,10 +1035,24 @@ public sealed class LinkLinesOrdinary : LinkLinesCase
         _bp = Reinstall(_bed, At(30, 0));
         Do(() => View(At(25, 0), 14f));
         Record("ordinary-map", () => _bp);
+
+        SurfacePlot(5, 60, 0, 50);
+        _mortar = (Building_TurretGun)GenSpawn.Spawn(Make("Turret_Mortar", null, Faction.OfPlayer), At(8, 0, 50),
+            _map);
+        _target = At(50, 0, 50);
+        Do(() =>
+        {
+            _mortar.OrderAttack(new LocalTargetInfo(_target));
+            View(At(29, 0, 50), 24f);
+        });
+        Record("ordinary-mortar", () => _mortar);
     }
 
     protected override void Verify(Context c)
     {
         SameFloor(c, "ordinary-map", _bed.TrueCenter(), _bp.TrueCenter());
+        var a = _mortar.TrueCenter();
+        var b = _target.ToVector3Shifted();
+        SameFloor(c, "ordinary-mortar", a, b, Building_TurretGun.ForcedTargetLineMat, "forced-target");
     }
 }
