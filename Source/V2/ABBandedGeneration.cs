@@ -28,6 +28,35 @@ namespace AsAboveSoBelow
         public static int SurfaceBand => ABMapSizeLimit.SurfaceBand;
     }
 
+    /// <summary>The band layout of a colony map: the per-level size and how the levels
+    /// stack along z. A level need not be square.</summary>
+    internal sealed class ABBandPlan
+    {
+        public readonly int width;
+        public readonly int bandHeight;
+        public readonly int bandCount;
+        public readonly int surfaceBand;
+
+        public ABBandPlan(int width, int bandHeight, int bandCount, int surfaceBand)
+        {
+            this.width = width;
+            this.bandHeight = bandHeight;
+            this.bandCount = bandCount;
+            this.surfaceBand = surfaceBand;
+        }
+
+        public bool Banded => bandCount > 1;
+
+        public int Slot => ABBandMap.SlotFor(bandHeight);
+
+        public int StackedZ => bandCount * Slot;
+
+        public int SurfaceMinZ => surfaceBand * Slot;
+
+        /// <summary>Whether a map of this size is this layout's stack.</summary>
+        public bool IsStack(int x, int z) => Banded && x == width && z == StackedZ;
+    }
+
     /// <summary>
     /// Inflates player colony maps into a stack of floor bands. The pending layout guides
     /// GenSteps until the in-window carve sets up the map component and fills the basement,
@@ -104,6 +133,15 @@ namespace AsAboveSoBelow
         {
             surface = default;
             slot = 0;
+            // A Map Preview stack, which need not be square, is recognised by the layout the
+            // preview was sized from.
+            ABBandPlan previewed = MapPreviewCompat.PreviewLayoutFor(map.Size.x, map.Size.z);
+            if (previewed != null)
+            {
+                slot = previewed.Slot;
+                surface = new CellRect(0, previewed.SurfaceMinZ, previewed.width, previewed.bandHeight);
+                return true;
+            }
             int num = ABMapSizeLimit.BandCountFor(map.Tile);
             int num2 = ABMapSizeLimit.SurfaceBandFor(map.Tile);
             bool flag = inferLoggedFor != map;
@@ -144,6 +182,20 @@ namespace AsAboveSoBelow
             return true;
         }
 
+        /// <summary>
+        /// The layout <see cref="Patch_MapGenerator_GenerateMap"/> gives a colony map that
+        /// is asked for at <paramref name="x"/> by <paramref name="z"/> on this tile. Each axis
+        /// is clamped to the level plan on its own, and the levels are <paramref name="z"/>
+        /// rows tall. Map Preview uses this too, so its preview has the same shape.
+        /// </summary>
+        internal static ABBandPlan PlanLayout(PlanetTile tile, int x, int z)
+        {
+            int bandCount = tile.Valid ? ABMapSizeLimit.BandCountFor(tile) : ABMapSizeLimit.BandCount;
+            int surfaceBand = tile.Valid ? ABMapSizeLimit.SurfaceBandFor(tile) : ABMapSizeLimit.SurfaceBand;
+            return new ABBandPlan(ABMapSizeLimit.Clamp(x, bandCount), ABMapSizeLimit.Clamp(z, bandCount),
+                bandCount, surfaceBand);
+        }
+
         private static bool ShouldBand(MapParent parent, bool isPocketMap)
         {
             if (!ABV2.Enabled || isPocketMap || parent == null)
@@ -166,17 +218,17 @@ namespace AsAboveSoBelow
                 {
                     if (ShouldBand(parent, isPocketMap))
                     {
-                        int bandCount = ABMapSizeLimit.BandCountFor(parent.Tile);
-                        int num = ABMapSizeLimit.Clamp(mapSize.z, bandCount);
-                        int num2 = ABMapSizeLimit.Clamp(mapSize.x, bandCount);
+                        ABBandPlan layout = PlanLayout(parent.Tile, mapSize.x, mapSize.z);
+                        int num = layout.bandHeight;
+                        int num2 = layout.width;
                         if (num != mapSize.z || num2 != mapSize.x)
                         {
                             ABLog.Dev("V2: clamped colony map from " + mapSize.x + "x" + mapSize.z + " to " + num2 + "x" + num + " (unclamp in mod settings).");
                             mapSize = new IntVec3(num2, mapSize.y, num);
                         }
 
-                        int num3 = ABMapSizeLimit.BandCountFor(parent.Tile);
-                        int surfaceBand = ABMapSizeLimit.SurfaceBandFor(parent.Tile);
+                        int num3 = layout.bandCount;
+                        int surfaceBand = layout.surfaceBand;
                         if (num3 <= 1)
                         {
                             ABLog.Dev("V2: level plan is a single level - generating an ordinary map.");
