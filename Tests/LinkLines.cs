@@ -21,8 +21,10 @@ using Verse.AI.Group;
 //   linklines.matrix  Each case selects one thing and records every line and level tag drawn over a few frames:
 //                     reinstall blueprint on level -1 for a surface bed (blueprint selected, then the bed), a
 //                     minified table on the surface with its blueprint on level 1, a same-floor reinstall, a
-//                     blueprint directly below its bed, and a genepack aimed at a gene bank on the floor above
-//                     (when Biotech is active). The vertical line trap is on throughout.
+//                     blueprint directly below its bed, a genepack aimed at a gene bank on the floor above
+//                     (when Biotech is active), the level -1 link viewed from level 1 (both ends tagged), a tag
+//                     under the inspect pane, and the link with the rendering guard off (vanilla). The vertical
+//                     line trap is on throughout, except for the guard-off case.
 //   linklines.ordinary  A reinstall on an ordinary single-floor map (its own fixture, "aasb-link-lines-plain"):
 //                     the vanilla white line, untouched.
 //
@@ -192,11 +194,11 @@ public abstract class LinkLinesCase : Rwtf.Scenario
 
     private static readonly List<Line> s_lines = new List<Line>();
     private static readonly List<(Vector3 pos, int level)> s_tags = new List<(Vector3, int)>();
-    private static Material s_cyan, s_white;
+    private static Material s_cyan, s_white, s_linkMat;
 
     private static void LinePrefix(Vector3 A, Vector3 B, Material mat)
     {
-        s_lines.Add(new Line { A = A, B = B, Cyan = mat == s_cyan, White = mat == s_white });
+        s_lines.Add(new Line { A = A, B = B, Cyan = mat == s_cyan || (s_linkMat != null && mat == s_linkMat), White = mat == s_white });
     }
 
     private static void TagPostfix(Vector3 pos, int level) => s_tags.Add((pos, level));
@@ -238,6 +240,8 @@ public abstract class LinkLinesCase : Rwtf.Scenario
 
         s_cyan = (Material)AccessTools.Field(typeof(GenDraw), "LineMatCyan").GetValue(null);
         s_white = (Material)AccessTools.Field(typeof(GenDraw), "LineMatWhite").GetValue(null);
+        // The fix draws with its own solid cyan material; found by name so the pre-fix build still compiles.
+        s_linkMat = AccessTools.Property(typeof(ABUIGeometry), "LinkLineMat")?.GetValue(null) as Material;
         _harmony = new Harmony("aasb.test.link-lines");
         _harmony.Patch(AccessTools.Method(typeof(GenDraw), nameof(GenDraw.DrawLineBetween),
                 new[] { typeof(Vector3), typeof(Vector3), typeof(Material), typeof(float) }),
@@ -331,6 +335,22 @@ public abstract class LinkLinesCase : Rwtf.Scenario
         c.Check(name + ": only the far end is tagged", seen.Tags.Distinct().Count() == 1, detail);
     }
 
+    protected void BothTagged(Context c, string name, Vector3 a, int levelA, Vector3 b, int levelB)
+    {
+        if (!_seen.TryGetValue(name, out var seen))
+        {
+            c.Check(name + ": recorded", false);
+            return;
+        }
+
+        var detail = Detail(seen, a, b);
+        c.Check(name + ": a cyan line joins the two lifted ends", seen.Lines.Any(l => l.Cyan && Joins(l, a, b)),
+            detail);
+        c.Check(name + ": both ends are tagged with their levels", seen.Tags.Distinct().Count() == 2
+            && seen.Tags.Any(t => t.level == levelA && Vector3.Distance(Flat(t.pos), Flat(a)) < 0.1f)
+            && seen.Tags.Any(t => t.level == levelB && Vector3.Distance(Flat(t.pos), Flat(b)) < 0.1f), detail);
+    }
+
     protected void SameFloor(Context c, string name, Vector3 a, Vector3 b)
     {
         if (!_seen.TryGetValue(name, out var seen))
@@ -372,7 +392,7 @@ public abstract class LinkLinesCase : Rwtf.Scenario
         _steps.Add(("hold", () => ++n >= frames, frames + 5));
     }
 
-    protected void View(IntVec3 at, float size)
+    protected void View(IntVec3 at, float size, float dz = 0f)
     {
         Messages.Clear();
         Find.Selector.ClearSelection();
@@ -382,7 +402,7 @@ public abstract class LinkLinesCase : Rwtf.Scenario
             _viewRefused.Add(at.ToString());
         }
 
-        Find.CameraDriver.SetRootPosAndSize(new Vector3(at.x + .5f, 0f, at.z + .5f), size);
+        Find.CameraDriver.SetRootPosAndSize(new Vector3(at.x + .5f, 0f, at.z + .5f + dz), size);
         _wait = 20;
     }
 
@@ -635,6 +655,38 @@ public sealed class LinkLinesMatrix : LinkLinesCase
             Do(() => View(At(127, Basement), 14f));
             Record("genepack-other-floor", () => _genepack);
         }
+
+        // Viewing level 1 while the link joins level -1 and the surface: both ends tagged.
+        Do(() => View(At(18, Sky), 14f));
+        Record("third-floor", () => _bpA);
+
+        // The bed's tag sits on the top edge of the inspect pane, which must draw over it.
+        Do(() => View(At(20, Basement, Z + 3), 14f, 0.5f));
+        Record("tag-under-hud", () => _bpA);
+
+        // Rendering guard off: vanilla's line, untouched. The trap would rightly catch it, so it is off here.
+        Do(() =>
+        {
+            ABLineTrap.Enabled = false;
+            SetRendering(false);
+            View(At(18, Basement), 14f);
+        });
+        Record("rendering-guard-off", () => _bpA);
+        Do(() =>
+        {
+            SetRendering(true);
+            ABLineTrap.Enabled = true;
+        });
+    }
+
+    private static readonly System.Reflection.FieldInfo GuardOn = AccessTools.Field(typeof(ABGuardSwitch), "on");
+
+    private static void SetRendering(bool on) => GuardOn.SetValue(ABGuard.Rendering, on);
+
+    public override void Teardown(Context c)
+    {
+        SetRendering(true);
+        base.Teardown(c);
     }
 
     protected override void Verify(Context c)
@@ -658,6 +710,10 @@ public sealed class LinkLinesMatrix : LinkLinesCase
         {
             CrossFloor(c, "genepack-other-floor", _genepack.DrawPos, Up(_geneBank.DrawPos, -1), 0);
         }
+
+        CrossFloor(c, "tag-under-hud", _bpA.TrueCenter(), Up(_bedA.TrueCenter(), -1), 0);
+        BothTagged(c, "third-floor", Up(_bpA.TrueCenter(), 2), -1, Up(_bedA.TrueCenter(), 1), 0);
+        SameFloor(c, "rendering-guard-off", _bpA.TrueCenter(), _bedA.TrueCenter());
     }
 }
 
