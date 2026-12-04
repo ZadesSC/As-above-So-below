@@ -26,8 +26,18 @@ using Verse;
 //   tall-regular     The settlement again at 254x254.
 //   tall-stack-100, tall-stack-800, tall-regular-800
 //                    The same previews at both ends of Map Preview's window size slider.
+//   premise-plain    Levels off, 126 wide: the same empty tile previews as an ordinary 126x126 map.
+//   failsafe-stack, failsafe-regular
+//                    The capped previews again with the window patch's size lookup made to throw. Nothing throws,
+//                    the stack is still cropped, and Map Preview keeps its own 35x250 window for the stack.
 // The hover is driven through the widget's MapPosFromScreenPos and MakeTooltip, which is what its tooltip
 // delegate calls. The mouse itself is not moved.
+//
+// Premise check: the preview generates the whole stack and crops it because terrain noise depends on the cell's
+// position in the map. After the capped previews, the scenario settles the empty tile and generates two real colony
+// maps there with MapGenerator: an ordinary 126x126 one (levels off) and the 126x896 stack. It compares terrain cell
+// by cell: the cropped stacked preview against the real stack's surface rows, the plain preview against the real
+// plain map, and the real plain map against the real stack's surface rows.
 public sealed class MapPreviewBandsScenario : Rwtf.Scenario
 {
     private static readonly Type WindowType = AccessTools.TypeByName("MapPreview.MapPreviewWindow");
@@ -51,6 +61,7 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
     private Action restore;
     private readonly List<string> missingShots = new List<string>();
     private readonly List<string> previewed = new List<string>();
+    private TerrainDef[] previewStackSurface, previewPlain;
 
     public override void Setup(Context c)
     {
@@ -80,7 +91,7 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
     public override void Assert(Context c)
     {
         c.Check("the preview script ran to the end", failure == null, new { failure });
-        c.Check("every preview was shown", previewed.Count == 7, new { previewed });
+        c.Check("every preview was shown", previewed.Count == 10, new { previewed });
         c.Check("every screenshot was written", missingShots.Count == 0, new { missingShots });
     }
 
@@ -149,6 +160,13 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
         foreach (var _ in Preview(c, "capped-stack", emptyTile, 126, 896, 384, 126, 250f)) yield return null;
         foreach (var _ in Preview(c, "capped-regular", settlementTile, 250, 250, 0, 250, 250f)) yield return null;
 
+        settings.multiLevel = false;
+        world.info.initialMapSize = new IntVec3(126, 1, 126);
+        foreach (var _ in Preview(c, "premise-plain", emptyTile, 126, 126, 0, 126, 250f)) yield return null;
+        settings.multiLevel = true;
+        world.info.initialMapSize = new IntVec3(250, 1, 250);
+        foreach (var _ in Premise(c, emptyTile)) yield return null;
+
         settings.unclampMapSize = true;
         world.info.initialMapSize = new IntVec3(254, 1, 254);
         foreach (var _ in Preview(c, "tall-stack", emptyTile, 254, 1792, 768, 254, 250f)) yield return null;
@@ -159,12 +177,163 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
         windowSize.SetValue(800f);
         foreach (var _ in Preview(c, "tall-stack-800", emptyTile, 254, 1792, 768, 254, 800f)) yield return null;
         foreach (var _ in Preview(c, "tall-regular-800", settlementTile, 254, 254, 0, 254, 800f)) yield return null;
+
+        // Fail-safe: make the window patch's size lookup throw. The preview must still work, the window keeps Map
+        // Preview's own 126:896 shape, and the failure is logged once (see game.log with verbose logging on).
+        settings.unclampMapSize = false;
+        world.info.initialMapSize = new IntVec3(250, 1, 250);
+        windowSize.SetValue(250f);
+        FieldInfo lookup = AccessTools.Field(typeof(MapPreviewCompat), "sizeForTile");
+        FieldInfo logged = AccessTools.Field(typeof(MapPreviewCompat), "sizeLookupFailureLogged");
+        object realLookup = lookup.GetValue(null);
+        bool verbose = settings.verboseLogging;
+        lookup.SetValue(null, (Func<World, PlanetTile, MapParent, IntVec2>)((w, t, p) =>
+            throw new InvalidOperationException("size lookup disabled by the test")));
+        logged.SetValue(null, false);
+        settings.verboseLogging = true;
+        try
+        {
+            foreach (var _ in Preview(c, "failsafe-stack", emptyTile, 126, 896, 384, 126, 250f, 35f)) yield return null;
+            foreach (var _ in Preview(c, "failsafe-regular", settlementTile, 250, 250, 0, 250, 250f)) yield return null;
+            c.Check("failsafe: the lookup failure was recorded", (bool)logged.GetValue(null));
+        }
+        finally
+        {
+            lookup.SetValue(null, realLookup);
+            logged.SetValue(null, false);
+            settings.verboseLogging = verbose;
+        }
+    }
+
+    /// <summary>Generate real colony maps on the previewed tile and compare their terrain with the previews.</summary>
+    private IEnumerable<object> Premise(Context c, PlanetTile tile)
+    {
+        c.Check("premise: both previews were captured", previewStackSurface != null && previewPlain != null);
+        if (previewStackSurface == null || previewPlain == null)
+            yield break;
+        ABSettings settings = ABMod.Settings;
+        Settlement home = SettleUtility.AddNewHome(tile, Faction.OfPlayer);
+        Map plain = null, stack = null;
+        TerrainDef[] realPlain = null, realSurface = null;
+        int stackZ = 0;
+        try
+        {
+            settings.multiLevel = false;
+            plain = MapGenerator.GenerateMap(new IntVec3(126, 1, 126), home, home.MapGeneratorDef);
+            realPlain = Terrain(plain, 0, 126);
+            Current.Game.DeinitAndRemoveMap(plain, false);
+            plain = null;
+        }
+        finally
+        {
+            settings.multiLevel = true;
+        }
+        yield return null;
+
+        stack = MapGenerator.GenerateMap(new IntVec3(126, 1, 126), home, home.MapGeneratorDef);
+        stackZ = stack.Size.z;
+        realSurface = Terrain(stack, 384, 126);
+        c.Check("premise: the real colony map is a 126x896 stack", stack.Size.x == 126 && stackZ == 896,
+            new { size = stack.Size.ToString() });
+
+        float stackMatch = Match(previewStackSurface, realSurface);
+        float plainMatch = Match(previewPlain, realPlain);
+        float squareMatch = Match(realPlain, realSurface);
+        float previewSquareMatch = Match(previewPlain, realSurface);
+        var detail = new
+        {
+            stackMatch, plainMatch, squareMatch, previewSquareMatch,
+            surfaceMix = Mix(realSurface), plainMix = Mix(realPlain),
+        };
+        c.Event("premise", detail);
+        c.Check("premise: the cropped preview matches the real colony surface cell by cell", stackMatch >= 0.95f, detail);
+        c.Check("premise: an ordinary preview matches an ordinary real map of the same tile", plainMatch >= 0.95f, detail);
+        c.Check("premise: an ordinary square map of the same tile differs from the colony surface",
+            squareMatch <= stackMatch - 0.2f && previewSquareMatch <= stackMatch - 0.2f, detail);
+
+        if (media)
+        {
+            WriteTerrain(c, "premise-preview-surface.png", previewStackSurface);
+            WriteTerrain(c, "premise-real-surface.png", realSurface);
+            WriteTerrain(c, "premise-plain-map.png", realPlain);
+            WriteDiff(c, "premise-diff-preview-vs-real.png", previewStackSurface, realSurface);
+            WriteDiff(c, "premise-diff-plain-vs-real.png", realPlain, realSurface);
+        }
+
+        // Switching the current map to photograph the colony would break the rwtf context binding, so the colony is
+        // pictured by the terrain images above.
+        Current.Game.DeinitAndRemoveMap(stack, false);
+        if (home.Spawned) home.Destroy();
+        for (int i = 0; i < 10; i++) yield return null;
+    }
+
+    private static TerrainDef[] Terrain(Map map, int firstRow, int rows)
+    {
+        int w = map.Size.x;
+        var cells = new TerrainDef[w * rows];
+        for (int z = 0; z < rows; z++)
+            for (int x = 0; x < w; x++)
+                cells[z * w + x] = map.terrainGrid.TerrainAt(new IntVec3(x, 0, firstRow + z));
+        return cells;
+    }
+
+    private static float Match(TerrainDef[] a, TerrainDef[] b)
+    {
+        if (a.Length != b.Length) return 0f;
+        int same = 0;
+        for (int i = 0; i < a.Length; i++)
+            if (a[i] == b[i]) same++;
+        return same / (float)a.Length;
+    }
+
+    private static Dictionary<string, float> Mix(TerrainDef[] cells)
+    {
+        return cells.GroupBy(t => t?.defName ?? "null").OrderByDescending(g => g.Count()).Take(6)
+            .ToDictionary(g => g.Key, g => (float)Math.Round(g.Count() / (float)cells.Length, 3));
+    }
+
+    private static Color ColorOf(TerrainDef t)
+    {
+        if (t == null) return Color.magenta;
+        if (t.IsWater) return new Color(0.2f, 0.4f, 0.8f);
+        if (t.defName.Contains("Rough") || t.defName.Contains("Smooth")) return new Color(0.45f, 0.45f, 0.45f);
+        Rand.PushState(t.defName.GetHashCode());
+        Color color = Color.HSVToRGB(Rand.Value, 0.35f + 0.4f * Rand.Value, 0.55f + 0.4f * Rand.Value);
+        Rand.PopState();
+        return color;
+    }
+
+    private void WriteTerrain(Context c, string file, TerrainDef[] cells)
+    {
+        WritePng(c, file, cells.Select(ColorOf).ToArray());
+    }
+
+    private void WriteDiff(Context c, string file, TerrainDef[] a, TerrainDef[] b)
+    {
+        WritePng(c, file, a.Select((t, i) => t == b[i] ? new Color(0.92f, 0.92f, 0.92f) : new Color(0.85f, 0.1f, 0.1f)).ToArray());
+    }
+
+    private void WritePng(Context c, string file, Color[] pixels)
+    {
+        int side = (int)Math.Round(Math.Sqrt(pixels.Length));
+        const int scale = 4;
+        var tex = new Texture2D(side * scale, side * scale, TextureFormat.RGB24, false);
+        var scaled = new Color[side * scale * side * scale];
+        for (int z = 0; z < side * scale; z++)
+            for (int x = 0; x < side * scale; x++)
+                scaled[z * side * scale + x] = pixels[(z / scale) * side + x / scale];
+        tex.SetPixels(scaled);
+        tex.Apply();
+        string path = Path.Combine(c.Output, file);
+        File.WriteAllBytes(path, tex.EncodeToPNG());
+        UnityEngine.Object.Destroy(tex);
+        c.Event("screenshot", new { path });
     }
 
     /// <summary>Select a world tile, wait for Map Preview to show it, then check what it shows.
     /// A stacked map is <paramref name="rows"/> rows drawn from <paramref name="firstRow"/>.</summary>
     private IEnumerable<object> Preview(Context c, string name, PlanetTile tile, int sizeX, int sizeZ,
-        int firstRow, int rows, float windowSide)
+        int firstRow, int rows, float windowSide, float windowWidth = 0f)
     {
         // Map Preview keeps one window open and previews again when the selected tile changes.
         Find.WorldSelector.ClearSelection();
@@ -213,6 +382,11 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
 
         c.Check(name + ": the preview map is " + sizeX + "x" + sizeZ, map.Size.x == sizeX && map.Size.z == sizeZ,
             new { map = map.Size.ToString(), cap = cap.ToString(), texture = texture.width + "x" + texture.height });
+        // The widget disposes this map on the next preview, so copy the drawn rows now.
+        if (name == "capped-stack" && map.Size.z == sizeZ)
+            previewStackSurface = Terrain(map, firstRow, rows);
+        if (name == "premise-plain" && map.Size.z == sizeZ)
+            previewPlain = Terrain(map, firstRow, rows);
 
         float drawnFirst = drawn.y * texture.height, drawnRows = drawn.height * texture.height;
         float drawnColumns = drawn.width * texture.width;
@@ -220,8 +394,9 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
             Mathf.Abs(drawnFirst - firstRow) < 0.01f && Mathf.Abs(drawnRows - rows) < 0.01f
                 && Mathf.Abs(drawnColumns - sizeX) < 0.01f && drawn.x == 0f,
             new { drawnFirst, drawnRows, drawnColumns });
-        c.Check(name + ": the window is a " + windowSide + " square",
-            Mathf.Abs(box.width - windowSide) < 1f && Mathf.Abs(box.height - windowSide) < 1f,
+        if (windowWidth <= 0f) windowWidth = windowSide;
+        c.Check(name + ": the window is " + windowWidth + " wide and " + windowSide + " tall",
+            Mathf.Abs(box.width - windowWidth) < 1f && Mathf.Abs(box.height - windowSide) < 1f,
             new { box.width, box.height });
 
         // Hover the top, middle and bottom of the drawn rect, as the widget's tooltip delegate does.
