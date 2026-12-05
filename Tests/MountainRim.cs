@@ -579,12 +579,16 @@ public sealed class RooftopKindsScenario : Rwtf.Scenario
 //                   - the mountain top cell beside the laid floor links to it, so no lip or outline faces the floor;
 //                   - every solid kind beside open air (built rooftop, thin rock rooftop, laid floor, plateau soil and
 //                     mountain top) casts a drop shadow into the open air cell;
-//                   - the thin rock rooftop links to the mountain top beside it.
+//                   - the thin rock rooftop links to the mountain top beside it;
+//                   - a painted floor cell at the drop keeps its paint colour in the cap's inset;
+//                   - on a mountain top cell beside soil at a drop, the soil's fade is queued above the lip inset,
+//                     and every cap material there is queued below the cutout family;
+//                   - a power conduit and a sleeping spot on rim cells sit above everything the cap draws there.
+//                   Pollution needs Biotech, so the polluted rim check only runs when Biotech is active.
 //                   Also times a full-map regeneration of the cap layer (event "cap-regen-ms").
 //                   With "media" set to 1 on a --rendered run the checks are skipped (so an older build still takes
 //                   its photos) and it photographs the garden, a natural rim facing each of N, S, E and W, plateau ground
-//                   at the gutter, and any "shots" ("x:z:size" separated by ";"). Parameter "cliff" sets the cap
-//                   layer's CliffFaceDepth before the photos (shading comparisons).
+//                   at the gutter, and any "shots" ("x:z:size" separated by ";").
 public sealed class EdgeLookScenario : Rwtf.Scenario
 {
     public override string Id => "aasb.edge-look";
@@ -652,6 +656,23 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         map.roofCollapseBuffer.Clear();
         foreach (IntVec3 x in Floor) tg.SetTerrain(Up(map, x), TerrainDefOf.WoodPlankFloor);
         foreach (IntVec3 x in Soil) tg.SetTerrain(Up(map, x), TerrainDefOf.Soil);
+        ColorDef paint = DefDatabase<ColorDef>.AllDefs.Where(d => d.colorType == ColorType.Structure)
+            .OrderByDescending(d => d.color.r - d.color.g - d.color.b).FirstOrDefault();
+        if (paint != null)
+            foreach (IntVec3 x in Floor) tg.SetTerrainColor(Up(map, x), paint);
+        IntVec3 paintedRim = Up(map, new IntVec3(Floor.minX + 1, 0, Floor.minZ));
+        bool biotech = ModsConfig.BiotechActive;
+        IntVec3 pollutedRim = Up(map, new IntVec3(Soil.maxX, 0, Soil.minZ + 3));
+        if (biotech)
+            map.pollutionGrid.SetPolluted(pollutedRim, true);
+        // Things that stand on rim cells: a conduit on soil, floor and mountain top at a drop, a spot on the floor.
+        var rimThings = new List<Thing>
+        {
+            GenSpawn.Spawn(ThingDefOf.PowerConduit, Up(map, new IntVec3(Soil.maxX, 0, Soil.minZ + 1)), map),
+            GenSpawn.Spawn(ThingDefOf.PowerConduit, Up(map, new IntVec3(Floor.minX, 0, Floor.minZ)), map),
+            GenSpawn.Spawn(ThingDefOf.PowerConduit, Up(map, new IntVec3(Thick.maxX, 0, Thick.minZ)), map),
+            GenSpawn.Spawn(DefDatabase<ThingDef>.GetNamed("SleepingSpot"), Up(map, new IntVec3(Floor.maxX, 0, Floor.minZ)), map),
+        };
         foreach (IntVec3 x in new CellRect(origin.x, origin.z, W, H))
             map.fogGrid.Unfog(Up(map, x));
         string Row(int z) => new string(Enumerable.Range(0, W).Select(i =>
@@ -665,14 +686,16 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
 
         // Link: the mountain top cell west of the laid floor (#19).
         var capType = typeof(SectionLayer_ABMountainCap);
-        var linked = AccessTools.Method(capType, "Linked");
+        var linkedMethod = AccessTools.Method(capType, "Linked");
+        // Linked(map, c) since round 2 of #122; Linked(map, grid, cap, c) before.
+        Func<IntVec3, bool> linkedAt = x => (bool)linkedMethod.Invoke(null, linkedMethod.GetParameters().Length == 2
+            ? new object[] { map, x } : new object[] { map, tg, ABDefOf.AB_MountainTop, x });
         IntVec3 floorWest = Up(map, new IntVec3(Floor.minX - 1, 0, Floor.minZ + 1));
         IntVec3 floorCell = Up(map, new IntVec3(Floor.minX, 0, Floor.minZ + 1));
-        bool linksFloor = (bool)linked.Invoke(null, new object[] { map, tg, ABDefOf.AB_MountainTop, floorCell });
+        bool linksFloor = linkedAt(floorCell);
         IntVec3 thinEast = Up(map, new IntVec3(Thin.maxX, 0, Thin.minZ + 1));
-        bool thinLinksCap = (bool)linked.Invoke(null, new object[] { map, tg, ABDefOf.AB_MountainTop,
-            Up(map, new IntVec3(Thick.minX, 0, Thick.minZ + 1)) });
-        bool capLinksThin = (bool)linked.Invoke(null, new object[] { map, tg, ABDefOf.AB_MountainTop, thinEast });
+        bool thinLinksCap = linkedAt(Up(map, new IntVec3(Thick.minX, 0, Thick.minZ + 1)));
+        bool capLinksThin = linkedAt(thinEast);
 
         // Drop shadows: the open air cell beside each solid kind.
         var shadows = new Dictionary<string, bool>
@@ -685,6 +708,35 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         };
         c.Event("edge-links", new { floorWest = floorWest.ToString(), floorCell = floorCell.ToString(), linksFloor,
             thinLinksCap, capLinksThin, shadows });
+
+        // Paint and pollution on rim cells: the cap's materials there carry them.
+        Material paintedMat = paint != null ? tg.GetMaterial(TerrainDefOf.WoodPlankFloor, false, paint) : null;
+        bool paintKept = paintedMat != null && CapMaterialsIn(map, paintedRim).Any(m => Near(m.color, paintedMat.color));
+        Material pollutedMat = tg.GetMaterial(TerrainDefOf.Soil, true, null);
+        bool pollutionKept = biotech && CapMaterialsIn(map, pollutedRim).Any(m => m.mainTexture == pollutedMat.mainTexture);
+        c.Event("rim-paint", new { paint = paint?.defName, cell = paintedRim.ToString(),
+            painted = paintedMat != null ? paintedMat.color.ToString() : null, paintKept, biotech, pollutedRim = pollutedRim.ToString(), pollutionKept,
+            capMaterials = CapMaterialsIn(map, paintedRim).Select(m => m.name + " " + m.color + " q" + m.renderQueue).ToArray() });
+
+        // Queue order on a mountain top rim cell beside soil: field < tile < inset < soil fade, all below cutout.
+        IntVec3 soilRim = Up(map, new IntVec3(Soil.minX - 1, 0, Soil.minZ));
+        var insetClones = AccessTools.Field(capType, "insetClones")?.GetValue(null) as Dictionary<Material, Material>;
+        var fadeClones = AccessTools.Field(capType, "fadeClones")?.GetValue(null) as Dictionary<Material, Material>;
+        List<Material> soilRimMats = CapMaterialsIn(map, soilRim);
+        int insetQueue = soilRimMats.Where(m => insetClones != null && insetClones.ContainsValue(m)).Select(m => m.renderQueue).DefaultIfEmpty(-1).Max();
+        int fadeQueue = soilRimMats.Where(m => fadeClones != null && fadeClones.ContainsValue(m)).Select(m => m.renderQueue).DefaultIfEmpty(-1).Min();
+        int cutout = ShaderDatabase.Cutout.renderQueue;
+        int capMaxQueue = soilRimMats.Select(m => m.renderQueue).DefaultIfEmpty(-1).Max();
+        c.Event("rim-queues", new { cell = soilRim.ToString(), insetQueue, fadeQueue, cutout, capMaxQueue,
+            materials = soilRimMats.Select(m => m.name + " q" + m.renderQueue).ToArray() });
+
+        // Things on rim cells sit above the cap's geometry there.
+        var thingAltitudes = rimThings.Select(t => new
+        {
+            thing = t.def.defName, cell = t.Position.ToString(), altitude = t.def.altitudeLayer.AltitudeFor(),
+            capTop = CapTopIn(map, t.Position),
+        }).ToList();
+        c.Event("rim-things", thingAltitudes);
 
         // Full-map cap layer regeneration, five passes.
         var times = new List<double>();
@@ -720,7 +772,54 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             new { thinLinksCap, capLinksThin });
         foreach (var kv in shadows)
             c.Check("a drop shadow falls into open air beside " + kv.Key, kv.Value);
+        c.Check("a painted floor cell at the drop keeps its paint colour in the cap's inset", paintKept,
+            new { paint = paint?.defName, cell = paintedRim.ToString() });
+        if (biotech)
+            c.Check("a polluted soil cell at the drop keeps its polluted look in the cap's inset", pollutionKept);
+        else
+            c.Event("rim-pollution-skipped", new { reason = "Biotech is not active on the pinned Core world" });
+        c.Check("on a mountain top rim cell beside soil, the soil fade is queued above the lip inset",
+            insetQueue > 0 && fadeQueue > insetQueue, new { insetQueue, fadeQueue });
+        c.Check("every cap material on that rim cell is queued below the cutout family", capMaxQueue > 0 && capMaxQueue < cutout,
+            new { capMaxQueue, cutout });
+        foreach (var t in thingAltitudes)
+            c.Check("the cap draws below a " + t.thing + " on a rim cell", t.capTop > 0f && t.capTop < t.altitude,
+                new { t.cell, t.capTop, t.altitude });
     }
+
+    /// <summary>The cap layer's materials with geometry inside the cell, after regenerating its section.</summary>
+    static List<Material> CapMaterialsIn(Map map, IntVec3 cell)
+    {
+        var mats = new List<Material>();
+        foreach (LayerSubMesh sub in CapSubMeshesIn(map, cell))
+            if (!mats.Contains(sub.material))
+                mats.Add(sub.material);
+        return mats;
+    }
+
+    /// <summary>The highest altitude of the cap's own geometry inside the cell (the drop shadow excluded).</summary>
+    static float CapTopIn(Map map, IntVec3 cell)
+    {
+        float top = -1f;
+        foreach (LayerSubMesh sub in CapSubMeshesIn(map, cell))
+            foreach (Vector3 v in sub.verts)
+                if (Inside(v, cell))
+                    top = Mathf.Max(top, v.y);
+        return top;
+    }
+
+    static IEnumerable<LayerSubMesh> CapSubMeshesIn(Map map, IntVec3 cell)
+    {
+        SectionLayer layer = map.mapDrawer.SectionAt(cell).GetLayer(typeof(SectionLayer_ABMountainCap));
+        layer.Regenerate();
+        foreach (LayerSubMesh sub in layer.subMeshes)
+            if (sub.material != MatBases.EdgeShadow && sub.verts.Any(v => Inside(v, cell)))
+                yield return sub;
+    }
+
+    static bool Inside(Vector3 v, IntVec3 cell) => v.x > cell.x && v.x < cell.x + 1 && v.z > cell.z && v.z < cell.z + 1;
+
+    static bool Near(Color a, Color b) => Mathf.Abs(a.r - b.r) < 0.01f && Mathf.Abs(a.g - b.g) < 0.01f && Mathf.Abs(a.b - b.b) < 0.01f;
 
     /// <summary>True when the cap layer's EdgeShadow mesh shades a vertex inside the cell.</summary>
     static bool ShadowIn(Map map, IntVec3 cell)
@@ -749,17 +848,6 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             return;
         Map map = c.Map;
         var bands = ABBands.CompOf(map);
-        string cliff = c.Parameter("cliff", "");
-        if (cliff != "")
-        {
-            FieldInfo depth = AccessTools.Field(typeof(SectionLayer_ABMountainCap), "CliffFaceDepth");
-            c.Event("cliff-shading", new { requested = cliff, available = depth != null });
-            if (depth != null)
-            {
-                depth.SetValue(null, int.Parse(cliff));
-                map.mapDrawer.RegenerateEverythingNow();
-            }
-        }
         string tag = c.Parameter("shotTag", "");
         var shots = new List<RimShots.Shot>();
         void Add(string name, IntVec3 groundCentre, float size, bool sky = false) =>
@@ -768,6 +856,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         Add("three-tops-garden", Thin.CenterCell, 5f);
         Add("floor19", Floor.CenterCell, 4.5f);
         Add("rooftop-air", Built.CenterCell, 4f);
+        Add("rim-things", new IntVec3(Floor.CenterCell.x, 0, Floor.minZ), 3f);
         Add("plateau-drop", Soil.CenterCell, 5.5f);
 
         // Natural rim spots: open mountain top with a straight run of five drops on one side.
