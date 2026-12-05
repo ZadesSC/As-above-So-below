@@ -26,7 +26,7 @@ internal static class ABRoofRemoval
 
         IntVec3 upper = bands.Translate(cell, upperBand);
         if (!upper.InBounds(map) || bands.InGutter(upper)
-            || ABSkySync.DerivedLayerAt(map.terrainGrid, upper) != ABDefOf.AB_RoofSurface)
+            || !ABBands.IsRooftop(ABSkySync.DerivedLayerAt(map.terrainGrid, upper)))
             return null;
 
         Thing occupant = ABSkySync.RooftopOccupant(map, upper);

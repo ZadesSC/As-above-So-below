@@ -41,6 +41,26 @@
     </affordances>
   </TerrainDef>
 
+  <!-- Above a thin rock roof (#68). Same walkability, buildability and affordances as
+       AB_RoofSurface. It reuses the mountain top texture until it gets its own (#119). -->
+  <TerrainDef>
+    <defName>AB_ThinRockRooftop</defName>
+    <label>thin rock rooftop</label>
+    <description>The bare stone top of a thin rock roof on the level below. Sturdy enough to walk on and build on.</description>
+    <texturePath>Terrain/AB_MountainTop</texturePath>
+    <edgeType>Hard</edgeType>
+    <renderPrecedence>229</renderPrecedence>
+    <layerable>false</layerable>
+    <passability>Standable</passability>
+    <pathCost>1</pathCost>
+    <fertility>0</fertility>
+    <affordances>
+      <li>Light</li>
+      <li>Medium</li>
+      <li>Heavy</li>
+    </affordances>
+  </TerrainDef>
+
   <!-- The top of a wall on the level below: you may BUILD on it (so walls stack into a
        tower) but you may not WALK on it. Impassable + full affordances is exactly how
        vanilla treats deep water under a bridge - construction only needs the builder to

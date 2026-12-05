@@ -25,7 +25,8 @@ namespace AsAboveSoBelow
     /// guard. False comments outlive their truth window; date them or delete them.)
     ///
     /// THE RULE, in precedence order, applied to the cell one Slot above `below`:
-    ///   1. constructed or thin rock roof below -> AB_RoofSurface (buildable AND walkable)
+    ///   1. constructed or thin rock roof below -> a rooftop (buildable AND walkable):
+    ///      AB_ThinRockRooftop over thin rock, AB_RoofSurface over a built roof (#68)
     ///   2. natural roof below        -> AB_MountainTop (mountain mass)
     ///   3. roof-holding edifice below -> AB_WallTop    (buildable, NOT walkable): walls,
     ///      doors, columns, natural rock - things a structure can stand on
@@ -119,7 +120,7 @@ namespace AsAboveSoBelow
         {
             return t != null
                 && (t == ABDefOf.AB_OpenAir
-                    || t == ABDefOf.AB_RoofSurface
+                    || ABBands.IsRooftop(t)
                     || t == ABDefOf.AB_WallTop);
         }
 
@@ -284,11 +285,25 @@ namespace AsAboveSoBelow
             deferredCells.CopyTo(cells);
             deferredCells.Clear();
             Array.Sort(cells);
-            for (int i = 0; i < cells.Length; i++)
+            flushingLoad = true;
+            try
             {
-                SyncAbove(map, map.cellIndices.IndexToCell(cells[i]));
+                for (int i = 0; i < cells.Length; i++)
+                {
+                    SyncAbove(map, map.cellIndices.IndexToCell(cells[i]));
+                }
+            }
+            finally
+            {
+                flushingLoad = false;
             }
         }
+
+        /// <summary>True while FlushDeferred replays a load. The load replay never swaps one
+        /// rooftop kind for the other: a save from before #68 keeps AB_RoofSurface over thin
+        /// rock (owner decision, no save re-derive). The next live roof or edifice change on
+        /// that column derives the thin rock rooftop.</summary>
+        private static bool flushingLoad;
 
         /// <summary>Recompute the cell directly above <paramref name="below"/>.</summary>
         public static void SyncAbove(Map map, IntVec3 below)
@@ -337,6 +352,10 @@ namespace AsAboveSoBelow
             {
                 return;
             }
+            if (flushingLoad && ABBands.IsRooftop(current) && ABBands.IsRooftop(want))
+            {
+                return; // load replay keeps the saved rooftop kind
+            }
             if (want == ABDefOf.AB_OpenAir && RooftopOccupant(map, target) != null)
             {
                 // Ground is never dissolved out from under a standing pawn or building
@@ -381,7 +400,7 @@ namespace AsAboveSoBelow
             bool flag = ABOrbitRules.ProjectsUpperLevel(map, below);
             if (IsRooftopRoof(roofDef))
             {
-                return flag ? ABDefOf.AB_RoofSurface : ABDefOf.AB_OpenAir;
+                return flag ? ABBands.RooftopFor(roofDef) : ABDefOf.AB_OpenAir;
             }
 
             if (roofDef != null)
@@ -489,6 +508,7 @@ namespace AsAboveSoBelow
             {
                 return sb.Append(" -> no change needed (already correct)").ToString();
             }
+            // SyncAbove's load-replay gate (flushingLoad) never applies to a live probe.
             if (want == ABDefOf.AB_OpenAir && RooftopOccupant(map, target) != null)
             {
                 return sb.Append(" -> STOP: a pawn or building stands on the target"
@@ -558,7 +578,7 @@ namespace AsAboveSoBelow
                         if (!ABOrbitRules.ProjectsUpperLevel(map, below))
                             continue;
 
-                        grid.SetTerrain(c, ABDefOf.AB_RoofSurface);
+                        grid.SetTerrain(c, ABBands.RooftopFor(roof));
                     }
                     else
                     {

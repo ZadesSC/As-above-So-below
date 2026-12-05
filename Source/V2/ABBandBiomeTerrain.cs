@@ -26,7 +26,7 @@ namespace AsAboveSoBelow
     /// ⚠ ADDITIVE, NOT AUTHORITATIVE. This decorates terrain the band generators authored;
     /// it does not replace them. Stone-category and water cells are skipped, as
     /// <c>TileMutatorWorker_Patches</c> skips them, and so are <c>AB_MountainTop</c> and
-    /// <c>AB_RoofSurface</c>, so a cavern's rock floor, a tarn's water, the upper-floor
+    /// both rooftop terrains, so a cavern's rock floor, a tarn's water, the upper-floor
     /// mountain mass and rooftops survive, and only the ordinary ground picks up the
     /// biome's blotches. The
     /// alternative - re-running <c>GenStep_Terrain</c> under the band scope - would give two
@@ -54,8 +54,8 @@ namespace AsAboveSoBelow
         /// Called from inside the band scope with the terrain guard armed, so
         /// <c>ABBandScope.AllowTerrainWrite</c> refuses out-of-band writes, void cells,
         /// hazardous terrain at a drop and, on upper floors, writes over
-        /// <c>AB_MountainTop</c> and <c>AB_RoofSurface</c>. The skip below repeats the last
-        /// one so this pass stays correct on its own.
+        /// <c>AB_MountainTop</c> and rooftops. The skip below repeats the last one so this
+        /// pass stays correct on its own.
         /// </summary>
         internal static void PaintBand(Map map, CellRect rect, BiomeDef biome, int band)
         {
@@ -80,11 +80,11 @@ namespace AsAboveSoBelow
                         continue;
                     }
                     // Skip stone and water, as TileMutatorWorker_Patches does. Also skip
-                    // AB_MountainTop and AB_RoofSurface: neither has a stone category, but one
-                    // marks the upper-floor mountain mass and the other a roof below, and
-                    // painting either removes the rim (#88).
+                    // AB_MountainTop and rooftops: none has a stone category, but one marks
+                    // the upper-floor mountain mass and the others a roof below, and painting
+                    // them removes the rim (#88).
                     if (cur.categoryType == TerrainDef.TerrainCategoryType.Stone || cur.IsWater
-                        || cur == ABDefOf.AB_MountainTop || cur == ABDefOf.AB_RoofSurface)
+                        || cur == ABDefOf.AB_MountainTop || ABBands.IsRooftop(cur))
                     {
                         continue;
                     }
@@ -95,7 +95,12 @@ namespace AsAboveSoBelow
                         if (t != null && t != cur)
                         {
                             map.terrainGrid.SetTerrain(c, t);
-                            painted++;
+                            // The terrain guard can refuse the write; count only real changes.
+                            if (map.terrainGrid.TerrainAt(c) == t)
+                            {
+                                cur = t;
+                                painted++;
+                            }
                         }
                     }
                 }
