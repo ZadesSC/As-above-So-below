@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "919c77c3e96963b33d94595bdc48875018f1990571cec01bcba2197f06fbb4b1",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "3248e5c9cb9cc5f6b089968ec2762569dc69cf0beea154e77f6e846aab262dd3",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -235,10 +235,10 @@
     "Source/V2/SectionLayer_ABBelowShadows.cs": "3935736f869c404dea2df7b3fd99450b722038e2a2be438ab1876cae8e72b16b",
     "Source/V2/SectionLayer_ABBelowSnow.cs": "6294ea12e776c04ae865fd6a64cda6c55688dcaad936731d425667c18b6561e2",
     "Source/V2/SectionLayer_ABBelowV2.cs": "0cd25f282e154a5f046b88ef2585637e43a37a665a02063bb6be5e5993e99d13",
-    "Source/V2/SectionLayer_ABCapSnow.cs": "92a28d073339dbe690ee56325bc52e007839ea2c53d05eab34509536d219147f",
-    "Source/V2/SectionLayer_ABDepthShade.cs": "ef267d290656b9b1b0dee794b1ca60685a8ecbac0f411250fd9beae7e81c3305",
-    "Source/V2/SectionLayer_ABMountainCap.cs": "61768ad3f04e25c2f18c79bd4c9edffa37203544ced75c8f01e657cf0093bd6b",
-    "Source/V2/SectionLayer_ABRockRootFill.cs": "0beaa741d9431a8d5b4db27d8152db74ea6057ad9f338fbef04f20ff565c2397",
+    "Source/V2/SectionLayer_ABCapSnow.cs": "e5be1a3dd9141dad06ca1060f8bd3c1f2a437e983810c313e02cee6bc99c6187",
+    "Source/V2/SectionLayer_ABDepthShade.cs": "7bd3c98adb781ae2230bd15d94561889c346596c55eac11c8612072b1e19c893",
+    "Source/V2/SectionLayer_ABMountainCap.cs": "07ef3e5eaa2ee674588e4682bb123eae5bf16d4e20300d39b58cf1a677ad685a",
+    "Source/V2/SectionLayer_ABRockRootFill.cs": "b8b0f7d6793f9c41676584adb192adae4a87e8515b772b255db8d1fe9e5f041f",
     "Source/V2/Showcase.cs": "f22b1218c962cfc97aa1eb6f776db0dea96b249217a3ca6a55e1244a98e2fdab",
     "Source/V2/ShowcaseUnloadWatcher.cs": "75c57490e684feba43439313f59a34ccebeabcfb1eb8b54f2e7f544347768043",
     "Source/VehicleRamps/AASBVehicleRamps.csproj": "2659816ceef590ea846bc99a2572d573fb610d846094d3c65daaa7757055c3e0",
