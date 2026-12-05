@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "ecab2b1cc04c461ad1486eed225911a9666f18fd973f9411b8fd97af46405230",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "3f8ccdbc98ba628071e957fb16d2d5ff05c28c606c5aecaf4ff169312c3ae189",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -232,11 +232,11 @@
     "Source/V2/Patch_WorldCameraDriver_ABBandParallax.cs": "ed6173aeb18fbc4740e4cd92bbb6dde85bc72f16ba40ea3419e71731b3b17594",
     "Source/V2/PlaceWorker_ABLinkApproach.cs": "2a5d35727bb69715ae4af0d3cc942f44d491ac51f6ff3adf2bd756adaec371f1",
     "Source/V2/SectionLayer_ABBelowLighting.cs": "bfab07c9c777692386983036cfd5d6c49d1f9d71678b3949d758bfa32fb11c31",
-    "Source/V2/SectionLayer_ABBelowShadows.cs": "ee96610274719c6c64bfa650ce43222d561a07a1956cfae06d8c28d6d58a3e73",
-    "Source/V2/SectionLayer_ABBelowSnow.cs": "07a050be7623731c5b4ec81e68811c440ae2600e4a77b07ab9b8fbb3936c3355",
-    "Source/V2/SectionLayer_ABBelowV2.cs": "f9075ed209407b0b50a3d1c41e545258a332a33863ac23ed8d97cb92866799ad",
+    "Source/V2/SectionLayer_ABBelowShadows.cs": "1d59db636283d97d619a7eb602dc18ea5c208a68986c4fec4dbe845670ab2fd0",
+    "Source/V2/SectionLayer_ABBelowSnow.cs": "6294ea12e776c04ae865fd6a64cda6c55688dcaad936731d425667c18b6561e2",
+    "Source/V2/SectionLayer_ABBelowV2.cs": "35e2e730b9369f19a4d9b08d230ec30db69ecb9621e3746ed21f358a7d0c1689",
     "Source/V2/SectionLayer_ABCapSnow.cs": "b1b6d3d853f103dd839f56756a91008051cd535d602fc5c6b0f6fbc1d2943c7a",
-    "Source/V2/SectionLayer_ABDepthShade.cs": "5445c063a7ab78117a13b176fe39eee6b33d5bcc20e032973ce0161828c4a9e4",
+    "Source/V2/SectionLayer_ABDepthShade.cs": "38b8c060f0ca98739ff73fa36132d3878a8ab703c3ad4f078339d52d4e2696e5",
     "Source/V2/SectionLayer_ABMountainCap.cs": "a15e544a79d1cc2420b1d5373676c23b86678f34d7db40514bb5d6e176bd2ab3",
     "Source/V2/SectionLayer_ABRockRootFill.cs": "3063cdd5b1836dc25b6dfde3589932d5d451dd60812daee79dd55876a39a1ca6",
     "Source/V2/Showcase.cs": "f22b1218c962cfc97aa1eb6f776db0dea96b249217a3ca6a55e1244a98e2fdab",
