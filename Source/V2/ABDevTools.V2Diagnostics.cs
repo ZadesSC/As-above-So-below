@@ -45,7 +45,7 @@ namespace AsAboveSoBelow
         private static void V2ToggleLedgeRockTile()
         {
             SectionLayer_ABMountainCap.LedgeRockTile = !SectionLayer_ABMountainCap.LedgeRockTile;
-            Messages.Message("AB2: ledge rock tile " + (SectionLayer_ABMountainCap.LedgeRockTile ? "ON (option 3)" : "OFF (field plus rim tiles)"), MessageTypeDefOf.TaskCompletion, historical: false);
+            Messages.Message("AB2: ledge rock tile " + (SectionLayer_ABMountainCap.LedgeRockTile ? "ON (ground under ledge rock corners)" : "OFF (no ground under ledge rock corners)"), MessageTypeDefOf.TaskCompletion, historical: false);
             V2ApplyBisect();
         }
 

@@ -48,17 +48,17 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            // Sample the MAX across every terrain family we stand on (the
-            // BelowQueueCeiling / WallRevealQueue lesson: terrain shader
-            // families do NOT share one queue, and sampling Soil alone can
-            // park the fill under another family's terrain).
+            // The highest queue of any drawn land terrain (vanilla gives each terrain
+            // 2000 + renderPrecedence), so a rim cell's own terrain never draws over the cap.
+            // Water is left out: its shaders sit in their own queues.
             int terrain = 0;
-            terrain = MaxQ(terrain, TerrainDefOf.Soil?.graphic?.MatSingle);
-            terrain = MaxQ(terrain, ABDefOf.AB_RoofSurface?.graphic?.MatSingle);
-            terrain = MaxQ(terrain, ABDefOf.AB_ThinRockRooftop?.graphic?.MatSingle);
-            terrain = MaxQ(terrain, ABDefOf.AB_MountainTop?.graphic?.MatSingle);
-            terrain = MaxQ(terrain, TerrainDefOf.MetalTile?.graphic?.MatSingle);
-            terrain = MaxQ(terrain, TerrainDefOf.WoodPlankFloor?.graphic?.MatSingle);
+            foreach (TerrainDef def in DefDatabase<TerrainDef>.AllDefsListForReading)
+            {
+                if (def != null && !def.dontRender && !def.IsWater)
+                {
+                    terrain = MaxQ(terrain, def.graphic?.MatSingle);
+                }
+            }
             if (ShaderDatabase.TerrainHard != null && ShaderDatabase.TerrainHard.renderQueue >= 500)
             {
                 terrain = Mathf.Max(terrain, ShaderDatabase.TerrainHard.renderQueue);
@@ -68,7 +68,7 @@ namespace AsAboveSoBelow
                 terrain = 2000;
             }
             int cutout = ShaderDatabase.Cutout != null ? ShaderDatabase.Cutout.renderQueue : terrain + 450;
-            // Above every terrain, and far enough below the cutout family that the field
+            // Above every land terrain, and far enough below the cutout family that the field
             // (lowQueue), tiles (+1), insets (+2) and meadow fades (+3 + up to 40) all fit
             // under it in that order. Edge shadows (above cutout) draw over all of them.
             lowQueue = Mathf.Min(terrain + 1, cutout - 50);
@@ -523,8 +523,6 @@ namespace AsAboveSoBelow
         /// rule and letting it drift.</summary>
         internal static void MassFanCoverage(Map map, IntVec3 source, bool[] covered)
         {
-            TerrainGrid grid = map.terrainGrid;
-            TerrainDef cap = ABDefOf.AB_MountainTop;
             ABNineFan.CoverInterior(covered,
                 Linked(map, source + IntVec3.North),
                 Linked(map, source + IntVec3.South),
@@ -594,7 +592,6 @@ namespace AsAboveSoBelow
                     return;
                 }
                 TerrainGrid grid = map.terrainGrid;
-                TerrainDef cap = ABDefOf.AB_MountainTop;
                 IntVec3 toGround = new IntVec3(0, 0, -bands.Slot);
                 ThingDef fallbackRock = FallbackRock(map);
                 // Over terrain, terrain edges and the rock root fill (TerrainScatter), and
@@ -631,6 +628,7 @@ namespace AsAboveSoBelow
                     bool sw = Linked(map, cell + IntVec3.South + IntVec3.West);
                     bool se = Linked(map, cell + IntVec3.South + IntVec3.East);
                     int mask = (n ? 1 : 0) | (e ? 2 : 0) | (s ? 4 : 0) | (w ? 8 : 0);
+                    ABNineFan.CoverInterior(rimKeep, n, s, e, w, sw, nw, ne, se);
                     if (surface != RimSurface.Mass && mask == 15)
                     {
                         continue; // ground or a floor away from any drop: vanilla draws it
@@ -647,12 +645,12 @@ namespace AsAboveSoBelow
                         // from open sides; an edge cell's rounded atlas corners show the ground the
                         // rock root fill picks there instead, when it picks one.
                         bool rootFillUnder = mask != 15 && atlas != null && SectionLayer_ABRockRootFill.Enabled
-                            && SectionLayer_ABRockRootFill.TryPickLedgeGround(map, bands, grid, cap, cell, out _, out _, out _);
+                            && SectionLayer_ABRockRootFill.TryPickLedgeGround(map, bands, grid, ABDefOf.AB_MountainTop, cell, out _, out _, out _);
                         if (!rootFillUnder)
                         {
                             emitted |= EmitFieldAt(this, map, cell, y, rough, n, s, e, w, sw, nw, ne, se);
                         }
-                        emitted |= EmitMeadowFade(map, grid, cell, y);
+                        emitted |= EmitMeadowFade(map, grid, cell, y, rimKeep);
                     }
                     if (mask == 15)
                     {
@@ -669,8 +667,7 @@ namespace AsAboveSoBelow
                         continue;
                     }
 
-                    // The lip and outline: the atlas edge tile for this cell's open sides, with
-                    // vanilla's corner fillers.
+                    // The lip and outline: the atlas edge tile for this cell's open sides.
                     Material tile = QueueClone(MaterialAtlasPool.SubMaterialFromAtlas(atlas, (LinkDirections)mask));
                     if (tile == null)
                     {
@@ -679,31 +676,20 @@ namespace AsAboveSoBelow
                     LayerSubMesh tileMesh = GetSubMesh(tile);
                     AddQuad(tileMesh, cell.x, cell.z, cell.x + 1, cell.z + 1, y, White, White);
                     emitted = true;
-                    if (CornerFillersEnabled)
-                    {
-                        if (sw && s && w)
-                        {
-                            AddCornerFiller(tileMesh, map, cell, -1, -1, y, White);
-                        }
-                        if (nw && n && w)
-                        {
-                            AddCornerFiller(tileMesh, map, cell, -1, 1, y, White);
-                        }
-                        if (ne && n && e)
-                        {
-                            AddCornerFiller(tileMesh, map, cell, 1, 1, y, White);
-                        }
-                        if (se && s && e)
-                        {
-                            AddCornerFiller(tileMesh, map, cell, 1, -1, y, White);
-                        }
-                    }
 
                     // The cell's own surface over the tile's flat interior, fading out just
                     // inside the lip, so the edge reads as rough stone, soil or floor ending in a
                     // rock lip rather than a band of flat colour.
                     TerrainDef inner = surface == RimSurface.Mass ? rough : top;
-                    emitted |= EmitLipInset(this, map, cell, 0, y + LipInsetAltBias, inner, n, e, s, w, nw, ne, sw, se);
+                    bool insetDrawn = EmitLipInset(this, map, cell, 0, y + LipInsetAltBias, inner, n, e, s, w, nw, ne, sw, se);
+                    if (!insetDrawn)
+                    {
+                        AddCornerFillers(tileMesh, map, cell, y, n, e, s, w, nw, ne, sw, se);
+                    }
+                    if (surface != RimSurface.Mass)
+                    {
+                        emitted |= EmitGroundFadesAt(this, map, cell, 0, y, fanCovered, meadowAdj, rimKeep);
+                    }
                 }
 
                 if (emitted)
@@ -830,9 +816,8 @@ namespace AsAboveSoBelow
             return true;
         }
 
-        /// <summary>The inset over an edge tile must win the depth test against the corner
-        /// fillers, which depth-write at +0.03 rising to +0.04 at their north edge
-        /// (NorthAltBias); the meadow fade fans sit above it.</summary>
+        /// <summary>The inset sits above its edge tile, which depth-writes (cutout), and under
+        /// the fade fans (+0.05).</summary>
         private const float LipInsetAltBias = 0.045f;
 
         /// <summary>How far into the cell the inset reaches full strength from an open side:
@@ -905,9 +890,7 @@ namespace AsAboveSoBelow
             zs[0] = 0f;
             zs[1] = SouthLipInset;
             zs[2] = 1f - LipInset;
-            // The north corner fillers reach past the cell top (vanilla's ShiftUp); over a
-            // linked north side the inset runs on to cover them, or they show as a dark line.
-            zs[3] = n ? 1f + FillerNorthShift + 0.01f : 1f;
+            zs[3] = 1f;
             int first = sub.verts.Count;
             for (int row = 0; row < 4; row++)
             {
@@ -1026,9 +1009,8 @@ namespace AsAboveSoBelow
             return clone;
         }
 
-        /// <summary>Fade fans sit this far above the tile quads, the corner fillers (+0.03,
-        /// +0.04 at their north edge) and the lip insets: the atlas family depth-writes, so the
-        /// fan must win the depth test outright.</summary>
+        /// <summary>Fade fans sit this far above the tile quads and the lip insets (+0.045): the
+        /// atlas family depth-writes, so the fan must win the depth test outright.</summary>
         private const float MeadowFadeAltBias = 0.05f;
 
         private readonly bool[] fanCovered = new bool[9];
@@ -1044,15 +1026,14 @@ namespace AsAboveSoBelow
         /// the meadow cell. Replaces the run-44 flat-tone skirt strips, which read as a
         /// painted gradient rather than grass creeping onto rock.
         /// </summary>
-        private bool EmitMeadowFade(Map map, TerrainGrid grid, IntVec3 c, float y)
+        private bool EmitMeadowFade(Map map, TerrainGrid grid, IntVec3 c, float y, bool[] keep)
         {
-            return EmitMeadowFadeAt(this, map, grid, c, 0, y, fanCovered, meadowAdj);
+            return EmitMeadowFadeAt(this, map, grid, c, 0, y, fanCovered, meadowAdj, keep);
         }
 
-        /// <summary>Static form, so the see-below view can emit the same fans one or more
-        /// bands up. Scratch arrays come from the caller rather than being allocated per
-        /// cell - this runs for every mass cell of every section bake.</summary>
-        /// <summary>The neighbour each slot of the meadow scratch array samples, in order.</summary>
+        private readonly bool[] rimKeep = new bool[9];
+
+        /// <summary>The neighbour each slot of the fade scratch arrays samples, in order.</summary>
         private static readonly IntVec3[] MeadowOffsets =
         {
             IntVec3.North, IntVec3.South, IntVec3.East, IntVec3.West,
@@ -1060,7 +1041,130 @@ namespace AsAboveSoBelow
             IntVec3.North + IntVec3.East, IntVec3.South + IntVec3.East,
         };
 
-        internal static bool EmitMeadowFadeAt(MapDrawLayer layer, Map map, TerrainGrid grid, IntVec3 c, int zOffset, float y, bool[] fanCovered, TerrainDef[] adj)
+        /// <summary>What a fade draws, as vanilla's CellTerrain does: the terrain, its
+        /// pollution and its paint. Two neighbours fade in separately when any of them differ.</summary>
+        private struct FadeKey
+        {
+            public TerrainDef def;
+            public bool polluted;
+            public ColorDef color;
+
+            public bool Same(FadeKey o) => def == o.def && polluted == o.polluted && color == o.color;
+        }
+
+        [ThreadStatic]
+        private static FadeKey[] fadeKeys;
+
+        private static FadeKey KeyAt(Map map, TerrainDef def, IntVec3 n)
+        {
+            TerrainGrid grid = map.terrainGrid;
+            return new FadeKey
+            {
+                def = def,
+                polluted = n.IsPolluted(map) && def.graphicPolluted != BaseContent.BadGraphic,
+                color = grid.TerrainAt(n) == def ? grid.ColorAt(n) : null,
+            };
+        }
+
+        /// <summary>One vanilla edge fan over <paramref name="c"/> per distinct key among the
+        /// neighbours with a non-null <paramref name="adj"/> slot, above the cap's tile and
+        /// inset. Each fan covers the sides its key's neighbours are on. <paramref name="keep"/>,
+        /// when given, clears the points on the cell's drop sides (CoverInterior of its links),
+        /// so a fade never paints over the lip and outline.</summary>
+        private static bool EmitFadeFans(MapDrawLayer layer, Map map, IntVec3 c, int zOffset, float y, bool[] fanCovered,
+            TerrainDef[] adj, FadeKey[] keys, bool[] keep)
+        {
+            bool result = false;
+            for (int k = 0; k < 8; k++)
+            {
+                if (adj[k] == null)
+                {
+                    continue;
+                }
+                bool seen = false;
+                for (int l = 0; l < k && !seen; l++)
+                {
+                    seen = adj[l] != null && keys[l].Same(keys[k]);
+                }
+                if (seen)
+                {
+                    continue;
+                }
+                Material material = FadeClone(map.terrainGrid.GetMaterial(keys[k].def, keys[k].polluted, keys[k].color));
+                if (material == null)
+                {
+                    continue;
+                }
+                bool At(int i) => adj[i] != null && keys[i].Same(keys[k]);
+                ABNineFan.Cover(fanCovered, At(0), At(1), At(2), At(3), At(4), At(5), At(6), At(7));
+                if (keep != null)
+                {
+                    for (int i = 0; i < 9; i++)
+                    {
+                        fanCovered[i] &= keep[i];
+                    }
+                }
+                ABNineFan.AddFan(ABProjectedSectionLayer.TerrainSubMesh(layer, material, zOffset),
+                    c.x, c.z, y + MeadowFadeAltBias, fanCovered, White, ClearWhite);
+                result = true;
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// The fades vanilla's SectionLayer_Terrain draws onto a ground or floor cell, redrawn
+        /// over the cap's inset on a rim cell (the inset repaints the cell's own terrain and
+        /// would hide them). Same rule as vanilla: a neighbour that differs in terrain,
+        /// pollution or paint, is not Hard-edged, has no foundation on either side and has
+        /// renderPrecedence at or above the cell's. A coversFloor edifice counts as Underwall.
+        /// Drops are skipped: there is no terrain there to fade in.
+        /// </summary>
+        internal static bool EmitGroundFadesAt(MapDrawLayer layer, Map map, IntVec3 c, int zOffset, float y, bool[] fanCovered, TerrainDef[] adj, bool[] keep)
+        {
+            TerrainGrid grid = map.terrainGrid;
+            TerrainDef top = grid.TerrainAt(c);
+            if (top == null || grid.FoundationAt(c) != null)
+            {
+                return false;
+            }
+            FadeKey own = KeyAt(map, top, c);
+            FadeKey[] keys = fadeKeys ?? (fadeKeys = new FadeKey[8]);
+            bool any = false;
+            for (int i = 0; i < 8; i++)
+            {
+                adj[i] = null;
+                IntVec3 n = c + MeadowOffsets[i];
+                if (!IsSolidCell(map, n))
+                {
+                    continue;
+                }
+                TerrainDef t = grid.TerrainAt(n);
+                Building ed = map.edificeGrid[n];
+                if (ed != null && ed.def.coversFloor)
+                {
+                    t = TerrainDefOf.Underwall;
+                }
+                if (t == null || t.dontRender || t.edgeType == TerrainDef.TerrainEdgeType.Hard
+                    || t.renderPrecedence < top.renderPrecedence || grid.FoundationAt(n) != null)
+                {
+                    continue;
+                }
+                FadeKey key = KeyAt(map, t, n);
+                if (key.Same(own))
+                {
+                    continue;
+                }
+                adj[i] = t;
+                keys[i] = key;
+                any = true;
+            }
+            return any && EmitFadeFans(layer, map, c, zOffset, y, fanCovered, adj, keys, keep);
+        }
+
+        /// <summary>Static form, so the see-below view can emit the same fans one or more
+        /// bands up. Scratch arrays come from the caller rather than being allocated per
+        /// cell - this runs for every mass cell of every section bake.</summary>
+        internal static bool EmitMeadowFadeAt(MapDrawLayer layer, Map map, TerrainGrid grid, IntVec3 c, int zOffset, float y, bool[] fanCovered, TerrainDef[] adj, bool[] keep = null)
         {
             for (int i = 0; i < 8; i++)
             {
@@ -1087,7 +1191,6 @@ namespace AsAboveSoBelow
             // two fades never stack on one ledge cell. A drop (see-through or gutter) does not
             // count: the fade only covers the side its own neighbour is on, and the lip on the
             // drop side stays.
-            TerrainDef cap = ABDefOf.AB_MountainTop;
             bool otherNeighbour = false;
             bool rooftopNeighbour = false;
             bool meadowNeighbour = false;
@@ -1113,24 +1216,11 @@ namespace AsAboveSoBelow
                 }
             }
 
-            bool result = false;
+            FadeKey[] keys = fadeKeys ?? (fadeKeys = new FadeKey[8]);
             for (int k = 0; k < 8; k++)
             {
                 TerrainDef meadow = adj[k];
                 if (meadow == null)
-                {
-                    continue;
-                }
-                bool seen = false;
-                for (int l = 0; l < k; l++)
-                {
-                    if (adj[l] == meadow)
-                    {
-                        seen = true;
-                        break;
-                    }
-                }
-                if (seen)
                 {
                     continue;
                 }
@@ -1139,20 +1229,12 @@ namespace AsAboveSoBelow
                     : otherNeighbour || rooftopNeighbour;
                 if (StoneBorderRule && blocked)
                 {
+                    adj[k] = null;
                     continue;
                 }
-                Material material = FadeClone(TerrainMaterialAt(map, meadow, c + MeadowOffsets[k]));
-                if (material == null)
-                {
-                    continue;
-                }
-                ABNineFan.Cover(fanCovered, adj[0] == meadow, adj[1] == meadow, adj[2] == meadow, adj[3] == meadow,
-                    adj[4] == meadow, adj[5] == meadow, adj[6] == meadow, adj[7] == meadow);
-                ABNineFan.AddFan(ABProjectedSectionLayer.TerrainSubMesh(layer, material, zOffset),
-                    c.x, c.z, y + MeadowFadeAltBias, fanCovered, White, ClearWhite);
-                result = true;
+                keys[k] = KeyAt(map, meadow, c + MeadowOffsets[k]);
             }
-            return result;
+            return EmitFadeFans(layer, map, c, zOffset, y, fanCovered, adj, keys, keep);
         }
 
         /// <summary>The neighbour's terrain when it is meadow ground the fade may sample,
@@ -1256,7 +1338,6 @@ namespace AsAboveSoBelow
                 return false;
             }
             TerrainGrid grid = map.terrainGrid;
-            TerrainDef cap = ABDefOf.AB_MountainTop;
             if (!IsMassCell(map, grid, source) || IsNaturalRock(map.edificeGrid[source]))
             {
                 return false;
@@ -1304,27 +1385,40 @@ namespace AsAboveSoBelow
             bool se = Linked(map, source + IntVec3.South + IntVec3.East);
             TerrainDef top = grid.TerrainAt(source);
             TerrainDef inner = ABMinedRockLookup.TryGetMinedRockDef(top, out _) ? top : rock?.building?.naturalTerrain;
-            EmitLipInset(layer, map, source, zOffset, altitude + LipInsetAltBias, inner, n, e, s, w, nw, ne, sw, se);
-            if (CornerFillersEnabled)
+            if (!EmitLipInset(layer, map, source, zOffset, altitude + LipInsetAltBias, inner, n, e, s, w, nw, ne, sw, se))
             {
-                if (sw && s && w)
-                {
-                    AddCornerFiller(tileMesh, map, at, -1, -1, altitude, White);
-                }
-                if (nw && n && w)
-                {
-                    AddCornerFiller(tileMesh, map, at, -1, 1, altitude, White);
-                }
-                if (ne && n && e)
-                {
-                    AddCornerFiller(tileMesh, map, at, 1, 1, altitude, White);
-                }
-                if (se && s && e)
-                {
-                    AddCornerFiller(tileMesh, map, at, 1, -1, altitude, White);
-                }
+                AddCornerFillers(tileMesh, map, at, altitude, n, e, s, w, nw, ne, sw, se);
             }
             return true;
+        }
+
+        /// <summary>Vanilla's corner fillers for an edge tile with no inset over it. With an
+        /// inset they are skipped: every filler sits at a corner whose sides and diagonal are
+        /// linked, where the inset is opaque, so only their overhang past the cell (vanilla's
+        /// ShiftUp north, the south stretch) would show, as a line on the next cell.</summary>
+        private static void AddCornerFillers(LayerSubMesh tileMesh, Map map, IntVec3 at, float y,
+            bool n, bool e, bool s, bool w, bool nw, bool ne, bool sw, bool se)
+        {
+            if (!CornerFillersEnabled)
+            {
+                return;
+            }
+            if (sw && s && w)
+            {
+                AddCornerFiller(tileMesh, map, at, -1, -1, y, White);
+            }
+            if (nw && n && w)
+            {
+                AddCornerFiller(tileMesh, map, at, -1, 1, y, White);
+            }
+            if (ne && n && e)
+            {
+                AddCornerFiller(tileMesh, map, at, 1, 1, y, White);
+            }
+            if (se && s && e)
+            {
+                AddCornerFiller(tileMesh, map, at, 1, -1, y, White);
+            }
         }
 
         /// <summary>A cell continues the mass when it holds natural rock (wall) or is
@@ -1424,8 +1518,6 @@ namespace AsAboveSoBelow
         /// quarter cell, so each 0.5 x 0.5 filler is the quarter-cell square at
         /// its corner, nudged 0.09 north like vanilla's ShiftUp vector.</summary>
         private const float FillerCornerOffset = 0.25f;
-
-        private const float FillerNorthShift = 0.09f;
 
         /// <summary>Fillers sit this far above the tile quads; the atlas family
         /// depth-writes (cutout), so the bias orders them over the tiles by the
