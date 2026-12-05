@@ -8,8 +8,8 @@ using Verse;
 namespace AsAboveSoBelow
 {
     /// <summary>
-    /// Snow on the cells the mountain cap draws on (upper floors only: mass, and ground or
-    /// floor cells at a drop).
+    /// Snow on the cells the mountain cap covers (upper floors only: mass, ground at a drop,
+    /// and interior ground under the rim's rock fade; see SectionLayer_ABMountainCap.CapCovers).
     ///
     /// Vanilla's snow draws at the Terrain altitude, under the cap, so the cap's edge tile
     /// hid it. This layer draws the same snow over the cap instead: vanilla's 9-vertex fan,
@@ -20,6 +20,7 @@ namespace AsAboveSoBelow
     /// cells (<see cref="Patch_SectionLayer_Snow_ABCap"/>), so no cell gets snow twice, and
     /// a rim cell matches the vanilla snow one row in.
     /// </summary>
+    [StaticConstructorOnStartup]
     public class SectionLayer_ABCapSnow : SectionLayer_ABCapCover
     {
         private static readonly CachedTexture PollutedSnowTex = new CachedTexture("Other/SnowPolluted");
@@ -51,6 +52,7 @@ namespace AsAboveSoBelow
     /// material. Vanilla's own sand is cleared on these cells
     /// (<see cref="Patch_SectionLayer_Sand_ABCap"/>).
     /// </summary>
+    [StaticConstructorOnStartup]
     public class SectionLayer_ABCapSand : SectionLayer_ABCapCover
     {
         private static readonly CachedTexture PollutedSandTex = new CachedTexture("Other/WindsweptSandPolluted");
@@ -148,7 +150,7 @@ namespace AsAboveSoBelow
                 int i = 0;
                 foreach (IntVec3 cell in rect)
                 {
-                    bool draws = SectionLayer_ABMountainCap.CapDrawsOn(map, bands, cell);
+                    bool draws = SectionLayer_ABMountainCap.CapCovers(map, bands, cell);
                     capChanged |= draws != lastCapCells[i];
                     capCells[i] = draws;
                     lastCapCells[i] = draws;
@@ -302,7 +304,7 @@ namespace AsAboveSoBelow
                 {
                     for (int z = rect.minZ; z <= rect.maxZ; z++)
                     {
-                        if (index + 9 <= sub.colors.Count && SectionLayer_ABMountainCap.CapDrawsOn(map, bands, new IntVec3(x, 0, z)))
+                        if (index + 9 <= sub.colors.Count && SectionLayer_ABMountainCap.CapCovers(map, bands, new IntVec3(x, 0, z)))
                         {
                             for (int v = 0; v < 9; v++)
                             {

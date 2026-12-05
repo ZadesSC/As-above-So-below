@@ -9,10 +9,8 @@ namespace AsAboveSoBelow
     /// corners, four edge midpoints and a center, eight triangles, per-vertex color
     /// carrying the "how far does the border reach into this cell" information.
     ///
-    /// Shared by the see-below fog port (soft fog boundary instead of hard per-cell
-    /// squares), the mountain-cap meadow fade (the real terrain fade mechanic at the
-    /// plateau boundary) and the drop-off shadow ring (EdgeShadow contact line where the
-    /// mass meets open air). One geometry, three materials.
+    /// Shared by the see-below layers (fog, terrain fades, mass fill, snow), the mountain
+    /// cap's field and meadow fades, and the depth shade.
     ///
     /// Vertex index space is vanilla FogOfWar's: 0=SW corner, 1=W mid, 2=NW, 3=N mid,
     /// 4=NE, 5=E mid, 6=SE, 7=S mid, 8=center. The coverage rule is also vanilla's: a

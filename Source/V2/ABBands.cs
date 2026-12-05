@@ -255,6 +255,14 @@ namespace AsAboveSoBelow
             return t != null && (t == ABDefOf.AB_RoofSurface || t == ABDefOf.AB_ThinRockRooftop);
         }
 
+        /// <summary>Upper-floor terrain that terrain painters (biome patches, band scope) must
+        /// leave alone: the mountain top marks the mass and its rim, and a rooftop is the top
+        /// of a roof below. Repainting either removes the rim (#88).</summary>
+        public static bool IsMountainTopOrRooftop(TerrainDef t)
+        {
+            return t != null && (t == ABDefOf.AB_MountainTop || IsRooftop(t));
+        }
+
         /// <summary>The rooftop terrain for a roof below: AB_ThinRockRooftop over thin rock,
         /// AB_RoofSurface over anything else.</summary>
         public static TerrainDef RooftopFor(RoofDef roofBelow)

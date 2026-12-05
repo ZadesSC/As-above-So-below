@@ -227,7 +227,7 @@ namespace AsAboveSoBelow
             // mass and its rim; once repainted, the cap renderer no longer sees a mass cell, so the
             // rim loses its rock lip and shadow and soil ends straight at the void (#88).
             // A rooftop is the top of a roof below, so soil or moss on it is just as wrong.
-            if (rejectOpenAir && (current == ABDefOf.AB_MountainTop || ABBands.IsRooftop(current)))
+            if (rejectOpenAir && ABBands.IsMountainTopOrRooftop(current))
             {
                 terrainRefusedMountainTopOrRooftop++;
                 return false;

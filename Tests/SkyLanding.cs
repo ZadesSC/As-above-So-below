@@ -19,6 +19,7 @@ using Verse.AI.Group;
 // and FloorEdges.cs (the fixture, the step runner, the helpers), so build it from the three files joined into one
 // adapter: `cat`-style join with duplicate `using` lines removed, then `rwtf build --adapter <joined>.cs`.
 // Set parameter "media" to "1" on a `--rendered` run to save screenshots and video frames.
+// Run with `--ticks 20000`: the cases outlast the 600-tick default (the cap is the profile horizon less 600).
 //
 //   aasb.sky-landing.raycast      HitBand, IsLanding and Resolve on plateau (gravel), open sky, bare rooftop, floored rooftop,
 //                                 built-on rooftop, thin rock rooftop, wall top, mountaintop, basement and gap columns.

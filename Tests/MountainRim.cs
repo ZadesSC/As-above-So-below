@@ -585,18 +585,22 @@ public sealed class RooftopKindsScenario : Rwtf.Scenario
 //                   - every solid kind beside open air (built rooftop, thin rock rooftop, laid floor, plateau soil and
 //                     mountain top) casts a drop shadow into the open air cell;
 //                   - the thin rock rooftop links to the mountain top beside it;
-//                   - a painted floor cell at the drop keeps its paint colour in the cap's inset;
-//                   - on a mountain top cell beside soil at a drop, the soil's fade is queued above the lip inset,
-//                     and every cap material there is queued below the cutout family;
+//                   - the painted laid floor at the drop is left to vanilla, a balcony: the cap and the rock root fill
+//                     draw nothing on it;
+//                   - every rim cell is rock: the cap draws the rock's edge tile on the mountain top and soil rim
+//                     cells, and on every ground rim cell (soil, rich soil, sand) the rock root fill covers the cell
+//                     over every land terrain, so no corner past the rock outline shows the cell's own terrain;
+//                   - on a mountain top rim cell the tile is queued over the field, all below the cutout family;
+//                   - mountain top draws flat rock, not the rock's rough terrain;
+//                   - on an interior mass cell beside soil and the rim: field < meadow fade < the rim's rock fade <
+//                     cap snow < cutout; the sand cell one row in from the rim gets the rock fade too;
 //                   - a power conduit and a sleeping spot on rim cells sit above everything the cap draws there;
-//                   - on the soil rim row, rich soil and sand next to soil keep vanilla's fades: the cap redraws the
-//                     soil fade onto a rich soil rim cell and the sand fade onto the next one, over its inset.
-//                   - snow at depth 0.5 is drawn over the cap on a mass cell, a soil rim cell and a floor rim cell, with
-//                     vanilla's snow cleared there, and is absent at depth 0; vanilla's snow still draws one row in and
-//                     on the ground floor; the rim and interior snow match on their shared edge; a depth change dirties
-//                     the section's snow; the cap snow sits below cutout and below conduits.
-//                   Pollution needs Biotech, so the polluted rim check only runs when Biotech is active.
-//                   Also times a full-map regeneration of the cap layer (event "cap-regen-ms").
+//                   - snow at depth 0.5 is drawn over the cap on a mass cell, a soil rim cell and the soil cell one row
+//                     in (under the rim's rock fade), with vanilla's snow cleared there, and is absent at depth 0;
+//                     vanilla's snow draws on the floor balcony, two rows in and on the ground floor; the cap and
+//                     vanilla snow match on their shared edge; a depth change dirties the section's snow; the cap snow
+//                     sits below cutout and below conduits.
+//                   Also times a full-map regeneration of the cap layer and CapCovers over every cell (event "cap-regen-ms").
 //                   With "media" set to 1 on a --rendered run the checks are skipped (so an older build still takes
 //                   its photos) and it photographs the garden, a natural rim facing each of N, S, E and W, plateau ground
 //                   at the gutter, and any "shots" ("x:z:size" separated by ";"). Parameter "snow" adds snow before the
@@ -680,10 +684,6 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         if (paint != null)
             foreach (IntVec3 x in Floor) tg.SetTerrainColor(Up(map, x), paint);
         IntVec3 paintedRim = Up(map, new IntVec3(Floor.minX + 1, 0, Floor.minZ));
-        bool biotech = ModsConfig.BiotechActive;
-        IntVec3 pollutedRim = Up(map, new IntVec3(Soil.maxX, 0, Soil.minZ + 3));
-        if (biotech)
-            map.pollutionGrid.SetPolluted(pollutedRim, true);
         // Things that stand on rim cells: a conduit on soil, floor and mountain top at a drop, a spot on the floor.
         var rimThings = new List<Thing>
         {
@@ -728,34 +728,62 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         c.Event("edge-links", new { floorWest = floorWest.ToString(), floorCell = floorCell.ToString(), linksFloor,
             thinLinksCap, capLinksThin, shadows });
 
-        // Paint and pollution on rim cells: the cap's materials there carry them.
-        Material paintedMat = paint != null ? tg.GetMaterial(TerrainDefOf.WoodPlankFloor, false, paint) : null;
-        bool paintKept = paintedMat != null && CapMaterialsIn(map, paintedRim).Any(m => Near(m.color, paintedMat.color));
-        Material pollutedMat = tg.GetMaterial(TerrainDefOf.Soil, true, null);
-        bool pollutionKept = biotech && CapMaterialsIn(map, pollutedRim).Any(m => m.mainTexture == pollutedMat.mainTexture);
-        c.Event("rim-paint", new { paint = paint?.defName, cell = paintedRim.ToString(),
-            painted = paintedMat != null ? paintedMat.color.ToString() : null, paintKept, biotech, pollutedRim = pollutedRim.ToString(), pollutionKept,
-            capMaterials = CapMaterialsIn(map, paintedRim).Select(m => m.name + " " + m.color + " q" + m.renderQueue).ToArray() });
+        // The laid floor at the drop is a balcony: nothing from the cap or the root fill on it.
+        Type rootType = AccessTools.TypeByName("AsAboveSoBelow.SectionLayer_ABRockRootFill");
+        var balconyCap = CapMaterialsIn(map, paintedRim);
+        var balconyRoot = LayerMaterialsIn(map, rootType, paintedRim);
+        bool balcony = balconyCap.Count == 0 && balconyRoot.Count == 0;
+        c.Event("rim-balcony", new { paint = paint?.defName, cell = paintedRim.ToString(), terrain = tg.TerrainAt(paintedRim)?.defName,
+            cap = balconyCap.Select(m => m.name).ToArray(), rootFill = balconyRoot.Select(m => m.name).ToArray() });
 
-        // Queue order on a mountain top rim cell beside soil: field < tile < inset < soil fade, all below cutout.
-        IntVec3 soilRim = Up(map, new IntVec3(Soil.minX - 1, 0, Soil.minZ));
-        var insetClones = AccessTools.Field(capType, "insetClones")?.GetValue(null) as Dictionary<Material, Material>;
-        var fadeClones = AccessTools.Field(capType, "fadeClones")?.GetValue(null) as Dictionary<Material, Material>;
-        List<Material> soilRimMats = CapMaterialsIn(map, soilRim);
-        int insetQueue = soilRimMats.Where(m => insetClones != null && insetClones.ContainsValue(m)).Select(m => m.renderQueue).DefaultIfEmpty(-1).Max();
-        int fadeQueue = soilRimMats.Where(m => fadeClones != null && fadeClones.ContainsValue(m)).Select(m => m.renderQueue).DefaultIfEmpty(-1).Min();
+        // Every rim cell is rock, and no corner shows the cell's own terrain: mountain top and ground rims.
+        IntVec3 massRim = Up(map, new IntVec3(Soil.minX - 2, 0, Soil.minZ));
+        var rims = new[] { massRim }.Concat(Enumerable.Range(0, Soil.Width).Select(i => Up(map, new IntVec3(Soil.minX + i, 0, Soil.minZ)))
+            .Concat(Enumerable.Range(1, Soil.Height - 1).Select(i => Up(map, new IntVec3(Soil.maxX, 0, Soil.minZ + i))))).ToList();
+        var rimCells = rims.Select(x =>
+        {
+            TerrainDef own = tg.TerrainAt(x);
+            int ownQueue = own != null ? tg.GetMaterial(own, x.IsPolluted(map), tg.ColorAt(x)).renderQueue : -1;
+            // Past the rock outline the root fill draws the ground seen beside the rim.
+            var root = LayerMaterialsIn(map, rootType, x);
+            return new
+            {
+                cell = x.ToString(), terrain = own?.defName, ownQueue,
+                tile = CapMaterialsIn(map, x).Any(IsAtlasTile),
+                coverQueue = root.Select(m => m.renderQueue).DefaultIfEmpty(-1).Max(),
+            };
+        }).ToList();
+        bool massTile = CapMaterialsIn(map, massRim).Any(IsAtlasTile);
+        c.Event("rim-rock", new { massRim = massRim.ToString(), massTile, rimCells });
+
+        // Queue order on a mountain top rim cell: field < tile, all below cutout.
         int cutout = ShaderDatabase.Cutout.renderQueue;
-        int capMaxQueue = soilRimMats.Select(m => m.renderQueue).DefaultIfEmpty(-1).Max();
-        c.Event("rim-queues", new { cell = soilRim.ToString(), insetQueue, fadeQueue, cutout, capMaxQueue,
-            materials = soilRimMats.Select(m => m.name + " q" + m.renderQueue).ToArray() });
+        List<Material> massRimMats = CapMaterialsIn(map, massRim);
+        int tileQueue = massRimMats.Where(IsAtlasTile).Select(m => m.renderQueue).DefaultIfEmpty(-1).Min();
+        int capMaxQueue = massRimMats.Select(m => m.renderQueue).DefaultIfEmpty(-1).Max();
 
-        // Vanilla's fades on mixed ground at the drop.
-        IntVec3 soilIntoRich = Up(map, new IntVec3(Soil.minX + 1, 0, Soil.minZ));
-        IntVec3 sandIntoRich = Up(map, new IntVec3(Soil.minX + 2, 0, Soil.minZ));
-        bool soilFade = FadeOf(map, fadeClones, soilIntoRich, TerrainDefOf.Soil);
-        bool sandFade = FadeOf(map, fadeClones, sandIntoRich, sand);
-        c.Event("rim-mixed-ground", new { soilIntoRich = soilIntoRich.ToString(), soilFade, sandIntoRich = sandIntoRich.ToString(), sandFade,
-            materials = CapMaterialsIn(map, sandIntoRich).Select(m => m.name + " q" + m.renderQueue).ToArray() });
+        // Flat rock: the mountain top field is the flat rock material, not the rough terrain.
+        IntVec3 massIn = Up(map, Thick.CenterCell);
+        List<Material> massInMats = CapMaterialsIn(map, massIn);
+        bool flatField = massInMats.Any(m => m.name.StartsWith("AB_FlatRockField_"))
+            && !massInMats.Any(m => m.mainTexture != null && m.mainTexture.name.Contains("Rough"));
+
+        // An interior mass cell beside soil and the west rim column: field, meadow fade, rock fade, cap snow.
+        var fadeClones = AccessTools.Field(capType, "fadeClones")?.GetValue(null) as Dictionary<Material, Material>;
+        IntVec3 massBeside = Up(map, new IntVec3(Soil.minX - 1, 0, Soil.minZ + 2));
+        List<Material> besideMats = CapMaterialsIn(map, massBeside);
+        int fieldQueue = besideMats.Where(m => m.name.StartsWith("AB_FlatRockField_")).Select(m => m.renderQueue).DefaultIfEmpty(-1).Max();
+        int meadowQueue = besideMats.Where(m => fadeClones != null && fadeClones.ContainsValue(m)).Select(m => m.renderQueue).DefaultIfEmpty(-1).Max();
+        int rockFadeQueue = besideMats.Where(m => m.name.StartsWith("AB_FlatRockFade_")).Select(m => m.renderQueue).DefaultIfEmpty(-1).Max();
+        IntVec3 sandIn = Up(map, new IntVec3(Soil.minX + 3, 0, Soil.minZ + 1));
+        TerrainDef sandInDef = tg.TerrainAt(sandIn);
+        int sandQueue = sandInDef != null ? tg.GetMaterial(sandInDef, false, null).renderQueue : -1;
+        int sandRockFade = CapMaterialsIn(map, sandIn).Where(m => m.name.StartsWith("AB_FlatRockFade_")).Select(m => m.renderQueue).DefaultIfEmpty(-1).Max();
+        c.Event("rim-queues", new { massRim = massRim.ToString(), tileQueue, capMaxQueue, cutout, flatField,
+            massIn = massIn.ToString(), massInMaterials = massInMats.Select(m => m.name + " q" + m.renderQueue).ToArray(),
+            massBeside = massBeside.ToString(), fieldQueue, meadowQueue, rockFadeQueue,
+            besideMaterials = besideMats.Select(m => m.name + " q" + m.renderQueue).ToArray(),
+            sandIn = sandIn.ToString(), sandInDef = sandInDef?.defName, sandQueue, sandRockFade });
 
         // Things on rim cells sit above the cap's geometry there.
         var thingAltitudes = rimThings.Select(t => new
@@ -771,9 +799,10 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         IntVec3 snowMass = Up(map, Thick.CenterCell);
         IntVec3 snowSoilRim = Up(map, new IntVec3(Soil.maxX, 0, Soil.minZ + 4));
         IntVec3 snowSoilIn = Up(map, new IntVec3(Soil.maxX - 1, 0, Soil.minZ + 4));
+        IntVec3 snowSoilIn2 = Up(map, new IntVec3(Soil.maxX - 2, 0, Soil.minZ + 4));
         IntVec3 snowFloorRim = Up(map, new IntVec3(Floor.minX + 1, 0, Floor.minZ));
         IntVec3 snowGround = new IntVec3(origin.x + W / 2, 0, origin.z + H - 2);
-        IntVec3[] snowCells = { snowMass, snowSoilRim, snowSoilIn, snowFloorRim, snowGround };
+        IntVec3[] snowCells = { snowMass, snowSoilRim, snowSoilIn, snowSoilIn2, snowFloorRim, snowGround };
         var snowSection = map.mapDrawer.SectionAt(snowSoilRim);
         foreach (IntVec3 x in snowCells)
             map.snowGrid.SetDepth(x, 0f);
@@ -786,9 +815,9 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         foreach (IntVec3 x in snowCells)
             map.snowGrid.SetDepth(x, 0.5f);
         var snowOn = snowCells.ToDictionary(x => x.ToString(), x => new { cap = CapSnowAlpha(map, capSnowType, x), vanilla = VanillaSnowAlpha(map, x) });
-        // The rim cell's west-mid vertex and the interior cell's east-mid vertex are the same point.
-        int rimEdge = CapSnowAlphaAt(map, capSnowType, snowSoilRim, new Vector3(snowSoilRim.x, 0, snowSoilRim.z + 0.5f));
-        int inEdge = VanillaSnowAlphaAt(map, snowSoilIn, new Vector3(snowSoilRim.x, 0, snowSoilRim.z + 0.5f));
+        // The cap snow's last cell (one row in, under the rock fade) meets vanilla's snow two rows in.
+        int rimEdge = CapSnowAlphaAt(map, capSnowType, snowSoilIn, new Vector3(snowSoilIn.x, 0, snowSoilIn.z + 0.5f));
+        int inEdge = VanillaSnowAlphaAt(map, snowSoilIn2, new Vector3(snowSoilIn.x, 0, snowSoilIn.z + 0.5f));
         int? capSnowQueue = CapSnowQueue(map, capSnowType, snowSoilRim);
         float capSnowY = CapSnowY(map, capSnowType, snowSoilRim);
         foreach (IntVec3 x in snowCells)
@@ -796,7 +825,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         var snowOff = snowCells.ToDictionary(x => x.ToString(), x => CapSnowAlpha(map, capSnowType, x));
         bool snowRegenerates = capSnowType != null && snowSection.GetLayer(capSnowType) is SectionLayer snowLayer
             && (snowLayer.relevantChangeTypes & (ulong)MapMeshFlagDefOf.Snow) != 0;
-        c.Event("cap-snow", new { mass = snowMass.ToString(), soilRim = snowSoilRim.ToString(), soilIn = snowSoilIn.ToString(),
+        c.Event("cap-snow", new { mass = snowMass.ToString(), soilRim = snowSoilRim.ToString(), soilIn = snowSoilIn.ToString(), soilIn2 = snowSoilIn2.ToString(),
             floorRim = snowFloorRim.ToString(), ground = snowGround.ToString(), snowOn, snowOff, rimEdge, inEdge, snowDirties, snowRegenerates,
             capSnowQueue, cutout = ShaderDatabase.Cutout.renderQueue, capSnowY });
 
@@ -804,7 +833,6 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         var times = new List<double>();
         var rootTimes = new List<double>();
         var sections = (Section[,])AccessTools.Field(typeof(MapDrawer), "sections").GetValue(map.mapDrawer);
-        Type rootType = AccessTools.TypeByName("AsAboveSoBelow.SectionLayer_ABRockRootFill");
         for (int pass = 0; pass < 6; pass++)
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -855,7 +883,23 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         }
         snowTimes.Sort();
         vanillaSnowTimes.Sort();
-        c.Event("cap-regen-ms", new { sections = sections.Length, capMedian = times[times.Count / 2], cap = times,
+        // The per-cell tests the cap snow and sand run: CapCovers (since the rim's rock fade) against CapDrawsOn.
+        double CellTestMs(string name)
+        {
+            var m = AccessTools.Method(capType, name);
+            if (m == null)
+                return -1;
+            var f = (Func<Map, ABBandMap, IntVec3, bool>)Delegate.CreateDelegate(typeof(Func<Map, ABBandMap, IntVec3, bool>), m);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            foreach (IntVec3 x in map.AllCells)
+                f(map, bands, x);
+            return sw.Elapsed.TotalMilliseconds;
+        }
+        CellTestMs("CapCovers");
+        CellTestMs("CapDrawsOn");
+        double capCoversMs = CellTestMs("CapCovers"), capDrawsOnMs = CellTestMs("CapDrawsOn");
+        c.Event("cap-regen-ms", new { sections = sections.Length, cells = map.cellIndices.NumGridCells, capCoversMs, capDrawsOnMs,
+            capMedian = times[times.Count / 2], cap = times,
             rootFillMedian = rootTimes[rootTimes.Count / 2], rootFill = rootTimes,
             capSnowMedian = snowTimes[snowTimes.Count / 2], capSnow = snowTimes,
             vanillaSnowMedian = vanillaSnowTimes[vanillaSnowTimes.Count / 2], vanillaSnow = vanillaSnowTimes });
@@ -868,36 +912,44 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             new { thinLinksCap, capLinksThin });
         foreach (var kv in shadows)
             c.Check("a drop shadow falls into open air beside " + kv.Key, kv.Value);
-        c.Check("a painted floor cell at the drop keeps its paint colour in the cap's inset", paintKept,
-            new { paint = paint?.defName, cell = paintedRim.ToString() });
-        if (biotech)
-            c.Check("a polluted soil cell at the drop keeps its polluted look in the cap's inset", pollutionKept);
-        else
-            c.Event("rim-pollution-skipped", new { reason = "Biotech is not active on the pinned Core world" });
-        c.Check("on a mountain top rim cell beside soil, the soil fade is queued above the lip inset",
-            insetQueue > 0 && fadeQueue > insetQueue, new { insetQueue, fadeQueue });
+        c.Check("the painted laid floor at the drop is a balcony: the cap and the rock root fill draw nothing on it", balcony,
+            new { cell = paintedRim.ToString(), cap = balconyCap.Count, rootFill = balconyRoot.Count });
+        c.Check("the cap draws the rock's edge tile on a mountain top rim cell", massTile, new { massRim = massRim.ToString() });
+        foreach (var r in rimCells)
+        {
+            c.Check("rim cell " + r.cell + " (" + r.terrain + ") is rock: the cap draws the edge tile there", r.tile);
+            c.Check("no corner of rim cell " + r.cell + " (" + r.terrain + ") shows its own terrain: something covers it above it",
+                r.ownQueue > 0 && r.coverQueue > r.ownQueue, new { r.ownQueue, r.coverQueue });
+        }
+        c.Check("on a mountain top rim cell the edge tile is queued over the field", tileQueue > 0 && massRimMats.All(m => IsAtlasTile(m) || m.renderQueue < tileQueue),
+            new { tileQueue, materials = massRimMats.Select(m => m.name + " q" + m.renderQueue).ToArray() });
         c.Check("every cap material on that rim cell is queued below the cutout family", capMaxQueue > 0 && capMaxQueue < cutout,
             new { capMaxQueue, cutout });
-        c.Check("a soil fade is drawn over the cap's inset on a rich soil rim cell beside soil", soilFade);
-        c.Check("a sand fade is drawn over the cap's inset on a rich soil rim cell beside sand", sandFade);
-        foreach (IntVec3 x in new[] { snowMass, snowSoilRim, snowFloorRim })
+        c.Check("mountain top draws flat rock, not the rock's rough terrain", flatField,
+            new { materials = massInMats.Select(m => m.name).ToArray() });
+        c.Check("beside soil and the rim: field < meadow fade < the rim's rock fade < cap snow < cutout",
+            fieldQueue > 0 && meadowQueue > fieldQueue && rockFadeQueue > meadowQueue && capSnowQueue is int cq && cq > rockFadeQueue && cq < cutout,
+            new { fieldQueue, meadowQueue, rockFadeQueue, capSnowQueue, cutout });
+        c.Check("the sand cell one row in from the rim gets the rim's rock fade, over the sand", sandRockFade > sandQueue && sandQueue > 0,
+            new { sandIn = sandIn.ToString(), sandInDef = sandInDef?.defName, sandQueue, sandRockFade });
+        foreach (IntVec3 x in new[] { snowMass, snowSoilRim, snowSoilIn })
         {
             var on = snowOn[x.ToString()];
             c.Check("snow is drawn over the cap at " + x + " at depth 0.5, and vanilla's snow is cleared there", on.cap > 0 && on.vanilla == 0,
                 new { on.cap, on.vanilla });
             c.Check("no cap snow at " + x + " at depth 0", snowOff[x.ToString()] == 0);
         }
-        c.Check("vanilla's snow still draws one row in and on the ground floor, and the cap snow does not",
-            snowOn[snowSoilIn.ToString()].vanilla > 0 && snowOn[snowSoilIn.ToString()].cap == 0
-            && snowOn[snowGround.ToString()].vanilla > 0 && snowOn[snowGround.ToString()].cap == 0);
-        c.Check("rim snow and vanilla snow one row in match on their shared edge", rimEdge > 0 && rimEdge == inEdge, new { rimEdge, inEdge });
+        c.Check("vanilla's snow still draws on the floor balcony, two rows in and on the ground floor, and the cap snow does not",
+            new[] { snowFloorRim, snowSoilIn2, snowGround }.All(x => snowOn[x.ToString()].vanilla > 0 && snowOn[x.ToString()].cap == 0));
+        c.Check("the cap snow and vanilla's snow match on their shared edge", rimEdge > 0 && rimEdge == inEdge, new { rimEdge, inEdge });
         c.Check("a snow depth change dirties the section's snow, and the cap snow layer regenerates on it", snowDirties && snowRegenerates,
             new { snowDirties, snowRegenerates });
         c.Check("cap snow is queued over the cap and below the cutout family, and drawn below conduits",
-            capSnowQueue is int q && q > insetQueue && q < ShaderDatabase.Cutout.renderQueue
+            capSnowQueue is int q && q > tileQueue && q < ShaderDatabase.Cutout.renderQueue
             && capSnowY > 0f && capSnowY < AltitudeLayer.Conduits.AltitudeFor(), new { capSnowQueue, capSnowY });
+        // capTop is -1 on the floor balcony, where the cap draws nothing.
         foreach (var t in thingAltitudes)
-            c.Check("the cap draws below a " + t.thing + " on a rim cell", t.capTop > 0f && t.capTop < t.altitude,
+            c.Check("the cap draws below a " + t.thing + " on a rim cell", t.capTop < t.altitude,
                 new { t.cell, t.capTop, t.altitude });
     }
 
@@ -977,13 +1029,40 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         return (cell.x - rect.minX) * rect.Height + (cell.z - rect.minZ);
     }
 
-    /// <summary>True when the cap draws a fade of <paramref name="def"/> over the inset in the cell.</summary>
-    static bool FadeOf(Map map, Dictionary<Material, Material> fadeClones, IntVec3 cell, TerrainDef def)
+    /// <summary>An atlas sub-tile (vanilla's MaterialAtlasPool scale), the rock's edge tile.</summary>
+    static bool IsAtlasTile(Material m) => Mathf.Abs(m.mainTextureScale.x - 0.1875f) < 0.001f;
+
+    /// <summary>A layer's materials with geometry over the cell, after regenerating its section. Projected
+    /// meshes (ABProjectedSectionLayer) are drawn shifted north by their drop.</summary>
+    static List<Material> LayerMaterialsIn(Map map, Type layerType, IntVec3 cell)
     {
-        Texture tex = def.graphic.MatSingle.mainTexture;
-        var insetClones = AccessTools.Field(typeof(SectionLayer_ABMountainCap), "insetClones")?.GetValue(null) as Dictionary<Material, Material>;
-        int inset = CapMaterialsIn(map, cell).Where(m => insetClones != null && insetClones.ContainsValue(m)).Select(m => m.renderQueue).DefaultIfEmpty(-1).Max();
-        return fadeClones != null && CapMaterialsIn(map, cell).Any(m => fadeClones.ContainsValue(m) && m.mainTexture == tex && m.renderQueue > inset && inset > 0);
+        var mats = new List<Material>();
+        SectionLayer layer = layerType != null ? map.mapDrawer.SectionAt(cell).GetLayer(layerType) : null;
+        if (layer == null)
+            return mats;
+        layer.Regenerate();
+        foreach (LayerSubMesh sub in layer.subMeshes)
+            if (TriangleIn(sub, 0, cell) && !mats.Contains(sub.material))
+                mats.Add(sub.material);
+        var projected = AccessTools.Field(typeof(ABProjectedSectionLayer), "projectedInOrder")?.GetValue(layer) as List<(LayerSubMesh mesh, int drop)>;
+        if (projected != null)
+            foreach (var (mesh, drop) in projected)
+                if (TriangleIn(mesh, drop, cell) && !mats.Contains(mesh.material))
+                    mats.Add(mesh.material);
+        return mats;
+    }
+
+    /// <summary>True when a triangle of the mesh, shifted north by <paramref name="drop"/>, has its centroid
+    /// inside the cell: a full-cell quad has no vertex strictly inside it.</summary>
+    static bool TriangleIn(LayerSubMesh sub, int drop, IntVec3 cell)
+    {
+        for (int t = 0; t + 2 < sub.tris.Count; t += 3)
+        {
+            Vector3 m = (sub.verts[sub.tris[t]] + sub.verts[sub.tris[t + 1]] + sub.verts[sub.tris[t + 2]]) / 3f;
+            if (Inside(new Vector3(m.x, m.y, m.z + drop), cell))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>The cap layer's materials with geometry inside the cell, after regenerating its section.</summary>

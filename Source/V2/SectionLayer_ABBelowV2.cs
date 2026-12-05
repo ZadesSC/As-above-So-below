@@ -327,16 +327,19 @@ namespace AsAboveSoBelow
             }
 
             CellTerrain cellTerrain = CellTerrainAt(map, terrainGrid, below);
+            Material flatRock = null;
             if (SectionLayer_ABMountainCap.IsCapMassTerrain(terrainDef))
             {
-                TerrainDef terrainDef2 = HostRockTerrain(map, below, slot);
-                if (terrainDef2 != null)
+                ThingDef hostRock = HostRock(map, below, slot);
+                if (hostRock != null)
                 {
-                    cellTerrain.def = terrainDef2;
+                    cellTerrain.def = hostRock.building.naturalTerrain;
+                    // The cap draws mountain top as flat rock; so does the view from above.
+                    flatRock = SectionLayer_ABMountainCap.FlatRockField(hostRock, MaterialFor(map, cellTerrain));
                 }
             }
 
-            Material material = DepthQueue(MaterialFor(map, cellTerrain), depth, levels);
+            Material material = DepthQueue(flatRock ?? MaterialFor(map, cellTerrain), depth, levels);
             // Water uses source XZ for surface effects and translated clip position to
             // sample the depth pass, which still writes at the viewing band's cells.
             int drop = above.z - below.z;
@@ -657,10 +660,9 @@ namespace AsAboveSoBelow
             edgeSet.Clear();
         }
 
-        /// <summary>The rough terrain of the stone a mass cell stands on, found by walking
-        /// down the column - the mass was projected from that rock at generation. Ore is
-        /// excluded because ore defs carry no naturalTerrain at all.</summary>
-        private static TerrainDef HostRockTerrain(Map map, IntVec3 massCell, int slot)
+        /// <summary>The stone a mass cell stands on, found by walking down the column. Ore is
+        /// skipped: ore defs carry no naturalTerrain.</summary>
+        private static ThingDef HostRock(Map map, IntVec3 massCell, int slot)
         {
             IntVec3 probe = massCell;
             for (int step = 0; step < 4; step++)
@@ -672,7 +674,7 @@ namespace AsAboveSoBelow
                         && !ed.def.building.isResourceRock
                         && ed.def.building.naturalTerrain != null)
                     {
-                        return ed.def.building.naturalTerrain;
+                        return ed.def;
                     }
                 }
                 probe = new IntVec3(probe.x, probe.y, probe.z - slot);
