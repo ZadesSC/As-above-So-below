@@ -10,6 +10,7 @@ using RimWorld.Planet;
 using Rwtf;
 using UnityEngine;
 using Verse;
+using Verse.AI;
 using Verse.AI.Group;
 
 // Issue #88 part 1: band dressing must not paint over the upper-floor mountain rim. Standalone rwtf adapter (Harmony +
@@ -18,8 +19,8 @@ using Verse.AI.Group;
 //
 //   aasb.mountain-rim  Generates one real banded colony (1 floor up, 1 down) on an unmodified world tile and counts, on
 //                      every upper floor:
-//                      - natural ground (any terrain other than AB_OpenAir, AB_WallTop, AB_MountainTop and
-//                        AB_RoofSurface) with a cardinal neighbour in the same floor that shows the floor below
+//                      - natural ground (any terrain other than AB_OpenAir, AB_WallTop, AB_MountainTop and the
+//                        rooftops, AB_RoofSurface and AB_ThinRockRooftop) with a cardinal neighbour in the same floor that shows the floor below
 //                        (AB_OpenAir or AB_WallTop). Classify keeps plateau ground behind a ledge of AB_MountainTop,
 //                        so this is ground that dressing painted over the rim;
 //                      - natural rock under a thick rock roof that does not stand on AB_MountainTop.
@@ -78,7 +79,17 @@ public sealed class MountainRimFixture : FixtureProvider
         var biome = c.Def<BiomeDef>(c.Parameter("biome", "TemperateForest"));
         var wanted = (Hilliness)Enum.Parse(typeof(Hilliness), c.Parameter("hilliness", "Mountainous"));
         int tile = int.Parse(c.Parameter("tile", "-1"));
-        if (tile < 0)
+        if (tile >= 0)
+        {
+            // A tile index means a specific map only in the pinned world; anywhere else it is a different map.
+            string pinned = c.Parameter("worldSeed", "rwtf-finite-no-pawn-v2");
+            bool same = Find.World.info.seedString == pinned;
+            c.Check("the world is the pinned one for a quoted tile", same,
+                new { worldSeed = Find.World.info.seedString, pinned, tile });
+            if (!same)
+                throw new Unsupported("World seed " + Find.World.info.seedString + " is not the pinned " + pinned);
+        }
+        else
         {
             for (int i = 0; i < Find.WorldGrid.TilesCount && tile < 0; i++)
             {
@@ -166,7 +177,7 @@ public sealed class MountainRimScenario : Rwtf.Scenario
         Map map = c.Map;
         var bands = ABBands.CompOf(map);
         TerrainGrid tg = map.terrainGrid;
-        TerrainDef cap = ABDefOf.AB_MountainTop, roofSurface = ABDefOf.AB_RoofSurface;
+        TerrainDef cap = ABDefOf.AB_MountainTop;
         var groundAtDrop = new SortedDictionary<string, int>(StringComparer.Ordinal);
         var rockOffCap = new SortedDictionary<string, int>(StringComparer.Ordinal);
         var skyTerrain = new SortedDictionary<string, int>(StringComparer.Ordinal);
@@ -198,7 +209,7 @@ public sealed class MountainRimScenario : Rwtf.Scenario
                             rockSamples.Add(cell + " " + t.defName + " " + ed.def.defName);
                     }
                 }
-                if (ABBands.ShowsBelow(t) || t == cap || t == roofSurface)
+                if (ABBands.ShowsBelow(t) || t == cap || ABBands.IsRooftop(t))
                     continue;
                 int pairs = 0;
                 for (int d = 0; d < 4; d++)
@@ -279,7 +290,14 @@ public static class RimShots
         }
         for (int i = 0; i < shots.Count; i++)
             shots[i].name = "rim-" + i + "-" + shots[i].centre.x + "-" + shots[i].centre.z + "-" + (int)shots[i].size;
-        c.Event("rim-shots", shots.Select(s => new { s.name, centre = s.centre.ToString(), s.size, band = up }).ToArray());
+        Run(c, shots);
+    }
+
+    public static void Run(Context c, List<Shot> shots)
+    {
+        Map map = c.Map;
+        int up = ABBands.CompOf(map).surfaceBand + 1;
+        c.Event("rim-shots", shots.Select(s => new { s.name, centre = s.centre.ToString(), s.size, band = up, s.ui }).ToArray());
         if (shots.Count == 0)
             return;
         ((UIRoot_Play)Find.UIRoot).screenshotMode.Active = true;
@@ -305,6 +323,8 @@ public static class RimShots
         public IntVec3 centre;
         public float size;
         public string name;
+        public bool ui;
+        public Action pre;
     }
 
     public sealed class Runner : MonoBehaviour
@@ -329,7 +349,11 @@ public static class RimShots
                     return;
                 Shot s = shots[i];
                 if (phase == 0)
+                {
+                    ((UIRoot_Play)Find.UIRoot).screenshotMode.Active = !s.ui;
+                    s.pre?.Invoke();
                     ABBandView.SetBand(map, band, false);
+                }
                 if (phase <= Settle)
                     Find.CameraDriver.SetRootPosAndSize(s.centre.ToVector3Shifted(), s.size);
                 if (phase == Settle)
@@ -342,4 +366,201 @@ public static class RimShots
             }
         }
     }
+}
+
+// Issue #68: the three tops of the floor above. Uses MountainRimFixture (same host config and contract).
+//
+//   aasb.rooftop-kinds  On the generated map, every upper cell over a thin rock roof holds AB_ThinRockRooftop (or open
+//                       air where the floor below doesn't project upward), and AB_ThinRockRooftop appears nowhere else.
+//                       Then three 3x3 plots on open ground get a built, a thin rock and a thick rock roof: the floor
+//                       above must become AB_RoofSurface, AB_ThinRockRooftop and AB_MountainTop. On the thin rock
+//                       rooftop a floor slides under and back, a wall can be built, a colonist walks across, the dressing
+//                       guard refuses to paint it, and removing or collapsing the roof below opens the cell to open air.
+//                       Before the reload one cell is set back to AB_RoofSurface over its thin rock roof, as a save from
+//                       before #68 holds it: the reload must keep it, and the next roof change below must derive the
+//                       thin rock rooftop. With "media" set to 1 on a --rendered run it photographs the three plots, then
+//                       the thin rock rooftop's info card.
+public sealed class RooftopKindsScenario : Rwtf.Scenario
+{
+    public override string Id => "aasb.rooftop-kinds";
+    public override string Intent => "Built, thin rock and thick rock roofs give three different tops on the floor above";
+    public override string[] SupportedGameVersions => new[] { "1.7" };
+    public override FixtureProvider Fixture => new MountainRimFixture();
+    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2" };
+
+    static IntVec3 plotsOrigin = IntVec3.Invalid;
+    static IntVec3 legacyBelow = IntVec3.Invalid;
+
+    static TerrainDef T(string name) => DefDatabase<TerrainDef>.GetNamed(name);
+
+    public override void Assert(Context c)
+    {
+        Map map = c.Map;
+        var bands = ABBands.CompOf(map);
+        int slot = bands.Slot, up = bands.surfaceBand + 1;
+        TerrainGrid tg = map.terrainGrid;
+        TerrainDef thin = T("AB_ThinRockRooftop"), built = T("AB_RoofSurface"), cap = T("AB_MountainTop"),
+            air = T("AB_OpenAir");
+        c.Check("the thin rock rooftop is labelled and walkable like AB_RoofSurface",
+            thin.label == "thin rock rooftop" && thin.passability == built.passability && thin.pathCost == built.pathCost
+            && thin.affordances.Count == built.affordances.Count && thin.affordances.All(built.affordances.Contains)
+            && thin.layerable == built.layerable,
+            new { thin.label, thin.description });
+
+        // ---- generation ----
+        CellRect sky = bands.RectOfBand(up);
+        int thinOverThin = 0, builtOverThin = 0, airOverThin = 0, otherOverThin = 0, thinElsewhere = 0;
+        var otherSamples = new List<string>();
+        foreach (IntVec3 cell in sky.Cells)
+        {
+            IntVec3 below = new IntVec3(cell.x, 0, cell.z - slot);
+            TerrainDef t = tg.TerrainAt(cell);
+            bool overThin = map.roofGrid.RoofAt(below) == RoofDefOf.RoofRockThin;
+            if (!overThin)
+            {
+                if (t == thin)
+                    thinElsewhere++;
+                continue;
+            }
+            if (t == thin) thinOverThin++;
+            else if (t == built) builtOverThin++;
+            else if (t == air) airOverThin++;
+            else
+            {
+                otherOverThin++;
+                if (otherSamples.Count < 8)
+                    otherSamples.Add(cell + " " + t.defName + (cell.GetEdifice(map) != null ? "+" + cell.GetEdifice(map).def.defName : ""));
+            }
+        }
+        c.Event("generated-thin-rooftops", new { thinOverThin, builtOverThin, airOverThin, otherOverThin, otherSamples, thinElsewhere });
+        c.Check("generation puts the thin rock rooftop over thin rock roofs", thinOverThin > 0 && builtOverThin == 0,
+            new { thinOverThin, builtOverThin });
+        c.Check("generation puts the thin rock rooftop nowhere else", thinElsewhere == 0, new { thinElsewhere });
+
+        // ---- three plots, live sync ----
+        CellRect ground = bands.RectOfBand(bands.surfaceBand);
+        Func<IntVec3, IntVec3> Up = x => new IntVec3(x.x, 0, x.z + slot);
+        plotsOrigin = IntVec3.Invalid;
+        foreach (IntVec3 o in ground.Cells)
+        {
+            CellRect r = new CellRect(o.x, o.z, 15, 7);
+            if (r.minX < 2 || r.maxX > ground.maxX - 2 || r.minZ < ground.minZ + 2 || r.maxZ > ground.maxZ - 2)
+                continue;
+            if (r.Cells.All(x => x.GetEdifice(map) == null && map.roofGrid.RoofAt(x) == null && !tg.TerrainAt(x).IsWater
+                    && !map.fogGrid.IsFogged(x) && tg.TerrainAt(Up(x)) == air && Up(x).GetFirstThing<Thing>(map) == null))
+            {
+                plotsOrigin = o;
+                break;
+            }
+        }
+        c.Check("an open 15x7 ground area with open air above exists for the plots", plotsOrigin.IsValid);
+        if (!plotsOrigin.IsValid)
+            return;
+        foreach (IntVec3 x in new CellRect(plotsOrigin.x, plotsOrigin.z, 15, 7))
+            foreach (Thing t in x.GetThingList(map).ToList())
+                if (!(t is Pawn)) t.Destroy();
+        CellRect plotBuilt = Plot(0), plotThin = Plot(1), plotThick = Plot(2);
+        GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Column, ThingDefOf.Steel), plotBuilt.CenterCell, map);
+        GenSpawn.Spawn(ThingDefOf.Granite, plotThin.CenterCell, map);
+        GenSpawn.Spawn(ThingDefOf.Granite, plotThick.CenterCell, map);
+        foreach (IntVec3 x in plotBuilt) map.roofGrid.SetRoof(x, RoofDefOf.RoofConstructed);
+        foreach (IntVec3 x in plotThin) map.roofGrid.SetRoof(x, RoofDefOf.RoofRockThin);
+        foreach (IntVec3 x in plotThick) map.roofGrid.SetRoof(x, RoofDefOf.RoofRockThick);
+        string Kinds(CellRect r) => string.Join(",", r.Cells.Select(x => tg.TerrainAt(Up(x)).defName).Distinct());
+        c.Event("rooftop-plots", new { origin = plotsOrigin.ToString(), built = Kinds(plotBuilt), thin = Kinds(plotThin), thick = Kinds(plotThick) });
+        c.Check("a built roof gives AB_RoofSurface above", plotBuilt.Cells.All(x => tg.TerrainAt(Up(x)) == built), Kinds(plotBuilt));
+        c.Check("a thin rock roof gives AB_ThinRockRooftop above", plotThin.Cells.All(x => tg.TerrainAt(Up(x)) == thin), Kinds(plotThin));
+        c.Check("a thick rock roof gives AB_MountainTop above", plotThick.Cells.All(x => tg.TerrainAt(Up(x)) == cap), Kinds(plotThick));
+
+        IntVec3 tMinMin = new IntVec3(plotThin.minX, 0, plotThin.minZ), tMaxMax = new IntVec3(plotThin.maxX, 0, plotThin.maxZ);
+        IntVec3 floorCell = Up(new IntVec3(plotThin.minX, 0, plotThin.maxZ));
+        IntVec3 wallCell = Up(new IntVec3(plotThin.maxX, 0, plotThin.minZ));
+        IntVec3 removeBelow = new IntVec3(plotThin.minX, 0, plotThin.minZ + 1);
+        IntVec3 collapseBelow = new IntVec3(plotThin.minX, 0, plotThin.maxZ);
+        legacyBelow = plotThin.CenterCell;
+
+        // floor slides under and back
+        tg.SetTerrain(floorCell, TerrainDefOf.WoodPlankFloor);
+        bool under = tg.TerrainAt(floorCell) == TerrainDefOf.WoodPlankFloor && tg.UnderTerrainAt(floorCell) == thin;
+        tg.RemoveTopLayer(floorCell, doLeavings: false);
+        c.Check("a floor laid on the thin rock rooftop slides it under, and removing the floor restores it",
+            under && tg.TerrainAt(floorCell) == thin && tg.UnderTerrainAt(floorCell) == null);
+
+        // building
+        bool canBuild = GenConstruct.CanBuildOnTerrain(ThingDefOf.Wall, wallCell, map, Rot4.North)
+            && wallCell.SupportsStructureType(map, ThingDefOf.Wall.terrainAffordanceNeeded);
+        Thing wall = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), wallCell, map);
+        wall.SetFaction(Faction.OfPlayer);
+        c.Check("a wall can be built on the thin rock rooftop", canBuild && wall.Spawned && wallCell.GetEdifice(map) == wall
+            && tg.TerrainAt(wallCell) == thin);
+
+        // dressing guard
+        var scope = AccessTools.TypeByName("AsAboveSoBelow.ABBandScope");
+        var counter = AccessTools.Field(scope, "terrainRefusedMountainTopOrRooftop");
+        IntVec3 guardCell = Up(new IntVec3(plotThin.minX + 1, 0, plotThin.minZ));
+        int before = (int)counter.GetValue(null);
+        AccessTools.Method(scope, "Push").Invoke(null, new object[] { map, sky, true, true, false });
+        try
+        {
+            tg.SetTerrain(guardCell, TerrainDefOf.SoilRich);
+        }
+        finally
+        {
+            AccessTools.Method(scope, "Pop").Invoke(null, null);
+        }
+        c.Check("the sky dressing guard refuses to paint the thin rock rooftop",
+            tg.TerrainAt(guardCell) == thin && (int)counter.GetValue(null) == before + 1);
+
+        // walking
+        Pawn walker = c.SpawnPawn("walker", "Colonist", Up(tMinMin), Faction.OfPlayer);
+        IntVec3 dest = Up(new IntVec3(plotThin.maxX, 0, plotThin.maxZ));
+        bool reach = map.reachability.CanReach(walker.Position, dest, PathEndMode.OnCell, TraverseParms.For(walker));
+        walker.jobs.StartJob(JobMaker.MakeJob(JobDefOf.Goto, dest), JobCondition.InterruptForced);
+        JobOutcome walked;
+        using (var job = new JobObservation(walker, c))
+            walked = job.Wait(1200, 60, () => walker.Position == dest);
+        c.Check("a colonist walks across the thin rock rooftop", reach && walked == JobOutcome.Succeeded && walker.Position == dest,
+            new { reach, walked = walked.ToString(), at = walker.Position.ToString(), dest = dest.ToString() });
+
+        // removal and collapse
+        map.roofGrid.SetRoof(removeBelow, null);
+        c.Check("removing the thin rock roof below opens the cell above", tg.TerrainAt(Up(removeBelow)) == air,
+            tg.TerrainAt(Up(removeBelow)).defName);
+        RoofCollapserImmediate.DropRoofInCells(collapseBelow, map);
+        c.Check("a thin rock roof collapse opens the cell above",
+            map.roofGrid.RoofAt(collapseBelow) == null && tg.TerrainAt(Up(collapseBelow)) == air,
+            new { roof = map.roofGrid.RoofAt(collapseBelow)?.defName, above = tg.TerrainAt(Up(collapseBelow)).defName });
+
+        // a pre-#68 save: AB_RoofSurface over thin rock, kept by the load replay
+        tg.SetTerrain(Up(legacyBelow), built);
+        c.Event("legacy-cell", new { below = legacyBelow.ToString(), above = Up(legacyBelow).ToString(), edificeBelow = legacyBelow.GetEdifice(map)?.def.defName });
+    }
+
+    static CellRect Plot(int i) => new CellRect(plotsOrigin.x + 1 + i * 5, plotsOrigin.z + 2, 3, 3);
+
+    public override void AfterReload(Context c)
+    {
+        Map map = c.Map;
+        var bands = ABBands.CompOf(map);
+        int slot = bands.Slot;
+        TerrainGrid tg = map.terrainGrid;
+        IntVec3 above = new IntVec3(legacyBelow.x, 0, legacyBelow.z + slot);
+        c.Check("the reload keeps AB_RoofSurface over thin rock from an older save", tg.TerrainAt(above) == T("AB_RoofSurface"),
+            tg.TerrainAt(above).defName);
+        map.roofGrid.SetRoof(legacyBelow, RoofDefOf.RoofRockThin);
+        c.Check("the next roof change below derives the thin rock rooftop", tg.TerrainAt(above) == T("AB_ThinRockRooftop"),
+            tg.TerrainAt(above).defName);
+        if (c.Parameter("media", "0") != "1")
+            return;
+        IntVec3 centre = new IntVec3(Plot(1).CenterCell.x, 0, Plot(1).CenterCell.z + slot);
+        var shots = new List<RimShots.Shot>
+        {
+            new RimShots.Shot { centre = centre, size = 6f, name = "three-tops" },
+            new RimShots.Shot { centre = centre, size = 6f, name = "three-tops-infocard", ui = true,
+                pre = () => Find.WindowStack.Add(new Dialog_InfoCard(T("AB_ThinRockRooftop"))) },
+        };
+        RimShots.Run(c, shots);
+    }
+
+    public override void Teardown(Context c) => RimShots.Stop();
 }
