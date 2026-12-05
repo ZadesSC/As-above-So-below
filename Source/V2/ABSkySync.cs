@@ -80,16 +80,14 @@ namespace AsAboveSoBelow
     /// the exact events that can change the answer (a roof written, an edifice registered or
     /// removed) and each one touches a handful of cells.
     ///
-    /// ⚠ BUT ONE OF THOSE EVENTS FIRES FOR THE WHOLE MAP, ON EVERY LOAD, AND THAT IS WHY
-    /// BOTH BUGS ABOVE WERE RELOAD-ONLY. Building.SpawnSetup calls edificeGrid.Register
-    /// unconditionally - `respawningAfterLoad` is not consulted - so Map.FinalizeLoading
-    /// re-registers every building on the map, including every compressed Mineable, and this
-    /// system re-derives the entire sky band from scratch. Anything the generator or
-    /// CarveLanding wrote that this resolver would not reproduce is silently overwritten at
-    /// that moment and then saved. An event hook that looks incremental is a FULL SWEEP on
-    /// the load path; assume it and make the resolver agree with the generator. (That sweep
-    /// is now replayed once at Map.FinalizeInit, after everything has respawned - see
-    /// deferringMap.)
+    /// ON LOAD. Building.SpawnSetup calls edificeGrid.Register whether or not it is
+    /// respawning after load, so Map.FinalizeLoading fires the edifice hook once per saved
+    /// building. That is not a sweep of the whole sky band: each call asks for the 3x3 above
+    /// one building (SyncRectFor), the requests are collected and replayed once at
+    /// Map.FinalizeInit (see deferringMap), and SyncAbove only rewrites cells that hold a
+    /// terrain this system owns. Generated mountain and plateau ground, laid floors and
+    /// AB_MountainTop are left alone, and the load replay never swaps one rooftop kind for
+    /// the other (flushingLoad). Cells away from buildings are not touched on load.
     /// </summary>
     public static class ABSkySync
     {

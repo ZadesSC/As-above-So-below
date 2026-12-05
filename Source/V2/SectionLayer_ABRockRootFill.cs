@@ -350,8 +350,7 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
 
     private static bool IsOpenLedge(TerrainDef t, TerrainDef mountainTop)
     {
-        ThingDef rockDef;
-        return t != null && (t == mountainTop || ABMinedRockLookup.TryGetMinedRockDef(t, out rockDef));
+        return t != null && (t == mountainTop || SectionLayer_ABMountainCap.IsMassTerrain(t));
     }
 
     internal static bool TryPickLedgeGround(Map map, ABBandMap bands, TerrainGrid terrain, TerrainDef mountainTop, IntVec3 c, out TerrainDef def, out IntVec3 sample, out int drop)
@@ -431,18 +430,9 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
                 continue;
             }
 
+            // An open ledge beside the rock draws as the rock's rough field (the cap no longer
+            // draws a flat interior tile there), so the rock's rounded corners show that field.
             if (IsOpenLedge(terrainDef2, aB_MountainTop))
-            {
-                Material material = SectionLayer_ABMountainCap.LedgeInteriorTileFor(map, bands, intVec);
-                if (material != null)
-                {
-                    tile = material;
-                    sample = intVec;
-                    return true;
-                }
-            }
-
-            if (terrainDef2 == aB_MountainTop)
             {
                 if (terrainDef != null)
                 {
