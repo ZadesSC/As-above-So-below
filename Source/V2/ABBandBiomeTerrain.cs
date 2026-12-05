@@ -89,6 +89,7 @@ namespace AsAboveSoBelow
                         continue;
                     }
                     float fertility = c.GetFertility(map);
+                    bool changed = false;
                     for (int i = 0; i < makers.Count; i++)
                     {
                         TerrainDef t = makers[i].TerrainAt(c, map, fertility);
@@ -99,9 +100,14 @@ namespace AsAboveSoBelow
                             if (map.terrainGrid.TerrainAt(c) == t)
                             {
                                 cur = t;
-                                painted++;
+                                changed = true;
                             }
                         }
+                    }
+                    // Count cells, not writes: two makers can paint the same cell.
+                    if (changed)
+                    {
+                        painted++;
                     }
                 }
             }

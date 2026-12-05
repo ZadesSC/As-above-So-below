@@ -236,7 +236,8 @@ namespace AsAboveSoBelow
                     RoofDef roofDef2 = (intVec4.InBounds(map) ? roofGrid.RoofAt(intVec4) : null);
                     if (array4 != null && array4[num13])
                     {
-                        terrainGrid.SetTerrain(intVec3, ABDefOf.AB_RoofSurface);
+                        // Same kind as live sync: thin rock keeps its own rooftop next to a structure.
+                        terrainGrid.SetTerrain(intVec3, ABBands.RooftopFor(roofDef2));
                     }
                     else if (ABSkySync.IsRooftopRoof(roofDef2))
                     {
