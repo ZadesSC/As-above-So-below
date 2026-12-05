@@ -1184,7 +1184,9 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
 //                       the plateau block still casts its own;
 //                     - with parameter upper=2: from two floors up the thin rock rooftop draws like the mountain top
 //                       beside it, lower-floor snow on mass draws over the mass, and two levels dim twice;
-//                     - with Odyssey: sand on a mass cell is drawn by the cap's sand layer and cleared from vanilla's.
+//                     - with Odyssey: sand on a mass cell is drawn by the cap's sand layer and cleared from vanilla's;
+//                     - a floor laid 0-2 cells inside a section shades the neighbouring section across the edge (west
+//                       and south), and removing it clears the shade.
 //                     Also times full-map regenerations of the new layers (event "regen-ms").
 //                     Media ("media" = "1" on a --rendered run, "shotTag" suffix): garden at noon and at night, the
 //                     repro wide shot, the snowy rim-north camera, dimming at 0, default and 0.4, the two-floor drop
@@ -1489,6 +1491,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             if (upper >= 2)
                 TwoFloors(c, map, bands, tg);
             Sand(c, map, bands);
+            SectionEdges(c, map, bands, tg);
 
             try
             {
@@ -1593,6 +1596,55 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             maskOk && groundShadow.Count > 0 && groundShadow.Min() > level1Mask, new { masks, groundShadow });
         Check(c, "from two floors up, floor +1's own sun shadows draw before that mask", ownShadow.Count > 0 && level1Mask != int.MaxValue
             && ownShadow.Max() < level1Mask, new { ownShadow, level1Mask });
+    }
+
+    /// <summary>A floor laid 0-2 cells inside a section shades the neighbouring section's cell across the edge, and
+    /// removing it clears that shade again. Vanilla only dirties the sections of the changed cell and its 8 neighbours,
+    /// so the 1 and 2 cell cases need the depth shade's own dirty reach. Runs through vanilla's dirty-section update.</summary>
+    static void SectionEdges(Context c, Map map, ABBandMap bands, TerrainGrid tg)
+    {
+        TerrainDef air = ABDefOf.AB_OpenAir;
+        CellRect band = bands.RectOfBand(bands.surfaceBand + 1);
+        var sections = ((Section[,])AccessTools.Field(typeof(MapDrawer), "sections").GetValue(map.mapDrawer)).Cast<Section>().ToArray();
+        void Flush()
+        {
+            foreach (Section s in sections)
+                s.TryUpdate(CellRect.WholeMap(map));
+        }
+        // A section corner (bx, bz) with open air from 4 cells before it to 6 cells past it on both axes.
+        IntVec3 corner = IntVec3.Invalid;
+        for (int bx = Section.Size; bx + 6 < map.Size.x && !corner.IsValid; bx += Section.Size)
+            for (int bz = (band.minZ / Section.Size + 1) * Section.Size; bz + 6 <= band.maxZ && !corner.IsValid; bz += Section.Size)
+                if (bz - 4 >= band.minZ && CellRect.FromLimits(bx - 4, bz - 4, bx + 6, bz + 6).Cells.All(x => tg.TerrainAt(x) == air))
+                    corner = new IntVec3(bx, 0, bz);
+        Check(c, "an open-air patch around a section corner exists on floor +1", corner.IsValid);
+        if (!corner.IsValid)
+            return;
+        SetDim(0f);
+        Flush();
+        var cases = new List<object>();
+        bool ok = true;
+        foreach (bool alongX in new[] { true, false })
+            foreach (int d in new[] { 0, 1, 2 })
+            {
+                // The floor cell d cells inside the section; the neighbour section's cell across the edge; the
+                // vertex on that cell's edge, d cells from the floor.
+                IntVec3 floorAt = alongX ? new IntVec3(corner.x + d, 0, corner.z + 3) : new IntVec3(corner.x + 3, 0, corner.z + d);
+                IntVec3 across = alongX ? new IntVec3(corner.x - 1, 0, corner.z + 3) : new IntVec3(corner.x + 3, 0, corner.z - 1);
+                float px = alongX ? corner.x : corner.x + 3.5f, pz = alongX ? corner.z + 3.5f : corner.z;
+                int before = ShadeAt(map, across, px, pz, false);
+                tg.SetTerrain(floorAt, TerrainDefOf.WoodPlankFloor);
+                Flush();
+                int laid = ShadeAt(map, across, px, pz, false);
+                tg.SetTerrain(floorAt, air);
+                Flush();
+                int removed = ShadeAt(map, across, px, pz, false);
+                bool caseOk = before == 255 && laid < 255 && removed == 255;
+                ok &= caseOk;
+                cases.Add(new { edge = alongX ? "west" : "south", d, floorAt = floorAt.ToString(), across = across.ToString(), before, laid, removed, caseOk });
+            }
+        c.Event("section-edge-shade", new { corner = corner.ToString(), cases });
+        Check(c, "a floor laid near a section edge reshades the neighbouring section, and removing it clears the shade", ok, cases);
     }
 
     /// <summary>Ground cell of the wall beside the floor block, in the gap east of it.</summary>
