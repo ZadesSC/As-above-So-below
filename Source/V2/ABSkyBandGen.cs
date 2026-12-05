@@ -34,7 +34,7 @@ namespace AsAboveSoBelow
     ///     the rect's first or last row, next to the gutter;
     ///   - band dressing painted biome patch terrain over ledge cells until
     ///     ABBandScope.AllowTerrainWrite and ABBandBiomeTerrain.PaintBand began refusing
-    ///     writes over AB_MountainTop and AB_RoofSurface (#88);
+    ///     writes over AB_MountainTop and rooftops (#88);
     ///   - in play, mining, laid floors and ABSkySync can still change rim cells.
     ///
     /// Terrain then follows V1 exactly: ledge = mountain-top lip, wall = mineable rock
@@ -236,11 +236,12 @@ namespace AsAboveSoBelow
                     RoofDef roofDef2 = (intVec4.InBounds(map) ? roofGrid.RoofAt(intVec4) : null);
                     if (array4 != null && array4[num13])
                     {
-                        terrainGrid.SetTerrain(intVec3, ABDefOf.AB_RoofSurface);
+                        // Same kind as live sync: thin rock keeps its own rooftop next to a structure.
+                        terrainGrid.SetTerrain(intVec3, ABBands.RooftopFor(roofDef2));
                     }
                     else if (ABSkySync.IsRooftopRoof(roofDef2))
                     {
-                        terrainGrid.SetTerrain(intVec3, ABOrbitRules.ProjectsUpperLevel(map, intVec4) ? ABDefOf.AB_RoofSurface : aB_OpenAir);
+                        terrainGrid.SetTerrain(intVec3, ABOrbitRules.ProjectsUpperLevel(map, intVec4) ? ABBands.RooftopFor(roofDef2) : aB_OpenAir);
                     }
                     else if (roofDef2 != null)
                     {

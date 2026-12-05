@@ -39,11 +39,11 @@ namespace AsAboveSoBelow
         /// before any landing is accepted. `CanReachColony` is slow when it fails.</summary>
         public const int ReachChecks = 50;
 
-        /// <summary>Rooftop terrain: the top side of a roof on the floor below. Every rooftop
-        /// terrain goes here (a thin-rock rooftop, #68, would join this test).</summary>
+        /// <summary>Rooftop terrain: the top side of a roof on the floor below, built or thin
+        /// rock.</summary>
         public static bool IsRooftopTerrain(TerrainDef t)
         {
-            return t != null && t == ABDefOf.AB_RoofSurface;
+            return ABBands.IsRooftop(t);
         }
 
         /// <summary>A rooftop with no floor laid on it and nothing built on it. It counts as

@@ -518,7 +518,7 @@ namespace AsAboveSoBelow
                     if (item.InBounds(map))
                     {
                         TerrainDef terrainDef = map.terrainGrid.TerrainAt(item);
-                        if (terrainDef == ABDefOf.AB_RoofSurface || terrainDef == ABDefOf.AB_WallTop)
+                        if (ABBands.IsRooftop(terrainDef) || terrainDef == ABDefOf.AB_WallTop)
                         {
                             __result = false;
                             return;
