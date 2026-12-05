@@ -703,6 +703,60 @@ namespace AsAboveSoBelow
             }
         }
 
+        /// <summary>The cap's lowest render queue (its field); everything it draws sits in
+        /// lowQueue .. lowQueue + 43.</summary>
+        internal static int LowQueue
+        {
+            get
+            {
+                EnsureQueue();
+                return lowQueue;
+            }
+        }
+
+        /// <summary>True when any cell of the rect lies on an upper floor.</summary>
+        internal static bool SectionHasUpperFloor(Map map, ABBandMap bands, CellRect rect)
+        {
+            return bands.BandOf(new IntVec3(rect.minX, 0, rect.maxZ)) > bands.surfaceBand
+                || bands.BandOf(new IntVec3(rect.maxX, 0, rect.maxZ)) > bands.surfaceBand;
+        }
+
+        /// <summary>
+        /// True on the cells <see cref="Regenerate"/> draws on: an unfogged, solid upper-floor
+        /// cell with a rim surface and no natural rock edifice, that is mass, or ground or a
+        /// laid floor at a drop whose rock has an atlas. Keep in step with Regenerate; the cap
+        /// snow layer and vanilla's snow patch read it.
+        /// </summary>
+        internal static bool CapDrawsOn(Map map, ABBandMap bands, IntVec3 cell)
+        {
+            if (!cell.InBounds(map) || bands.BandOf(cell) <= bands.surfaceBand || bands.InGutter(cell))
+            {
+                return false;
+            }
+            TerrainGrid grid = map.terrainGrid;
+            TerrainDef top = grid.TerrainAt(cell);
+            if (ABBands.ShowsBelow(top))
+            {
+                return false;
+            }
+            RimSurface surface = SurfaceOf(grid, cell, top);
+            if (surface == RimSurface.None || IsNaturalRock(cell.GetEdifice(map)) || map.fogGrid.IsFogged(cell))
+            {
+                return false;
+            }
+            if (surface == RimSurface.Mass)
+            {
+                return true;
+            }
+            if (Linked(map, cell + IntVec3.North) && Linked(map, cell + IntVec3.East)
+                && Linked(map, cell + IntVec3.South) && Linked(map, cell + IntVec3.West))
+            {
+                return false;
+            }
+            ThingDef rock = GroundRockAt(map, cell + new IntVec3(0, 0, -bands.Slot)) ?? FallbackRock(map);
+            return LiveGraphicFor(rock) is Graphic_Linked && AtlasBaseFor(rock) != null;
+        }
+
         /// <summary>What the cap draws on a solid upper-floor cell.</summary>
         internal enum RimSurface
         {
