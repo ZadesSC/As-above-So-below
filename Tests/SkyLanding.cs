@@ -21,9 +21,9 @@ using Verse.AI.Group;
 // Set parameter "media" to "1" on a `--rendered` run to save screenshots and video frames.
 //
 //   aasb.sky-landing.raycast      HitBand, IsLanding and Resolve on plateau (gravel), open sky, bare rooftop, floored rooftop,
-//                                 built-on rooftop, wall top, mountaintop, basement and gap columns. A real transport pod
-//                                 aimed under the plateau lands on the plateau; aimed at open sky on the sky floor it
-//                                 lands on the ground below.
+//                                 built-on rooftop, thin rock rooftop, wall top, mountaintop, basement and gap columns.
+//                                 A real transport pod aimed under the plateau lands on the plateau; aimed at open sky on
+//                                 the sky floor it lands on the ground below.
 //   aasb.sky-landing.never-below  Thousands of results from each finder (RandomDropSpot, TryFindDropSpotNear from
 //                                 basement, gap and under-plateau centres, FindRaidDropCenterDistant, TryFindSkyfallerCell
 //                                 with each vanilla caller's parameters, FindSafeLandingSpot): none in the basement or a
@@ -62,6 +62,7 @@ public static class SL
     public static readonly CellRect MountainTop = CellRect.FromLimits(150, 164, 175, 179);
     public static readonly CellRect BasementRoom = CellRect.FromLimits(140, 20, 160, 40);
     public static readonly IntVec3 ColonistAt = new IntVec3(100, 0, 100);
+    public static readonly CellRect ThinRock = CellRect.FromLimits(85, 80, 87, 82); // raycast case only; top at z 144..146
     public static readonly IntVec3 PlateauLadder = new IntVec3(45, 0, 100); // up to (45, 164)
 
     public static ABBandMap Bands(Map map) => ABBands.CompOf(map);
@@ -283,8 +284,24 @@ public sealed class SkyLandingRaycastScenario : SkyLandingCase
             SL.Build(c);
             Colonist(SL.ColonistAt);
             var bands = SL.Bands(Map);
+            // A natural thin rock roof on the ground floor; live sync gives the sky cells above AB_ThinRockRooftop (#68).
+            var thinTop = c.Def<TerrainDef>("AB_ThinRockRooftop");
+            foreach (var cell in SL.ThinRock)
+            {
+                FloorEdgesFixture.Clear(Map, cell);
+                FloorEdgesFixture.Clear(Map, cell + new IntVec3(0, 0, SL.Slot));
+            }
+            GenSpawn.Spawn(c.Def<ThingDef>("Granite"), new IntVec3(SL.ThinRock.minX, 0, SL.ThinRock.minZ), Map);
+            foreach (var cell in SL.ThinRock)
+                Map.roofGrid.SetRoof(cell, RoofDefOf.RoofRockThin);
+            Map.roofCollapseBuffer.Clear();
+            IntVec3 thinBelow = SL.ThinRock.CenterCell, thinAbove = thinBelow + new IntVec3(0, 0, SL.Slot);
+            c.Check("the sky cell over the thin rock roof is a thin rock rooftop", thinAbove.GetTerrain(Map) == thinTop,
+                thinAbove.GetTerrain(Map).defName);
             var probes = new (string name, IntVec3 cell, int hit, bool landing, IntVec3 resolve)[]
             {
+                ("thin rock rooftop", thinAbove, 1, false, thinBelow),
+                ("ground under thin rock rooftop", thinBelow, 1, true, thinBelow),
                 ("plateau", new IntVec3(45, 0, 159), 2, true, new IntVec3(45, 0, 159)),
                 ("under plateau (ground)", new IntVec3(45, 0, 95), 2, false, new IntVec3(45, 0, 159)),
                 ("basement under plateau", new IntVec3(45, 0, 31), 2, false, new IntVec3(45, 0, 159)),
@@ -323,6 +340,7 @@ public sealed class SkyLandingRaycastScenario : SkyLandingCase
             c.Check("a bare rooftop counts as a roof; a floored or built-on rooftop counts as a floor",
                 ABSkyLanding.IsBareRooftop(Map, new IntVec3(129, 0, 150)) && !ABSkyLanding.IsBareRooftop(Map, new IntVec3(124, 0, 146))
                 && !ABSkyLanding.IsBareRooftop(Map, SL.BuiltOn));
+            c.Check("a bare thin rock rooftop counts as a roof", ABSkyLanding.IsBareRooftop(Map, thinAbove));
             // Resolve never answers a basement or gap cell, from any cell of the map.
             int resolveBad = 0;
             foreach (var cell in Map.AllCells)

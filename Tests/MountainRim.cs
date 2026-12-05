@@ -547,9 +547,14 @@ public sealed class RooftopKindsScenario : Rwtf.Scenario
         IntVec3 above = new IntVec3(legacyBelow.x, 0, legacyBelow.z + slot);
         c.Check("the reload keeps AB_RoofSurface over thin rock from an older save", tg.TerrainAt(above) == T("AB_RoofSurface"),
             tg.TerrainAt(above).defName);
+        // A real roof change: take the thin rock roof off (granite below, so a wall top), then put it back.
+        map.roofGrid.SetRoof(legacyBelow, null);
+        string removed = tg.TerrainAt(above).defName;
         map.roofGrid.SetRoof(legacyBelow, RoofDefOf.RoofRockThin);
-        c.Check("the next roof change below derives the thin rock rooftop", tg.TerrainAt(above) == T("AB_ThinRockRooftop"),
-            tg.TerrainAt(above).defName);
+        c.Check("removing and re-adding the thin rock roof below derives the thin rock rooftop",
+            legacyBelow.GetEdifice(map)?.def.defName == "Granite" && removed == "AB_WallTop"
+            && tg.TerrainAt(above) == T("AB_ThinRockRooftop"),
+            new { removed, readded = tg.TerrainAt(above).defName });
         if (c.Parameter("media", "0") != "1")
             return;
         IntVec3 centre = new IntVec3(Plot(1).CenterCell.x, 0, Plot(1).CenterCell.z + slot);
