@@ -583,7 +583,9 @@ public sealed class RooftopKindsScenario : Rwtf.Scenario
 //                   - a painted floor cell at the drop keeps its paint colour in the cap's inset;
 //                   - on a mountain top cell beside soil at a drop, the soil's fade is queued above the lip inset,
 //                     and every cap material there is queued below the cutout family;
-//                   - a power conduit and a sleeping spot on rim cells sit above everything the cap draws there.
+//                   - a power conduit and a sleeping spot on rim cells sit above everything the cap draws there;
+//                   - on the soil rim row, rich soil and sand next to soil keep vanilla's fades: the cap redraws the
+//                     soil fade onto a rich soil rim cell and the sand fade onto the next one, over its inset.
 //                   Pollution needs Biotech, so the polluted rim check only runs when Biotech is active.
 //                   Also times a full-map regeneration of the cap layer (event "cap-regen-ms").
 //                   With "media" set to 1 on a --rendered run the checks are skipped (so an older build still takes
@@ -656,6 +658,13 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         map.roofCollapseBuffer.Clear();
         foreach (IntVec3 x in Floor) tg.SetTerrain(Up(map, x), TerrainDefOf.WoodPlankFloor);
         foreach (IntVec3 x in Soil) tg.SetTerrain(Up(map, x), TerrainDefOf.Soil);
+        // Mixed ground on the soil rim row (the drop is south): soil, rich soil x2, sand x2, and sand one row in.
+        TerrainDef richSoil = T("SoilRich"), sand = T("Sand");
+        tg.SetTerrain(Up(map, new IntVec3(Soil.minX + 1, 0, Soil.minZ)), richSoil);
+        tg.SetTerrain(Up(map, new IntVec3(Soil.minX + 2, 0, Soil.minZ)), richSoil);
+        tg.SetTerrain(Up(map, new IntVec3(Soil.minX + 3, 0, Soil.minZ)), sand);
+        tg.SetTerrain(Up(map, new IntVec3(Soil.minX + 4, 0, Soil.minZ)), sand);
+        tg.SetTerrain(Up(map, new IntVec3(Soil.minX + 3, 0, Soil.minZ + 1)), sand);
         ColorDef paint = DefDatabase<ColorDef>.AllDefs.Where(d => d.colorType == ColorType.Structure)
             .OrderByDescending(d => d.color.r - d.color.g - d.color.b).FirstOrDefault();
         if (paint != null)
@@ -730,6 +739,14 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         c.Event("rim-queues", new { cell = soilRim.ToString(), insetQueue, fadeQueue, cutout, capMaxQueue,
             materials = soilRimMats.Select(m => m.name + " q" + m.renderQueue).ToArray() });
 
+        // Vanilla's fades on mixed ground at the drop.
+        IntVec3 soilIntoRich = Up(map, new IntVec3(Soil.minX + 1, 0, Soil.minZ));
+        IntVec3 sandIntoRich = Up(map, new IntVec3(Soil.minX + 2, 0, Soil.minZ));
+        bool soilFade = FadeOf(map, fadeClones, soilIntoRich, TerrainDefOf.Soil);
+        bool sandFade = FadeOf(map, fadeClones, sandIntoRich, sand);
+        c.Event("rim-mixed-ground", new { soilIntoRich = soilIntoRich.ToString(), soilFade, sandIntoRich = sandIntoRich.ToString(), sandFade,
+            materials = CapMaterialsIn(map, sandIntoRich).Select(m => m.name + " q" + m.renderQueue).ToArray() });
+
         // Things on rim cells sit above the cap's geometry there.
         var thingAltitudes = rimThings.Select(t => new
         {
@@ -782,9 +799,20 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             insetQueue > 0 && fadeQueue > insetQueue, new { insetQueue, fadeQueue });
         c.Check("every cap material on that rim cell is queued below the cutout family", capMaxQueue > 0 && capMaxQueue < cutout,
             new { capMaxQueue, cutout });
+        c.Check("a soil fade is drawn over the cap's inset on a rich soil rim cell beside soil", soilFade);
+        c.Check("a sand fade is drawn over the cap's inset on a rich soil rim cell beside sand", sandFade);
         foreach (var t in thingAltitudes)
             c.Check("the cap draws below a " + t.thing + " on a rim cell", t.capTop > 0f && t.capTop < t.altitude,
                 new { t.cell, t.capTop, t.altitude });
+    }
+
+    /// <summary>True when the cap draws a fade of <paramref name="def"/> over the inset in the cell.</summary>
+    static bool FadeOf(Map map, Dictionary<Material, Material> fadeClones, IntVec3 cell, TerrainDef def)
+    {
+        Texture tex = def.graphic.MatSingle.mainTexture;
+        var insetClones = AccessTools.Field(typeof(SectionLayer_ABMountainCap), "insetClones")?.GetValue(null) as Dictionary<Material, Material>;
+        int inset = CapMaterialsIn(map, cell).Where(m => insetClones != null && insetClones.ContainsValue(m)).Select(m => m.renderQueue).DefaultIfEmpty(-1).Max();
+        return fadeClones != null && CapMaterialsIn(map, cell).Any(m => fadeClones.ContainsValue(m) && m.mainTexture == tex && m.renderQueue > inset && inset > 0);
     }
 
     /// <summary>The cap layer's materials with geometry inside the cell, after regenerating its section.</summary>
@@ -857,6 +885,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         Add("floor19", Floor.CenterCell, 4.5f);
         Add("rooftop-air", Built.CenterCell, 4f);
         Add("rim-things", new IntVec3(Floor.CenterCell.x, 0, Floor.minZ), 3f);
+        Add("mixed-ground", new IntVec3(Soil.minX + 2, 0, Soil.minZ + 1), 3f);
         Add("plateau-drop", Soil.CenterCell, 5.5f);
 
         // Natural rim spots: open mountain top with a straight run of five drops on one side.
