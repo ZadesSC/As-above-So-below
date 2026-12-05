@@ -586,11 +586,16 @@ public sealed class RooftopKindsScenario : Rwtf.Scenario
 //                   - a power conduit and a sleeping spot on rim cells sit above everything the cap draws there;
 //                   - on the soil rim row, rich soil and sand next to soil keep vanilla's fades: the cap redraws the
 //                     soil fade onto a rich soil rim cell and the sand fade onto the next one, over its inset.
+//                   - snow at depth 0.5 is drawn over the cap on a mass cell, a soil rim cell and a floor rim cell, with
+//                     vanilla's snow cleared there, and is absent at depth 0; vanilla's snow still draws one row in and
+//                     on the ground floor; the rim and interior snow match on their shared edge; a depth change dirties
+//                     the section's snow; the cap snow sits below cutout and below conduits.
 //                   Pollution needs Biotech, so the polluted rim check only runs when Biotech is active.
 //                   Also times a full-map regeneration of the cap layer (event "cap-regen-ms").
 //                   With "media" set to 1 on a --rendered run the checks are skipped (so an older build still takes
 //                   its photos) and it photographs the garden, a natural rim facing each of N, S, E and W, plateau ground
-//                   at the gutter, and any "shots" ("x:z:size" separated by ";").
+//                   at the gutter, and any "shots" ("x:z:size" separated by ";"). Parameter "snow" adds snow before the
+//                   photos: "garden" for the review's garden pattern, or a depth for every cell.
 public sealed class EdgeLookScenario : Rwtf.Scenario
 {
     public override string Id => "aasb.edge-look";
@@ -755,6 +760,41 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         }).ToList();
         c.Event("rim-things", thingAltitudes);
 
+        // Snow on cap cells: drawn by the cap snow layer, cleared from vanilla's snow there, and the
+        // same as vanilla's snow one row in.
+        Type capSnowType = AccessTools.TypeByName("AsAboveSoBelow.SectionLayer_ABCapSnow");
+        IntVec3 snowMass = Up(map, Thick.CenterCell);
+        IntVec3 snowSoilRim = Up(map, new IntVec3(Soil.maxX, 0, Soil.minZ + 4));
+        IntVec3 snowSoilIn = Up(map, new IntVec3(Soil.maxX - 1, 0, Soil.minZ + 4));
+        IntVec3 snowFloorRim = Up(map, new IntVec3(Floor.minX + 1, 0, Floor.minZ));
+        IntVec3 snowGround = new IntVec3(origin.x + W / 2, 0, origin.z + H - 2);
+        IntVec3[] snowCells = { snowMass, snowSoilRim, snowSoilIn, snowFloorRim, snowGround };
+        var snowSection = map.mapDrawer.SectionAt(snowSoilRim);
+        foreach (IntVec3 x in snowCells)
+            map.snowGrid.SetDepth(x, 0f);
+        ulong snowFlag = (ulong)MapMeshFlagDefOf.Snow;
+        ulong savedFlags = snowSection.dirtyFlags;
+        snowSection.dirtyFlags &= ~snowFlag;
+        map.snowGrid.SetDepth(snowSoilRim, 0.5f);
+        bool snowDirties = (snowSection.dirtyFlags & snowFlag) != 0;
+        snowSection.dirtyFlags |= savedFlags;
+        foreach (IntVec3 x in snowCells)
+            map.snowGrid.SetDepth(x, 0.5f);
+        var snowOn = snowCells.ToDictionary(x => x.ToString(), x => new { cap = CapSnowAlpha(map, capSnowType, x), vanilla = VanillaSnowAlpha(map, x) });
+        // The rim cell's west-mid vertex and the interior cell's east-mid vertex are the same point.
+        int rimEdge = CapSnowAlphaAt(map, capSnowType, snowSoilRim, new Vector3(snowSoilRim.x, 0, snowSoilRim.z + 0.5f));
+        int inEdge = VanillaSnowAlphaAt(map, snowSoilIn, new Vector3(snowSoilRim.x, 0, snowSoilRim.z + 0.5f));
+        int? capSnowQueue = CapSnowQueue(map, capSnowType, snowSoilRim);
+        float capSnowY = CapSnowY(map, capSnowType, snowSoilRim);
+        foreach (IntVec3 x in snowCells)
+            map.snowGrid.SetDepth(x, 0f);
+        var snowOff = snowCells.ToDictionary(x => x.ToString(), x => CapSnowAlpha(map, capSnowType, x));
+        bool snowRegenerates = capSnowType != null && snowSection.GetLayer(capSnowType) is SectionLayer snowLayer
+            && (snowLayer.relevantChangeTypes & (ulong)MapMeshFlagDefOf.Snow) != 0;
+        c.Event("cap-snow", new { mass = snowMass.ToString(), soilRim = snowSoilRim.ToString(), soilIn = snowSoilIn.ToString(),
+            floorRim = snowFloorRim.ToString(), ground = snowGround.ToString(), snowOn, snowOff, rimEdge, inEdge, snowDirties, snowRegenerates,
+            capSnowQueue, cutout = ShaderDatabase.Cutout.renderQueue, capSnowY });
+
         // Full-map cap layer regeneration, five passes.
         var times = new List<double>();
         var rootTimes = new List<double>();
@@ -778,8 +818,42 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         }
         times.Sort();
         rootTimes.Sort();
+        // The cap snow layer and vanilla's snow layer (with its patch), with snow everywhere.
+        var snowTimes = new List<double>();
+        var vanillaSnowTimes = new List<double>();
+        foreach (IntVec3 x in map.AllCells)
+            map.snowGrid.SetDepth(x, 0.5f);
+        for (int pass = 0; pass < 6; pass++)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            if (capSnowType != null)
+                foreach (Section s in sections)
+                    s.GetLayer(capSnowType)?.Regenerate();
+            sw.Stop();
+            var sw2 = System.Diagnostics.Stopwatch.StartNew();
+            foreach (Section s in sections)
+                s.GetLayer(typeof(SectionLayer_Snow))?.Regenerate();
+            sw2.Stop();
+            if (pass > 0)
+            {
+                snowTimes.Add(sw.Elapsed.TotalMilliseconds);
+                vanillaSnowTimes.Add(sw2.Elapsed.TotalMilliseconds);
+            }
+        }
+        foreach (IntVec3 x in map.AllCells)
+            map.snowGrid.SetDepth(x, 0f);
+        foreach (Section s in sections)
+        {
+            s.GetLayer(typeof(SectionLayer_Snow))?.Regenerate();
+            if (capSnowType != null)
+                s.GetLayer(capSnowType)?.Regenerate();
+        }
+        snowTimes.Sort();
+        vanillaSnowTimes.Sort();
         c.Event("cap-regen-ms", new { sections = sections.Length, capMedian = times[times.Count / 2], cap = times,
-            rootFillMedian = rootTimes[rootTimes.Count / 2], rootFill = rootTimes });
+            rootFillMedian = rootTimes[rootTimes.Count / 2], rootFill = rootTimes,
+            capSnowMedian = snowTimes[snowTimes.Count / 2], capSnow = snowTimes,
+            vanillaSnowMedian = vanillaSnowTimes[vanillaSnowTimes.Count / 2], vanillaSnow = vanillaSnowTimes });
 
         if (c.Parameter("media", "0") == "1")
             return;
@@ -801,9 +875,101 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             new { capMaxQueue, cutout });
         c.Check("a soil fade is drawn over the cap's inset on a rich soil rim cell beside soil", soilFade);
         c.Check("a sand fade is drawn over the cap's inset on a rich soil rim cell beside sand", sandFade);
+        foreach (IntVec3 x in new[] { snowMass, snowSoilRim, snowFloorRim })
+        {
+            var on = snowOn[x.ToString()];
+            c.Check("snow is drawn over the cap at " + x + " at depth 0.5, and vanilla's snow is cleared there", on.cap > 0 && on.vanilla == 0,
+                new { on.cap, on.vanilla });
+            c.Check("no cap snow at " + x + " at depth 0", snowOff[x.ToString()] == 0);
+        }
+        c.Check("vanilla's snow still draws one row in and on the ground floor, and the cap snow does not",
+            snowOn[snowSoilIn.ToString()].vanilla > 0 && snowOn[snowSoilIn.ToString()].cap == 0
+            && snowOn[snowGround.ToString()].vanilla > 0 && snowOn[snowGround.ToString()].cap == 0);
+        c.Check("rim snow and vanilla snow one row in match on their shared edge", rimEdge > 0 && rimEdge == inEdge, new { rimEdge, inEdge });
+        c.Check("a snow depth change dirties the section's snow, and the cap snow layer regenerates on it", snowDirties && snowRegenerates,
+            new { snowDirties, snowRegenerates });
+        c.Check("cap snow is queued over the cap and below the cutout family, and drawn below conduits",
+            capSnowQueue is int q && q > insetQueue && q < ShaderDatabase.Cutout.renderQueue
+            && capSnowY > 0f && capSnowY < AltitudeLayer.Conduits.AltitudeFor(), new { capSnowQueue, capSnowY });
         foreach (var t in thingAltitudes)
             c.Check("the cap draws below a " + t.thing + " on a rim cell", t.capTop > 0f && t.capTop < t.altitude,
                 new { t.cell, t.capTop, t.altitude });
+    }
+
+    static LayerSubMesh CapSnowMesh(Map map, Type capSnowType, IntVec3 cell)
+    {
+        if (capSnowType == null)
+            return null;
+        SectionLayer layer = map.mapDrawer.SectionAt(cell).GetLayer(capSnowType);
+        layer.Regenerate();
+        return layer.subMeshes.FirstOrDefault(s => s.verts.Count > 0);
+    }
+
+    /// <summary>Highest vertex alpha of the cap snow inside the cell (0 when none).</summary>
+    static int CapSnowAlpha(Map map, Type capSnowType, IntVec3 cell)
+    {
+        LayerSubMesh sub = CapSnowMesh(map, capSnowType, cell);
+        int best = 0;
+        if (sub != null)
+            for (int i = 0; i < sub.verts.Count; i++)
+                if (Inside(sub.verts[i], cell))
+                    best = Math.Max(best, sub.colors[i].a);
+        return best;
+    }
+
+    static int CapSnowAlphaAt(Map map, Type capSnowType, IntVec3 cell, Vector3 at)
+    {
+        LayerSubMesh sub = CapSnowMesh(map, capSnowType, cell);
+        if (sub != null)
+            for (int i = 0; i < sub.verts.Count; i++)
+                if (Mathf.Abs(sub.verts[i].x - at.x) < 0.001f && Mathf.Abs(sub.verts[i].z - at.z) < 0.001f && Near(sub.verts[i], cell))
+                    return sub.colors[i].a;
+        return -1;
+    }
+
+    static bool Near(Vector3 v, IntVec3 cell) => v.x >= cell.x && v.x <= cell.x + 1 && v.z >= cell.z && v.z <= cell.z + 1;
+
+    static int? CapSnowQueue(Map map, Type capSnowType, IntVec3 cell) => CapSnowMesh(map, capSnowType, cell)?.material.renderQueue;
+
+    static float CapSnowY(Map map, Type capSnowType, IntVec3 cell) => CapSnowMesh(map, capSnowType, cell)?.verts[0].y ?? -1f;
+
+    static LayerSubMesh VanillaSnowMesh(Map map, IntVec3 cell)
+    {
+        SectionLayer layer = map.mapDrawer.SectionAt(cell).GetLayer(typeof(SectionLayer_Snow));
+        layer.Regenerate();
+        return layer.subMeshes.FirstOrDefault(s => s.material == MatBases.Snow);
+    }
+
+    /// <summary>Highest vertex alpha of vanilla's snow inside the cell; its 9 verts are the cell's own.</summary>
+    static int VanillaSnowAlpha(Map map, IntVec3 cell)
+    {
+        LayerSubMesh sub = VanillaSnowMesh(map, cell);
+        int best = 0;
+        if (sub != null && !sub.disabled)
+            for (int i = 0; i < sub.verts.Count && i < sub.colors.Count; i++)
+                if (Inside(sub.verts[i], cell))
+                    best = Math.Max(best, sub.colors[i].a);
+        return best;
+    }
+
+    static int VanillaSnowAlphaAt(Map map, IntVec3 cell, Vector3 at)
+    {
+        LayerSubMesh sub = VanillaSnowMesh(map, cell);
+        if (sub != null)
+            for (int i = 0; i < sub.verts.Count && i < sub.colors.Count; i++)
+                if (Mathf.Abs(sub.verts[i].x - at.x) < 0.001f && Mathf.Abs(sub.verts[i].z - at.z) < 0.001f && Near(sub.verts[i], cell)
+                    && (i / 9) == IndexOfCell(map, cell))
+                    return sub.colors[i].a;
+        return -1;
+    }
+
+    /// <summary>The cell's slot in vanilla's solid geometry: x outer, z inner, over the clipped 17x17 rect.</summary>
+    static int IndexOfCell(Map map, IntVec3 cell)
+    {
+        Section s = map.mapDrawer.SectionAt(cell);
+        CellRect rect = new CellRect(s.botLeft.x, s.botLeft.z, 17, 17);
+        rect.ClipInsideMap(map);
+        return (cell.x - rect.minX) * rect.Height + (cell.z - rect.minZ);
     }
 
     /// <summary>True when the cap draws a fade of <paramref name="def"/> over the inset in the cell.</summary>
@@ -886,6 +1052,22 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         Add("rooftop-air", Built.CenterCell, 4f);
         Add("rim-things", new IntVec3(Floor.CenterCell.x, 0, Floor.minZ), 3f);
         Add("mixed-ground", new IntVec3(Soil.minX + 2, 0, Soil.minZ + 1), 3f);
+        // Snow for the photos: "garden" is the review's pattern (thin and thick rock, the soil block's west half at
+        // 1, the floor block's west part at 0.6); a number puts that depth on every cell of the map.
+        string snow = c.Parameter("snow", "");
+        if (snow == "garden")
+        {
+            foreach (IntVec3 x in Thick) map.snowGrid.SetDepth(Up(map, x), 1f);
+            foreach (IntVec3 x in Thin) map.snowGrid.SetDepth(Up(map, x), 1f);
+            foreach (IntVec3 x in new CellRect(SoilBlock.minX, SoilBlock.minZ, 4, 8)) map.snowGrid.SetDepth(Up(map, x), 1f);
+            foreach (IntVec3 x in new CellRect(FloorBlock.minX, FloorBlock.minZ, 3, 7)) map.snowGrid.SetDepth(Up(map, x), 0.6f);
+        }
+        else if (snow != "")
+        {
+            float depth = float.Parse(snow, System.Globalization.CultureInfo.InvariantCulture);
+            foreach (IntVec3 x in map.AllCells) map.snowGrid.SetDepth(x, depth);
+        }
+        c.Event("media-snow", new { snow });
         Add("plateau-drop", Soil.CenterCell, 5.5f);
 
         // Natural rim spots: open mountain top with a straight run of five drops on one side.
