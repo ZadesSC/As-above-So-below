@@ -317,9 +317,9 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
         return false;
     }
 
-    /// <summary>Plateau ground or a laid floor the cap draws as a rock rim: the ground seen
-    /// past the rim goes under it, over the cell's own terrain, so the cell's ground or floor
-    /// never shows past the rock outline.</summary>
+    /// <summary>Plateau ground the cap draws as a rock rim: the ground seen past the rim goes
+    /// under it, over the cell's own terrain, so the cell's ground never shows past the rock
+    /// outline. Laid floors are not rims; vanilla draws them.</summary>
     private static bool IsRimGround(Map map, ABBandMap bands, TerrainGrid terrain, IntVec3 c)
     {
         return !SectionLayer_ABMountainCap.IsMassTerrain(terrain.TerrainAt(c)) && SectionLayer_ABMountainCap.CapDrawsOn(map, bands, c);
@@ -327,8 +327,8 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
 
     private static readonly Dictionary<Material, Material> rimGroundClones = new Dictionary<Material, Material>();
 
-    /// <summary>Over every land terrain (the cap's lowest queue), so it covers a laid floor's
-    /// own square whatever the floor's render precedence.</summary>
+    /// <summary>Over every land terrain (the cap's lowest queue), so it covers the rim cell's
+    /// own ground whatever that ground's render precedence.</summary>
     private static Material RimGroundClone(Material source)
     {
         if (source == null)
@@ -410,8 +410,8 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
                 continue;
             }
 
-            // An open ledge beside the rock draws as the rock's rough field (the cap no longer
-            // draws a flat interior tile there), so the rock's rounded corners show that field.
+            // An open ledge beside the rock: its rough terrain goes under the rock's rounded
+            // corners. The cap draws the ledge itself as flat rock, so the two can differ.
             if (IsOpenLedge(terrainDef2))
             {
                 if (terrainDef != null)

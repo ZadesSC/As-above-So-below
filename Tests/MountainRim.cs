@@ -1265,7 +1265,12 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
 //                       beside it, lower-floor snow on mass draws over the mass, and two levels dim twice;
 //                     - with Odyssey: sand on a mass cell is drawn by the cap's sand layer and cleared from vanilla's;
 //                     - a floor laid 0-2 cells inside a section shades the neighbouring section across the edge (west
-//                       and south), and removing it clears the shade.
+//                       and south), and removing it clears the shade;
+//                     - a rim cell of a section with no see-through cell gets the finalized rim shade; fog on it
+//                       removes the shade and lifting the fog brings it back, and so does mining a rock wall on it,
+//                       through vanilla's dirty-section update;
+//                     - opening a cell two cells across a section edge brings the cap's rock fade, cap snow and cap
+//                       sand onto the neighbouring section's cell, and closing it removes them.
 //                     Also times full-map regenerations of the new layers (event "regen-ms").
 //                     Media ("media" = "1" on a --rendered run, "shotTag" suffix): garden at noon and at night, the
 //                     repro wide shot, the snowy rim-north camera, dimming at 0, default and 0.4, the two-floor drop
@@ -1680,22 +1685,31 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
     /// <summary>A floor laid 0-2 cells inside a section shades the neighbouring section's cell across the edge, and
     /// removing it clears that shade again. Vanilla only dirties the sections of the changed cell and its 8 neighbours,
     /// so the 1 and 2 cell cases need the depth shade's own dirty reach. Runs through vanilla's dirty-section update.</summary>
-    static void SectionEdges(Context c, Map map, ABBandMap bands, TerrainGrid tg)
+    /// <summary>Regenerates every dirty section through vanilla's own update.</summary>
+    static void Flush(Map map)
+    {
+        foreach (Section s in ((Section[,])AccessTools.Field(typeof(MapDrawer), "sections").GetValue(map.mapDrawer)))
+            s.TryUpdate(CellRect.WholeMap(map));
+    }
+
+    /// <summary>A section corner (bx, bz) on floor +1 with open air from 4 cells before it to 6 cells past it on both
+    /// axes, or Invalid.</summary>
+    static IntVec3 OpenCorner(Map map, ABBandMap bands, TerrainGrid tg)
     {
         TerrainDef air = ABDefOf.AB_OpenAir;
         CellRect band = bands.RectOfBand(bands.surfaceBand + 1);
-        var sections = ((Section[,])AccessTools.Field(typeof(MapDrawer), "sections").GetValue(map.mapDrawer)).Cast<Section>().ToArray();
-        void Flush()
-        {
-            foreach (Section s in sections)
-                s.TryUpdate(CellRect.WholeMap(map));
-        }
-        // A section corner (bx, bz) with open air from 4 cells before it to 6 cells past it on both axes.
-        IntVec3 corner = IntVec3.Invalid;
-        for (int bx = Section.Size; bx + 6 < map.Size.x && !corner.IsValid; bx += Section.Size)
-            for (int bz = (band.minZ / Section.Size + 1) * Section.Size; bz + 6 <= band.maxZ && !corner.IsValid; bz += Section.Size)
+        for (int bx = Section.Size; bx + 6 < map.Size.x; bx += Section.Size)
+            for (int bz = (band.minZ / Section.Size + 1) * Section.Size; bz + 6 <= band.maxZ; bz += Section.Size)
                 if (bz - 4 >= band.minZ && CellRect.FromLimits(bx - 4, bz - 4, bx + 6, bz + 6).Cells.All(x => tg.TerrainAt(x) == air))
-                    corner = new IntVec3(bx, 0, bz);
+                    return new IntVec3(bx, 0, bz);
+        return IntVec3.Invalid;
+    }
+
+    static void SectionEdges(Context c, Map map, ABBandMap bands, TerrainGrid tg)
+    {
+        TerrainDef air = ABDefOf.AB_OpenAir;
+        void Flush() => FloorAboveScenario.Flush(map);
+        IntVec3 corner = OpenCorner(map, bands, tg);
         Check(c, "an open-air patch around a section corner exists on floor +1", corner.IsValid);
         if (!corner.IsValid)
             return;
@@ -1724,6 +1738,175 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             }
         c.Event("section-edge-shade", new { corner = corner.ToString(), cases });
         Check(c, "a floor laid near a section edge reshades the neighbouring section, and removing it clears the shade", ok, cases);
+        RimShadeInSolidSection(c, map, bands, tg, corner);
+        CapAcrossSectionEdge(c, map, tg, corner);
+    }
+
+    static bool RimShadeOver(Map map, IntVec3 cell)
+    {
+        SectionLayer layer = map.mapDrawer.SectionAt(cell).GetLayer(ModType("SectionLayer_ABDepthShade"));
+        return layer != null && layer.subMeshes.Any(s => s.material?.name == "AB_RimShade" && s.finalized && QuadOver(s, cell));
+    }
+
+    /// <summary>The section east of <paramref name="corner"/> made solid (every see-through cell of floor +1 in it
+    /// turned to mountain top), so its depth shade has nothing to shade but the rim cells on its west edge. Checks the
+    /// rim shade is finalized there, then that fog and a natural rock wall on a rim cell remove it and lifting the fog
+    /// or mining the rock brings it back. Restores the terrain after.</summary>
+    static void RimShadeInSolidSection(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
+    {
+        if (ModType("SectionLayer_ABDepthShade") == null)
+        {
+            Check(c, "the build has a depth shade layer", false);
+            return;
+        }
+        CellRect sec = CellRect.FromLimits(corner.x, corner.z, Mathf.Min(corner.x + Section.Size - 1, map.Size.x - 1),
+            Mathf.Min(corner.z + Section.Size - 1, map.Size.z - 1));
+        bool SeeThrough(IntVec3 x) => bands.BandOf(x) > bands.surfaceBand && !bands.InGutter(x) && ABBands.ShowsBelow(tg.TerrainAt(x));
+        var changed = new List<KeyValuePair<IntVec3, TerrainDef>>();
+        foreach (IntVec3 x in sec)
+            if (SeeThrough(x))
+            {
+                changed.Add(new KeyValuePair<IntVec3, TerrainDef>(x, tg.TerrainAt(x)));
+                tg.SetTerrain(x, ABDefOf.AB_MountainTop);
+            }
+        IntVec3 rim = new IntVec3(corner.x, 0, corner.z + 3), rim2 = new IntVec3(corner.x, 0, corner.z + 5);
+        map.fogGrid.Unfog(rim);
+        map.fogGrid.Unfog(rim2);
+        Flush(map);
+        try
+        {
+            LayerSubMesh rimSub = map.mapDrawer.SectionAt(rim).GetLayer(ModType("SectionLayer_ABDepthShade")).subMeshes
+                .FirstOrDefault(s => s.material?.name == "AB_RimShade");
+            bool solid = !sec.Cells.Any(SeeThrough);
+            bool finalized = rimSub != null && rimSub.finalized;
+            bool drawn = rimSub != null && QuadOver(rimSub, rim);
+            c.Event("solid-section-rim-shade", new { section = sec.ToString(), rim = rim.ToString(), opened = changed.Count,
+                solid, hasSub = rimSub != null, finalized, drawn, verts = rimSub?.verts.Count ?? 0 });
+            Check(c, "a rim cell of a section with no see-through cell gets the finalized rim shade", solid && finalized && drawn,
+                new { solid, finalized, drawn });
+
+            map.fogGrid.Refog(CellRect.SingleCell(rim));
+            Flush(map);
+            bool fogged = RimShadeOver(map, rim);
+            map.fogGrid.Unfog(rim);
+            Flush(map);
+            bool unfogged = RimShadeOver(map, rim);
+            Check(c, "fog on a rim cell removes its rim shade and lifting the fog brings it back", !fogged && unfogged,
+                new { fogged, unfogged });
+
+            // Mining leaves rough-hewn floor; keep the terrain so only the rock's removal changes the cell. Natural
+            // rock covers the floor, so vanilla dirties the Terrain flag for it as well: the fog case above is the
+            // one that needs the depth shade's own FogOfWar flag.
+            Building rock = (Building)GenSpawn.Spawn(ThingDefOf.Granite, rim2, map);
+            Flush(map);
+            bool withRock = RimShadeOver(map, rim2);
+            TerrainDef before = tg.TerrainAt(rim2);
+            rock.canChangeTerrainOnDestroyed = false;
+            rock.Destroy(DestroyMode.KillFinalize);
+            Flush(map);
+            TerrainDef after = tg.TerrainAt(rim2);
+            bool mined = RimShadeOver(map, rim2);
+            c.Event("rim-shade-mined", new { cell = rim2.ToString(), withRock, mined, before = before?.defName, after = after?.defName,
+                coversFloor = ThingDefOf.Granite.coversFloor });
+            Check(c, "mining a rock wall on a rim cell brings the rim shade without a terrain change", !withRock && mined && before == after,
+                new { withRock, mined, before = before?.defName, after = after?.defName });
+        }
+        finally
+        {
+            foreach (Thing t in rim2.GetThingList(map).ToList())
+                if (!(t is Pawn))
+                    t.Destroy();
+            foreach (var kv in changed)
+                tg.SetTerrain(kv.Key, kv.Value);
+            Flush(map);
+        }
+    }
+
+    /// <summary>Triangles of the layer's finalized submeshes picked by <paramref name="pick"/> with their centroid in
+    /// the cell, or -1 when the build has no such layer.</summary>
+    static int TrisIn(Map map, Type layerType, IntVec3 cell, Func<Material, bool> pick)
+    {
+        SectionLayer layer = layerType == null ? null : map.mapDrawer.SectionAt(cell).GetLayer(layerType);
+        if (layer == null)
+            return -1;
+        int n = 0;
+        foreach (LayerSubMesh s in layer.subMeshes)
+        {
+            if (!s.finalized || !pick(s.material))
+                continue;
+            for (int i = 0; i + 2 < s.tris.Count; i += 3)
+            {
+                Vector3 m = (s.verts[s.tris[i]] + s.verts[s.tris[i + 1]] + s.verts[s.tris[i + 2]]) / 3f;
+                if (m.x > cell.x && m.x < cell.x + 1 && m.z > cell.z && m.z < cell.z + 1)
+                    n++;
+            }
+        }
+        return n;
+    }
+
+    /// <summary>A mountain-top block across the section edge at <paramref name="corner"/>.x with a soil cell and a mass
+    /// cell one in from the edge on the west. Opening the cell one in on the east (two from them) makes the edge cell a
+    /// rim, which brings the rim's rock fade onto both and the cap's snow and sand onto the soil. Vanilla does not
+    /// dirty the west section for that change, so this needs the depth shade's dirty reach. Restores open air after.</summary>
+    static void CapAcrossSectionEdge(Context c, Map map, TerrainGrid tg, IntVec3 corner)
+    {
+        TerrainDef air = ABDefOf.AB_OpenAir, top = ABDefOf.AB_MountainTop;
+        int bx = corner.x, z0 = corner.z + 3;
+        CellRect block = CellRect.FromLimits(bx - 4, z0 - 3, bx + 2, z0 + 3);
+        IntVec3 soil = new IntVec3(bx - 1, 0, z0), mass = new IntVec3(bx - 1, 0, z0 + 1), open = new IntVec3(bx + 1, 0, z0);
+        foreach (IntVec3 x in block)
+        {
+            tg.SetTerrain(x, top);
+            map.fogGrid.Unfog(x);
+        }
+        tg.SetTerrain(soil, TerrainDefOf.Soil);
+        bool sand = ModsConfig.OdysseyActive;
+        foreach (IntVec3 x in block)
+        {
+            map.snowGrid.SetDepth(x, 0.8f);
+            if (sand)
+                map.sandGrid.SetDepth(x, 0.8f);
+        }
+        Flush(map);
+        try
+        {
+            Type capSnow = ModType("SectionLayer_ABCapSnow"), capSand = ModType("SectionLayer_ABCapSand");
+            bool IsRockFade(Material m) => m?.name != null && m.name.StartsWith("AB_FlatRockFade_");
+            int[] Read() => new[]
+            {
+                TrisIn(map, typeof(SectionLayer_ABMountainCap), soil, IsRockFade),
+                TrisIn(map, typeof(SectionLayer_ABMountainCap), mass, IsRockFade),
+                TrisIn(map, capSnow, soil, m => m != null),
+                sand ? TrisIn(map, capSand, soil, m => m != null) : 0,
+            };
+            int[] before = Read();
+            tg.SetTerrain(open, air);
+            Flush(map);
+            int[] opened = Read();
+            tg.SetTerrain(open, top);
+            Flush(map);
+            int[] closed = Read();
+            string[] what = { "rock fade on soil", "rock fade on mass", "cap snow on soil", "cap sand on soil" };
+            var parts = Enumerable.Range(0, 4).Select(i => new
+            {
+                what = what[i], before = before[i], opened = opened[i], closed = closed[i],
+                ok = i == 3 && !sand || before[i] == 0 && opened[i] > 0 && closed[i] == 0,
+            }).ToArray();
+            c.Event("cap-across-section-edge", new { soil = soil.ToString(), mass = mass.ToString(), open = open.ToString(), sand, parts });
+            Check(c, "opening a cell two across a section edge brings the rock fade, cap snow and cap sand there, and closing it removes them",
+                parts.All(p => p.ok), parts);
+        }
+        finally
+        {
+            foreach (IntVec3 x in block)
+            {
+                map.snowGrid.SetDepth(x, 0f);
+                if (sand)
+                    map.sandGrid.SetDepth(x, 0f);
+                tg.SetTerrain(x, air);
+            }
+            Flush(map);
+        }
     }
 
     /// <summary>Ground cell of the wall beside the floor block, in the gap east of it.</summary>

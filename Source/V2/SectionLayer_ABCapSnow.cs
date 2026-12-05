@@ -96,9 +96,11 @@ namespace AsAboveSoBelow
         protected SectionLayer_ABCapCover(Section section, MapMeshFlagDef cover) : base(section)
         {
             // The cover's own flag for depth; terrain, buildings and fog for which cells the
-            // cap draws on.
+            // cap draws on; AB_DepthShade for terrain changing in the next section, which can
+            // make a cell here a rim or bring a rim's rock fade onto it.
             relevantChangeTypes = (ulong)cover | (ulong)MapMeshFlagDefOf.Terrain
-                | (ulong)MapMeshFlagDefOf.Buildings | (ulong)MapMeshFlagDefOf.FogOfWar;
+                | (ulong)MapMeshFlagDefOf.Buildings | (ulong)MapMeshFlagDefOf.FogOfWar
+                | (ulong)ABDefOf.AB_DepthShade;
         }
 
         public override bool Visible => ABGuard.On(ABGuard.Rendering);

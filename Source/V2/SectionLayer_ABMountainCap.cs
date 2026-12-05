@@ -19,20 +19,22 @@ namespace AsAboveSoBelow
     ///
     ///  - Natural rock edifices and fogged cells emit nothing: vanilla wall sprites and fog
     ///    draw them.
-    ///  - Mass cells (mountain top, the thin rock rooftop, mined floors) draw the rock's own
-    ///    rough terrain as a field, so they read as rough stone like a vanilla mountain floor.
-    ///  - At a drop, mass, plateau ground and floors laid on either draw the rock's linked
-    ///    atlas edge tile (lip and black outline, with vanilla's corner fillers), and the
-    ///    cell's own surface is drawn back over the tile's flat interior, fading out just
-    ///    inside the lip. The built rooftop gets no rock lip.
-    ///  - Plateau ground fades over the mass beside it (vanilla's terrain fade fans).
+    ///  - Mass cells (mountain top, the thin rock rooftop, mined floors) draw a flat field in
+    ///    the colour of the rock's atlas interior, like the top of a vanilla rock wall.
+    ///  - At a drop, mass and plateau ground draw the rock's linked atlas edge tile (lip and
+    ///    black outline, with vanilla's corner fillers). A rim cell is rock whatever its
+    ///    surface. The built rooftop gets no rock lip.
+    ///  - Laid floors are left to vanilla; at a drop they show as a full square, a balcony.
+    ///  - One cell in from a rim, the rim's rock fades onto mass and plateau ground over an
+    ///    irregular 0.2 to 0.5 cells. Plateau ground also fades over the mass beside it
+    ///    (vanilla's terrain fade fans).
     ///  - Per-cell rock type comes from the floor below (the standing rock, or a mined
     ///    floor's rock), else the map's rock. Rock with per-cell variant sprites (Better
-    ///    Mountains) has no atlas: mass cells draw the variant sprite and plateau ground or
-    ///    laid floors at a drop get no lip.
-    ///  - Everything draws at the Floor altitude, under conduits, floor coverings and spots,
-    ///    and takes the cell's paint colour and pollution like vanilla terrain.
-    /// Kill switch: Rendering; regenerates on terrain and building changes.
+    ///    Mountains) has no atlas: mass cells draw its rough terrain, with the variant sprite
+    ///    at a drop, and plateau ground at a drop gets no lip.
+    ///  - Everything draws at the Floor altitude, under conduits, floor coverings and spots.
+    ///    The flat rock takes no paint or pollution; the rough field of variant rock does.
+    /// Kill switch: Rendering; regenerates on terrain, building and fog changes.
     /// </summary>
     [StaticConstructorOnStartup]
     public class SectionLayer_ABMountainCap : SectionLayer
@@ -571,12 +573,12 @@ namespace AsAboveSoBelow
 
         public SectionLayer_ABMountainCap(Section section) : base(section)
         {
-            // Buildings flag: mining a wall changes both fill eligibility and the
-            // link masks of its neighbours.
-            // FogOfWar: fogged ore becoming visible ore (and vice versa) changes
-            // whether this layer decorates the cell.
+            // Buildings and FogOfWar: a natural rock edifice or fog leaves a cell to vanilla.
+            // AB_DepthShade: terrain changing in the next section, which can reach a rock
+            // fade here (it reads cells two away).
             relevantChangeTypes = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings
-                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowThings;
+                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowThings
+                | (ulong)ABDefOf.AB_DepthShade;
         }
 
         public override bool Visible => ABGuard.On(ABGuard.Rendering);
@@ -757,6 +759,14 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
+            return HasAtlasRock(map, bands, cell);
+        }
+
+        /// <summary>True when the rock the cap draws on <paramref name="cell"/> (the rock of the
+        /// floor below, else the map's) has a linked atlas, so a rim there is an atlas edge tile.
+        /// False for variant rock (Better Mountains).</summary>
+        internal static bool HasAtlasRock(Map map, ABBandMap bands, IntVec3 cell)
+        {
             ThingDef rock = GroundRockAt(map, cell + new IntVec3(0, 0, -bands.Slot)) ?? FallbackRock(map);
             return LiveGraphicFor(rock) is Graphic_Linked && AtlasBaseFor(rock) != null;
         }
@@ -866,11 +876,16 @@ namespace AsAboveSoBelow
         /// plateau ground and laid floors all count.</summary>
         internal static bool IsSolidCell(Map map, IntVec3 c)
         {
+            return c.InBounds(map) && IsSolidCell(map, ABBands.CompOf(map), c);
+        }
+
+        /// <summary><see cref="IsSolidCell(Map, IntVec3)"/> with the band map in hand.</summary>
+        internal static bool IsSolidCell(Map map, ABBandMap bands, IntVec3 c)
+        {
             if (!c.InBounds(map))
             {
                 return false;
             }
-            ABBandMap bands = ABBands.CompOf(map);
             if (bands != null && bands.InGutter(c))
             {
                 return false;
@@ -1134,14 +1149,12 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            if (flatRocks.TryGetValue(rock, out flat))
+            if (flatRocks.TryGetValue(rock, out flat) && flat.atlas == atlas)
             {
-                if (flat.atlas == atlas)
-                {
-                    return true;
-                }
-                DestroyFlatRock(flat); // the rock's graphic was swapped (Better Mountains settings)
+                return true;
             }
+            // New, or the rock's graphic was swapped (Better Mountains settings). The old set is
+            // left alive: meshes not yet regenerated still draw with it. Swaps are rare.
             Color top = AtlasTopColor(atlas);
             Texture2D tex = new Texture2D(4, 4, TextureFormat.RGBA32, false) { name = "AB_FlatRock_" + rock.defName };
             Color[] px = new Color[16];
@@ -1164,13 +1177,6 @@ namespace AsAboveSoBelow
             return true;
         }
 
-        private static void DestroyFlatRock(FlatRock flat)
-        {
-            UnityEngine.Object.Destroy(flat.field);
-            UnityEngine.Object.Destroy(flat.fade);
-            UnityEngine.Object.Destroy(flat.tex);
-        }
-
         /// <summary>The flat rock field material for <paramref name="rock"/>, or null when it
         /// has no atlas.</summary>
         internal static Material FlatRockField(ThingDef rock)
@@ -1191,10 +1197,7 @@ namespace AsAboveSoBelow
             }
             if (!flatRockQueued.TryGetValue((rock, queueOf.renderQueue), out Material m) || m == null || m.mainTexture != field.mainTexture)
             {
-                if (m != null)
-                {
-                    UnityEngine.Object.Destroy(m);
-                }
+                // A stale clone (after an atlas swap) is left alive like the flat rock it came from.
                 m = new Material(field) { renderQueue = queueOf.renderQueue };
                 flatRockQueued[(rock, queueOf.renderQueue)] = m;
             }
@@ -1207,8 +1210,8 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>The tinted colour at the middle of the atlas's fully linked tile (LinkDirections
-        /// 15, the top right quarter), read back through a render texture since atlas textures
-        /// are not CPU readable.</summary>
+        /// 15, the top right of its 4 by 4 tiles), read back through a render texture since atlas
+        /// textures are not CPU readable.</summary>
         private static Color AtlasTopColor(Material atlas)
         {
             Color tint = atlas.color;
@@ -1223,7 +1226,8 @@ namespace AsAboveSoBelow
             Texture2D read = new Texture2D(4, 4, TextureFormat.RGBA32, false);
             try
             {
-                // The middle eighth of tile 15: uv 0.8125 .. 0.9375 scaled to fill the target.
+                // uv 0.84375 .. 0.90625 around the middle of tile 15 (0.875), scaled to fill the
+                // target; the centre 4 by 4 pixels are averaged.
                 Graphics.Blit(source, rt, new Vector2(0.0625f, 0.0625f), new Vector2(0.84375f, 0.84375f));
                 RenderTexture.active = rt;
                 read.ReadPixels(new Rect(Size / 2 - 2, Size / 2 - 2, 4, 4), 0, 0, false);
@@ -1483,8 +1487,8 @@ namespace AsAboveSoBelow
         /// layer report: the submeshes showed substituted rough stone and no edge material at
         /// all, so nothing was failing to print - the decoration simply lived elsewhere.
         ///
-        /// Interior cells (mask 15) return false: their atlas tile is the near-flat one and
-        /// the substituted rough terrain already reads better. Cells holding natural rock
+        /// Interior cells (mask 15) draw no tile: the field under them already reads as rock.
+        /// They get only the meadow and rim rock fades. Cells holding natural rock
         /// return false too - their own wall sprite carries the edge, and the below view
         /// prints that itself.
         /// </summary>
@@ -1524,7 +1528,7 @@ namespace AsAboveSoBelow
             int mask = (n ? 1 : 0) | (e ? 2 : 0) | (s ? 4 : 0) | (w ? 8 : 0);
             if (mask == 15)
             {
-                // Interior: the rough terrain below already reads as rock.
+                // Interior: the field below already reads as rock; only the fades go on top.
                 if (fanScratch == null || adjScratch == null)
                 {
                     return false;
@@ -1878,9 +1882,8 @@ namespace AsAboveSoBelow
             }
             if (mask == 15 && fieldDrawn)
             {
-                // Interior, same rule the cap applies in its own band: the fully-linked tile
-                // is near-flat, adds nothing but a tone seam, and carries the corner rounding
-                // that produced the holes. The rough-stone field alone is the interior.
+                // Interior, same rule the cap applies in its own band: no tile, the field alone
+                // (flat rock, or rough terrain for variant rock) is the interior.
                 return emitted;
             }
             Material tile = QueueClone(
@@ -2041,9 +2044,8 @@ namespace AsAboveSoBelow
 
         internal static bool StoneBorderRule = true;
 
-        /// <summary>Dev switch "AB2: toggle ledge rock tile". It now only gates the rock root
-        /// fill's ground under ledge corners: the cap no longer draws the flat interior tile
-        /// on open mass cells, it draws the rough field.</summary>
+        /// <summary>Dev switch "AB2: toggle ledge rock tile". It only gates the rock root fill's
+        /// ground under ledge corners; the cap's own drawing ignores it.</summary>
         internal static bool LedgeRockTile = true;
 
     }

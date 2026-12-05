@@ -84,9 +84,11 @@ namespace AsAboveSoBelow
             // Terrain for which cells are solid or see-through; AB_BelowThings, the mirror
             // of a lower floor's changes, for how many levels a cell looks down (a floor laid
             // under it changes that); AB_DepthShade for solids changing up to Reach cells
-            // away in a neighbouring section.
+            // away in a neighbouring section. Buildings and FogOfWar for the rim shade, which
+            // follows the cap's cells (a mined rock wall or lifted fog adds one).
             relevantChangeTypes = (ulong)MapMeshFlagDefOf.Terrain | (ulong)ABDefOf.AB_BelowThings
-                | (ulong)ABDefOf.AB_DepthShade;
+                | (ulong)ABDefOf.AB_DepthShade | (ulong)MapMeshFlagDefOf.Buildings
+                | (ulong)MapMeshFlagDefOf.FogOfWar;
         }
 
         public override bool Visible => ABGuard.On(ABGuard.Rendering);
@@ -153,7 +155,7 @@ namespace AsAboveSoBelow
                         IntVec3 c = new IntVec3(originX + dx, 0, originZ + dz);
                         int i = dx * Side + dz;
                         bool solid = c.InBounds(map) && bands.BandOf(c) > bands.surfaceBand
-                            && SectionLayer_ABMountainCap.IsSolidCell(map, c);
+                            && SectionLayer_ABMountainCap.IsSolidCell(map, bands, c);
                         casts[i] = solid;
                         castsOnWallTop[i] = solid && SectionLayer_ABMountainCap.CastsOntoWallTop(map, grid, c);
                         castSums[(dx + 1) * (Side + 1) + dz + 1] = (solid ? 1 : 0)
@@ -240,7 +242,7 @@ namespace AsAboveSoBelow
                         ABNineFan.AddFan(sub, cell.x, cell.z, y, fanColors);
                     }
                 }
-                if (sub.verts.Count > 0)
+                if (sub.verts.Count > 0 || rimSub != null)
                 {
                     FinalizeMesh(MeshParts.All);
                 }
@@ -276,11 +278,13 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>The shade at the foot of a rim cell (one with a see-through side, where the cap
-        /// draws an edge tile): the drop shadow at distance 0 times the dimming of that side's view.</summary>
+        /// draws an atlas edge tile): the drop shadow at distance 0 times the dimming of that
+        /// side's view. None for variant rock (Better Mountains), whose sprite is not a tile.</summary>
         private static bool TryRimShade(Map map, ABBandMap bands, IntVec3 cell, int slot, out byte b)
         {
             b = 255;
-            if (!SectionLayer_ABMountainCap.CapDrawsOn(map, bands, cell))
+            if (!SectionLayer_ABMountainCap.CapDrawsOn(map, bands, cell)
+                || !SectionLayer_ABMountainCap.HasAtlasRock(map, bands, cell))
             {
                 return false;
             }
@@ -357,8 +361,9 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>A terrain change up to <see cref="SectionLayer_ABDepthShade.Reach"/> cells
-    /// from a section's edge changes that section's drop shadow; vanilla only dirties the
-    /// sections of the cell and its 8 neighbours.</summary>
+    /// from a section's edge changes that section's drop shadow, and its cap rim, rock fade
+    /// and cap snow and sand (they read cells two away); vanilla only dirties the sections of
+    /// the cell and its 8 neighbours. Every layer listing AB_DepthShade is refreshed.</summary>
     [HarmonyPatch(typeof(MapDrawer), nameof(MapDrawer.MapMeshDirty),
         new Type[] { typeof(IntVec3), typeof(ulong), typeof(bool), typeof(bool) })]
     public static class Patch_MapDrawer_ABDepthShadeReach
