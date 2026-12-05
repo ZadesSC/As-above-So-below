@@ -13,9 +13,9 @@ namespace AsAboveSoBelow
     ///
     /// Two shared predicates drive everything here: <see cref="IsSolidCell"/> (a cell of the
     /// floor that is not see-through: mass, rooftops, plateau ground, laid floors) and
-    /// <see cref="IsDropSide"/> (a see-through cell or a gutter row beside one). Links, the
-    /// rim and the drop shadow all read those two, so every solid cell at a drop reads as an
-    /// edge and nothing else does.
+    /// <see cref="IsDropSide"/> (a see-through cell or a gutter row beside one). Links and the
+    /// rim read those two, so every solid cell at a drop reads as an edge and nothing else
+    /// does. The drop shadow uses IsSolidCell too (<see cref="SectionLayer_ABDepthShade"/>).
     ///
     ///  - Natural rock edifices and fogged cells emit nothing: vanilla wall sprites and fog
     ///    draw them.
@@ -26,7 +26,6 @@ namespace AsAboveSoBelow
     ///    cell's own surface is drawn back over the tile's flat interior, fading out just
     ///    inside the lip. The built rooftop gets no rock lip.
     ///  - Plateau ground fades over the mass beside it (vanilla's terrain fade fans).
-    ///  - A see-through cell beside any solid cell takes vanilla's EdgeShadow contact line.
     ///  - Per-cell rock type comes from the floor below (the standing rock, or a mined
     ///    floor's rock), else the map's rock. Rock with per-cell variant sprites (Better
     ///    Mountains) has no atlas: mass cells draw the variant sprite and plateau ground or
@@ -609,7 +608,6 @@ namespace AsAboveSoBelow
                     TerrainDef top = grid.TerrainAt(cell);
                     if (ABBands.ShowsBelow(top))
                     {
-                        emitted |= EmitDropShadowFan(map, grid, top, cell);
                         continue;
                     }
 
@@ -1315,53 +1313,12 @@ namespace AsAboveSoBelow
 
         internal static readonly Color32 EdgeShadowed = new Color32(195, 195, 195, byte.MaxValue);
 
-        private static readonly Color32 EdgeLit = new Color32(byte.MaxValue, byte.MaxValue, byte.MaxValue, byte.MaxValue);
-
-        /// <summary>
-        /// The drop-off ring: where a see-through cell borders a solid cell of the floor, the
-        /// edge gets vanilla's EdgeShadow contact line, drawn INTO the see-through cell over the
-        /// see-below view - the same visual language a wall casts onto the floor beside it,
-        /// which is what makes the upper floor read as HIGH ground. Every solid kind casts it:
-        /// mass, the rooftops, laid floors and plateau ground. A wall top only takes it from
-        /// rock and ground: a built rooftop ends on its walls' tops at the same height. Vanilla's
-        /// own EdgeShadows layer already shades beside a building that casts edge shadows, so
-        /// those cells are skipped. EdgeShadow's queue (above the cutout family) puts it over
-        /// every below print, and the fan shape self-composes without double-multiply overlaps.
-        /// </summary>
-        private bool EmitDropShadowFan(Map map, TerrainGrid grid, TerrainDef seeThrough, IntVec3 c)
+        /// <summary>Whether solid cell <paramref name="n"/> casts the drop shadow onto a wall
+        /// top beside it: only mass and natural ground or floors on them do. A built rooftop
+        /// ends on its walls' tops at the same height.</summary>
+        internal static bool CastsOntoWallTop(Map map, TerrainGrid grid, IntVec3 n)
         {
-            bool onWallTop = seeThrough == ABDefOf.AB_WallTop;
-            bool n = CastsDropShadow(map, grid, c + IntVec3.North, onWallTop);
-            bool s = CastsDropShadow(map, grid, c + IntVec3.South, onWallTop);
-            bool e = CastsDropShadow(map, grid, c + IntVec3.East, onWallTop);
-            bool w = CastsDropShadow(map, grid, c + IntVec3.West, onWallTop);
-            bool sw = CastsDropShadow(map, grid, c + IntVec3.South + IntVec3.West, onWallTop);
-            bool nw = CastsDropShadow(map, grid, c + IntVec3.North + IntVec3.West, onWallTop);
-            bool ne = CastsDropShadow(map, grid, c + IntVec3.North + IntVec3.East, onWallTop);
-            bool se = CastsDropShadow(map, grid, c + IntVec3.South + IntVec3.East, onWallTop);
-            if (!(n | s | e | w | sw | nw | ne | se))
-            {
-                return false;
-            }
-            ABNineFan.Cover(fanCovered, n, s, e, w, sw, nw, ne, se);
-            ABNineFan.AddFan(GetSubMesh(MatBases.EdgeShadow), c.x, c.z,
-                AltitudeLayer.Shadows.AltitudeFor(), fanCovered, EdgeShadowed, EdgeLit);
-            return true;
-        }
-
-        private static bool CastsDropShadow(Map map, TerrainGrid grid, IntVec3 n, bool onWallTop)
-        {
-            if (!IsSolidCell(map, n))
-            {
-                return false;
-            }
-            Building ed = map.edificeGrid[n];
-            if (ed != null && ed.def.castEdgeShadows)
-            {
-                return false;
-            }
-            return !onWallTop || IsMassCell(map, grid, n)
-                || SurfaceOf(grid, n, grid.TerrainAt(n)) != RimSurface.None;
+            return IsMassCell(map, grid, n) || SurfaceOf(grid, n, grid.TerrainAt(n)) != RimSurface.None;
         }
 
         /// <summary>
