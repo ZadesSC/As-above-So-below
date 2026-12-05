@@ -138,67 +138,125 @@ namespace AsAboveSoBelow
         private static readonly Color32 LowVertexColor = new Color32(0, 0, 0, 0);
 
         /// <summary>
-        /// Sun shadows from a lower floor must not fall on this floor's solid cells (#111).
+        /// Sun shadows from a lower floor must not fall on solid cells nearer the viewer (#111).
         /// The sun-shadow shader moves shadow geometry along the sun vector, so a shadow
         /// emitted at a see-through cell, or at a rim cell for the rock under it, lands on
-        /// the solid cells beside it. Geometry cannot clip that; vanilla's ShadowMask can.
-        /// Vanilla draws ShadowMask (queue 3165) before SunShadow (3170) and SunShadowFade
-        /// (3175), and shadows drawn after a mask do not show through it. So: this floor's
-        /// own shadows keep vanilla's queues, a ShadowMask clone covers every solid cell of a
-        /// floor that has one below it at <see cref="MaskQueue"/>, and every shadow printed
-        /// for a lower floor draws after it at <see cref="BelowShadowQueue"/>.
+        /// the solid cells beside it. Geometry cannot clip that; vanilla's ShadowMask can:
+        /// shadows drawn after a mask do not show through it. Vanilla draws ShadowMask (3165),
+        /// SunShadow (3170) and SunShadowFade (3175). Ordered by depth after those:
+        /// <list type="bullet">
+        /// <item>this floor's own shadows keep vanilla's queues;</item>
+        /// <item>level 0 mask (<see cref="MaskQueue"/>(0) = 3176) on this floor's solid cells;</item>
+        /// <item>shadows from one level down (<see cref="ShadowQueue"/>(1) = 3177);</item>
+        /// <item>level 1 mask (3178) on the solid cells of the floor one level down that show
+        /// through this one;</item>
+        /// <item>shadows from two or more levels down (3179).</item>
+        /// </list>
+        /// So each floor's things shade that floor and nothing nearer the viewer.
+        ///
+        /// Odyssey's gravship draws from 3176 (its shadow, tied with the level 0 mask) and
+        /// Anomaly's darkness and the gravship body at 3180, so the levels stop at
+        /// <see cref="MaxLevels"/>: shadows from three or more levels down share the
+        /// two-level queue and can fall on solids two levels down.
         /// </summary>
-        internal const int MaskQueue = 3176;
+        internal static int MaskQueue(int level) => 3176 + 2 * Mathf.Clamp(level, 0, MaxLevels);
 
-        internal const int BelowShadowQueue = 3177;
+        internal static int ShadowQueue(int level) => 3175 + 2 * Mathf.Clamp(level, 1, MaxLevels);
+
+        /// <summary>Deepest level that gets its own shadow queue; deeper ones share it. Keeps
+        /// every queue here below 3180.</summary>
+        internal const int MaxLevels = 2;
 
         /// <summary>How far from a see-through cell a lower-floor sun shadow can land; past
-        /// this a section needs no mask.</summary>
-        private const int MaskReach = 6;
+        /// this a section needs no mask. Vanilla shadows reach about 8 cells near dawn and
+        /// dusk.</summary>
+        private const int MaskReach = 8;
 
-        private static Material maskMat;
+        private static readonly Material[] masks = new Material[MaxLevels + 1];
 
-        private static Material belowSunShadow;
+        private static readonly Material[] shadows = new Material[MaxLevels + 1];
 
-        private static Material belowSunShadowFade;
+        private static readonly Material[] fadeShadows = new Material[MaxLevels + 1];
 
-        internal static Material MaskMat => maskMat ??= new Material(MatBases.ShadowMask)
-            { name = "AB_UpperShadowMask", renderQueue = MaskQueue };
+        private static readonly Dictionary<Material, int> levelOf = new Dictionary<Material, int>();
 
-        internal static Material BelowSunShadow => belowSunShadow ??= new Material(MatBases.SunShadow)
-            { name = "AB_BelowSunShadow", renderQueue = BelowShadowQueue };
+        internal static Material MaskFor(int level)
+        {
+            level = Mathf.Clamp(level, 0, MaxLevels);
+            return masks[level] ??= new Material(MatBases.ShadowMask)
+                { name = "AB_ShadowMask_" + level, renderQueue = MaskQueue(level) };
+        }
 
-        internal static Material BelowSunShadowFade => belowSunShadowFade ??= new Material(MatBases.SunShadowFade)
-            { name = "AB_BelowSunShadowFade", renderQueue = BelowShadowQueue };
+        /// <summary>The sun shadow material for things <paramref name="level"/> floors below
+        /// the viewed one (1 or more).</summary>
+        internal static Material ShadowFor(bool fade, int level)
+        {
+            level = Mathf.Clamp(level, 1, MaxLevels);
+            Material[] cache = fade ? fadeShadows : shadows;
+            if (cache[level] == null)
+            {
+                cache[level] = new Material(fade ? MatBases.SunShadowFade : MatBases.SunShadow)
+                    { name = (fade ? "AB_BelowSunShadowFade_" : "AB_BelowSunShadow_") + level, renderQueue = ShadowQueue(level) };
+                levelOf[cache[level]] = level;
+            }
+            return cache[level];
+        }
 
-        /// <summary>Moves a below layer's shadow submeshes onto the lower-floor shadow
-        /// materials (<paramref name="below"/>) or back onto vanilla's, so
-        /// SectionLayer.GetSubMesh finds them again before the next print.</summary>
-        internal static void UseBelowShadowMaterials(List<LayerSubMesh> subs, bool below)
+        /// <summary>Vanilla sets the shadow colour (time of day, weather) on its two shadow
+        /// materials every frame; the clones follow it here.</summary>
+        internal static void SyncShadowColors()
+        {
+            Color sun = MatBases.SunShadow.color;
+            Color fade = MatBases.SunShadowFade.color;
+            for (int i = 1; i <= MaxLevels; i++)
+            {
+                if (shadows[i] != null)
+                {
+                    shadows[i].color = sun;
+                }
+                if (fadeShadows[i] != null)
+                {
+                    fadeShadows[i].color = fade;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Points vanilla's SunShadow and SunShadowFade at the submeshes of level
+        /// <paramref name="next"/> and every other shadow submesh at its level's clone.
+        /// Printer_Shadow and things' own prints find their submesh by vanilla's material,
+        /// so this routes the next prints to that level. <paramref name="current"/> is the
+        /// level vanilla's materials point at now (0 = none); 0 for <paramref name="next"/>
+        /// leaves every submesh on a clone, which is how a finished mesh must be drawn.
+        /// </summary>
+        internal static void SelectShadowLevel(List<LayerSubMesh> subs, ref int current, int next)
         {
             for (int i = 0; i < subs.Count; i++)
             {
                 LayerSubMesh sub = subs[i];
-                if (below)
+                Material m = sub.material;
+                if (m == null)
                 {
-                    if (sub.material == MatBases.SunShadow)
-                    {
-                        sub.material = BelowSunShadow;
-                    }
-                    else if (sub.material == MatBases.SunShadowFade)
-                    {
-                        sub.material = BelowSunShadowFade;
-                    }
+                    continue;
                 }
-                else if (sub.material == belowSunShadow && belowSunShadow != null)
+                bool fade;
+                int level;
+                if (m == MatBases.SunShadow || m == MatBases.SunShadowFade)
                 {
-                    sub.material = MatBases.SunShadow;
+                    fade = m == MatBases.SunShadowFade;
+                    level = Math.Max(1, current);
                 }
-                else if (sub.material == belowSunShadowFade && belowSunShadowFade != null)
+                else if (levelOf.TryGetValue(m, out level))
                 {
-                    sub.material = MatBases.SunShadowFade;
+                    fade = m.shader == MatBases.SunShadowFade.shader;
                 }
+                else
+                {
+                    continue;
+                }
+                sub.material = level == next ? (fade ? MatBases.SunShadowFade : MatBases.SunShadow) : ShadowFor(fade, level);
             }
+            current = next;
         }
 
         public SectionLayer_ABBelowShadows(Section section) : base(section)
@@ -261,7 +319,6 @@ namespace AsAboveSoBelow
             // every submesh, so clearing only one leaves the other already-finalized on the
             // next regeneration, logging "Finalizing mesh which is already finalized".
             ClearSubMeshes(MeshParts.All);
-            LayerSubMesh sub = GetSubMesh(BelowSunShadow);
             try
             {
                 FogGrid fog = map.fogGrid;
@@ -349,6 +406,8 @@ namespace AsAboveSoBelow
                         {
                             continue;
                         }
+                        int slot = bands.Slot;
+                        LayerSubMesh sub = GetSubMesh(ShadowFor(false, slot > 0 ? Math.Max(1, (z - below.z) / slot) : 1));
                         float height = b.def.staticSunShadowHeight;
                         Color32 tall = new Color32(0, 0, 0, (byte)(255f * height));
 
@@ -453,9 +512,13 @@ namespace AsAboveSoBelow
             }
         }
 
-        /// <summary>The shadow mask over every solid cell of a floor with a floor below it,
-        /// in sections with a see-through cell within <see cref="MaskReach"/> cells. Drawn
-        /// at the Terrain altitude.</summary>
+        /// <summary>
+        /// The shadow masks, in sections with a see-through cell within
+        /// <see cref="MaskReach"/> cells: level 0 over this floor's solid cells, and level k
+        /// over each see-through cell that shows an upper-floor solid cell k floors down, for
+        /// k below <see cref="MaxLevels"/> (deeper shadows have no later queue to mask).
+        /// Drawn at the Terrain altitude.
+        /// </summary>
         private bool EmitMask(Map map, ABBandMap bands, CellRect rect)
         {
             TerrainGrid grid = map.terrainGrid;
@@ -472,17 +535,33 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            LayerSubMesh mask = GetSubMesh(MaskMat);
+            int slot = bands.Slot;
             float y = AltitudeLayer.Terrain.AltitudeFor();
+            bool emitted = false;
             for (int x = rect.minX; x <= rect.maxX; x++)
             {
                 for (int z = rect.minZ; z <= rect.maxZ; z++)
                 {
                     IntVec3 c = new IntVec3(x, 0, z);
-                    if (bands.BandOf(c) <= 0 || bands.InGutter(c) || ABBands.ShowsBelow(grid.TerrainAt(c)))
+                    if (bands.BandOf(c) <= 0 || bands.InGutter(c))
                     {
                         continue;
                     }
+                    int level = 0;
+                    if (ABBands.ShowsBelow(grid.TerrainAt(c)))
+                    {
+                        if (slot <= 0 || !ABBands.TryResolveVisibleBelow(map, bands, c, out IntVec3 shown, out int drop)
+                            || bands.BandOf(shown) <= bands.surfaceBand || bands.InGutter(shown))
+                        {
+                            continue;
+                        }
+                        level = Math.Max(1, drop / slot);
+                        if (level >= MaxLevels)
+                        {
+                            continue;
+                        }
+                    }
+                    LayerSubMesh mask = GetSubMesh(MaskFor(level));
                     int n = mask.verts.Count;
                     mask.verts.Add(new Vector3(x, y, z));
                     mask.verts.Add(new Vector3(x, y, z + 1));
@@ -494,9 +573,10 @@ namespace AsAboveSoBelow
                     mask.tris.Add(n);
                     mask.tris.Add(n + 2);
                     mask.tris.Add(n + 3);
+                    emitted = true;
                 }
             }
-            return mask.verts.Count > 0;
+            return emitted;
         }
 
         /// <summary>
@@ -902,6 +982,16 @@ namespace AsAboveSoBelow
                 sm.verts.Add(new Vector3(i + 1, y, j + InDist));
                 CloseCornerTri();
             }
+        }
+    }
+
+    /// <summary>Keeps the lower-floor shadow materials' colour in step with vanilla's.</summary>
+    [HarmonyPatch(typeof(SkyManager), nameof(SkyManager.SkyManagerUpdate))]
+    public static class Patch_SkyManager_ABBelowShadowColors
+    {
+        private static void Postfix()
+        {
+            SectionLayer_ABBelowShadows.SyncShadowColors();
         }
     }
 }

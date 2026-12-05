@@ -10,10 +10,11 @@ namespace AsAboveSoBelow
     /// Depth cues on the see-through cells of an upper floor (#111): the drop shadow that an
     /// upper-floor solid casts onto the level below, and the "lower floor dimming" setting.
     ///
-    /// One 9-vertex fan per see-through cell, drawn with vanilla's EdgeShadow material, which
-    /// multiplies what is under it by the vertex colour. A vertex's colour is the product of
-    /// the dimming for the levels the cell looks down and the drop shadow at that vertex, so
-    /// the two never stack as two overlapping multiplies.
+    /// One 9-vertex fan per see-through cell within reach of a solid (a flat quad elsewhere,
+    /// for dimming alone), drawn with vanilla's EdgeShadow material, which multiplies what is
+    /// under it by the vertex colour. A vertex's colour is the product of the dimming for the
+    /// levels the cell looks down and the drop shadow at that vertex, so the two never stack
+    /// as two overlapping multiplies.
     ///
     /// The drop shadow falls off with distance from the nearest solid cell of the same floor,
     /// up to <see cref="Reach"/> cells. Every solid kind casts it: mass, the rooftops, laid
@@ -45,6 +46,15 @@ namespace AsAboveSoBelow
 
         private readonly Color32[] fanColors = new Color32[9];
 
+        /// <summary>Drop shadow per fan vertex, on a half-cell grid over the section, so a
+        /// vertex shared by neighbouring cells is computed once. NaN = not yet computed.</summary>
+        private readonly float[] vertexShade = new float[(2 * 17 + 1) * (2 * 17 + 1)];
+
+        private readonly float[] vertexShadeWallTop = new float[(2 * 17 + 1) * (2 * 17 + 1)];
+
+        /// <summary>Summed-area table of <see cref="casts"/>, to skip cells with no caster in reach.</summary>
+        private readonly int[] castSums = new int[(Side + 1) * (Side + 1)];
+
         private static readonly Vector2[] FanPoints =
         {
             new Vector2(0f, 0f), new Vector2(0f, 0.5f), new Vector2(0f, 1f), new Vector2(0.5f, 1f),
@@ -54,11 +64,12 @@ namespace AsAboveSoBelow
 
         public SectionLayer_ABDepthShade(Section section) : base(section)
         {
-            // Terrain for which cells are solid or see-through; AB_BelowThings for how many
-            // levels a cell looks down; AB_DepthShade for solids changing up to Reach cells
+            // Terrain for which cells are solid or see-through; AB_BelowThings, the mirror
+            // of a lower floor's changes, for how many levels a cell looks down (a floor laid
+            // under it changes that); AB_DepthShade for solids changing up to Reach cells
             // away in a neighbouring section.
-            relevantChangeTypes = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.FogOfWar
-                | (ulong)ABDefOf.AB_BelowThings | (ulong)ABDefOf.AB_DepthShade;
+            relevantChangeTypes = (ulong)MapMeshFlagDefOf.Terrain | (ulong)ABDefOf.AB_BelowThings
+                | (ulong)ABDefOf.AB_DepthShade;
         }
 
         public override bool Visible => ABGuard.On(ABGuard.Rendering);
@@ -117,6 +128,7 @@ namespace AsAboveSoBelow
                 TerrainGrid grid = map.terrainGrid;
                 int originX = rect.minX - Apron;
                 int originZ = rect.minZ - Apron;
+                int casters = 0;
                 for (int dx = 0; dx < Side; dx++)
                 {
                     for (int dz = 0; dz < Side; dz++)
@@ -127,7 +139,21 @@ namespace AsAboveSoBelow
                             && SectionLayer_ABMountainCap.IsSolidCell(map, c);
                         casts[i] = solid;
                         castsOnWallTop[i] = solid && SectionLayer_ABMountainCap.CastsOntoWallTop(map, grid, c);
+                        castSums[(dx + 1) * (Side + 1) + dz + 1] = (solid ? 1 : 0)
+                            + castSums[dx * (Side + 1) + dz + 1] + castSums[(dx + 1) * (Side + 1) + dz]
+                            - castSums[dx * (Side + 1) + dz];
+                        casters += solid ? 1 : 0;
                     }
+                }
+                // Nothing to shade and nothing to dim: no fans at all.
+                if (casters == 0 && DimFor(1) >= 1f)
+                {
+                    return;
+                }
+                for (int i = 0; i < vertexShade.Length; i++)
+                {
+                    vertexShade[i] = float.NaN;
+                    vertexShadeWallTop[i] = float.NaN;
                 }
 
                 LayerSubMesh sub = GetSubMesh(MatBases.EdgeShadow);
@@ -152,14 +178,32 @@ namespace AsAboveSoBelow
                             ? Mathf.Max(1, drop / slot) : 1;
                         dim = DimFor(levels);
                     }
-                    bool[] casters = wallTop ? castsOnWallTop : casts;
+                    bool[] grid2 = wallTop ? castsOnWallTop : casts;
+                    float[] shades = wallTop ? vertexShadeWallTop : vertexShade;
+                    bool nearCaster = CastersAround(cell.x - originX, cell.z - originZ) > 0;
+                    if (!nearCaster)
+                    {
+                        // Dimming only: one flat quad.
+                        if (dim < 1f)
+                        {
+                            AddFlatQuad(sub, cell, y, (byte)Mathf.RoundToInt(255f * dim));
+                        }
+                        continue;
+                    }
                     int band = bands.BandOf(cell);
                     bool any = false;
                     for (int v = 0; v < 9; v++)
                     {
-                        float px = cell.x + FanPoints[v].x;
-                        float pz = cell.z + FanPoints[v].y;
-                        float shade = ShadowAt(NearestCaster(map, bands, casters, originX, originZ, cell, band, px, pz));
+                        int hx = 2 * (cell.x - rect.minX) + (int)(FanPoints[v].x * 2f);
+                        int hz = 2 * (cell.z - rect.minZ) + (int)(FanPoints[v].y * 2f);
+                        int hi = hx * (2 * 17 + 1) + hz;
+                        float shade = shades[hi];
+                        if (float.IsNaN(shade))
+                        {
+                            shade = ShadowAt(NearestCaster(map, bands, grid2, originX, originZ, cell, band,
+                                cell.x + FanPoints[v].x, cell.z + FanPoints[v].y));
+                            shades[hi] = shade;
+                        }
                         byte b = (byte)Mathf.RoundToInt(255f * dim * shade);
                         any |= b < 255;
                         fanColors[v] = new Color32(b, b, b, byte.MaxValue);
@@ -178,6 +222,35 @@ namespace AsAboveSoBelow
             {
                 ABGuard.Disable(ABGuard.Rendering, e, "depth shade layer");
             }
+        }
+
+        private static void AddFlatQuad(LayerSubMesh sub, IntVec3 c, float y, byte b)
+        {
+            Color32 col = new Color32(b, b, b, byte.MaxValue);
+            int n = sub.verts.Count;
+            sub.verts.Add(new Vector3(c.x, y, c.z));
+            sub.verts.Add(new Vector3(c.x, y, c.z + 1));
+            sub.verts.Add(new Vector3(c.x + 1, y, c.z + 1));
+            sub.verts.Add(new Vector3(c.x + 1, y, c.z));
+            for (int i = 0; i < 4; i++)
+            {
+                sub.colors.Add(col);
+            }
+            sub.tris.Add(n);
+            sub.tris.Add(n + 1);
+            sub.tris.Add(n + 2);
+            sub.tris.Add(n);
+            sub.tris.Add(n + 2);
+            sub.tris.Add(n + 3);
+        }
+
+        /// <summary>Casting cells within <see cref="Apron"/> of the cell at grid offset
+        /// (dx, dz) from the apron's origin.</summary>
+        private int CastersAround(int dx, int dz)
+        {
+            int x0 = dx - Apron, z0 = dz - Apron, x1 = dx + Apron + 1, z1 = dz + Apron + 1;
+            const int W = Side + 1;
+            return castSums[x1 * W + z1] - castSums[x0 * W + z1] - castSums[x1 * W + z0] + castSums[x0 * W + z0];
         }
 
         /// <summary>Distance from (px, pz) to the nearest casting cell of the same band within

@@ -92,7 +92,7 @@ namespace AsAboveSoBelow
 
         protected override void RegenerateGeometry()
         {
-            SectionLayer_ABBelowShadows.UseBelowShadowMaterials(subMeshes, false);
+            SectionLayer_ABBelowShadows.SelectShadowLevel(subMeshes, ref shadowLevel, 0);
             ClearSubMeshes(MeshParts.All);
             if (!ABGuard.On(ABGuard.Rendering))
             {
@@ -201,10 +201,11 @@ namespace AsAboveSoBelow
                             try
                             {
                                 float shrink = (ABDepthView.CanShrink(thing) ? ABDepthView.ScaleForLevels((slot <= 0) ? 1 : (drop / slot)) : 1f);
+                                int levels = (slot <= 0) ? 1 : Math.Max(1, drop / slot);
+                                SectionLayer_ABBelowShadows.SelectShadowLevel(subMeshes, ref shadowLevel, levels);
                                 SnapshotVertCounts();
                                 thing.Print(this);
-                                FinishNewVerts(drop, thing.TrueCenter(), shrink,
-                                    SectionLayer_ABDepthShade.DimFor((slot <= 0) ? 1 : (drop / slot)));
+                                FinishNewVerts(drop, thing.TrueCenter(), shrink, SectionLayer_ABDepthShade.DimFor(levels));
                             }
                             catch (Exception ex)
                             {
@@ -214,14 +215,17 @@ namespace AsAboveSoBelow
                     }
                 }
 
+                // Other mods' layers print with vanilla's shadow materials; they count as one
+                // level down.
+                SectionLayer_ABBelowShadows.SelectShadowLevel(subMeshes, ref shadowLevel, 1);
                 if (ABBelowForeignLayers.Emit(this, map, bands, section, foreignDrops))
                 {
                     hasGeometry = true;
                 }
 
-                // Shadows printed for lower-floor things draw after the upper-floor shadow
-                // mask, so they never fall on this floor's solid cells.
-                SectionLayer_ABBelowShadows.UseBelowShadowMaterials(subMeshes, true);
+                // Each level's shadows draw after the masks of every floor nearer the viewer,
+                // so they only fall on their own floor.
+                SectionLayer_ABBelowShadows.SelectShadowLevel(subMeshes, ref shadowLevel, 0);
                 if (hasGeometry)
                 {
                     FinalizeMesh(MeshParts.All);
@@ -832,6 +836,10 @@ namespace AsAboveSoBelow
         }
 
         private readonly HashSet<int> foreignDrops = new HashSet<int>();
+
+        /// <summary>The level vanilla's sun shadow materials point at in this layer's
+        /// submeshes (see SectionLayer_ABBelowShadows.SelectShadowLevel); 0 between bakes.</summary>
+        private int shadowLevel;
 
     }
 
