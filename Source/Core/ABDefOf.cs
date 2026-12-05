@@ -43,6 +43,10 @@ namespace AsAboveSoBelow
         /// below-content change can repaint the cap without dirtying every other layer.</summary>
         public static MapMeshFlagDef AB_BelowThings;
 
+        /// <summary>Dirty flag for SectionLayer_ABDepthShade, sent to the next section over
+        /// when terrain changes within the drop shadow's reach of its edge.</summary>
+        public static MapMeshFlagDef AB_DepthShade;
+
         static ABDefOf()
         {
             DefOfHelper.EnsureInitializedInCtor(typeof(ABDefOf));

@@ -92,6 +92,7 @@ namespace AsAboveSoBelow
 
         protected override void RegenerateGeometry()
         {
+            SectionLayer_ABBelowShadows.UseBelowShadowMaterials(subMeshes, false);
             ClearSubMeshes(MeshParts.All);
             if (!ABGuard.On(ABGuard.Rendering))
             {
@@ -202,7 +203,8 @@ namespace AsAboveSoBelow
                                 float shrink = (ABDepthView.CanShrink(thing) ? ABDepthView.ScaleForLevels((slot <= 0) ? 1 : (drop / slot)) : 1f);
                                 SnapshotVertCounts();
                                 thing.Print(this);
-                                FinishNewVerts(drop, thing.TrueCenter(), shrink);
+                                FinishNewVerts(drop, thing.TrueCenter(), shrink,
+                                    SectionLayer_ABDepthShade.DimFor((slot <= 0) ? 1 : (drop / slot)));
                             }
                             catch (Exception ex)
                             {
@@ -217,6 +219,9 @@ namespace AsAboveSoBelow
                     hasGeometry = true;
                 }
 
+                // Shadows printed for lower-floor things draw after the upper-floor shadow
+                // mask, so they never fall on this floor's solid cells.
+                SectionLayer_ABBelowShadows.UseBelowShadowMaterials(subMeshes, true);
                 if (hasGeometry)
                 {
                     FinalizeMesh(MeshParts.All);
@@ -745,22 +750,6 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// Finishes the vertices the last print emitted: shrink about the thing's own
-        /// centre, then translate up to the viewing level by the accumulated descent (which
-        /// may be several bands, hence `drop` and not one slot).
-        ///
-        /// ONE PASS, not two, and in this order. Scaling first means the pivot is the
-        /// thing's real TrueCenter rather than a translated copy of it, so there is no
-        /// second place for the `- Slot` family of bugs to hide. Altitude (y) is draw order
-        /// in this mod, not height, and it is only nudged down by BelowAltitudeNudge.
-        ///
-        /// Tinting is still deliberately absent - the below view is lit by
-        /// SectionLayer_ABBelowLighting from the surface's own glow, and an artificial dim
-        /// on top of that is the double-darkening that made V1's sky view murky. SIZE is a
-        /// distance cue that costs no brightness, which is why it came back and the tint
-        /// did not.
-        /// </summary>
-        /// <summary>
         /// How far every print from a lower level sits below the same altitude on the
         /// viewing level: half an altitude layer (layers are ten AltInc apart).
         ///
@@ -781,13 +770,29 @@ namespace AsAboveSoBelow
         /// </summary>
         internal const float BelowAltitudeNudge = Altitudes.AltInc * 5f;
 
-        private void FinishNewVerts(int drop, Vector3 centre, float shrink)
+        /// <summary>
+        /// Finishes the vertices the last print emitted: shrink about the thing's own
+        /// centre, then translate up to the viewing level by the accumulated descent (which
+        /// may be several bands, hence `drop` and not one slot).
+        ///
+        /// ONE PASS, not two, and in this order. Scaling first means the pivot is the
+        /// thing's real TrueCenter rather than a translated copy of it, so there is no
+        /// second place for the `- Slot` family of bugs to hide. Altitude (y) is draw order
+        /// in this mod, not height, and it is only nudged down by BelowAltitudeNudge.
+        ///
+        /// Prints that sit above SectionLayer_ABDepthShade's altitude take the "lower floor
+        /// dimming" setting as vertex colour, since that layer's overlay draws under them.
+        /// </summary>
+        private void FinishNewVerts(int drop, Vector3 centre, float shrink, float dim)
         {
             bool scaling = shrink < 0.999f;
+            float shadeAltitude = SectionLayer_ABDepthShade.Altitude;
             List<LayerSubMesh> subs = subMeshes;
             for (int i = 0; i < subs.Count; i++)
             {
                 List<Vector3> verts = subs[i].verts;
+                List<Color32> colors = subs[i].colors;
+                bool tints = dim < 0.999f && colors.Count == verts.Count && TakesVertexTint(subs[i].material);
                 int from = i < vertCountsBefore.Count ? vertCountsBefore[i] : 0;
                 for (int j = from; j < verts.Count; j++)
                 {
@@ -798,8 +803,23 @@ namespace AsAboveSoBelow
                         v.z = centre.z + (v.z - centre.z) * shrink;
                     }
                     verts[j] = new Vector3(v.x, v.y - BelowAltitudeNudge, v.z + drop);
+                    // Prints above the depth shade's altitude (items, things on top of
+                    // buildings) draw over its dimming, so they take it as vertex colour.
+                    if (tints && verts[j].y > shadeAltitude)
+                    {
+                        Color32 c = colors[j];
+                        colors[j] = new Color32((byte)(c.r * dim), (byte)(c.g * dim), (byte)(c.b * dim), c.a);
+                    }
                 }
             }
+        }
+
+        /// <summary>Cutout shaders multiply by vertex colour (vanilla's texture atlas relies on
+        /// it); plant and snow-style shaders use vertex colour for other data.</summary>
+        private static bool TakesVertexTint(Material m)
+        {
+            Shader s = m?.shader;
+            return s != null && (s == ShaderDatabase.Cutout || s == ShaderDatabase.CutoutComplex);
         }
         private static bool FoggedForView(Map map, ABBandMap bands, FogGrid fog, IntVec3 b, bool backdrop)
         {
@@ -886,7 +906,8 @@ namespace AsAboveSoBelow
 
         private static void Postfix(MapDrawer __instance, IntVec3 loc, ulong dirtyFlags)
         {
-            if (mirroring)
+            // The depth shade's own reach flag is for its section only.
+            if (mirroring || dirtyFlags == (ulong)ABDefOf.AB_DepthShade)
             {
                 return;
             }

@@ -16,7 +16,7 @@ namespace AsAboveSoBelow
         }
 
         public override bool Visible => DebugViewSettings.drawSnow && base.Visible;
-        protected override Material Material => MatBases.Snow;
+        protected override Material Material => SectionLayer_ABCapSnow.SnowMaterial;
         protected override Texture2D PollutedTexture => pollutedSnow.Texture;
         protected override float DepthAt(IntVec3 cell) => Map.snowGrid.GetDepth(cell);
         protected override List<List<int>> VertexWeights => SectionLayer_Snow.vertexWeights;
@@ -32,13 +32,15 @@ namespace AsAboveSoBelow
         }
 
         public override bool Visible => ModsConfig.OdysseyActive && DebugViewSettings.drawSand && base.Visible;
-        protected override Material Material => MatBases.Sand;
+        protected override Material Material => SectionLayer_ABCapSand.SandMaterial;
         protected override Texture2D PollutedTexture => pollutedSand.Texture;
         protected override float DepthAt(IntVec3 cell) => cell.GetSandDepth(Map);
         protected override List<List<int>> VertexWeights => SectionLayer_Sand.vertexWeights;
     }
 
-    /// <summary>Mirrors the snow and sand fans on visible terrain from lower bands.</summary>
+    /// <summary>Mirrors the snow and sand fans on visible terrain from lower bands. Drawn
+    /// with the cap's snow and sand materials, queued over the cap, so a lower floor's mass
+    /// silhouette (cap queues) does not cover its snow.</summary>
     public abstract class ABBelowPrecipitationLayer : ABProjectedSectionLayer
     {
         private readonly float[] adjDepth = new float[9];

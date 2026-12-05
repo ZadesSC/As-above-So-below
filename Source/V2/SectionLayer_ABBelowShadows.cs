@@ -129,13 +129,77 @@ namespace AsAboveSoBelow
     /// does the stretching and rotation from the sun vector, which is why this layer is
     /// DYNAMIC - it re-emits as the sun moves rather than baking a fixed shadow.
     ///
-    /// Masking matches the rest of the see-below stack: a shadow is emitted only where the
-    /// cell one band up is open air, so shadows never bleed onto rooftops or mountain caps
-    /// that are opaque from above.
+    /// A caster is emitted where the cell or a neighbour is see-through. The shader moves
+    /// the shadow along the sun vector, so it can still reach this floor's solid cells; the
+    /// shadow mask stops it there (see <see cref="MaskQueue"/>).
     /// </summary>
     public class SectionLayer_ABBelowShadows : SectionLayer_Dynamic
     {
         private static readonly Color32 LowVertexColor = new Color32(0, 0, 0, 0);
+
+        /// <summary>
+        /// Sun shadows from a lower floor must not fall on this floor's solid cells (#111).
+        /// The sun-shadow shader moves shadow geometry along the sun vector, so a shadow
+        /// emitted at a see-through cell, or at a rim cell for the rock under it, lands on
+        /// the solid cells beside it. Geometry cannot clip that; vanilla's ShadowMask can.
+        /// Vanilla draws ShadowMask (queue 3165) before SunShadow (3170) and SunShadowFade
+        /// (3175), and shadows drawn after a mask do not show through it. So: this floor's
+        /// own shadows keep vanilla's queues, a ShadowMask clone covers every solid cell of a
+        /// floor that has one below it at <see cref="MaskQueue"/>, and every shadow printed
+        /// for a lower floor draws after it at <see cref="BelowShadowQueue"/>.
+        /// </summary>
+        internal const int MaskQueue = 3176;
+
+        internal const int BelowShadowQueue = 3177;
+
+        /// <summary>How far from a see-through cell a lower-floor sun shadow can land; past
+        /// this a section needs no mask.</summary>
+        private const int MaskReach = 6;
+
+        private static Material maskMat;
+
+        private static Material belowSunShadow;
+
+        private static Material belowSunShadowFade;
+
+        internal static Material MaskMat => maskMat ??= new Material(MatBases.ShadowMask)
+            { name = "AB_UpperShadowMask", renderQueue = MaskQueue };
+
+        internal static Material BelowSunShadow => belowSunShadow ??= new Material(MatBases.SunShadow)
+            { name = "AB_BelowSunShadow", renderQueue = BelowShadowQueue };
+
+        internal static Material BelowSunShadowFade => belowSunShadowFade ??= new Material(MatBases.SunShadowFade)
+            { name = "AB_BelowSunShadowFade", renderQueue = BelowShadowQueue };
+
+        /// <summary>Moves a below layer's shadow submeshes onto the lower-floor shadow
+        /// materials (<paramref name="below"/>) or back onto vanilla's, so
+        /// SectionLayer.GetSubMesh finds them again before the next print.</summary>
+        internal static void UseBelowShadowMaterials(List<LayerSubMesh> subs, bool below)
+        {
+            for (int i = 0; i < subs.Count; i++)
+            {
+                LayerSubMesh sub = subs[i];
+                if (below)
+                {
+                    if (sub.material == MatBases.SunShadow)
+                    {
+                        sub.material = BelowSunShadow;
+                    }
+                    else if (sub.material == MatBases.SunShadowFade)
+                    {
+                        sub.material = BelowSunShadowFade;
+                    }
+                }
+                else if (sub.material == belowSunShadow && belowSunShadow != null)
+                {
+                    sub.material = MatBases.SunShadow;
+                }
+                else if (sub.material == belowSunShadowFade && belowSunShadowFade != null)
+                {
+                    sub.material = MatBases.SunShadowFade;
+                }
+            }
+        }
 
         public SectionLayer_ABBelowShadows(Section section) : base(section)
         {
@@ -197,7 +261,7 @@ namespace AsAboveSoBelow
             // every submesh, so clearing only one leaves the other already-finalized on the
             // next regeneration, logging "Finalizing mesh which is already finalized".
             ClearSubMeshes(MeshParts.All);
-            LayerSubMesh sub = GetSubMesh(MatBases.SunShadow);
+            LayerSubMesh sub = GetSubMesh(BelowSunShadow);
             try
             {
                 FogGrid fog = map.fogGrid;
@@ -377,6 +441,7 @@ namespace AsAboveSoBelow
                         }
                     }
                 }
+                emitted |= EmitMask(map, bands, rect);
                 if (emitted)
                 {
                     FinalizeMesh(MeshParts.All);
@@ -386,6 +451,52 @@ namespace AsAboveSoBelow
             {
                 ABGuard.Disable(ABGuard.Rendering, e, "V2 below shadows");
             }
+        }
+
+        /// <summary>The shadow mask over every solid cell of a floor with a floor below it,
+        /// in sections with a see-through cell within <see cref="MaskReach"/> cells. Drawn
+        /// at the Terrain altitude.</summary>
+        private bool EmitMask(Map map, ABBandMap bands, CellRect rect)
+        {
+            TerrainGrid grid = map.terrainGrid;
+            bool near = false;
+            foreach (IntVec3 c in rect.ExpandedBy(MaskReach).ClipInsideMap(map))
+            {
+                if (bands.BandOf(c) > 0 && !bands.InGutter(c) && ABBands.ShowsBelow(grid.TerrainAt(c)))
+                {
+                    near = true;
+                    break;
+                }
+            }
+            if (!near)
+            {
+                return false;
+            }
+            LayerSubMesh mask = GetSubMesh(MaskMat);
+            float y = AltitudeLayer.Terrain.AltitudeFor();
+            for (int x = rect.minX; x <= rect.maxX; x++)
+            {
+                for (int z = rect.minZ; z <= rect.maxZ; z++)
+                {
+                    IntVec3 c = new IntVec3(x, 0, z);
+                    if (bands.BandOf(c) <= 0 || bands.InGutter(c) || ABBands.ShowsBelow(grid.TerrainAt(c)))
+                    {
+                        continue;
+                    }
+                    int n = mask.verts.Count;
+                    mask.verts.Add(new Vector3(x, y, z));
+                    mask.verts.Add(new Vector3(x, y, z + 1));
+                    mask.verts.Add(new Vector3(x + 1, y, z + 1));
+                    mask.verts.Add(new Vector3(x + 1, y, z));
+                    mask.tris.Add(n);
+                    mask.tris.Add(n + 1);
+                    mask.tris.Add(n + 2);
+                    mask.tris.Add(n);
+                    mask.tris.Add(n + 2);
+                    mask.tris.Add(n + 3);
+                }
+            }
+            return mask.verts.Count > 0;
         }
 
         /// <summary>

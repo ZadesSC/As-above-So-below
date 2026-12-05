@@ -9,4 +9,10 @@
     <defName>AB_BelowThings</defName>
   </MapMeshFlagDef>
 
+  <!-- Dirty flag for SectionLayer_ABDepthShade: a terrain change near a section edge
+       changes the drop shadow in the next section over. -->
+  <MapMeshFlagDef>
+    <defName>AB_DepthShade</defName>
+  </MapMeshFlagDef>
+
 </Defs>
