@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "c8696a0673301b53b597d6103b503eb86c8718ee067e14e8749f5bfebb3ca7e8",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "3718de323f33956843a7d35cd13741811ff9b6a706a88bb957d0457d947700d1",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -77,7 +77,7 @@
     "Source/ModSource.csproj": "d9838386cb544fd543535e3b700d4cd86b43efd30b7253d7541a15ff9f633eb9",
     "Source/V2/ABAirSpawnGuard.cs": "4684e6c8d8d2cdece7c0096792bddd3b4eb7d0922fc06bc7bc4e8f4a1662d76f",
     "Source/V2/ABBandBiome.cs": "6773e9a5f423449470cb7aec65dd48fd5cb9beced14d3134bcfb9e55834ad405",
-    "Source/V2/ABBandBiomeTerrain.cs": "1c9744a94689cfd55a5834bfce1ee79959a1575b3c10f66ee9e6674c9c64914e",
+    "Source/V2/ABBandBiomeTerrain.cs": "d6dfdf78560c861f96bc62af7620f37956f56ba3f490ee07dd18826f153b9391",
     "Source/V2/ABBandComponents.cs": "d29e521dcc05d9fe2355e993400512d50f37a8d418ee22e0a2e287ce49d70182",
     "Source/V2/ABBandCurtain.cs": "0dea86c3656d2706999cb66c23edf720aac62538b31ccfec788e9e5adf32edf5",
     "Source/V2/ABBandDistance.cs": "e46de56eb4a0f36c8dfa77afc4408724419c5016ade37d3993b0beb7fbf5642a",
@@ -185,7 +185,7 @@
     "Source/V2/ABSeeBelowDirty.cs": "0d8b265c376a408aa713ae2101366cd7c1dab7745051363f88e3d9718e27844b",
     "Source/V2/ABShaft.cs": "e164209a9308f09c03ba9372ab1dfca38303d477105a8257c9f7fee75638f5b5",
     "Source/V2/ABShamblerCrossLevel.cs": "e5700958b0c7e4cc5ea4f74956e51859cdb0e82a9e4e574c90217afa82efd1c4",
-    "Source/V2/ABSkyBandGen.cs": "0779a3ddd103e73e431f4ee3e5f117e9e7d8b8ace21816df904d7b419ad5d4c0",
+    "Source/V2/ABSkyBandGen.cs": "bbbe63491b0aa374038e37382c8ca424a90fe8b3756dda5add2a6a4bb959db63",
     "Source/V2/ABSkyLanding.cs": "81ce4765722c86ce2433fb0a00cc350984291e1815146448cb422f7261e890b2",
     "Source/V2/ABSkySync.cs": "9f9196171514271d38720c8cb6797c5a3c5b4d139c62b970f3543dcaefed9b00",
     "Source/V2/ABSkyfallerRelay.cs": "37ffd29587f8d5de000d92e53f3a04758de013f2571ff1fe57ec2e814542f78e",
