@@ -1188,7 +1188,8 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
 //                     Also times full-map regenerations of the new layers (event "regen-ms").
 //                     Media ("media" = "1" on a --rendered run, "shotTag" suffix): garden at noon and at night, the
 //                     repro wide shot, the snowy rim-north camera, dimming at 0, default and 0.4, the two-floor drop
-//                     (upper=2) and a sand deposit (Odyssey); "shots" picks some of them by name. On a build without
+//                     (upper=2), the review round's from-+2 wall shadow and snow shots ("r2", upper=2) and a sand
+//                     deposit (Odyssey); "shots" picks some of them by name. On a build without
 //                     these features, "checks" = "0" records the checks as events so the run still reloads for media.
 public sealed class FloorAboveScenario : Rwtf.Scenario
 {
@@ -1267,6 +1268,10 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
 
     static bool HasVertIn(LayerSubMesh sub, IntVec3 cell) =>
         sub.verts.Any(v => v.x > cell.x && v.x < cell.x + 1 && v.z > cell.z && v.z < cell.z + 1);
+
+    /// <summary>True when a vertex lies in the cell or on its edges (shadow quads sit exactly on cell corners).</summary>
+    static bool TouchesCell(LayerSubMesh sub, IntVec3 cell) =>
+        sub.verts.Any(v => v.x >= cell.x && v.x <= cell.x + 1 && v.z >= cell.z && v.z <= cell.z + 1);
 
     static bool IsShadowShader(Material m) => m?.shader != null && (m.shader == MatBases.SunShadow.shader || m.shader == MatBases.SunShadowFade.shader);
 
@@ -1373,6 +1378,8 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         steel.stackCount = 75;
         GenSpawn.Spawn(steel, low + new IntVec3(5, 0, 0), map);
         IntVec3 steelView = Up(map, steel.Position);
+        // A ground wall beside the floor block, for the sun-shadow checks and shots from two floors up.
+        GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), GroundWallAt(), map);
         foreach (IntVec3 x in Block(3)) tg.SetTerrain(Up(map, x), TerrainDefOf.WoodPlankFloor);
         foreach (IntVec3 x in Block(4)) tg.SetTerrain(Up(map, x), TerrainDefOf.Soil);
         foreach (IntVec3 x in garden)
@@ -1410,15 +1417,16 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             Check(c, "no drop shadow 7 cells from any solid", farShade == 255, new { far = far.ToString(), farShade });
             c.Event("drop-shadow", new { shades, far = far.ToString(), farShade });
 
-            // Dimming: the centre vertex of the far cell, read without regenerating it after each change.
+            // Dimming: the south-west corner of the far cell (a flat quad away from solids), read without regenerating
+            // it after each change.
             var dims = new Dictionary<string, int>();
             bool hasSetting = SetDim(0.12f);
-            dims["0.12"] = ShadeAt(map, far, far.x + 0.5f, far.z + 0.5f, false);
+            dims["0.12"] = ShadeAt(map, far, far.x, far.z, false);
             int steelAt12 = ItemTint(map, steelView);
             SetDim(0.3f);
-            dims["0.3"] = ShadeAt(map, far, far.x + 0.5f, far.z + 0.5f, false);
+            dims["0.3"] = ShadeAt(map, far, far.x, far.z, false);
             SetDim(0f);
-            dims["0"] = ShadeAt(map, far, far.x + 0.5f, far.z + 0.5f, false);
+            dims["0"] = ShadeAt(map, far, far.x, far.z, false);
             int steelAt0 = ItemTint(map, steelView);
             Check(c, "a lower-floor item, drawn over the dimming overlay, is dimmed by vertex colour",
                 steelAt0 == 255 && Mathf.Abs(steelAt12 - 255 * 0.88f) <= 1, new { steelAt12, steelAt0, steelView = steelView.ToString() });
@@ -1433,7 +1441,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             {
                 SetDim(0.12f);
                 IntVec3 far2 = Up(map, new IntVec3(far.x, 0, far.z - bands.Slot), 2);
-                int two = ShadeAt(map, far2, far2.x + 0.5f, far2.z + 0.5f, false);
+                int two = ShadeAt(map, far2, far2.x, far2.z, false);
                 Check(c, "two levels down dims twice", hasSetting && Mathf.Abs(two - 255 * 0.88f * 0.88f) <= 1, new { cell = far2.ToString(), two });
             }
 
@@ -1450,7 +1458,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 .FirstOrDefault(s => s.material?.shader == MatBases.ShadowMask.shader && QuadOver(s, massCell));
             bool maskOverAir = Subs(map, far, typeof(SectionLayer_ABBelowShadows), true)
                 .Any(s => s.material?.shader == MatBases.ShadowMask.shader && QuadOver(s, far));
-            var lowShadow = lowSubs.Where(s => IsShadowShader(s.material) && HasVertIn(s, lowView)).ToList();
+            var lowShadow = lowSubs.Where(s => IsShadowShader(s.material) && TouchesCell(s, lowView)).ToList();
             var v2Shadows = Subs(map, lowView, typeof(SectionLayer_ABBelowV2), true).Where(s => IsShadowShader(s.material) && s.verts.Count > 0).ToList();
             Type sunT = AccessTools.TypeByName("Verse.SectionLayer_SunShadows");
             var upShadow = Subs(map, upWallAt, sunT, true).Where(s => IsShadowShader(s.material) && s.verts.Count > 0
@@ -1467,10 +1475,31 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             Check(c, "upper-floor things still cast sun shadows on the upper floor", upShadow.Count > 0 && mask != null && upQueue < maskQueue,
                 new { upQueue, maskQueue });
 
+            // Vanilla sets the shadow colour (time of day) on its shadow materials every frame; the lower-floor clones
+            // must follow it or they keep the colour of the moment they were made.
+            var clones = new[] { "shadows", "fadeShadows" }.SelectMany(f => (AccessTools.Field(typeof(SectionLayer_ABBelowShadows), f)
+                ?.GetValue(null) as Material[]) ?? new Material[0]).Where(m => m != null).ToList();
+            Color vanillaShadow = MatBases.SunShadow.color;
+            c.Event("shadow-colours", new { vanilla = vanillaShadow.ToString(), clones = clones.Select(m => m.name + " " + m.color).ToArray() });
+            bool Same(Color a, Color b) => Mathf.Abs(a.r - b.r) < 0.01f && Mathf.Abs(a.g - b.g) < 0.01f && Mathf.Abs(a.b - b.b) < 0.01f
+                && Mathf.Abs(a.a - b.a) < 0.01f;
+            Check(c, "lower-floor sun shadow materials take vanilla's current shadow colour", clones.Count > 0
+                && clones.All(m => Same(m.color, m.shader == MatBases.SunShadowFade.shader ? MatBases.SunShadowFade.color : vanillaShadow)));
+
             if (upper >= 2)
                 TwoFloors(c, map, bands, tg);
             Sand(c, map, bands);
 
+            try
+            {
+                // Anything else loaded that draws in the queues the shadow masks use.
+                c.Event("queues-3165-3200", Resources.FindObjectsOfTypeAll<Material>().Where(m => m != null && m.renderQueue >= 3165 && m.renderQueue <= 3200)
+                    .Select(m => m.renderQueue + " " + m.name + " (" + m.shader?.name + ")").Distinct().OrderBy(n => n).ToArray());
+            }
+            catch (Exception e)
+            {
+                c.Event("queues-3165-3200", new { error = e.GetType().Name + ": " + e.Message });
+            }
             c.Event("regen-ms", new
             {
                 sections = ((Section[,])AccessTools.Field(typeof(MapDrawer), "sections").GetValue(map.mapDrawer)).Length,
@@ -1505,22 +1534,69 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             && ABBands.ShowsBelow(tg.TerrainAt(thin2)) && thinMats.Count > 0 && thinMats.SequenceEqual(thickMats) && !thinMats.Contains(thinOwn),
             new { thinMats, thickMats });
 
+        // Snow on floor +1's mass, seen from +2: an interior cell and a rim cell. The snow must draw over the mass
+        // silhouette by queue and by altitude (the silhouette's tiles write depth).
         foreach (int k in new[] { 1, 2 })
             foreach (IntVec3 x in Block(k).ExpandedBy(1))
                 map.snowGrid.SetDepth(Up(map, x), 0.8f);
-        Type belowSnow = typeof(SectionLayer_ABBelowSnow);
-        var snow = Subs(map, thick2, belowSnow, true).Where(s => s.verts.Count > 0 && HasVertIn(s, thick1) && s.colors.Count == s.verts.Count
-            && s.colors.Any(col => col.a > 0)).ToList();
-        int snowQueue = snow.Select(s => s.material.renderQueue).DefaultIfEmpty(-1).Min();
-        int massQueue = Subs(map, thick2, typeof(SectionLayer_ABBelowV2), true).Where(s => s.verts.Count > 0 && HasVertIn(s, thick1)
-            && s.material != null && s.material.renderQueue < 2800).Select(s => s.material.renderQueue).DefaultIfEmpty(-1).Max();
-        c.Event("two-floor-snow", new { snowQueue, massQueue, snow = snow.Select(s => s.material.name).ToArray() });
-        Check(c, "from two floors up, snow on the floor below's mass draws over the mass", snow.Count > 0 && snowQueue > massQueue,
-            new { snowQueue, massQueue });
+        var snowCells = new List<object>();
+        bool snowOk = true;
+        foreach (var (name, src) in new[] { ("interior", Block(2).CenterCell), ("rim", new IntVec3(Block(2).CenterCell.x, 0, Block(2).maxZ)) })
+        {
+            IntVec3 one = Up(map, src), two = Up(map, src, 2);
+            bool In(Vector3 v, IntVec3 cell) => v.x > cell.x && v.x < cell.x + 1 && v.z > cell.z && v.z < cell.z + 1;
+            var snow = Subs(map, two, typeof(SectionLayer_ABBelowSnow), true).Where(q => q.colors.Count == q.verts.Count).ToList();
+            var snowVerts = snow.SelectMany(q => q.verts.Select((v, i) => (v, a: q.colors[i].a, q: q.material.renderQueue)))
+                .Where(t => t.a > 0 && (In(t.v, one) || In(t.v, two))).ToList();
+            var mass = Subs(map, two, typeof(SectionLayer_ABBelowV2), true).Where(q => q.material != null && q.material.renderQueue < 2800)
+                .SelectMany(q => q.verts.Select(v => (v, q: q.material.renderQueue))).Where(t => In(t.v, one) || In(t.v, two)).ToList();
+            float snowY = snowVerts.Select(t => t.v.y).DefaultIfEmpty(-1f).Min();
+            float massY = mass.Select(t => t.v.y).DefaultIfEmpty(float.MaxValue).Max();
+            int snowQueue = snowVerts.Select(t => t.q).DefaultIfEmpty(-1).Min();
+            int massQueue = mass.Select(t => t.q).DefaultIfEmpty(int.MaxValue).Max();
+            bool ok = snowVerts.Count > 0 && mass.Count > 0 && snowY > massY && snowQueue > massQueue;
+            snowOk &= ok;
+            snowCells.Add(new { name, cell = one.ToString(), terrain = tg.TerrainAt(one)?.defName, snowVerts = snowVerts.Count, snowY, massY, snowQueue, massQueue, ok });
+        }
+        c.Event("two-floor-snow", snowCells);
+        Check(c, "from two floors up, snow on the floor below's mass draws over the mass, inside and at the rim", snowOk, snowCells);
         foreach (int k in new[] { 1, 2 })
             foreach (IntVec3 x in Block(k).ExpandedBy(1))
                 map.snowGrid.SetDepth(Up(map, x), 0f);
+
+        // Sun shadows seen from +2. A ground wall beside floor +1's floor block casts onto it from +2's view only
+        // after the level 1 mask over the block; floor +1's own wall (on the plateau block) casts before it.
+        IntVec3 groundWall = GroundWallAt();
+        IntVec3 groundView = Up(map, groundWall, 2);
+        var masks = new List<object>();
+        bool maskOk = true;
+        int level1Mask = int.MaxValue;
+        foreach (var (name, src) in new[] { ("floor block", Block(3).CenterCell), ("floor block rim", new IntVec3(Block(3).maxX, 0, Block(3).CenterCell.z)),
+            ("mountain top rim", new IntVec3(Block(2).CenterCell.x, 0, Block(2).maxZ)) })
+        {
+            IntVec3 view = Up(map, src, 2);
+            var over = Subs(map, view, typeof(SectionLayer_ABBelowShadows), true)
+                .Where(q => q.material?.shader == MatBases.ShadowMask.shader && QuadOver(q, view)).Select(q => q.material.renderQueue).ToList();
+            int q1 = over.DefaultIfEmpty(-1).Max();
+            level1Mask = Mathf.Min(level1Mask, q1 < 0 ? int.MaxValue : q1);
+            maskOk &= over.Count == 1;
+            masks.Add(new { name, view = view.ToString(), queues = over });
+        }
+        var groundShadow = Subs(map, groundView, typeof(SectionLayer_ABBelowShadows), true)
+            .Where(q => IsShadowShader(q.material) && TouchesCell(q, groundView)).Select(q => q.material.renderQueue).ToList();
+        IntVec3 upWall = Up(map, Block(4).CenterCell), upWallView = Up(map, Block(4).CenterCell, 2);
+        var ownShadow = Subs(map, upWallView, typeof(SectionLayer_ABBelowShadows), true)
+            .Where(q => IsShadowShader(q.material) && TouchesCell(q, upWallView)).Select(q => q.material.renderQueue).ToList();
+        c.Event("two-floor-sun-shadows", new { groundWall = groundWall.ToString(), groundView = groundView.ToString(), masks, groundShadow,
+            upWall = upWall.ToString(), ownShadow });
+        Check(c, "from two floors up, ground sun shadows draw after a mask over floor +1's solids, inside and at the rim",
+            maskOk && groundShadow.Count > 0 && groundShadow.Min() > level1Mask, new { masks, groundShadow });
+        Check(c, "from two floors up, floor +1's own sun shadows draw before that mask", ownShadow.Count > 0 && level1Mask != int.MaxValue
+            && ownShadow.Max() < level1Mask, new { ownShadow, level1Mask });
     }
+
+    /// <summary>Ground cell of the wall beside the floor block, in the gap east of it.</summary>
+    static IntVec3 GroundWallAt() => new IntVec3(Block(3).maxX + 1, 0, Block(3).CenterCell.z);
 
     /// <summary>Odyssey sand on a mass rim cell: drawn by the cap's sand layer, cleared from vanilla's.</summary>
     static void Sand(Context c, Map map, ABBandMap bands)
@@ -1589,6 +1665,26 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             Add("repro-wide", new IntVec3(95, 0, 280), 20f, () => { Hour(12); if (dim.HasValue) SetDim(dim.Value); });
         if (upper >= 2 && (only == "" || only.Contains("two")))
             Add("two-floor", Up(map, new IntVec3(origin.x + W / 2, 0, origin.z + H / 2), 2), 9f, () => { Hour(12); if (dim.HasValue) SetDim(dim.Value); });
+        if (upper >= 2 && (only == "" || only.Contains("r2")))
+        {
+            // The ground wall's 09:00 shadow next to floor +1's floor block, from +2 and from +1.
+            IntVec3 wallScene = Block(3).CenterCell + new IntVec3(1, 0, 0);
+            Add("p2-wall-h9", Up(map, wallScene, 2), 5f, () => { Hour(9); if (dim.HasValue) SetDim(dim.Value); });
+            Add("p1-wall-h9", Up(map, wallScene, 1), 5f, () => Hour(9));
+            // Snow 1.0 everywhere: floor +1's mass block from +2, then wide from +2 at noon and at 07:00.
+            Add("p2-snow-mass", Up(map, Block(2).CenterCell, 2), 4.5f, () =>
+            {
+                Hour(12);
+                foreach (IntVec3 x in map.AllCells) map.snowGrid.SetDepth(x, 1f);
+            });
+            IntVec3 wide2 = new IntVec3(95, 0, 280 + ABBands.CompOf(map).Slot);
+            Add("p2-wide-snow-noon", wide2, 20f, () =>
+            {
+                foreach (IntVec3 x in ABBands.CompOf(map).RectOfBand(ABBands.CompOf(map).surfaceBand + 2))
+                    if (map.fogGrid.IsFogged(x)) map.fogGrid.Unfog(x);
+            });
+            Add("p2-wide-snow-h7", wide2, 20f, () => Hour(7));
+        }
         if (ModsConfig.OdysseyActive && (only == "" || only.Contains("sand")))
             Add("sand", Up(map, Block(2).CenterCell), 4f, () =>
             {
