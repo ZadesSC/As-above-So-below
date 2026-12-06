@@ -99,7 +99,7 @@ public sealed class RoofFixture : FixtureProvider
             c.Map.roofGrid.SetRoof(cell,RoofCase.Roof(i));
         }
         var thin = RoofCase.Cell(4);
-        var rooftop = c.Def<TerrainDef>("AB_OpenAir");
+        var openAir = c.Def<TerrainDef>("AB_OpenAir");
         var belowSupport = c.Def<ThingDef>("Granite");
         c.Map.roofGrid.SetRoof(thin, null);
         foreach (var cell in CellRect.CenteredOn(thin, 2))
@@ -107,7 +107,7 @@ public sealed class RoofFixture : FixtureProvider
             var upper = cell + new IntVec3(0, 0, 64);
             c.Map.roofGrid.SetRoof(upper, null);
             foreach (var thing in upper.GetThingList(c.Map).ToList()) thing.Destroy();
-            c.Map.terrainGrid.SetTerrain(upper, rooftop);
+            c.Map.terrainGrid.SetTerrain(upper, openAir);
             if (cell.x == thin.x + 2 && cell.GetEdifice(c.Map) == null)
             {
                 GenSpawn.Spawn(belowSupport, cell, c.Map);

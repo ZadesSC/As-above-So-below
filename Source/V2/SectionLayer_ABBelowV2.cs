@@ -318,7 +318,7 @@ namespace AsAboveSoBelow
             }
 
             CellTerrain cellTerrain = CellTerrainAt(map, terrainGrid, below);
-            if (terrainDef == ABDefOf.AB_MountainTop)
+            if (SectionLayer_ABMountainCap.IsCapMassTerrain(terrainDef))
             {
                 TerrainDef terrainDef2 = HostRockTerrain(map, below, slot);
                 if (terrainDef2 != null)
@@ -337,7 +337,7 @@ namespace AsAboveSoBelow
                 return false;
             }
 
-            bool flag = terrainDef == ABDefOf.AB_MountainTop;
+            bool flag = SectionLayer_ABMountainCap.IsCapMassTerrain(terrainDef);
             bool flag2 = slot > 0 && drop > slot && ABMinedRockLookup.TryGetMinedRockDef(terrainDef, out var _);
             bool flag3 = flag | flag2;
             bool flag4 = false;
