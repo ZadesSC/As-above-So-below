@@ -232,14 +232,21 @@ namespace AsAboveSoBelow
                 result.AddRange(Find.World.NaturalRockTypesIn(map.Tile));
                 return result;
             }
+            // Resolved from this map's own tile, not through the carve's palette cache: that is
+            // keyed on the biome alone and only reset when a map is carved, so another map of
+            // the same biome, or one from an earlier save, could have filled it.
             for (int band = 0; band < bands.bandCount; band++)
             {
-                Palette p = PaletteFor(map, BiomeOfBand(map, bands, band));
-                for (int i = 0; i < p.rocks.Count; i++)
+                List<ThingDef> rocks = ResolveRocks(map, BiomeOfBand(map, bands, band));
+                if (rocks.Count == 0)
                 {
-                    if (!result.Contains(p.rocks[i]))
+                    rocks.Add(ThingDefOf.Sandstone);
+                }
+                for (int i = 0; i < rocks.Count; i++)
+                {
+                    if (!result.Contains(rocks[i]))
                     {
-                        result.Add(p.rocks[i]);
+                        result.Add(rocks[i]);
                     }
                 }
             }

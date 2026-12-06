@@ -972,6 +972,13 @@ namespace AsAboveSoBelow
             return result;
         }
 
+        /// <summary>A cell whose drawing takes its rock from the floor below (<see cref="CapRockAt"/>):
+        /// mass, or a ground rim tile. Not a built rooftop or a laid floor.</summary>
+        internal static bool ReadsGroundRock(Map map, ABBandMap bands, IntVec3 c)
+        {
+            return IsCapMassTerrain(map.terrainGrid.TerrainAt(c)) || IsRimTileCell(map, bands, c);
+        }
+
         /// <summary>A cell the cap draws an edge tile on.</summary>
         private static bool IsRimTileCell(Map map, ABBandMap bands, IntVec3 c)
         {

@@ -1015,33 +1015,35 @@ namespace AsAboveSoBelow
 
         /// <summary>
         /// A rock, or a mined floor, changing at <paramref name="loc"/> changes the rock the
-        /// cap resolves for the solid cells one floor up within one cell of it
+        /// cap resolves for the cells one floor up within one cell of it
         /// (SectionLayer_ABMountainCap.CapRockAt reads the cell below and its neighbours),
-        /// and so their field, edge tiles and the rim fades within one more cell. Those cells
-        /// are drawn by the cap on that floor and by the below view of every floor above that
-        /// can see down to them, even when the floor between has no opening near loc, which
-        /// is where the ascent rule stops. Dirties the cells within two of loc's column on
-        /// the floor above when any of them is solid, then on each floor above while that
-        /// floor has an opening within two cells. Returns the number of floors dirtied.
+        /// and so their field, edge tiles and the rim fades within one more cell. When one of
+        /// those cells reads the ground rock (mass, or a ground rim tile), the cells within two
+        /// of loc's column are dirtied on that floor for the cap and its snow and sand, then on
+        /// each floor above while that floor has an opening within three cells, even where the
+        /// floor between has none near loc, which is where the ascent rule stops. Returns the
+        /// number of floors dirtied.
         /// </summary>
         private static int DirtyCapRockViews(Map map, ABBandMap bands, IntVec3 loc, int fromBand, ulong flag)
         {
             int capBand = fromBand + 1;
-            if (capBand >= bands.bandCount)
+            if (capBand <= bands.surfaceBand || capBand >= bands.bandCount)
             {
                 return 0;
             }
             IntVec3 cap = bands.Translate(loc, capBand);
-            if (!cap.InBounds(map) || bands.InGutter(cap) || !AnyWithin(map, bands, cap, false))
+            if (!cap.InBounds(map) || bands.InGutter(cap) || !ReadsGroundRockNear(map, bands, cap))
             {
                 return 0;
             }
-            DirtyBox(map, cap, flag);
+            // AB_DepthShade is listed by the cap's snow and sand, which follow CapCovers.
+            ulong capFlag = flag | (ulong)ABDefOf.AB_DepthShade;
+            DirtyBox(map, cap, capFlag);
             int floors = 1;
             for (int b = capBand + 1; b < bands.bandCount; b++)
             {
                 IntVec3 view = bands.Translate(loc, b);
-                if (!view.InBounds(map) || bands.InGutter(view) || !AnyWithin(map, bands, view, true))
+                if (!view.InBounds(map) || bands.InGutter(view) || !AnyOpenWithin(map, bands, view, 3))
                 {
                     break;
                 }
@@ -1051,17 +1053,32 @@ namespace AsAboveSoBelow
             return floors;
         }
 
-        /// <summary>Is any cell within two of <paramref name="c"/> (outside the gutter)
-        /// see-through, or with <paramref name="open"/> false, solid?</summary>
-        private static bool AnyWithin(Map map, ABBandMap bands, IntVec3 c, bool open)
+        /// <summary>Does a cell within one of <paramref name="c"/> take its rock from the floor
+        /// below: mass, or a ground rim tile?</summary>
+        private static bool ReadsGroundRockNear(Map map, ABBandMap bands, IntVec3 c)
+        {
+            for (int i = 0; i < 9; i++)
+            {
+                IntVec3 n = i == 8 ? c : c + GenAdj.AdjacentCells[i];
+                if (n.InBounds(map) && SectionLayer_ABMountainCap.ReadsGroundRock(map, bands, n))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Is any cell within <paramref name="radius"/> of <paramref name="c"/>
+        /// (outside the gutter) see-through?</summary>
+        private static bool AnyOpenWithin(Map map, ABBandMap bands, IntVec3 c, int radius)
         {
             TerrainGrid terrain = map.terrainGrid;
-            for (int dx = -2; dx <= 2; dx++)
+            for (int dx = -radius; dx <= radius; dx++)
             {
-                for (int dz = -2; dz <= 2; dz++)
+                for (int dz = -radius; dz <= radius; dz++)
                 {
                     IntVec3 n = new IntVec3(c.x + dx, 0, c.z + dz);
-                    if (n.InBounds(map) && !bands.InGutter(n) && ABBands.ShowsBelow(terrain.TerrainAt(n)) == open)
+                    if (n.InBounds(map) && !bands.InGutter(n) && ABBands.ShowsBelow(terrain.TerrainAt(n)))
                     {
                         return true;
                     }
@@ -1070,22 +1087,18 @@ namespace AsAboveSoBelow
             return false;
         }
 
-        /// <summary>Dirties every section the cells within two of <paramref name="c"/> fall in.
-        /// Sections are wider than the box, so its corners and centre reach all of them.</summary>
-        private static void DirtyBox(Map map, IntVec3 c, ulong flag)
+        /// <summary>Dirties, once each, every section the cells within two of
+        /// <paramref name="c"/> fall in, clipped to the map.</summary>
+        internal static void DirtyBox(Map map, IntVec3 c, ulong flag)
         {
-            for (int dx = -2; dx <= 2; dx += 2)
+            int minX = Math.Max(c.x - 2, 0), maxX = Math.Min(c.x + 2, map.Size.x - 1);
+            int minZ = Math.Max(c.z - 2, 0), maxZ = Math.Min(c.z + 2, map.Size.z - 1);
+            for (int sx = minX / Section.Size; sx <= maxX / Section.Size; sx++)
             {
-                for (int dz = -2; dz <= 2; dz += 2)
+                for (int sz = minZ / Section.Size; sz <= maxZ / Section.Size; sz++)
                 {
-                    if (dx != 0 && dz != 0 || dx == 0 && dz == 0)
-                    {
-                        IntVec3 n = new IntVec3(c.x + dx, 0, c.z + dz);
-                        if (n.InBounds(map))
-                        {
-                            map.mapDrawer.MapMeshDirty(n, flag, regenAdjacentCells: false, regenAdjacentSections: false);
-                        }
-                    }
+                    IntVec3 n = new IntVec3(Math.Max(minX, sx * Section.Size), 0, Math.Max(minZ, sz * Section.Size));
+                    map.mapDrawer.MapMeshDirty(n, flag, regenAdjacentCells: false, regenAdjacentSections: false);
                 }
             }
         }
