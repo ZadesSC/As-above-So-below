@@ -2337,7 +2337,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
     }
 
     /// <summary>From +3, rebuilding the below layer over a ground wall (three levels down, past the deepest shadow
-    /// level) keeps the same submeshes, its shadows on the deepest level's material.</summary>
+    /// level) keeps the same submeshes, its shadows on the deepest level's queue.</summary>
     static void ThreeFloors(Context c, Map map)
     {
         IntVec3 view = Up(map, GroundWallAt(), 3);
@@ -2354,21 +2354,46 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         var queues = drawn.Select(s => s.material.name + " q" + s.material.renderQueue).Distinct().OrderBy(n => n).ToArray();
         // ShadowQueue clamps to the deepest level.
         int deepest = (int)AccessTools.Method(typeof(SectionLayer_ABBelowShadows), "ShadowQueue").Invoke(null, new object[] { 99 });
-        bool onDeepest = drawn.All(s => s.material.renderQueue <= deepest);
+        bool onDeepest = drawn.All(s => s.material.renderQueue == deepest);
         c.Event("three-floor-shadow-submeshes", new { view = view.ToString(), counts, shadowSubs, queues, deepest });
         Check(c, "from three floors up, rebuilding the below layer over a ground wall keeps the same submeshes", drawn.Count > 0
             && counts.Distinct().Count() == 1 && shadowSubs.Distinct().Count() == 1 && onDeepest, new { counts, shadowSubs, queues });
     }
 
-    /// <summary>The section east of <paramref name="corner"/> with no see-through cell within the shadow mask's reach
-    /// (every one turned to mountain top) draws no mask. Opening a cell 5 cells west of it, in the next section, must
-    /// bring the mask over its solid cells, and closing it must remove the mask again. Vanilla only dirties the
-    /// sections of the changed cell and its 8 neighbours. Runs through vanilla's dirty-section update and restores the
-    /// terrain after.</summary>
+    /// <summary>Shadow masks across section edges, through vanilla's dirty-section update: a cell 5 cells west of the
+    /// section east of <paramref name="corner"/>, and the cell just before a partial last section on each axis (the
+    /// map edge cuts the section short; with 6 cells or fewer left, a fixed 8-cell probe from 2 cells before it lands off
+    /// the map, and vanilla's own dirty only reaches the adjacent cell's section).</summary>
     static void MaskAcrossSectionEdge(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
     {
-        CellRect sec = CellRect.FromLimits(corner.x, corner.z, Mathf.Min(corner.x + Section.Size - 1, map.Size.x - 1),
-            Mathf.Min(corner.z + Section.Size - 1, map.Size.z - 1));
+        int zc = corner.z + 3, xc = corner.x + 3;
+        MaskAcross(c, map, bands, tg, "5 cells across a section edge", new IntVec3(corner.x - 5, 0, zc), new IntVec3(corner.x + 3, 0, zc));
+        int lastX = (map.Size.x - 1) / Section.Size * Section.Size, lastZ = (map.Size.z - 1) / Section.Size * Section.Size;
+        bool Upper(IntVec3 x) => x.InBounds(map) && bands.BandOf(x) > bands.surfaceBand && !bands.InGutter(x);
+        var edges = new[]
+        {
+            ("x", lastX + Section.Size > map.Size.x, new IntVec3(lastX - 2, 0, zc), new IntVec3(Mathf.Min(lastX + 2, map.Size.x - 1), 0, zc)),
+            ("z", lastZ + Section.Size > map.Size.z, new IntVec3(xc, 0, lastZ - 2), new IntVec3(xc, 0, Mathf.Min(lastZ + 2, map.Size.z - 1))),
+        };
+        foreach (var (axis, partial, open, probe) in edges)
+        {
+            if (!partial || !Upper(open) || !Upper(probe))
+            {
+                c.Event("mask-partial-section-skipped", new { axis, partial, open = open.ToString(), probe = probe.ToString(),
+                    openUpper = Upper(open), probeUpper = Upper(probe), size = map.Size.ToString() });
+                continue;
+            }
+            MaskAcross(c, map, bands, tg, "next to a partial last section on " + axis, open, probe);
+        }
+    }
+
+    /// <summary>The section holding <paramref name="probe"/>, with no see-through cell within the shadow mask's reach
+    /// (every one turned to mountain top), draws no mask. Opening <paramref name="open"/>, in another section, must bring
+    /// the mask over the probe, and closing it must remove the mask again. Restores the terrain after.</summary>
+    static void MaskAcross(Context c, Map map, ABBandMap bands, TerrainGrid tg, string where, IntVec3 open, IntVec3 probe)
+    {
+        int sx = probe.x / Section.Size * Section.Size, sz = probe.z / Section.Size * Section.Size;
+        CellRect sec = CellRect.FromLimits(sx, sz, Mathf.Min(sx + Section.Size - 1, map.Size.x - 1), Mathf.Min(sz + Section.Size - 1, map.Size.z - 1));
         bool SeeThrough(IntVec3 x) => bands.BandOf(x) > bands.surfaceBand && !bands.InGutter(x) && ABBands.ShowsBelow(tg.TerrainAt(x));
         var changed = new List<KeyValuePair<IntVec3, TerrainDef>>();
         foreach (IntVec3 x in sec.ExpandedBy(8).ClipInsideMap(map))
@@ -2377,29 +2402,64 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 changed.Add(new KeyValuePair<IntVec3, TerrainDef>(x, tg.TerrainAt(x)));
                 tg.SetTerrain(x, ABDefOf.AB_MountainTop);
             }
-        IntVec3 open = new IntVec3(corner.x - 5, 0, corner.z + 3), probe = new IntVec3(corner.x + 3, 0, corner.z + 3);
+        TerrainDef was = tg.TerrainAt(open);
         Flush(map);
         bool MaskOver() => map.mapDrawer.SectionAt(probe).GetLayer(typeof(SectionLayer_ABBelowShadows)).subMeshes
             .Any(s => s.material?.shader == MatBases.ShadowMask.shader && QuadOver(s, probe));
         try
         {
             bool before = MaskOver();
-            TerrainDef was = tg.TerrainAt(open);
             tg.SetTerrain(open, ABDefOf.AB_OpenAir);
             Flush(map);
             bool opened = MaskOver();
-            tg.SetTerrain(open, was);
+            tg.SetTerrain(open, was == ABDefOf.AB_OpenAir ? ABDefOf.AB_MountainTop : was);
             Flush(map);
             bool closed = MaskOver();
-            c.Event("mask-across-section-edge", new { section = sec.ToString(), open = open.ToString(), probe = probe.ToString(),
+            c.Event("mask-across-section-edge", new { where, section = sec.ToString(), open = open.ToString(), probe = probe.ToString(),
                 solidified = changed.Count, before, opened, closed });
-            Check(c, "opening a see-through cell 5 cells across a section edge brings that section's shadow mask, and closing it removes it",
+            Check(c, "opening a see-through cell " + where + " brings that section's shadow mask, and closing it removes it",
                 !before && opened && !closed, new { before, opened, closed });
         }
         finally
         {
+            tg.SetTerrain(open, was);
             foreach (var kv in changed)
                 tg.SetTerrain(kv.Key, kv.Value);
+            Flush(map);
+        }
+    }
+
+    /// <summary>A terrain change on floor +1 one cell in from a section's south-west corner dirties the shadow mask and
+    /// depth shade of the sections west, south and south-west of it on +1. Those private flags must not be mirrored up:
+    /// the matching sections on +2 stay clean, while the cell's own section on +2 is dirtied as usual.</summary>
+    static void NoMirrorOfReachFlags(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
+    {
+        IntVec3 cell = new IntVec3(corner.x + 1, 0, corner.z + 3);
+        IntVec3 above = Up(map, cell);
+        if (!above.InBounds(map) || bands.BandOf(above) != bands.BandOf(cell) + 1 || bands.InGutter(above))
+        {
+            Check(c, "the cell two floors up from the mirror probe is on floor +2", false, new { cell = cell.ToString(), above = above.ToString() });
+            return;
+        }
+        Flush(map);
+        TerrainDef was = tg.TerrainAt(cell);
+        ulong Flags(IntVec3 x) => x.InBounds(map) ? map.mapDrawer.SectionAt(x).dirtyFlags : 0UL;
+        try
+        {
+            tg.SetTerrain(cell, ABDefOf.AB_MountainTop);
+            var neighbours = new[] { IntVec3.West, IntVec3.South, IntVec3.West + IntVec3.South }
+                .Select(d => above + new IntVec3(d.x * Section.Size, 0, d.z * Section.Size)).ToArray();
+            ulong own = Flags(above);
+            var dirty = neighbours.Select(x => Flags(x)).ToArray();
+            var lowNeighbours = new[] { IntVec3.West, IntVec3.South, IntVec3.West + IntVec3.South }
+                .Select(d => Flags(cell + new IntVec3(d.x * Section.Size, 0, d.z * Section.Size))).ToArray();
+            c.Event("reach-flag-mirror", new { cell = cell.ToString(), above = above.ToString(), own, upNeighbours = dirty, lowNeighbours });
+            Check(c, "a terrain change on +1 near a section corner dirties only its own section on +2, not the +2 sections its private reach flags reach on +1",
+                own != 0 && dirty.All(f => f == 0) && lowNeighbours.All(f => f != 0), new { own, upNeighbours = dirty, lowNeighbours });
+        }
+        finally
+        {
+            tg.SetTerrain(cell, was);
             Flush(map);
         }
     }
@@ -2461,6 +2521,8 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         c.Event("section-edge-shade", new { corner = corner.ToString(), cases });
         Check(c, "a floor laid near a section edge reshades the neighbouring section, and removing it clears the shade", ok, cases);
         MaskAcrossSectionEdge(c, map, bands, tg, corner);
+        if (bands.bandCount - 1 - bands.surfaceBand >= 2)
+            NoMirrorOfReachFlags(c, map, bands, tg, corner);
         RimShadeInSolidSection(c, map, bands, tg, corner);
         CapAcrossSectionEdge(c, map, tg, corner);
     }

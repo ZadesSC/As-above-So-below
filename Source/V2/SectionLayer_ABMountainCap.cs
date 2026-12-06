@@ -1778,15 +1778,15 @@ namespace AsAboveSoBelow
             return GroundRockAt(map, skyCell + new IntVec3(0, 0, -slot)) ?? FallbackRock(map);
         }
 
-        private static Map fallbackRockMap;
-
-        private static ThingDef fallbackRockDef;
-
         private static ThingDef FallbackRock(Map map)
         {
-            if (map != null && map == fallbackRockMap)
+            // Cached on the map's band comp once the map is banded; before that the band
+            // palettes are not settled, so it is worked out each time.
+            ABBandMap bands = map != null ? ABBands.CompOf(map) : null;
+            bool cache = bands != null && bands.Banded;
+            if (cache && bands.fallbackRock != null)
             {
-                return fallbackRockDef;
+                return bands.fallbackRock;
             }
             try
             {
@@ -1795,8 +1795,10 @@ namespace AsAboveSoBelow
                 // render the cap with no material at all (rule 34).
                 foreach (ThingDef rock in ABBandRocks.AllRocksOnMap(map))
                 {
-                    fallbackRockMap = map;
-                    fallbackRockDef = rock;
+                    if (cache)
+                    {
+                        bands.fallbackRock = rock;
+                    }
                     return rock;
                 }
             }

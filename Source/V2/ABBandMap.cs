@@ -39,6 +39,9 @@ namespace AsAboveSoBelow
         /// <summary>Which band index is the surface (level 0).</summary>
         public int surfaceBand;
 
+        /// <summary>The cap's fallback rock, worked out once the map is banded. Not saved.</summary>
+        internal ThingDef fallbackRock;
+
         /// <summary>
         /// THE COLONY'S OWN CLIMATE, copied from the settings at generation and scribed.
         ///

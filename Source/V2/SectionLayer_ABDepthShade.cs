@@ -412,11 +412,13 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>Dirties <paramref name="flag"/> in each section other than loc's that has a
-        /// cell within <paramref name="reach"/> (under a section's size) of it.</summary>
+        /// cell within <paramref name="reach"/> (under a section's size) of it, through that
+        /// section's nearest cell, so a partial last section at the map edge is reached too.</summary>
         private static void DirtyAcrossEdges(Map map, IntVec3 loc, int reach, ulong flag)
         {
             int sx = loc.x % Section.Size;
             int sz = loc.z % Section.Size;
+            int x0 = loc.x - sx, z0 = loc.z - sz;
             bool west = sx < reach, east = sx >= Section.Size - reach;
             bool south = sz < reach, north = sz >= Section.Size - reach;
             if (!(west | east | south | north))
@@ -431,7 +433,9 @@ namespace AsAboveSoBelow
                     {
                         continue;
                     }
-                    IntVec3 c = new IntVec3(loc.x + dx * reach, 0, loc.z + dz * reach);
+                    int x = dx < 0 ? x0 - 1 : dx > 0 ? x0 + Section.Size : loc.x;
+                    int z = dz < 0 ? z0 - 1 : dz > 0 ? z0 + Section.Size : loc.z;
+                    IntVec3 c = new IntVec3(x, 0, z);
                     if (c.InBounds(map))
                     {
                         map.mapDrawer.MapMeshDirty(c, flag, regenAdjacentCells: false, regenAdjacentSections: false);

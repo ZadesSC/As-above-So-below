@@ -897,8 +897,8 @@ namespace AsAboveSoBelow
 
         private static void Postfix(MapDrawer __instance, IntVec3 loc, ulong dirtyFlags)
         {
-            // The depth shade's own reach flag is for its section only.
-            if (mirroring || dirtyFlags == (ulong)ABDefOf.AB_DepthShade)
+            // The depth shade's and shadow mask's reach flags are for their own sections only.
+            if (mirroring || (dirtyFlags & ~((ulong)ABDefOf.AB_DepthShade | (ulong)ABDefOf.AB_ShadowMask)) == 0)
             {
                 return;
             }
