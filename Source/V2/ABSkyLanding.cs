@@ -39,6 +39,13 @@ namespace AsAboveSoBelow
         /// before any landing is accepted. `CanReachColony` is slow when it fails.</summary>
         public const int ReachChecks = 50;
 
+        /// <summary>Rooftop terrain, built or thin rock. Kept for binary compatibility with
+        /// other mods; use ABBands.IsRooftop.</summary>
+        public static bool IsRooftopTerrain(TerrainDef t)
+        {
+            return ABBands.IsRooftop(t);
+        }
+
         /// <summary>A rooftop with no floor laid on it and nothing built on it. It counts as
         /// the roof of the cell below, so a drop passes through to that cell.</summary>
         public static bool IsBareRooftop(Map map, IntVec3 c)
