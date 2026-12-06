@@ -94,6 +94,7 @@ namespace AsAboveSoBelow
         {
             SectionLayer_ABBelowShadows.SelectShadowLevel(subMeshes, ref shadowLevel, 0);
             ClearSubMeshes(MeshParts.All);
+            tintOf.Clear();
             if (!ABGuard.On(ABGuard.Rendering))
             {
                 return;
@@ -330,12 +331,13 @@ namespace AsAboveSoBelow
             Material flatRock = null;
             if (SectionLayer_ABMountainCap.IsCapMassTerrain(terrainDef))
             {
-                ThingDef hostRock = HostRock(map, below, slot);
-                if (hostRock != null)
+                // The cap draws mountain top as flat rock in the rock it resolves; so does the
+                // view from above, with the same rock.
+                ThingDef capRock = SectionLayer_ABMountainCap.CapRockAt(map, below, slot);
+                if (capRock?.building?.naturalTerrain != null)
                 {
-                    cellTerrain.def = hostRock.building.naturalTerrain;
-                    // The cap draws mountain top as flat rock; so does the view from above.
-                    flatRock = SectionLayer_ABMountainCap.FlatRockField(hostRock, MaterialFor(map, cellTerrain), DrawsPolluted(cellTerrain));
+                    cellTerrain.def = capRock.building.naturalTerrain;
+                    flatRock = SectionLayer_ABMountainCap.FlatRockField(capRock, MaterialFor(map, cellTerrain), DrawsPolluted(cellTerrain));
                 }
             }
 
@@ -660,32 +662,6 @@ namespace AsAboveSoBelow
             edgeSet.Clear();
         }
 
-        /// <summary>The stone a mass cell stands on, found by walking down the column. Ore is
-        /// skipped: ore defs carry no naturalTerrain.</summary>
-        private static ThingDef HostRock(Map map, IntVec3 massCell, int slot)
-        {
-            IntVec3 probe = massCell;
-            for (int step = 0; step < 4; step++)
-            {
-                if (probe.InBounds(map))
-                {
-                    Building ed = probe.GetEdifice(map);
-                    if (ed != null && ed.def.mineable && ed.def.building != null
-                        && !ed.def.building.isResourceRock
-                        && ed.def.building.naturalTerrain != null)
-                    {
-                        return ed.def;
-                    }
-                }
-                probe = new IntVec3(probe.x, probe.y, probe.z - slot);
-                if (probe.z < 0)
-                {
-                    break;
-                }
-            }
-            return null;
-        }
-
         private static CellTerrain CellTerrainAt(Map map, TerrainGrid terrainGrid, IntVec3 c)
         {
             return new CellTerrain(terrainGrid.TerrainAt(c), c.IsPolluted(map),
@@ -804,8 +780,12 @@ namespace AsAboveSoBelow
             {
                 List<Vector3> verts = subs[i].verts;
                 List<Color32> colors = subs[i].colors;
-                bool tints = dim < 0.999f && colors.Count == verts.Count && TakesVertexTint(subs[i].material);
                 int from = i < vertCountsBefore.Count ? vertCountsBefore[i] : 0;
+                if (from >= verts.Count)
+                {
+                    continue; // nothing new from this print
+                }
+                bool tints = dim < 0.999f && colors.Count == verts.Count && TakesVertexTint(subs[i].material);
                 for (int j = from; j < verts.Count; j++)
                 {
                     Vector3 v = verts[j];
@@ -830,9 +810,27 @@ namespace AsAboveSoBelow
         /// it); plant and snow-style shaders use vertex colour for other data.</summary>
         private static bool TakesVertexTint(Material m)
         {
-            Shader s = m?.shader;
-            return s != null && (s == ShaderDatabase.Cutout || s == ShaderDatabase.CutoutComplex);
+            if (m == null)
+            {
+                return false;
+            }
+            // Material.shader is a native call; the answer is kept per material for the bake.
+            if (CacheVertexTint && tintOf.TryGetValue(m, out bool tints))
+            {
+                return tints;
+            }
+            Shader s = m.shader;
+            tints = s != null && (s == ShaderDatabase.Cutout || s == ShaderDatabase.CutoutComplex);
+            tintOf[m] = tints;
+            return tints;
         }
+
+        /// <summary>Dev switch: off reads the shader of every submesh a print added to.</summary>
+        internal static bool CacheVertexTint = true;
+
+        /// <summary><see cref="TakesVertexTint"/> per material, cleared at the start of each bake.
+        /// Bakes run on the main thread.</summary>
+        private static readonly Dictionary<Material, bool> tintOf = new Dictionary<Material, bool>();
         private static bool FoggedForView(Map map, ABBandMap bands, FogGrid fog, IntVec3 b, bool backdrop)
         {
             if (!b.InBounds(map) || bands.InGutter(b))
@@ -922,8 +920,8 @@ namespace AsAboveSoBelow
 
         private static void Postfix(MapDrawer __instance, IntVec3 loc, ulong dirtyFlags)
         {
-            // The depth shade's own reach flag is for its section only.
-            if (mirroring || dirtyFlags == (ulong)ABDefOf.AB_DepthShade)
+            // The depth shade's and shadow mask's reach flags are for their own sections only.
+            if (mirroring || (dirtyFlags & ~((ulong)ABDefOf.AB_DepthShade | (ulong)ABDefOf.AB_ShadowMask)) == 0)
             {
                 return;
             }
@@ -972,6 +970,13 @@ namespace AsAboveSoBelow
                 // "mineables disappear on floor 2" class), so ADD THE FLAG when adding a
                 // layer - the mirror is no longer flag-agnostic.
                 ulong mirrorFlag = (ulong)ABDefOf.AB_BelowThings;
+                // The cap, depth shade, root fill and lower sun shadows read only the floor
+                // below's terrain, buildings, fog and roofs; they list AB_BelowStructure, sent
+                // only for those, so an item, plant, filth or snow change below leaves them be.
+                ulong structureFlags = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings
+                    | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)MapMeshFlagDefOf.Roofs;
+                bool structural = (dirtyFlags & structureFlags) != 0;
+                ulong upFlags = structural ? mirrorFlag | (ulong)ABDefOf.AB_BelowStructure : mirrorFlag;
                 mirroring = true;
                 try
                 {
@@ -984,6 +989,10 @@ namespace AsAboveSoBelow
                     // it (a terrain change on the viewing level moves anchors too). Exactly
                     // the sections it covers, not a 3x3 block, and only for those columns.
                     DirtyMultiCellFootprints(map, bands, loc, fromBand, mirrorFlag);
+                    if ((dirtyFlags & ((ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings)) != 0)
+                    {
+                        steps += DirtyCapRockViews(map, bands, loc, fromBand, upFlags);
+                    }
                     for (int b = fromBand + 1; b < bands.bandCount; b++)
                     {
                         IntVec3 above = bands.Translate(loc, b);
@@ -991,7 +1000,13 @@ namespace AsAboveSoBelow
                         {
                             break; // nothing above a gutter column can look down it
                         }
-                        map.mapDrawer.MapMeshDirty(above, mirrorFlag);
+                        // A structural change also reaches the cells beside the column when any cell
+                        // around it is see-through: the view's edge fades, the root fill and the depth
+                        // shade's rim read the floor below one cell sideways of what they look through,
+                        // and that cell may be in another section. (The two-argument overload only
+                        // does this for Buildings, Fog and Roofs, never for our flags.)
+                        bool openAround = AnyOpenAround(map, bands, above);
+                        map.mapDrawer.MapMeshDirty(above, upFlags, regenAdjacentCells: structural && openAround, regenAdjacentSections: false);
                         steps++;
                         // ⚠ THE ASCENT RULE - the inverse of ABBands.TryResolveVisibleBelow,
                         // and it was missing here while the descent rule was being enforced
@@ -1012,7 +1027,7 @@ namespace AsAboveSoBelow
                         // SectionLayer_ABMountainCap derives its cap from the band exactly
                         // one Slot below whether that cell is see-through or not, so band + 1
                         // must always be told regardless of what the ascent rule says.
-                        if (!AnyOpenAround(map, bands, above))
+                        if (!openAround)
                         {
                             break;
                         }
@@ -1031,6 +1046,110 @@ namespace AsAboveSoBelow
             {
                 mirroring = false;
                 Log.ErrorOnce(ABLog.Tag + " V2: dirty mirror threw: " + e, 762195871);
+            }
+        }
+
+        /// <summary>
+        /// A rock, or a mined floor, changing at <paramref name="loc"/> can change the rock the
+        /// cap resolves for the cells one floor up within one cell of it
+        /// (SectionLayer_ABMountainCap.CapRockAt reads the cell below and its neighbours),
+        /// and so their field, edge tiles and the rim fades within one more cell. When one of
+        /// those cells reads the ground rock (mass, or a ground rim tile) and its rock is now
+        /// different, the cells within two of loc's column are dirtied on that floor for the
+        /// cap and its snow and sand, then on each floor above while that floor has an opening
+        /// within three cells, even where the floor between has none near loc, which is where
+        /// the ascent rule stops. Mining one rock of a mountain usually leaves every one of
+        /// those cells on the same rock, and dirties nothing. Returns the number of floors
+        /// dirtied.
+        /// </summary>
+        private static int DirtyCapRockViews(Map map, ABBandMap bands, IntVec3 loc, int fromBand, ulong flag)
+        {
+            int capBand = fromBand + 1;
+            if (capBand <= bands.surfaceBand || capBand >= bands.bandCount)
+            {
+                return 0;
+            }
+            IntVec3 cap = bands.Translate(loc, capBand);
+            if (!cap.InBounds(map) || bands.InGutter(cap) || !CapRockChangedNear(map, bands, cap))
+            {
+                return 0;
+            }
+            // AB_DepthShade is listed by the cap's snow and sand, which follow CapCovers.
+            ulong capFlag = flag | (ulong)ABDefOf.AB_DepthShade;
+            DirtyBox(map, cap, capFlag);
+            int floors = 1;
+            for (int b = capBand + 1; b < bands.bandCount; b++)
+            {
+                IntVec3 view = bands.Translate(loc, b);
+                if (!view.InBounds(map) || bands.InGutter(view) || !AnyOpenWithin(map, bands, view, 3))
+                {
+                    break;
+                }
+                DirtyBox(map, view, flag);
+                floors++;
+            }
+            return floors;
+        }
+
+        /// <summary>Dev switch: off dirties whenever a cell near takes its rock from below,
+        /// whether or not that rock changed.</summary>
+        internal static bool OnlyOnCapRockChange = true;
+
+        /// <summary>Does a cell within one of <paramref name="c"/> take its rock from the floor
+        /// below (mass, or a ground rim tile) and resolve a different rock from the last one
+        /// worked out for it (<see cref="ABCapMemo.RockChanged"/>)? Records each cell's rock.</summary>
+        private static bool CapRockChangedNear(Map map, ABBandMap bands, IntVec3 c)
+        {
+            // Every cell's rock is recorded, whatever the switches, so the record never misses a
+            // change and goes stale.
+            ABCapMemo memo = ABCapMemo.Store(map, bands);
+            bool changed = false;
+            for (int i = 0; i < 9; i++)
+            {
+                IntVec3 n = i == 8 ? c : c + GenAdj.AdjacentCells[i];
+                if (!n.InBounds(map))
+                {
+                    continue;
+                }
+                bool reads = SectionLayer_ABMountainCap.ReadsGroundRock(map, bands, n);
+                bool rockChanged = memo == null || memo.RockChanged(n, SectionLayer_ABMountainCap.CapRockAtLive(map, n, bands.Slot));
+                changed |= reads && (rockChanged || !OnlyOnCapRockChange);
+            }
+            return changed;
+        }
+
+        /// <summary>Is any cell within <paramref name="radius"/> of <paramref name="c"/>
+        /// (outside the gutter) see-through?</summary>
+        private static bool AnyOpenWithin(Map map, ABBandMap bands, IntVec3 c, int radius)
+        {
+            TerrainGrid terrain = map.terrainGrid;
+            for (int dx = -radius; dx <= radius; dx++)
+            {
+                for (int dz = -radius; dz <= radius; dz++)
+                {
+                    IntVec3 n = new IntVec3(c.x + dx, 0, c.z + dz);
+                    if (n.InBounds(map) && !bands.InGutter(n) && ABBands.ShowsBelow(terrain.TerrainAt(n)))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Dirties, once each, every section the cells within two of
+        /// <paramref name="c"/> fall in, clipped to the map.</summary>
+        internal static void DirtyBox(Map map, IntVec3 c, ulong flag)
+        {
+            int minX = Math.Max(c.x - 2, 0), maxX = Math.Min(c.x + 2, map.Size.x - 1);
+            int minZ = Math.Max(c.z - 2, 0), maxZ = Math.Min(c.z + 2, map.Size.z - 1);
+            for (int sx = minX / Section.Size; sx <= maxX / Section.Size; sx++)
+            {
+                for (int sz = minZ / Section.Size; sz <= maxZ / Section.Size; sz++)
+                {
+                    IntVec3 n = new IntVec3(Math.Max(minX, sx * Section.Size), 0, Math.Max(minZ, sz * Section.Size));
+                    map.mapDrawer.MapMeshDirty(n, flag, regenAdjacentCells: false, regenAdjacentSections: false);
+                }
             }
         }
 

@@ -428,10 +428,11 @@ namespace AsAboveSoBelow
         public SectionLayer_ABMountainCap(Section section) : base(section)
         {
             // Buildings and FogOfWar: a natural rock edifice or fog leaves a cell to vanilla.
+            // AB_BelowStructure: the rock below, which sets the cap's rock (CapRockAt).
             // AB_DepthShade: terrain changing in the next section, which can reach a rock
             // fade here (it reads cells two away).
             relevantChangeTypes = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings
-                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowThings
+                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowStructure
                 | (ulong)ABDefOf.AB_DepthShade;
         }
 
@@ -455,7 +456,6 @@ namespace AsAboveSoBelow
                     return;
                 }
                 TerrainGrid grid = map.terrainGrid;
-                IntVec3 toGround = new IntVec3(0, 0, -bands.Slot);
                 ThingDef fallbackRock = FallbackRock(map);
                 // Over terrain, terrain edges and the rock root fill (TerrainScatter), and
                 // under conduits, floor coverings and spots, which can stand on a rim cell.
@@ -495,12 +495,11 @@ namespace AsAboveSoBelow
                     if (surface != RimSurface.Mass && mask == 15)
                     {
                         // Ground away from any drop: vanilla draws it; the rim's rock fades onto it.
-                        emitted |= EmitRimRockFade(this, map, bands, cell, 0, y, fanCovered,
-                            GroundRockAt(map, cell + toGround) ?? fallbackRock);
+                        emitted |= EmitRimRockFade(this, map, bands, cell, 0, y, fanCovered);
                         continue;
                     }
 
-                    ThingDef rock = GroundRockAt(map, cell + toGround) ?? fallbackRock;
+                    ThingDef rock = CapRockAt(map, cell, bands.Slot);
                     TerrainDef rough = rock?.building?.naturalTerrain ?? fallbackRock?.building?.naturalTerrain;
                     Graphic graphic = LiveGraphicFor(rock);
                     Material atlas = graphic is Graphic_Linked ? AtlasBaseFor(rock) : null;
@@ -519,7 +518,7 @@ namespace AsAboveSoBelow
                         if (mask == 15)
                         {
                             emitted |= EmitMeadowFade(map, grid, cell, y, rimKeep);
-                            emitted |= EmitRimRockFade(this, map, bands, cell, 0, y, fanCovered, rock);
+                            emitted |= EmitRimRockFade(this, map, bands, cell, 0, y, fanCovered);
                         }
                     }
                     if (mask == 15)
@@ -589,6 +588,29 @@ namespace AsAboveSoBelow
         /// </summary>
         internal static bool CapDrawsOn(Map map, ABBandMap bands, IntVec3 cell)
         {
+            ABCapMemo memo = cell.InBounds(map) ? ABCapMemo.For(map, bands) : null;
+            if (memo == null)
+            {
+                return CapDrawsOnLive(map, bands, cell);
+            }
+            int i = memo.Index(cell);
+            return memo.TryGet(i, ABCapMemo.DrawsKnown, ABCapMemo.Draws, out bool draws)
+                ? draws
+                : memo.Set(i, ABCapMemo.DrawsKnown, ABCapMemo.Draws, CapDrawsOnLive(map, bands, cell));
+        }
+
+        private static bool CapDrawsOnLive(Map map, ABBandMap bands, IntVec3 cell)
+        {
+            return CapSurfaceAt(map, bands, cell, out RimSurface surface)
+                && (surface == RimSurface.Mass || HasAtlasRock(map, bands, cell));
+        }
+
+        /// <summary><see cref="CapDrawsOn"/> by terrain and drops alone, whatever the rock: mass,
+        /// or natural ground or a mined floor at a drop. The rock's atlas, the rest of the test,
+        /// comes from the floor below and changes with it.</summary>
+        internal static bool CapSurfaceAt(Map map, ABBandMap bands, IntVec3 cell, out RimSurface surface)
+        {
+            surface = RimSurface.None;
             if (!cell.InBounds(map) || bands.BandOf(cell) <= bands.surfaceBand || bands.InGutter(cell))
             {
                 return false;
@@ -599,7 +621,7 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            RimSurface surface = SurfaceOf(grid, cell, top);
+            surface = SurfaceOf(grid, cell, top);
             if (surface == RimSurface.None || surface == RimSurface.Floor
                 || IsNaturalRock(cell.GetEdifice(map)) || map.fogGrid.IsFogged(cell))
             {
@@ -609,12 +631,8 @@ namespace AsAboveSoBelow
             {
                 return true;
             }
-            if (Linked(map, cell + IntVec3.North) && Linked(map, cell + IntVec3.East)
-                && Linked(map, cell + IntVec3.South) && Linked(map, cell + IntVec3.West))
-            {
-                return false;
-            }
-            return HasAtlasRock(map, bands, cell);
+            return !(Linked(map, cell + IntVec3.North) && Linked(map, cell + IntVec3.East)
+                && Linked(map, cell + IntVec3.South) && Linked(map, cell + IntVec3.West));
         }
 
         /// <summary>True when the rock the cap draws on <paramref name="cell"/> (the rock of the
@@ -622,16 +640,29 @@ namespace AsAboveSoBelow
         /// False for variant rock (Better Mountains).</summary>
         internal static bool HasAtlasRock(Map map, ABBandMap bands, IntVec3 cell)
         {
-            ThingDef rock = GroundRockAt(map, cell + new IntVec3(0, 0, -bands.Slot)) ?? FallbackRock(map);
+            ThingDef rock = CapRockAt(map, cell, bands.Slot);
             return LiveGraphicFor(rock) is Graphic_Linked && AtlasBaseFor(rock) != null;
         }
 
         /// <summary>
-        /// <see cref="CapDrawsOn"/>, plus interior plateau ground beside a rim tile, where the cap
-        /// draws the rim's rock fade. The cap's snow and sand cover these cells in place of
+        /// <see cref="CapDrawsOn"/>, plus interior plateau ground beside a rim tile whose rock has
+        /// the flat fade, where the cap draws the rim's rock fade. The cap's snow and sand cover these cells in place of
         /// vanilla's, which draw under the fade.
         /// </summary>
         internal static bool CapCovers(Map map, ABBandMap bands, IntVec3 cell)
+        {
+            ABCapMemo memo = cell.InBounds(map) ? ABCapMemo.For(map, bands) : null;
+            if (memo == null)
+            {
+                return CapCoversLive(map, bands, cell);
+            }
+            int i = memo.Index(cell);
+            return memo.TryGet(i, ABCapMemo.CoversKnown, ABCapMemo.Covers, out bool covers)
+                ? covers
+                : memo.Set(i, ABCapMemo.CoversKnown, ABCapMemo.Covers, CapCoversLive(map, bands, cell));
+        }
+
+        private static bool CapCoversLive(Map map, ABBandMap bands, IntVec3 cell)
         {
             if (CapDrawsOn(map, bands, cell))
             {
@@ -648,9 +679,11 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
+            // Only a rim whose rock has the flat fade draws one over this cell.
             for (int k = 0; k < 8; k++)
             {
-                if (IsRimTileCell(map, bands, cell + MeadowOffsets[k]))
+                IntVec3 n = cell + MeadowOffsets[k];
+                if (IsRimTileCell(map, bands, n) && TryFlatRock(CapRockAt(map, n, bands.Slot), out _))
                 {
                     return true;
                 }
@@ -973,10 +1006,26 @@ namespace AsAboveSoBelow
             return result;
         }
 
+        /// <summary>A cell whose drawing takes its rock from the floor below (<see cref="CapRockAt"/>):
+        /// mass, or ground at a drop, whether or not that rock has an atlas, since a change below
+        /// can switch it. Not a built rooftop or a laid floor.</summary>
+        internal static bool ReadsGroundRock(Map map, ABBandMap bands, IntVec3 c)
+        {
+            return IsCapMassTerrain(map.terrainGrid.TerrainAt(c)) || CapSurfaceAt(map, bands, c, out _);
+        }
+
         /// <summary>A cell the cap draws an edge tile on.</summary>
         private static bool IsRimTileCell(Map map, ABBandMap bands, IntVec3 c)
         {
-            return CapDrawsOn(map, bands, c) && !IsInterior(map, c);
+            ABCapMemo memo = c.InBounds(map) ? ABCapMemo.For(map, bands) : null;
+            if (memo == null)
+            {
+                return CapDrawsOn(map, bands, c) && !IsInterior(map, c);
+            }
+            int i = memo.Index(c);
+            return memo.TryGet(i, ABCapMemo.RimKnown, ABCapMemo.Rim, out bool rim)
+                ? rim
+                : memo.Set(i, ABCapMemo.RimKnown, ABCapMemo.Rim, CapDrawsOn(map, bands, c) && !IsInterior(map, c));
         }
 
         /// <summary>Per rock: the atlas the colour was read from, the solid texture, the flat
@@ -1197,67 +1246,72 @@ namespace AsAboveSoBelow
         }
 
         [ThreadStatic]
-        private static bool[] rimNeighbours, rimNeighboursPolluted;
+        private static bool[] rimNeighbours, rimNeighboursPolluted, rimGroup;
+
+        [ThreadStatic]
+        private static ThingDef[] rimNeighbourRocks;
 
         /// <summary>
         /// The inner edge of the rim: on an interior mass or ground cell beside a rim tile, the
         /// rim's flat rock fades in on vanilla's terrain edge fan, as rough stone fades onto
-        /// soil at a vanilla mountain foot. The material is vanilla's TerrainFadeRough, whose
-        /// noise texture makes the edge ragged. The rim tiles themselves stay flat rock.
+        /// soil at a vanilla mountain foot. Each rim tile brings its own rock, on vanilla's
+        /// TerrainFadeRough noise, which makes the edge ragged. The rim tiles themselves stay
+        /// flat rock.
         /// </summary>
         internal static bool EmitRimRockFade(MapDrawLayer layer, Map map, ABBandMap bands, IntVec3 c, int zOffset, float y,
-            bool[] fanCovered, ThingDef rock)
+            bool[] fanCovered)
         {
-            if (rock == null)
-            {
-                return false;
-            }
             bool[] rim = rimNeighbours ?? (rimNeighbours = new bool[8]);
             bool[] polluted = rimNeighboursPolluted ?? (rimNeighboursPolluted = new bool[8]);
-            bool anyClean = false, anyPolluted = false;
+            bool[] group = rimGroup ?? (rimGroup = new bool[8]);
+            ThingDef[] rocks = rimNeighbourRocks ?? (rimNeighbourRocks = new ThingDef[8]);
+            bool any = false;
             for (int k = 0; k < 8; k++)
             {
                 IntVec3 n = c + MeadowOffsets[k];
                 rim[k] = IsRimTileCell(map, bands, n);
-                polluted[k] = rim[k] && DrawsPolluted(map, n);
-                anyPolluted |= polluted[k];
-                anyClean |= rim[k] && !polluted[k];
+                rocks[k] = null;
+                polluted[k] = false;
+                if (!rim[k])
+                {
+                    continue;
+                }
+                // Each rim tile fades in its own rock, clean or polluted as it draws, as vanilla
+                // fades a neighbour in that neighbour's material.
+                rocks[k] = CapRockAt(map, n, bands.Slot);
+                if (!TryFlatRock(rocks[k], out FlatRock flat))
+                {
+                    rim[k] = false;
+                    continue;
+                }
+                // A rock with no polluted variant fades in clean.
+                polluted[k] = flat.fadePolluted != null && DrawsPolluted(map, n);
+                any = true;
             }
-            if (!anyClean && !anyPolluted)
+            if (!any)
             {
                 return false;
             }
-            if (!TryFlatRock(rock, out FlatRock flat))
+            // One pie per rock and pollution state among the rim tiles.
+            for (int k = 0; k < 8; k++)
             {
-                return false;
-            }
-            if (anyPolluted && flat.fadePolluted == null)
-            {
-                // No polluted variant: every rim tile fades in clean.
-                for (int k = 0; k < 8; k++)
+                if (!rim[k])
                 {
-                    polluted[k] = false;
+                    continue;
                 }
-                anyPolluted = false;
-                anyClean = true;
-            }
-            // Each rim tile fades in as it draws, as vanilla fades a neighbour in its own polluted
-            // or clean material: a polluted rim carries its pollution onto a clean cell, and a
-            // clean rim fades clean rock onto a polluted one.
-            if (anyClean)
-            {
-                for (int k = 0; k < 8; k++)
+                ThingDef rock = rocks[k];
+                bool dirty = polluted[k];
+                for (int j = 0; j < 8; j++)
                 {
-                    rim[k] &= !polluted[k];
+                    group[j] = rim[j] && rocks[j] == rock && polluted[j] == dirty;
+                    if (group[j])
+                    {
+                        rim[j] = false;
+                    }
                 }
-                ABNineFan.Cover(fanCovered, rim[0], rim[1], rim[2], rim[3], rim[4], rim[5], rim[6], rim[7]);
-                ABNineFan.AddPie(ABProjectedSectionLayer.TerrainSubMesh(layer, flat.fade, zOffset),
-                    c.x, c.z, y + MeadowFadeAltBias, fanCovered, White, ClearWhite);
-            }
-            if (anyPolluted)
-            {
-                ABNineFan.Cover(fanCovered, polluted[0], polluted[1], polluted[2], polluted[3], polluted[4], polluted[5], polluted[6], polluted[7]);
-                ABNineFan.AddPie(ABProjectedSectionLayer.TerrainSubMesh(layer, flat.fadePolluted, zOffset),
+                TryFlatRock(rock, out FlatRock flat);
+                ABNineFan.Cover(fanCovered, group[0], group[1], group[2], group[3], group[4], group[5], group[6], group[7]);
+                ABNineFan.AddPie(ABProjectedSectionLayer.TerrainSubMesh(layer, dirty ? flat.fadePolluted : flat.fade, zOffset),
                     c.x, c.z, y + MeadowFadeAltBias, fanCovered, White, ClearWhite);
             }
             return true;
@@ -1590,6 +1644,9 @@ namespace AsAboveSoBelow
             return IsMassCell(map, grid, n) || SurfaceOf(grid, n, grid.TerrainAt(n)) != RimSurface.None;
         }
 
+        [ThreadStatic]
+        private static bool[] projectedKeep;
+
         /// <summary>
         /// The mass SILHOUETTE for one cell, emitted into ANOTHER layer at a z offset.
         ///
@@ -1602,8 +1659,9 @@ namespace AsAboveSoBelow
         /// all, so nothing was failing to print - the decoration simply lived elsewhere.
         ///
         /// Interior cells (mask 15) draw no tile: the field under them already reads as rock.
-        /// They get only the meadow and rim rock fades. Cells holding natural rock
-        /// return false too - their own wall sprite carries the edge, and the below view
+        /// They get only the fades (pollution, meadow, rim rock), and return true, whatever the rock's
+        /// graphic (a variant rock's sprite is an edge, as on the cap's own floor). Cells holding natural
+        /// rock return false - their own wall sprite carries the edge, and the below view
         /// prints that itself.
         /// </summary>
         internal static bool EmitMassSilhouetteAt(MapDrawLayer layer, Map map, IntVec3 source, int zOffset, float altitude, bool[] fanScratch, TerrainDef[] adjScratch)
@@ -1624,7 +1682,39 @@ namespace AsAboveSoBelow
             }
 
             EnsureQueue();
-            ThingDef rock = GroundRockAt(map, source + new IntVec3(0, 0, -bands.Slot)) ?? FallbackRock(map);
+            bool n = Linked(map, source + IntVec3.North);
+            bool e = Linked(map, source + IntVec3.East);
+            bool s = Linked(map, source + IntVec3.South);
+            bool w = Linked(map, source + IntVec3.West);
+            int mask = (n ? 1 : 0) | (e ? 2 : 0) | (s ? 4 : 0) | (w ? 8 : 0);
+            if (mask == 15)
+            {
+                // Interior, whatever the rock's graphic: the field below already reads as rock;
+                // only the fades go on top, as the cap draws it on its own floor.
+                if (fanScratch == null || adjScratch == null)
+                {
+                    return false;
+                }
+                // True even with no fade: the cap's rule makes this cell interior, so the mass
+                // representation must not add a lip or a variant sprite against floors and
+                // rooftops (#19).
+                // The field's coverage, as on +1: a diagonal drop clears its corner vertex.
+                bool[] keep = projectedKeep ?? (projectedKeep = new bool[9]);
+                ABNineFan.CoverInterior(keep, true, true, true, true,
+                    Linked(map, source + IntVec3.South + IntVec3.West), Linked(map, source + IntVec3.North + IntVec3.West),
+                    Linked(map, source + IntVec3.North + IntVec3.East), Linked(map, source + IntVec3.South + IntVec3.East));
+                // The field below is drawn without the cap's pollution fade (the terrain edge pass
+                // skips mass), so it goes on here, as EmitFieldAt adds it on +1.
+                if (!DrawsPolluted(map, source) && TryFlatRock(CapRockAt(map, source, bands.Slot), out FlatRock flat))
+                {
+                    EmitPollutionFade(layer, map, source, altitude, flat, zOffset, keep);
+                }
+                EmitMeadowFadeAt(layer, map, grid, source, zOffset, altitude, fanScratch, adjScratch, keep);
+                EmitRimRockFade(layer, map, bands, source, zOffset, altitude, fanScratch);
+                return true;
+            }
+
+            ThingDef rock = CapRockAt(map, source, bands.Slot);
             if (!(LiveGraphicFor(rock) is Graphic_Linked))
             {
                 return false;
@@ -1633,22 +1723,6 @@ namespace AsAboveSoBelow
             if (atlas == null)
             {
                 return false;
-            }
-
-            bool n = Linked(map, source + IntVec3.North);
-            bool e = Linked(map, source + IntVec3.East);
-            bool s = Linked(map, source + IntVec3.South);
-            bool w = Linked(map, source + IntVec3.West);
-            int mask = (n ? 1 : 0) | (e ? 2 : 0) | (s ? 4 : 0) | (w ? 8 : 0);
-            if (mask == 15)
-            {
-                // Interior: the field below already reads as rock; only the fades go on top.
-                if (fanScratch == null || adjScratch == null)
-                {
-                    return false;
-                }
-                bool faded = EmitMeadowFadeAt(layer, map, grid, source, zOffset, altitude, fanScratch, adjScratch);
-                return EmitRimRockFade(layer, map, bands, source, zOffset, altitude, fanScratch, rock) | faded;
             }
             Material tile = QueueClone(MaterialAtlasPool.SubMaterialFromAtlas(atlas, (LinkDirections)mask));
             LayerSubMesh tileMesh = tile != null ? layer.GetSubMesh(tile) : null;
@@ -1764,8 +1838,36 @@ namespace AsAboveSoBelow
                 && !def.building.isResourceRock && def.building.naturalTerrain != null;
         }
 
+        /// <summary>The rock the cap draws a sky cell's mass in: the ground rock one slot below,
+        /// else the map's first rock.</summary>
+        internal static ThingDef CapRockAt(Map map, IntVec3 skyCell, int slot)
+        {
+            ABBandMap bands = skyCell.InBounds(map) ? ABBands.CompOf(map) : null;
+            ABCapMemo memo = bands != null && slot == bands.Slot ? ABCapMemo.For(map, bands) : null;
+            if (memo == null)
+            {
+                return CapRockAtLive(map, skyCell, slot);
+            }
+            int i = memo.Index(skyCell);
+            return memo.GetRock(i) ?? memo.SetRock(i, CapRockAtLive(map, skyCell, slot));
+        }
+
+        /// <summary><see cref="CapRockAt"/> worked out from the grids, never from the memo.</summary>
+        internal static ThingDef CapRockAtLive(Map map, IntVec3 skyCell, int slot)
+        {
+            return GroundRockAt(map, skyCell + new IntVec3(0, 0, -slot)) ?? FallbackRock(map);
+        }
+
         private static ThingDef FallbackRock(Map map)
         {
+            // Cached on the map's band comp once the map is banded; before that the band
+            // palettes are not settled, so it is worked out each time.
+            ABBandMap bands = map != null ? ABBands.CompOf(map) : null;
+            bool cache = bands != null && bands.Banded;
+            if (cache && bands.fallbackRock != null)
+            {
+                return bands.fallbackRock;
+            }
             try
             {
                 // §99.A: every rock that can appear on ANY band, not just the tile's list.
@@ -1773,6 +1875,10 @@ namespace AsAboveSoBelow
                 // render the cap with no material at all (rule 34).
                 foreach (ThingDef rock in ABBandRocks.AllRocksOnMap(map))
                 {
+                    if (cache)
+                    {
+                        bands.fallbackRock = rock;
+                    }
                     return rock;
                 }
             }

@@ -158,9 +158,10 @@ namespace AsAboveSoBelow
         /// Odyssey's gravship draws from 3176 (its shadow, tied with the level 0 mask) and
         /// Anomaly's darkness and the gravship body at 3180, so the levels stop at
         /// <see cref="MaxLevels"/>: shadows from three or more levels down share the
-        /// two-level queue and can fall on solids two levels down.
+        /// two-level queue and can fall on solids two levels down. The deepest level has no
+        /// mask, as no shadows draw after it.
         /// </summary>
-        internal static int MaskQueue(int level) => 3176 + 2 * Mathf.Clamp(level, 0, MaxLevels);
+        internal static int MaskQueue(int level) => 3176 + 2 * Mathf.Clamp(level, 0, MaxLevels - 1);
 
         internal static int ShadowQueue(int level) => 3175 + 2 * Mathf.Clamp(level, 1, MaxLevels);
 
@@ -171,9 +172,9 @@ namespace AsAboveSoBelow
         /// <summary>How far from a see-through cell a lower-floor sun shadow can land; past
         /// this a section needs no mask. Vanilla shadows reach about 8 cells near dawn and
         /// dusk.</summary>
-        private const int MaskReach = 8;
+        internal const int MaskReach = 8;
 
-        private static readonly Material[] masks = new Material[MaxLevels + 1];
+        private static readonly Material[] masks = new Material[MaxLevels];
 
         private static readonly Material[] shadows = new Material[MaxLevels + 1];
 
@@ -183,7 +184,7 @@ namespace AsAboveSoBelow
 
         internal static Material MaskFor(int level)
         {
-            level = Mathf.Clamp(level, 0, MaxLevels);
+            level = Mathf.Clamp(level, 0, MaxLevels - 1);
             return masks[level] ??= new Material(MatBases.ShadowMask)
                 { name = "AB_ShadowMask_" + level, renderQueue = MaskQueue(level) };
         }
@@ -199,16 +200,29 @@ namespace AsAboveSoBelow
                 cache[level] = new Material(fade ? MatBases.SunShadowFade : MatBases.SunShadow)
                     { name = (fade ? "AB_BelowSunShadowFade_" : "AB_BelowSunShadow_") + level, renderQueue = ShadowQueue(level) };
                 levelOf[cache[level]] = level;
+                clonesChanged = true;
             }
             return cache[level];
         }
 
+        private static Color syncedSun, syncedFade;
+
+        private static bool clonesChanged = true;
+
         /// <summary>Vanilla sets the shadow colour (time of day, weather) on its two shadow
-        /// materials every frame; the clones follow it here.</summary>
+        /// materials every frame; the clones follow it here when it or the set of clones
+        /// changed.</summary>
         internal static void SyncShadowColors()
         {
             Color sun = MatBases.SunShadow.color;
             Color fade = MatBases.SunShadowFade.color;
+            if (!clonesChanged && sun == syncedSun && fade == syncedFade)
+            {
+                return;
+            }
+            clonesChanged = false;
+            syncedSun = sun;
+            syncedFade = fade;
             for (int i = 1; i <= MaxLevels; i++)
             {
                 if (shadows[i] != null)
@@ -229,9 +243,20 @@ namespace AsAboveSoBelow
         /// so this routes the next prints to that level. <paramref name="current"/> is the
         /// level vanilla's materials point at now (0 = none); 0 for <paramref name="next"/>
         /// leaves every submesh on a clone, which is how a finished mesh must be drawn.
+        /// Levels past <see cref="MaxLevels"/> share its clone, so they share its submesh too.
         /// </summary>
+        /// <summary>Dev switch: off walks the submeshes even when the level is already selected.</summary>
+        internal static bool SkipSameLevel = true;
+
         internal static void SelectShadowLevel(List<LayerSubMesh> subs, ref int current, int next)
         {
+            next = Math.Min(next, MaxLevels);
+            if (SkipSameLevel && next == current && next > 0)
+            {
+                // Already there: vanilla's materials hold this level's submeshes, and no clone
+                // is at this level (switching to a level turns its clones back to vanilla's).
+                return;
+            }
             for (int i = 0; i < subs.Count; i++)
             {
                 LayerSubMesh sub = subs[i];
@@ -262,10 +287,11 @@ namespace AsAboveSoBelow
 
         public SectionLayer_ABBelowShadows(Section section) : base(section)
         {
-            // AB_BelowThings: the mirrored below-change signal (§36c-B1). Casters live on
-            // the band below; their appearance/disappearance arrives only via the mirror.
+            // AB_BelowStructure: casters (edifices), their fog and the view down change on the
+            // floors below, and reach here only through the mirror.
+            // AB_ShadowMask: a see-through cell opened or closed within MaskReach of the section.
             relevantChangeTypes = (ulong)MapMeshFlagDefOf.Buildings | (ulong)MapMeshFlagDefOf.Terrain
-                | (ulong)ABDefOf.AB_BelowThings;
+                | (ulong)ABDefOf.AB_BelowStructure | (ulong)ABDefOf.AB_ShadowMask;
         }
 
         public override bool Visible
@@ -522,6 +548,11 @@ namespace AsAboveSoBelow
         /// </summary>
         private bool EmitMask(Map map, ABBandMap bands, CellRect rect)
         {
+            // Only upper-floor cells get a mask.
+            if (!SectionLayer_ABMountainCap.SectionHasUpperFloor(map, bands, rect))
+            {
+                return false;
+            }
             TerrainGrid grid = map.terrainGrid;
             bool near = false;
             foreach (IntVec3 c in rect.ExpandedBy(MaskReach).ClipInsideMap(map))
@@ -990,9 +1021,16 @@ namespace AsAboveSoBelow
     [HarmonyPatch(typeof(SkyManager), nameof(SkyManager.SkyManagerUpdate))]
     public static class Patch_SkyManager_ABBelowShadowColors
     {
-        private static void Postfix()
+        private static readonly AccessTools.FieldRef<SkyManager, Map> MapRef =
+            AccessTools.FieldRefAccess<SkyManager, Map>("map");
+
+        private static void Postfix(SkyManager __instance)
         {
-            SectionLayer_ABBelowShadows.SyncShadowColors();
+            // Vanilla sets the shadow colours only for the current map.
+            if (MapRef(__instance) == Find.CurrentMap)
+            {
+                SectionLayer_ABBelowShadows.SyncShadowColors();
+            }
         }
     }
 }
