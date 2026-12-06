@@ -25,8 +25,8 @@ namespace AsAboveSoBelow
     ///    black outline, with vanilla's corner fillers). A rim cell is rock whatever its
     ///    surface. The built rooftop gets no rock lip.
     ///  - Laid floors are left to vanilla; at a drop they show as a full square, a balcony.
-    ///  - One cell in from a rim, the rim's rock fades onto mass and plateau ground over an
-    ///    irregular 0.2 to 0.5 cells. Plateau ground also fades over the mass beside it
+    ///  - One cell in from a rim, the rim's rock fades onto mass and plateau ground with
+    ///    vanilla's rough stone edge fade. Plateau ground also fades over the mass beside it
     ///    (vanilla's terrain fade fans).
     ///  - Per-cell rock type comes from the floor below (the standing rock, or a mined
     ///    floor's rock), else the map's rock. Rock with per-cell variant sprites (Better
@@ -1169,8 +1169,10 @@ namespace AsAboveSoBelow
                 atlas = atlas,
                 tex = tex,
                 field = new Material(ShaderDatabase.TerrainFade) { name = "AB_FlatRockField_" + rock.defName, mainTexture = tex },
-                fade = new Material(ShaderDatabase.TerrainFade) { name = "AB_FlatRockFade_" + rock.defName, mainTexture = tex },
+                fade = new Material(ShaderDatabase.TerrainFadeRough ?? ShaderDatabase.TerrainFade) { name = "AB_FlatRockFade_" + rock.defName, mainTexture = tex },
             };
+            // Vanilla's rough stone fade: its alpha-add noise texture makes the edge ragged.
+            flat.fade.SetTexture(ShaderPropertyIDs.AlphaAddTex, TexGame.AlphaAddTex);
             flat.field.renderQueue = lowQueue; // the field's queue, under the tiles
             flat.fade.renderQueue = lowQueue + 43; // over the meadow fades, under the cap snow (+44)
             flatRocks[rock] = flat;
@@ -1248,34 +1250,14 @@ namespace AsAboveSoBelow
             }
         }
 
-        /// <summary>How far the rim's rock reaches into an interior cell, in cells: a base depth
-        /// plus or minus noise, then a soft falloff.</summary>
-        private const float RimFadeDepth = 0.36f;
-        private const float RimFadeNoise = 0.14f;
-        private const float RimFadeSoft = 0.22f;
-
-        /// <summary>Fade grid steps per cell side.</summary>
-        private const int RimFadeSteps = 4;
-
         [ThreadStatic]
-        private static float[] rimFadeAlpha;
-
-        /// <summary>Noise in -1..1 for a fade grid point, from its world grid index, so every cell
-        /// that shares the point agrees and regeneration never changes it.</summary>
-        private static float RimFadeNoiseAt(int gx, int gz)
-        {
-            uint h = (uint)gx * 73856093u ^ (uint)gz * 19349663u;
-            h ^= h >> 13;
-            h *= 0x5bd1e995u;
-            h ^= h >> 15;
-            return (h & 0xFFFF) / 32767.5f - 1f;
-        }
+        private static bool[] rimNeighbours;
 
         /// <summary>
-        /// The soft, ragged inner edge of the rim: on an interior mass or ground cell beside a rim
-        /// tile, the rim's flat rock reaches in over a noisy depth and fades out. A grid of
-        /// vertices carries the alpha; each point's noise comes from its world position, so
-        /// neighbouring cells meet seamlessly. The rim tiles themselves stay flat rock.
+        /// The inner edge of the rim: on an interior mass or ground cell beside a rim tile, the
+        /// rim's flat rock fades in on vanilla's 9-vertex edge fan, as rough stone fades onto
+        /// soil at a vanilla mountain foot. The material is vanilla's TerrainFadeRough, whose
+        /// noise texture makes the edge ragged. The rim tiles themselves stay flat rock.
         /// </summary>
         internal static bool EmitRimRockFade(MapDrawLayer layer, Map map, ABBandMap bands, IntVec3 c, int zOffset, float y,
             bool[] fanCovered, ThingDef rock)
@@ -1284,45 +1266,14 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
+            bool[] rim = rimNeighbours ?? (rimNeighbours = new bool[8]);
             bool any = false;
             for (int k = 0; k < 8; k++)
             {
-                fanCovered[k] = IsRimTileCell(map, bands, c + MeadowOffsets[k]);
-                any |= fanCovered[k];
+                rim[k] = IsRimTileCell(map, bands, c + MeadowOffsets[k]);
+                any |= rim[k];
             }
             if (!any)
-            {
-                return false;
-            }
-            const int N = RimFadeSteps;
-            float[] alpha = rimFadeAlpha ?? (rimFadeAlpha = new float[(N + 1) * (N + 1)]);
-            bool visible = false;
-            for (int j = 0; j <= N; j++)
-            {
-                for (int i = 0; i <= N; i++)
-                {
-                    float fx = (float)i / N;
-                    float fz = (float)j / N;
-                    float dist = float.MaxValue;
-                    for (int k = 0; k < 8; k++)
-                    {
-                        if (!fanCovered[k])
-                        {
-                            continue;
-                        }
-                        IntVec3 o = MeadowOffsets[k];
-                        // Distance from the point to neighbour o's cell, in this cell's local units.
-                        float dx = o.x < 0 ? fx : o.x > 0 ? 1f - fx : 0f;
-                        float dz = o.z < 0 ? fz : o.z > 0 ? 1f - fz : 0f;
-                        dist = Mathf.Min(dist, Mathf.Sqrt(dx * dx + dz * dz));
-                    }
-                    float noise = RimFadeNoiseAt(c.x * N + i, c.z * N + j);
-                    float a = Mathf.Clamp01((RimFadeDepth + RimFadeNoise * noise - dist) / RimFadeSoft);
-                    alpha[j * (N + 1) + i] = a;
-                    visible |= a > 0f;
-                }
-            }
-            if (!visible)
             {
                 return false;
             }
@@ -1331,33 +1282,9 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            LayerSubMesh sub = ABProjectedSectionLayer.TerrainSubMesh(layer, material, zOffset);
-            int start = sub.verts.Count;
-            float yy = y + MeadowFadeAltBias;
-            for (int j = 0; j <= N; j++)
-            {
-                for (int i = 0; i <= N; i++)
-                {
-                    sub.verts.Add(new Vector3(c.x + (float)i / N, yy, c.z + (float)j / N));
-                    sub.colors.Add(new Color32(255, 255, 255, (byte)Mathf.RoundToInt(alpha[j * (N + 1) + i] * 255f)));
-                }
-            }
-            for (int j = 0; j < N; j++)
-            {
-                for (int i = 0; i < N; i++)
-                {
-                    int v00 = start + j * (N + 1) + i;
-                    int v10 = v00 + 1;
-                    int v01 = v00 + N + 1;
-                    int v11 = v01 + 1;
-                    sub.tris.Add(v00);
-                    sub.tris.Add(v01);
-                    sub.tris.Add(v11);
-                    sub.tris.Add(v00);
-                    sub.tris.Add(v11);
-                    sub.tris.Add(v10);
-                }
-            }
+            ABNineFan.Cover(fanCovered, rim[0], rim[1], rim[2], rim[3], rim[4], rim[5], rim[6], rim[7]);
+            ABNineFan.AddFan(ABProjectedSectionLayer.TerrainSubMesh(layer, material, zOffset),
+                c.x, c.z, y + MeadowFadeAltBias, fanCovered, White, ClearWhite);
             return true;
         }
 
