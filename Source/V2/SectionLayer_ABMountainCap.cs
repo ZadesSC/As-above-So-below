@@ -1357,7 +1357,7 @@ namespace AsAboveSoBelow
         }
 
         [ThreadStatic]
-        private static bool[] rimNeighbours;
+        private static bool[] rimNeighbours, rimNeighboursPolluted;
 
         /// <summary>
         /// The inner edge of the rim: on an interior mass or ground cell beside a rim tile, the
@@ -1373,13 +1373,17 @@ namespace AsAboveSoBelow
                 return false;
             }
             bool[] rim = rimNeighbours ?? (rimNeighbours = new bool[8]);
-            bool any = false;
+            bool[] polluted = rimNeighboursPolluted ?? (rimNeighboursPolluted = new bool[8]);
+            bool anyClean = false, anyPolluted = false;
             for (int k = 0; k < 8; k++)
             {
-                rim[k] = IsRimTileCell(map, bands, c + MeadowOffsets[k]);
-                any |= rim[k];
+                IntVec3 n = c + MeadowOffsets[k];
+                rim[k] = IsRimTileCell(map, bands, n);
+                polluted[k] = rim[k] && DrawsPolluted(map, n);
+                anyPolluted |= polluted[k];
+                anyClean |= rim[k] && !polluted[k];
             }
-            if (!any)
+            if (!anyClean && !anyPolluted)
             {
                 return false;
             }
@@ -1387,12 +1391,26 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            // Onto a polluted cell the rim's rock carries the pollution, so a polluted plateau has
-            // no clean band along its drops.
-            Material material = DrawsPolluted(map, c) && flat.fadePolluted != null ? flat.fadePolluted : flat.fade;
-            ABNineFan.Cover(fanCovered, rim[0], rim[1], rim[2], rim[3], rim[4], rim[5], rim[6], rim[7]);
-            ABNineFan.AddPie(ABProjectedSectionLayer.TerrainSubMesh(layer, material, zOffset),
-                c.x, c.z, y + MeadowFadeAltBias, fanCovered, White, ClearWhite);
+            // Each rim tile fades in as it draws, as vanilla fades a neighbour in its own polluted
+            // or clean material: a polluted rim carries its pollution onto a clean cell, and a
+            // clean rim fades clean rock onto a polluted one.
+            Material pollutedFade = flat.fadePolluted ?? flat.fade;
+            if (anyClean)
+            {
+                for (int k = 0; k < 8; k++)
+                {
+                    rim[k] &= !polluted[k];
+                }
+                ABNineFan.Cover(fanCovered, rim[0], rim[1], rim[2], rim[3], rim[4], rim[5], rim[6], rim[7]);
+                ABNineFan.AddPie(ABProjectedSectionLayer.TerrainSubMesh(layer, flat.fade, zOffset),
+                    c.x, c.z, y + MeadowFadeAltBias, fanCovered, White, ClearWhite);
+            }
+            if (anyPolluted)
+            {
+                ABNineFan.Cover(fanCovered, polluted[0], polluted[1], polluted[2], polluted[3], polluted[4], polluted[5], polluted[6], polluted[7]);
+                ABNineFan.AddPie(ABProjectedSectionLayer.TerrainSubMesh(layer, pollutedFade, zOffset),
+                    c.x, c.z, y + MeadowFadeAltBias, fanCovered, White, ClearWhite);
+            }
             return true;
         }
 

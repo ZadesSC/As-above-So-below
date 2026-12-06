@@ -598,7 +598,8 @@ public sealed class RooftopKindsScenario : Rwtf.Scenario
 //                     polluted material, and in its clean one under snow; on a polluted plateau the rim tile and the
 //                     rim's rock fade one row in draw the pollution too, the rim's clear of its outline, lip and
 //                     corner notches, without inverting on a one-cell ridge, and fading onto a clean rim cell beside it;
-//                     under snow a rim cell is drawn clean;
+//                     under snow a rim cell is drawn clean; between a rim tile and the mass or soil cell beside it,
+//                     the rock fade takes the rim tile's pollution, so the boundary fades both ways;
 //                   - a mined floor gets no flat rock field; at a drop it gets the rock's edge tile and the root fill,
 //                     and one row in the rim's rock fade;
 //                   - a rock wall on mountain top shows flat rock under its rounded corners, polluted (Biotech) on a
@@ -1176,12 +1177,13 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             List<Material> rimMats = LayerMaterialsIn(map, typeof(SectionLayer_ABMountainCap), plateauRim), innerMats = CapMaterialsIn(map, plateauIn);
             Material rimOverlay = rimMats.FirstOrDefault(m => m.name.StartsWith("AB_FlatRockRimPolluted_"));
             Texture rimBurn = rimOverlay != null && rimOverlay.HasProperty(ShaderPropertyIDs.BurnTex) ? rimOverlay.GetTexture(ShaderPropertyIDs.BurnTex) : null;
-            map.snowGrid.SetDepth(plateauRim, 0.5f);
-            map.snowGrid.SetDepth(plateauIn, 0.5f);
+            // Snow over the whole plateau: each rim tile's fade is drawn as that tile draws.
+            foreach (IntVec3 x in plateau)
+                map.snowGrid.SetDepth(x, 0.5f);
             List<Material> rimSnowy = LayerMaterialsIn(map, typeof(SectionLayer_ABMountainCap), plateauRim), inSnowy = CapMaterialsIn(map, plateauIn);
             var rimSnowyVerts = RimOverlayVerts(map, plateauRim);
-            map.snowGrid.SetDepth(plateauRim, 0f);
-            map.snowGrid.SetDepth(plateauIn, 0f);
+            foreach (IntVec3 x in plateau)
+                map.snowGrid.SetDepth(x, 0f);
             c.Event("rim-pollution-plateau", new { rim = plateauRim.ToString(), inner = plateauIn.ToString(),
                 rimMats = rimMats.Select(m => m.name).ToArray(), innerMats = innerMats.Select(m => m.name).ToArray(),
                 rimSnowy = rimSnowy.Select(m => m.name).ToArray(), inSnowy = inSnowy.Select(m => m.name).ToArray() });
@@ -1192,7 +1194,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             c.Check("the rim's rock fade onto a polluted cell one row in carries the pollution, with no clean fade",
                 innerMats.Any(m => m.name.StartsWith("AB_FlatRockFadePolluted_")) && !innerMats.Any(m => m.name.StartsWith("AB_FlatRockFade_")),
                 new { innerMats = innerMats.Select(m => m.name).ToArray() });
-            c.Check("under snow of 0.4 or more the rock fade is drawn clean, as vanilla",
+            c.Check("under snow of 0.4 or more on the plateau the rock fade is drawn clean, as vanilla",
                 inSnowy.Any(m => m.name.StartsWith("AB_FlatRockFade_")) && !inSnowy.Any(m => m.name.StartsWith("AB_FlatRockFadePolluted_")),
                 new { inSnowy = inSnowy.Select(m => m.name).ToArray() });
             // A snowy rim cell is drawn clean; its polluted neighbours fade onto it, clear at its centre.
@@ -1200,6 +1202,9 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             c.Check("under snow of 0.4 or more a polluted rim tile is drawn clean, with only its neighbours' pollution fading onto it",
                 snowyCentre == 0, new { snowyCentre, rimSnowy = rimSnowy.Select(m => m.name).ToArray() });
             RimOverlayChecks(c, map, plateauRim, plateauIn);
+            RimInnerBoundaryChecks(c, map, plateauIn, "mass");
+            RimInnerBoundaryChecks(c, map, Up(map, new IntVec3(Soil.minX + 1, 0, Soil.minZ + 1)), "soil");
+            RimInnerBoundaryChecks(c, map, Up(map, new IntVec3(Soil.maxX - 1, 0, Soil.minZ + 3)), "soil");
         }
         finally
         {
@@ -1210,9 +1215,10 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             map.pollutionGrid.SetPolluted(soilCell, false);
             map.snowGrid.SetDepth(soilCell, 0f);
             foreach (IntVec3 x in plateau)
+            {
                 map.pollutionGrid.SetPolluted(x, false);
-            map.snowGrid.SetDepth(plateauRim, 0f);
-            map.snowGrid.SetDepth(plateauIn, 0f);
+                map.snowGrid.SetDepth(x, 0f);
+            }
             hide.SetValue(null, hideWas);
         }
     }
@@ -1327,6 +1333,61 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         }
         else
             c.Event("rim-pollution-boundary-skipped", new { rim = rim.ToString(), reason = "no polluted rim tile beside it" });
+    }
+
+    /// <summary>Pollution ending between a rim tile and the interior cell beside it fades both ways, as vanilla: the
+    /// rim's rock fade onto the cell takes the rim tile's pollution, not the cell's. For each cardinal rim tile beside
+    /// <paramref name="inner"/>: with only the rim polluted, the fade's shared edge is polluted and not clean; with only
+    /// the cell polluted, it is clean and not polluted. Pollution around the cell is restored after.</summary>
+    static void RimInnerBoundaryChecks(Context c, Map map, IntVec3 inner, string kind)
+    {
+        var rimTileM = AccessTools.Method(typeof(SectionLayer_ABMountainCap), "IsRimTileCell");
+        bool RimTile(IntVec3 x) => x.InBounds(map) && (bool)rimTileM.Invoke(null, new object[] { map, ABBands.CompOf(map), x });
+        var area = CellRect.CenteredOn(inner, 2).ClipInsideMap(map).Cells.ToList();
+        var was = area.ToDictionary(x => x, x => x.IsPolluted(map));
+        var dirs = GenAdj.CardinalDirections.Where(d => RimTile(inner + d)).ToList();
+        if (dirs.Count == 0 || RimTile(inner))
+        {
+            c.Event("rim-inner-boundary-skipped", new { kind, inner = inner.ToString(), reason = "no cardinal rim tile beside an interior cell" });
+            return;
+        }
+        // The highest alpha of a material's fade vertices at the midpoint of the edge shared with the rim tile.
+        int EdgeAlpha(IntVec3 d, string prefix)
+        {
+            Vector2 mid = new Vector2(0.5f + 0.5f * d.x, 0.5f + 0.5f * d.z);
+            return CellTriangleColours(map, typeof(SectionLayer_ABMountainCap), inner, m => m != null && m.name.StartsWith(prefix))
+                .SelectMany(t => t).Where(v => (new Vector2(v.pos.x - inner.x, v.pos.z - inner.z) - mid).sqrMagnitude < 1e-4f)
+                .Select(v => (int)v.col.a).DefaultIfEmpty(0).Max();
+        }
+        try
+        {
+            var rimPolluted = new List<object>();
+            var innerPolluted = new List<object>();
+            bool rimOk = true, innerOk = true;
+            foreach (IntVec3 d in dirs)
+            {
+                foreach (IntVec3 x in area)
+                    map.pollutionGrid.SetPolluted(x, false);
+                map.pollutionGrid.SetPolluted(inner + d, true);
+                int p1 = EdgeAlpha(d, "AB_FlatRockFadePolluted_"), c1 = EdgeAlpha(d, "AB_FlatRockFade_");
+                rimOk &= p1 == 255 && c1 == 0;
+                rimPolluted.Add(new { dir = d.ToString(), polluted = p1, clean = c1 });
+                map.pollutionGrid.SetPolluted(inner + d, false);
+                map.pollutionGrid.SetPolluted(inner, true);
+                int p2 = EdgeAlpha(d, "AB_FlatRockFadePolluted_"), c2 = EdgeAlpha(d, "AB_FlatRockFade_");
+                innerOk &= c2 == 255 && p2 == 0;
+                innerPolluted.Add(new { dir = d.ToString(), polluted = p2, clean = c2 });
+            }
+            c.Check("a polluted rim tile's rock fade carries its pollution onto the clean " + kind + " cell beside it, with no clean fade over it",
+                rimOk, new { inner = inner.ToString(), sides = rimPolluted });
+            c.Check("a clean rim tile's rock fade onto the polluted " + kind + " cell beside it is clean, as vanilla fades clean onto polluted",
+                innerOk, new { inner = inner.ToString(), sides = innerPolluted });
+        }
+        finally
+        {
+            foreach (var kv in was)
+                map.pollutionGrid.SetPolluted(kv.Key, kv.Value);
+        }
     }
 
     /// <summary>Rough-hewn floor (a rock's mining leave-terrain) keeps vanilla's look: the cap draws no flat rock
