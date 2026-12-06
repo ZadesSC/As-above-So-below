@@ -3224,6 +3224,289 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         RimShadeInSolidSection(c, map, bands, tg, corner);
         CapAcrossSectionEdge(c, map, tg, corner);
         GroundBelowAcrossEdge(c, map, bands, tg, corner);
+        if (bands.bandCount - 1 - bands.surfaceBand >= 2)
+            ViewThroughMass(c, map, bands, tg, corner);
+        SkirtAcrossEdge(c, map, bands, tg, corner);
+        ReachKeysWithSwitchOff(c, map, bands, tg, corner);
+        ReachKeyForgottenBeforeKeys(c, map, bands, tg, corner);
+        DerivedLayerUnderFloor(c, map, bands, tg, corner);
+    }
+
+    /// <summary>What a layer draws in a section, with its materials' identities (a painted or polluted material is a
+    /// separate instance with the same name).</summary>
+    static string DrawnIn(Map map, Type t, IntVec3 at)
+    {
+        SectionLayer layer = t != null ? map.mapDrawer.SectionAt(at).GetLayer(t) : null;
+        return layer == null ? "-" : LayerDigest(layer, map.mapDrawer.SectionAt(at).CellRect) + "|" + string.Join(",", layer.subMeshes
+            .Where(q => q != null && !q.disabled && q.verts.Count > 0 && q.material != null).Select(q => q.material.GetInstanceID()).OrderBy(i => i));
+    }
+
+    /// <summary>Runs <paramref name="change"/>, the update, and then a fresh regeneration of the layer's section;
+    /// adds a step record and returns true when the update drew what the fresh regeneration draws and that differs
+    /// from before.</summary>
+    static bool FreshStep(Map map, List<object> steps, string name, Action change, Type layer, IntVec3 at)
+    {
+        string before = DrawnIn(map, layer, at);
+        change();
+        Flush(map);
+        string updated = DrawnIn(map, layer, at);
+        map.mapDrawer.SectionAt(at).GetLayer(layer)?.Regenerate();
+        string fresh = DrawnIn(map, layer, at);
+        steps.Add(new { name, layer = layer?.Name, at = at.ToString(), changed = fresh != before, matches = updated == fresh });
+        return updated == fresh && fresh != before;
+    }
+
+    /// <summary>Upper=2 and more: a natural rock on mountain top on +1, beside plateau soil, with nothing see-through
+    /// around it, and open air on +2 above. The view from +2 goes down through the +1 mass and prints the mined floor
+    /// under it. A floor laid there and then painted must redraw that view. Restores everything after.</summary>
+    static void ViewThroughMass(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
+    {
+        int slot = bands.Slot;
+        IntVec3 rockAt = new IntVec3(corner.x + 2, 0, corner.z + 3), ground = new IntVec3(rockAt.x, 0, rockAt.z - slot),
+            view = new IntVec3(rockAt.x, 0, rockAt.z + slot);
+        var terrain = new List<(IntVec3 at, TerrainDef def)>();
+        void Set(IntVec3 x, TerrainDef def)
+        {
+            terrain.Add((x, tg.TerrainAt(x)));
+            tg.SetTerrain(x, def);
+            map.fogGrid.Unfog(x);
+        }
+        Building groundRock = ground.GetEdifice(map);
+        ThingDef groundRockDef = groundRock?.def;
+        Thing rock = null;
+        var steps = new List<object>();
+        bool ok = true;
+        try
+        {
+            groundRock?.DeSpawn();
+            foreach (IntVec3 x in CellRect.CenteredOn(rockAt, 1))
+                Set(x, x == rockAt + IntVec3.East ? TerrainDefOf.Soil : ABDefOf.AB_MountainTop);
+            foreach (IntVec3 x in CellRect.CenteredOn(view, 1))
+                Set(x, ABDefOf.AB_OpenAir);
+            Set(ground, ThingDefOf.Granite.building.leaveTerrain ?? TerrainDefOf.Soil);
+            rock = GenSpawn.Spawn(ThingDefOf.Granite, rockAt, map, WipeMode.Vanish);
+            map.roofCollapseBuffer.Clear();
+            Flush(map);
+            ColorDef paint = DefDatabase<ColorDef>.AllDefsListForReading.FirstOrDefault(d => d.colorType == ColorType.Structure)
+                ?? DefDatabase<ColorDef>.AllDefsListForReading.FirstOrDefault();
+            Type v = typeof(SectionLayer_ABBelowV2);
+            ok &= FreshStep(map, steps, "floor laid under the +1 rock", () => tg.SetTerrain(ground, TerrainDefOf.WoodPlankFloor), v, view);
+            ok &= FreshStep(map, steps, "floor painted under the +1 rock", () => tg.SetTerrainColor(ground, paint), v, view);
+            c.Event("view-through-mass", new { rockAt = rockAt.ToString(), ground = ground.ToString(), view = view.ToString(), steps });
+            Check(c, "a floor laid and painted under a +1 rock on mountain top redraws the +2 view down through the mass", ok, steps);
+        }
+        finally
+        {
+            tg.SetTerrainColor(ground, null);
+            if (rock != null && rock.Spawned)
+            {
+                ((Building)rock).canChangeTerrainOnDestroyed = false;
+                rock.Destroy(DestroyMode.Vanish);
+            }
+            for (int i = terrain.Count - 1; i >= 0; i--)
+                tg.SetTerrain(terrain[i].at, terrain[i].def);
+            if (groundRockDef != null && ground.GetEdifice(map) == null)
+                GenSpawn.Spawn(groundRockDef, ground, map, WipeMode.Vanish);
+            map.roofCollapseBuffer.Clear();
+            Flush(map);
+        }
+    }
+
+    /// <summary>A mountain's outer face on the ground, with the section edge between the face rock and the rock behind
+    /// it. Floor +1 is mountain top over the rock and open air past the face, so the solid +1 cell over the face rock
+    /// borrows its drop from the open cell beside it and draws the rock's sun shadow, with a skirt where the rock's
+    /// neighbour is shorter. Mining the rock behind the face, in the next section, must give that shadow its skirt.
+    /// Restores everything after.</summary>
+    static void SkirtAcrossEdge(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
+    {
+        int slot = bands.Slot, bx = corner.x, z1 = corner.z + 3;
+        IntVec3 face = new IntVec3(bx - 1, 0, z1 - slot), behind = new IntVec3(bx, 0, z1 - slot), over = new IntVec3(bx - 1, 0, z1);
+        var terrain = new List<(IntVec3 at, TerrainDef def)>();
+        void Set(IntVec3 x, TerrainDef def)
+        {
+            terrain.Add((x, tg.TerrainAt(x)));
+            tg.SetTerrain(x, def);
+            map.fogGrid.Unfog(x);
+        }
+        CellRect groundRect = CellRect.FromLimits(bx - 3, z1 - slot - 2, bx + 2, z1 - slot + 2);
+        var lifted = groundRect.Cells.Select(x => x.GetEdifice(map)).Where(b => b != null).Distinct()
+            .Select(b => (at: b.Position, def: b.def, stuff: b.Stuff, rot: b.Rotation, thing: (Thing)b)).ToList();
+        var spawned = new List<Thing>();
+        var steps = new List<object>();
+        bool ok = false;
+        Type shadows = typeof(SectionLayer_ABBelowShadows);
+        try
+        {
+            foreach (var l in lifted)
+                l.thing.DeSpawn();
+            foreach (IntVec3 x in CellRect.FromLimits(bx - 1, z1 - 2, bx + 2, z1 + 2))
+                Set(x, ABDefOf.AB_MountainTop);
+            foreach (IntVec3 x in CellRect.FromLimits(bx - 3, z1 - 2, bx - 2, z1 + 2))
+                Set(x, ABDefOf.AB_OpenAir);
+            foreach (IntVec3 x in groundRect)
+                Set(x, TerrainDefOf.Soil);
+            foreach (IntVec3 x in CellRect.FromLimits(bx - 1, z1 - slot - 1, bx + 1, z1 - slot + 1))
+                spawned.Add(GenSpawn.Spawn(ThingDefOf.Granite, x, map, WipeMode.Vanish));
+            map.roofCollapseBuffer.Clear();
+            Flush(map);
+            Thing behindRock = behind.GetEdifice(map);
+            ok = FreshStep(map, steps, "rock behind the face mined", () => behindRock.DeSpawn(), shadows, over);
+            c.Event("skirt-across-edge", new { face = face.ToString(), behind = behind.ToString(), over = over.ToString(), steps });
+            Check(c, "mining the rock behind a mountain face across a section edge redraws the face rock's lower sun shadow on +1", ok, steps);
+        }
+        finally
+        {
+            foreach (Thing t in spawned)
+                if (t.Spawned)
+                {
+                    ((Building)t).canChangeTerrainOnDestroyed = false;
+                    t.Destroy(DestroyMode.Vanish);
+                }
+            for (int i = terrain.Count - 1; i >= 0; i--)
+                tg.SetTerrain(terrain[i].at, terrain[i].def);
+            foreach (var l in lifted)
+                if (l.at.GetEdifice(map) == null)
+                    GenSpawn.Spawn(ThingMaker.MakeThing(l.def, l.stuff), l.at, map, l.rot, WipeMode.Vanish);
+            map.roofCollapseBuffer.Clear();
+            Flush(map);
+        }
+    }
+
+    /// <summary>The depth shade's reach keys stay true while their dev switch is off: a floor laid with the switch off
+    /// and removed with it on still clears its shade in the neighbouring section.</summary>
+    static void ReachKeysWithSwitchOff(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
+    {
+        FieldInfo sw = AccessTools.Field(ModType("Patch_MapDrawer_ABDepthShadeReach"), "OnlyOnReachChange");
+        if (sw == null)
+        {
+            Check(c, "the build has the reach dev switch", false);
+            return;
+        }
+        IntVec3 floorAt = new IntVec3(corner.x + 2, 0, corner.z + 3), across = new IntVec3(corner.x - 1, 0, corner.z + 3);
+        float px = corner.x, pz = corner.z + 3.5f;
+        TerrainDef was = tg.TerrainAt(floorAt);
+        SetDim(0f);
+        Flush(map);
+        int before = ShadeAt(map, across, px, pz, false), laid = -1, removed = -1;
+        try
+        {
+            sw.SetValue(null, false);
+            tg.SetTerrain(floorAt, TerrainDefOf.WoodPlankFloor);
+            Flush(map);
+            laid = ShadeAt(map, across, px, pz, false);
+            sw.SetValue(null, true);
+            tg.SetTerrain(floorAt, was);
+            Flush(map);
+            removed = ShadeAt(map, across, px, pz, false);
+        }
+        finally
+        {
+            sw.SetValue(null, true);
+            tg.SetTerrain(floorAt, was);
+            Flush(map);
+        }
+        c.Event("reach-switch-off", new { floorAt = floorAt.ToString(), across = across.ToString(), before, laid, removed });
+        Check(c, "a floor laid with the reach switch off and removed with it on clears its shade in the next section",
+            before == 255 && laid < 255 && removed == 255, new { before, laid, removed });
+    }
+
+    /// <summary>An under-terrain write before the reach keys exist (as after a load) still makes the cell's next
+    /// dirty count as a change, so it sends the reach flags to the next section.</summary>
+    static void ReachKeyForgottenBeforeKeys(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
+    {
+        FieldInfo keysField = AccessTools.Field(typeof(ABBandMap), "reachKeys");
+        if (keysField == null)
+        {
+            Check(c, "the build has reach keys", false);
+            return;
+        }
+        IntVec3 cell = new IntVec3(corner.x + 2, 0, corner.z + 3), across = new IntVec3(corner.x - 1, 0, corner.z + 3);
+        IntVec3 far = new IntVec3(corner.x + 2, 0, corner.z + 6);
+        TerrainDef was = tg.TerrainAt(cell);
+        ulong shade = (ulong)ABDefOf.AB_DepthShade;
+        ulong flags = 0;
+        string under = null;
+        try
+        {
+            tg.SetTerrain(cell, TerrainDefOf.WoodPlankFloor);
+            Flush(map);
+            keysField.SetValue(bands, null);
+            tg.SetUnderTerrain(cell, ABDefOf.AB_MountainTop);
+            under = tg.UnderTerrainAt(cell)?.defName;
+            // The next terrain dirty elsewhere on the floor builds the keys.
+            map.mapDrawer.MapMeshDirty(far, (ulong)MapMeshFlagDefOf.Terrain);
+            Flush(map);
+            ColorDef paint = DefDatabase<ColorDef>.AllDefsListForReading.FirstOrDefault(d => d.colorType == ColorType.Structure)
+                ?? DefDatabase<ColorDef>.AllDefsListForReading.FirstOrDefault();
+            tg.SetTerrainColor(cell, paint);
+            flags = map.mapDrawer.SectionAt(across).dirtyFlags;
+        }
+        finally
+        {
+            tg.SetTerrainColor(cell, null);
+            tg.SetTerrain(cell, was);
+            Flush(map);
+        }
+        c.Event("reach-forgotten-before-keys", new { cell = cell.ToString(), across = across.ToString(), under, flags });
+        Check(c, "a cell whose under layer was written before the reach keys existed sends the reach flags on its next dirty",
+            (flags & shade) != 0, new { under, flags });
+    }
+
+    /// <summary>A floor on a rooftop, then the roof below turned to thin rock: the sky sync swaps the derived layer
+    /// under the floor (ABSkySync.WriteDerived). Every cap-family layer, the view and vanilla's terrain in the sections
+    /// around the cell must draw what a fresh regeneration draws.</summary>
+    static void DerivedLayerUnderFloor(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
+    {
+        int slot = bands.Slot;
+        IntVec3 top = new IntVec3(corner.x + 2, 0, corner.z + 3), below = new IntVec3(top.x, 0, top.z - slot);
+        TerrainDef topWas = tg.TerrainAt(top);
+        RoofDef roofWas = map.roofGrid.RoofAt(below);
+        Building belowEd = below.GetEdifice(map);
+        ThingDef belowEdDef = belowEd?.def;
+        string derivedBefore = null, derivedAfter = null;
+        var stale = new List<string>();
+        Type[] layers = { typeof(SectionLayer_ABMountainCap), typeof(SectionLayer_ABRockRootFill), typeof(SectionLayer_ABCapSnow),
+            typeof(SectionLayer_ABDepthShade), typeof(SectionLayer_ABBelowShadows), typeof(SectionLayer_ABBelowV2), typeof(SectionLayer_Terrain) };
+        try
+        {
+            belowEd?.DeSpawn();
+            map.roofGrid.SetRoof(below, RoofDefOf.RoofConstructed);
+            map.roofCollapseBuffer.Clear();
+            Flush(map);
+            tg.SetTerrain(top, TerrainDefOf.WoodPlankFloor);
+            Flush(map);
+            derivedBefore = tg.UnderTerrainAt(top)?.defName;
+            map.roofGrid.SetRoof(below, RoofDefOf.RoofRockThin);
+            map.roofCollapseBuffer.Clear();
+            derivedAfter = tg.UnderTerrainAt(top)?.defName;
+            Flush(map);
+            foreach (IntVec3 d in GenAdj.AdjacentCellsAndInside)
+            {
+                IntVec3 at = top + new IntVec3(d.x * Section.Size, 0, d.z * Section.Size);
+                if (!at.InBounds(map))
+                    continue;
+                foreach (Type t in layers)
+                {
+                    string updated = DrawnIn(map, t, at);
+                    map.mapDrawer.SectionAt(at).GetLayer(t)?.Regenerate();
+                    if (DrawnIn(map, t, at) != updated)
+                        stale.Add(t.Name + "@" + map.mapDrawer.SectionAt(at).CellRect);
+                }
+            }
+        }
+        finally
+        {
+            tg.SetTerrain(top, topWas);
+            map.roofGrid.SetRoof(below, roofWas);
+            map.roofCollapseBuffer.Clear();
+            if (belowEdDef != null && below.GetEdifice(map) == null)
+                GenSpawn.Spawn(belowEdDef, below, map, WipeMode.Vanish);
+            map.roofCollapseBuffer.Clear();
+            Flush(map);
+        }
+        c.Event("derived-layer-under-floor", new { top = top.ToString(), derivedBefore, derivedAfter, stale });
+        Check(c, "swapping the derived layer under a rooftop floor leaves no layer around it stale",
+            derivedBefore == "AB_RoofSurface" && derivedAfter == "AB_ThinRockRooftop" && stale.Count == 0, new { derivedBefore, derivedAfter, stale });
     }
 
     /// <summary>A mountain-top ledge on floor +1 ends on the west side of a section edge, and the drop beside it is in
