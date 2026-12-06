@@ -94,6 +94,7 @@ namespace AsAboveSoBelow
         {
             SectionLayer_ABBelowShadows.SelectShadowLevel(subMeshes, ref shadowLevel, 0);
             ClearSubMeshes(MeshParts.All);
+            tintOf.Clear();
             if (!ABGuard.On(ABGuard.Rendering))
             {
                 return;
@@ -779,8 +780,12 @@ namespace AsAboveSoBelow
             {
                 List<Vector3> verts = subs[i].verts;
                 List<Color32> colors = subs[i].colors;
-                bool tints = dim < 0.999f && colors.Count == verts.Count && TakesVertexTint(subs[i].material);
                 int from = i < vertCountsBefore.Count ? vertCountsBefore[i] : 0;
+                if (from >= verts.Count)
+                {
+                    continue; // nothing new from this print
+                }
+                bool tints = dim < 0.999f && colors.Count == verts.Count && TakesVertexTint(subs[i].material);
                 for (int j = from; j < verts.Count; j++)
                 {
                     Vector3 v = verts[j];
@@ -805,9 +810,24 @@ namespace AsAboveSoBelow
         /// it); plant and snow-style shaders use vertex colour for other data.</summary>
         private static bool TakesVertexTint(Material m)
         {
-            Shader s = m?.shader;
-            return s != null && (s == ShaderDatabase.Cutout || s == ShaderDatabase.CutoutComplex);
+            if (m == null)
+            {
+                return false;
+            }
+            // Material.shader is a native call; the answer is kept per material for the bake.
+            if (tintOf.TryGetValue(m, out bool tints))
+            {
+                return tints;
+            }
+            Shader s = m.shader;
+            tints = s != null && (s == ShaderDatabase.Cutout || s == ShaderDatabase.CutoutComplex);
+            tintOf[m] = tints;
+            return tints;
         }
+
+        /// <summary><see cref="TakesVertexTint"/> per material, cleared at the start of each bake.
+        /// Bakes run on the main thread.</summary>
+        private static readonly Dictionary<Material, bool> tintOf = new Dictionary<Material, bool>();
         private static bool FoggedForView(Map map, ABBandMap bands, FogGrid fog, IntVec3 b, bool backdrop)
         {
             if (!b.InBounds(map) || bands.InGutter(b))

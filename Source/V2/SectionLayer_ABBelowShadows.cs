@@ -235,6 +235,12 @@ namespace AsAboveSoBelow
         internal static void SelectShadowLevel(List<LayerSubMesh> subs, ref int current, int next)
         {
             next = Math.Min(next, MaxLevels);
+            if (next == current && next > 0)
+            {
+                // Already there: vanilla's materials hold this level's submeshes, and no clone
+                // is at this level (switching to a level turns its clones back to vanilla's).
+                return;
+            }
             for (int i = 0; i < subs.Count; i++)
             {
                 LayerSubMesh sub = subs[i];
