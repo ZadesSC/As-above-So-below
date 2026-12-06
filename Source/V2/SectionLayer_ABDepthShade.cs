@@ -524,22 +524,30 @@ namespace AsAboveSoBelow
         /// <summary>Marks the cell's reach key unknown, so its next dirty counts as a change.</summary>
         internal static void ForgetReachKey(Map map, IntVec3 c)
         {
-            byte[] keys = map != null ? ABBands.CompOf(map)?.reachKeys : null;
-            if (keys != null && c.InBounds(map))
+            ABBandMap bands = map != null ? ABBands.CompOf(map) : null;
+            if (bands == null || !c.InBounds(map))
             {
-                keys[map.cellIndices.CellToIndex(c)] = 0;
+                return;
+            }
+            int i = map.cellIndices.CellToIndex(c);
+            if (bands.reachKeys != null)
+            {
+                bands.reachKeys[i] = 0;
+            }
+            else
+            {
+                // The keys are not built yet; building them would record this cell's new key
+                // as if nothing had changed, so the cell is held until then.
+                (bands.reachForgotten ?? (bands.reachForgotten = new System.Collections.Generic.HashSet<int>())).Add(i);
             }
         }
 
         /// <summary>True when the cell's <see cref="ReachKey"/> differs from the one last seen
         /// for it, and records the new one. The keys are first read for the whole floor on the
-        /// first call, when this cell's earlier key is unknown, so it counts as changed.</summary>
+        /// first call, when this cell's earlier key is unknown, so it counts as changed, as does
+        /// a cell forgotten before then. The key is recorded even with the dev switch off.</summary>
         private static bool ReachKeyChanged(Map map, ABBandMap bands, IntVec3 loc)
         {
-            if (!OnlyOnReachChange)
-            {
-                return true;
-            }
             byte[] keys = bands.reachKeys;
             int i = map.cellIndices.CellToIndex(loc);
             byte now = ReachKey(map, loc);
@@ -554,14 +562,19 @@ namespace AsAboveSoBelow
                     }
                 }
                 keys[i] = 0;
+                if (bands.reachForgotten != null)
+                {
+                    foreach (int f in bands.reachForgotten)
+                    {
+                        keys[f] = 0;
+                    }
+                    bands.reachForgotten = null;
+                }
                 bands.reachKeys = keys;
             }
-            if (keys[i] == now)
-            {
-                return false;
-            }
+            bool changed = keys[i] != now;
             keys[i] = now;
-            return true;
+            return changed || !OnlyOnReachChange;
         }
 
         /// <summary>Dirties <paramref name="flag"/> in each section other than loc's that has a

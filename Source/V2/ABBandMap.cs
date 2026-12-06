@@ -49,6 +49,10 @@ namespace AsAboveSoBelow
         /// unknown; null until first needed. Not saved.</summary>
         internal byte[] reachKeys;
 
+        /// <summary>Cells whose reach key was forgotten before <see cref="reachKeys"/> was built;
+        /// they count as changed once it is. Not saved.</summary>
+        internal HashSet<int> reachForgotten;
+
         /// <summary>
         /// THE COLONY'S OWN CLIMATE, copied from the settings at generation and scribed.
         ///
