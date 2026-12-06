@@ -1196,9 +1196,10 @@ namespace AsAboveSoBelow
                 bool reads = SectionLayer_ABMountainCap.ReadsGroundRock(map, bands, n);
                 // A cell with no rock recorded yet has never been drawn by the cap (the cap
                 // records each rock it draws), so the change counts only if the cap draws it now.
+                // With the memo switched off the cap records nothing, so an unknown cell counts.
                 bool unknown = false;
                 bool rockChanged = memo == null || memo.RockChanged(n, SectionLayer_ABMountainCap.CapRockAtLive(map, n, bands.Slot), out unknown)
-                    || (unknown && SectionLayer_ABMountainCap.CapSurfaceAt(map, bands, n, out _));
+                    || (unknown && (!ABCapMemo.Enabled || SectionLayer_ABMountainCap.CapSurfaceAt(map, bands, n, out _)));
                 changed |= reads && (rockChanged || !OnlyOnCapRockChange);
             }
             return changed;
