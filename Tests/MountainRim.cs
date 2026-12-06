@@ -832,7 +832,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         var thingAltitudes = rimThings.Select(t => new
         {
             thing = t.def.defName, cell = t.Position.ToString(), altitude = t.def.altitudeLayer.AltitudeFor(),
-            capTop = CapTopIn(map, t.Position),
+            capTop = CapTopIn(map, t.Position), onBalcony = tg.TerrainAt(t.Position) == TerrainDefOf.WoodPlankFloor,
         }).ToList();
         c.Event("rim-things", thingAltitudes);
 
@@ -1002,10 +1002,13 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         c.Check("cap snow is queued over the cap and below the cutout family, and drawn below conduits",
             capSnowQueue is int q && q > tileQueue && q < ShaderDatabase.Cutout.renderQueue
             && capSnowY > 0f && capSnowY < AltitudeLayer.Conduits.AltitudeFor(), new { capSnowQueue, capSnowY });
-        // capTop is -1 on the floor balcony, where the cap draws nothing.
+        // The sleeping spot and the floor's conduit stand on the laid floor at the drop, a balcony where the cap draws
+        // nothing; the soil and mountain top conduits stand on the cap.
+        c.Check("two rim things stand on cap cells and two on the floor balcony", thingAltitudes.Count(t => t.onBalcony) == 2
+            && thingAltitudes.Count(t => !t.onBalcony) == 2, thingAltitudes.Select(t => t.thing + " " + t.cell + " " + t.onBalcony).ToArray());
         foreach (var t in thingAltitudes)
-            c.Check("the cap draws below a " + t.thing + " on a rim cell", t.capTop < t.altitude,
-                new { t.cell, t.capTop, t.altitude });
+            c.Check(t.onBalcony ? "the cap draws nothing below a " + t.thing + " on the floor balcony" : "the cap draws below a " + t.thing + " on a rim cell",
+                t.onBalcony ? t.capTop == -1f : t.capTop > 0f && t.capTop < t.altitude, new { t.cell, t.capTop, t.altitude, t.onBalcony });
     }
 
     static LayerSubMesh CapSnowMesh(Map map, Type capSnowType, IntVec3 cell)
@@ -1611,15 +1614,27 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         return mats;
     }
 
-    /// <summary>The highest altitude of the cap's own geometry inside the cell (the drop shadow excluded).</summary>
+    /// <summary>The highest altitude of the cap's own triangles in the cell (centroid inside; the drop shadow
+    /// excluded), or -1 when it has none there.</summary>
     static float CapTopIn(Map map, IntVec3 cell)
     {
         float top = -1f;
         foreach (LayerSubMesh sub in CapSubMeshesIn(map, cell))
-            foreach (Vector3 v in sub.verts)
-                if (Inside(v, cell))
-                    top = Mathf.Max(top, v.y);
+            foreach (int t in TrianglesIn(sub, cell))
+                for (int k = 0; k < 3; k++)
+                    top = Mathf.Max(top, sub.verts[sub.tris[t * 3 + k]].y);
         return top;
+    }
+
+    /// <summary>The submesh's triangles whose centroid is inside the cell.</summary>
+    internal static IEnumerable<int> TrianglesIn(LayerSubMesh sub, IntVec3 cell)
+    {
+        for (int t = 0; t < sub.tris.Count / 3; t++)
+        {
+            Vector3 m = (sub.verts[sub.tris[t * 3]] + sub.verts[sub.tris[t * 3 + 1]] + sub.verts[sub.tris[t * 3 + 2]]) / 3f;
+            if (Inside(m, cell))
+                yield return t;
+        }
     }
 
     static IEnumerable<LayerSubMesh> CapSubMeshesIn(Map map, IntVec3 cell)
@@ -1627,7 +1642,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         SectionLayer layer = map.mapDrawer.SectionAt(cell).GetLayer(typeof(SectionLayer_ABMountainCap));
         layer.Regenerate();
         foreach (LayerSubMesh sub in layer.subMeshes)
-            if (sub.material != MatBases.EdgeShadow && sub.verts.Any(v => Inside(v, cell)))
+            if (sub.material != MatBases.EdgeShadow && TrianglesIn(sub, cell).Any())
                 yield return sub;
     }
 
@@ -1903,6 +1918,19 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
 
     static bool IsShadowShader(Material m) => m?.shader != null && (m.shader == MatBases.SunShadow.shader || m.shader == MatBases.SunShadowFade.shader);
 
+    /// <summary>True when one of the submesh's quads covers the whole cell (a merged rectangle or the cell's own).</summary>
+    static bool QuadCovers(LayerSubMesh sub, IntVec3 cell)
+    {
+        for (int i = 0; i + 3 < sub.verts.Count; i += 4)
+        {
+            Vector3 a = sub.verts[i], b = sub.verts[i + 2];
+            if (Mathf.Min(a.x, b.x) <= cell.x + 0.01f && Mathf.Max(a.x, b.x) >= cell.x + 0.99f
+                && Mathf.Min(a.z, b.z) <= cell.z + 0.01f && Mathf.Max(a.z, b.z) >= cell.z + 0.99f)
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>True when the submesh has a quad whose corners are exactly the cell's.</summary>
     static bool QuadOver(LayerSubMesh sub, IntVec3 cell)
     {
@@ -2083,9 +2111,9 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             IntVec3 lowView = Up(map, lowWallAt);
             var lowSubs = Subs(map, lowView, typeof(SectionLayer_ABBelowShadows), true).ToList();
             LayerSubMesh mask = Subs(map, massCell, typeof(SectionLayer_ABBelowShadows), true)
-                .FirstOrDefault(s => s.material?.shader == MatBases.ShadowMask.shader && QuadOver(s, massCell));
+                .FirstOrDefault(s => s.material?.shader == MatBases.ShadowMask.shader && QuadCovers(s, massCell));
             bool maskOverAir = Subs(map, far, typeof(SectionLayer_ABBelowShadows), true)
-                .Any(s => s.material?.shader == MatBases.ShadowMask.shader && QuadOver(s, far));
+                .Any(s => s.material?.shader == MatBases.ShadowMask.shader && QuadCovers(s, far));
             var lowShadow = lowSubs.Where(s => IsShadowShader(s.material) && TouchesCell(s, lowView)).ToList();
             var v2Shadows = Subs(map, lowView, typeof(SectionLayer_ABBelowV2), true).Where(s => IsShadowShader(s.material) && s.verts.Count > 0).ToList();
             Type sunT = AccessTools.TypeByName("Verse.SectionLayer_SunShadows");
@@ -2243,7 +2271,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         {
             IntVec3 view = Up(map, src, 2);
             var over = Subs(map, view, typeof(SectionLayer_ABBelowShadows), true)
-                .Where(q => q.material?.shader == MatBases.ShadowMask.shader && QuadOver(q, view)).Select(q => q.material.renderQueue).ToList();
+                .Where(q => q.material?.shader == MatBases.ShadowMask.shader && QuadCovers(q, view)).Select(q => q.material.renderQueue).ToList();
             int q1 = over.DefaultIfEmpty(-1).Max();
             level1Mask = Mathf.Min(level1Mask, q1 < 0 ? int.MaxValue : q1);
             maskOk &= over.Count == 1;
@@ -2438,8 +2466,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
 
     /// <summary>Shadow masks across section edges, through vanilla's dirty-section update: a cell 5 cells west of the
     /// section east of <paramref name="corner"/>, and the cell just before a partial last section on each axis (the
-    /// map edge cuts the section short; with 6 cells or fewer left, a fixed 8-cell probe from 2 cells before it lands off
-    /// the map, and vanilla's own dirty only reaches the adjacent cell's section).</summary>
+    /// map edge cuts the section short).</summary>
     static void MaskAcrossSectionEdge(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
     {
         int zc = corner.z + 3, xc = corner.x + 3;
@@ -2463,9 +2490,9 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         }
     }
 
-    /// <summary>The section holding <paramref name="probe"/>, with no see-through cell within the shadow mask's reach
-    /// (every one turned to mountain top), draws no mask. Opening <paramref name="open"/>, in another section, must bring
-    /// the mask over the probe, and closing it must remove the mask again. Restores the terrain after.</summary>
+    /// <summary>The section holding <paramref name="probe"/>, with every see-through cell within 8 turned to mountain
+    /// top, draws the level 0 mask over the probe, a solid cell. Opening <paramref name="open"/>, in another section,
+    /// and closing it again must leave the mask in place. Restores the terrain after.</summary>
     static void MaskAcross(Context c, Map map, ABBandMap bands, TerrainGrid tg, string where, IntVec3 open, IntVec3 probe)
     {
         int sx = probe.x / Section.Size * Section.Size, sz = probe.z / Section.Size * Section.Size;
@@ -2481,7 +2508,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         TerrainDef was = tg.TerrainAt(open);
         Flush(map);
         bool MaskOver() => map.mapDrawer.SectionAt(probe).GetLayer(typeof(SectionLayer_ABBelowShadows)).subMeshes
-            .Any(s => s.material?.shader == MatBases.ShadowMask.shader && QuadOver(s, probe));
+            .Any(s => s.material?.shader == MatBases.ShadowMask.shader && QuadCovers(s, probe));
         try
         {
             bool before = MaskOver();
@@ -2493,8 +2520,8 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             bool closed = MaskOver();
             c.Event("mask-across-section-edge", new { where, section = sec.ToString(), open = open.ToString(), probe = probe.ToString(),
                 solidified = changed.Count, before, opened, closed });
-            Check(c, "opening a see-through cell " + where + " brings that section's shadow mask, and closing it removes it",
-                !before && opened && !closed, new { before, opened, closed });
+            Check(c, "a solid section keeps its shadow mask while a see-through cell " + where + " opens and closes",
+                before && opened && closed, new { before, opened, closed });
         }
         finally
         {
@@ -2503,6 +2530,456 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 tg.SetTerrain(kv.Key, kv.Value);
             Flush(map);
         }
+    }
+
+    /// <summary>Snow (and with Odyssey sand) changing on the ground under a +1 cell at a section's east edge and at a
+    /// section's north edge, 0 to 1 and back. The projected cover of the +1 section across the edge averages that
+    /// cell, so it must update to what a fresh build draws, through vanilla's dirty-section update. The cap and depth
+    /// shade there read no cover and must not be dirtied.</summary>
+    static void CoverAcrossSectionEdge(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
+    {
+        Type snowLayer = typeof(SectionLayer_ABBelowSnow), sandLayer = ModType("SectionLayer_ABBelowSand");
+        bool sand = ModsConfig.OdysseyActive && map.sandGrid != null && sandLayer != null;
+        // +1 cells: the last column of the section west of the corner, the top row of the section south of it.
+        var edges = new[]
+        {
+            ("east", Enumerable.Range(2, 4).Select(d => new IntVec3(corner.x - 1, 0, corner.z + d)), IntVec3.East),
+            ("north", Enumerable.Range(2, 4).Select(d => new IntVec3(corner.x + d, 0, corner.z - 1)), IntVec3.North),
+        };
+        foreach (var (edge, candidates, step) in edges)
+        {
+            IntVec3 cell = IntVec3.Invalid, ground = IntVec3.Invalid;
+            foreach (IntVec3 x in candidates)
+            {
+                IntVec3 g = new IntVec3(x.x, 0, x.z - bands.Slot);
+                if (g.InBounds(map) && bands.BandOf(g) == bands.surfaceBand && !bands.InGutter(g)
+                    && CellRect.CenteredOn(g, 1).Cells.All(y => y.InBounds(map) && y.GetEdifice(map) == null && !tg.TerrainAt(y).IsWater))
+                {
+                    cell = x;
+                    ground = g;
+                    break;
+                }
+            }
+            if (!cell.IsValid)
+            {
+                Check(c, "a +1 cell at a section's " + edge + " edge over clear ground exists", false, new { corner = corner.ToString() });
+                continue;
+            }
+            IntVec3 across = cell + step;
+            var terrainWas = CellRect.CenteredOn(ground, 1).Cells.Select(y => (y, tg.TerrainAt(y))).ToList();
+            var snowWas = CellRect.CenteredOn(ground, 1).Cells.Select(y => (y, map.snowGrid.GetDepth(y))).ToList();
+            var sandWas = sand ? CellRect.CenteredOn(ground, 1).Cells.Select(y => (y, map.sandGrid.GetDepth(y))).ToList() : null;
+            try
+            {
+                foreach (IntVec3 y in CellRect.CenteredOn(ground, 1))
+                {
+                    if (!tg.TerrainAt(y).holdSnowOrSand)
+                        tg.SetTerrain(y, TerrainDefOf.Soil);
+                    map.fogGrid.Unfog(y);
+                    map.snowGrid.SetDepth(y, 0f);
+                    if (sand)
+                        map.sandGrid.SetDepth(y, 0f);
+                }
+                Flush(map);
+                var kinds = new List<(string, Type, Action<float>)> { ("snow", snowLayer, d => map.snowGrid.SetDepth(ground, d)) };
+                if (sand)
+                    kinds.Add(("sand", sandLayer, d => map.sandGrid.SetDepth(ground, d)));
+                foreach (var (kind, layer, set) in kinds)
+                {
+                    var steps = new List<object>();
+                    var others = new List<object>();
+                    bool ok = true, quiet = true;
+                    foreach (float d in new[] { 1f, 0f })
+                    {
+                        ok &= FreshStep(map, steps, kind + " " + (d > 0 ? "0 to 1" : "1 to 0"), () =>
+                        {
+                            set(d);
+                            // The cap and depth shade on +1 beside the column read no cover.
+                            foreach (IntVec3 x in new[] { cell, across })
+                            {
+                                Section s = map.mapDrawer.SectionAt(x);
+                                foreach (Type t in new[] { typeof(SectionLayer_ABMountainCap), typeof(SectionLayer_ABDepthShade) })
+                                {
+                                    ulong hit = s.dirtyFlags & s.GetLayer(t).relevantChangeTypes;
+                                    quiet &= hit == 0;
+                                    others.Add(new { at = x.ToString(), layer = t.Name, hit });
+                                }
+                            }
+                        }, layer, across);
+                    }
+                    c.Event("cover-across-section-edge", new { edge, kind, cell = cell.ToString(), ground = ground.ToString(), across = across.ToString(), steps, others });
+                    Check(c, "projected " + kind + " across a section's " + edge + " edge updates as a fresh build draws it", ok, steps);
+                    Check(c, kind + " under a +1 section edge leaves the cap and depth shade above undirtied", quiet, others);
+                }
+            }
+            finally
+            {
+                foreach (var (y, d) in snowWas)
+                    map.snowGrid.SetDepth(y, d);
+                if (sandWas != null)
+                    foreach (var (y, d) in sandWas)
+                        map.sandGrid.SetDepth(y, d);
+                foreach (var (y, t) in terrainWas)
+                    if (tg.TerrainAt(y) != t)
+                        tg.SetTerrain(y, t);
+                Flush(map);
+            }
+        }
+    }
+
+    /// <summary>The dimming setting changed while another map is current: this map's sections must take the AB flags
+    /// and rebuild to what a fresh build draws. Also checks that every section layer in the mod lists one of those
+    /// flags, so none is left out.</summary>
+    static void DimOnOtherMap(Context c, Map map, ABBandMap bands, IntVec3 corner)
+    {
+        ulong flags = Flag("AB_BelowThings") | Flag("AB_BelowStructure") | Flag("AB_DepthShade") | Flag("AB_ShadowMask");
+        Section probe = map.mapDrawer.SectionAt(corner);
+        var missing = new List<string>();
+        var seen = new List<string>();
+        foreach (Type t in typeof(ABMod).Assembly.GetTypes().Where(t => typeof(SectionLayer).IsAssignableFrom(t) && !t.IsAbstract))
+        {
+            SectionLayer l = probe.GetLayer(t);
+            seen.Add(t.Name);
+            if (l == null || (l.relevantChangeTypes & flags) == 0)
+                missing.Add(t.Name + (l == null ? " (not in a section)" : ""));
+        }
+        c.Event("dim-layer-flags", new { seen, missing });
+        Check(c, "every section layer in the mod lists one of the flags a setting change sends to other maps", seen.Count > 0 && missing.Count == 0, missing);
+
+        Map other = Find.Maps.FirstOrDefault(m => m != map);
+        if (other == null)
+        {
+            Check(c, "a second map exists for the dimming check", false);
+            return;
+        }
+        SectionLayer shade = probe.GetLayer(typeof(SectionLayer_ABDepthShade));
+        string Digest() => LayerDigest(shade, probe.CellRect);
+        float was = DimField?.GetValue(ABMod.Settings) as float? ?? 0f;
+        try
+        {
+            SetDim(0.12f);
+            Flush(map);
+            string before = Digest();
+            Current.Game.CurrentMap = other;
+            SetDim(0.4f);
+            var secs = AllSections(map);
+            int carrying = secs.Count(s => (s.dirtyFlags & flags) == flags);
+            Current.Game.CurrentMap = map;
+            Flush(map);
+            string updated = Digest();
+            shade.Regenerate();
+            string fresh = Digest();
+            c.Event("dim-other-map", new { map = map.uniqueID, other = other.uniqueID, sections = secs.Length, carrying, before, updated, fresh });
+            Check(c, "a dimming change made on another map reaches this map's sections and rebuilds its depth shade",
+                carrying == secs.Length && updated == fresh && before != fresh, new { carrying, sections = secs.Length, changed = before != fresh, matches = updated == fresh });
+        }
+        finally
+        {
+            if (Current.Game.CurrentMap != map)
+                Current.Game.CurrentMap = map;
+            SetDim(was);
+            Flush(map);
+        }
+    }
+
+    /// <summary>A +1 section S, solid with every see-through cell within 10 turned to mountain top, draws one mask
+    /// quad. A cell opened 9 west of S leaves the mask over S's cells 9 and 15 east of it and sends no AB_ShadowMask;
+    /// a cell opened 7 north of S's top row leaves it over that row. Restores the terrain after.</summary>
+    static void MaskOnEverySolid(Context c, Map map, ABBandMap bands, TerrainGrid tg)
+    {
+        bool Upper(IntVec3 x) => x.InBounds(map) && bands.BandOf(x) == bands.surfaceBand + 1 && !bands.InGutter(x);
+        CellRect band = bands.RectOfBand(bands.surfaceBand + 1);
+        CellRect sec = CellRect.Empty;
+        for (int sx = Section.Size; sx + Section.Size + 10 < map.Size.x && sec.IsEmpty; sx += Section.Size)
+            for (int sz = (band.minZ / Section.Size + 1) * Section.Size; sz + Section.Size + 10 < band.maxZ && sec.IsEmpty; sz += Section.Size)
+            {
+                CellRect r = new CellRect(sx, sz, Section.Size, Section.Size);
+                if (r.ExpandedBy(10).Cells.All(Upper))
+                    sec = r;
+            }
+        if (sec.IsEmpty)
+        {
+            Check(c, "a +1 section with 10 cells of +1 around it exists for the mask checks", false);
+            return;
+        }
+        ulong maskFlag = Flag("AB_ShadowMask");
+        SectionLayer layer = map.mapDrawer.SectionAt(sec.CenterCell).GetLayer(typeof(SectionLayer_ABBelowShadows));
+        List<LayerSubMesh> Masks() => layer.subMeshes.Where(s => s.material?.shader == MatBases.ShadowMask.shader && s.verts.Count > 0).ToList();
+        bool MaskOver(IntVec3 x) => Masks().Any(s => QuadCovers(s, x));
+        var changed = new List<(IntVec3 at, TerrainDef def)>();
+        foreach (IntVec3 x in sec.ExpandedBy(10))
+            if (ABBands.ShowsBelow(tg.TerrainAt(x)))
+            {
+                changed.Add((x, tg.TerrainAt(x)));
+                tg.SetTerrain(x, ABDefOf.AB_MountainTop);
+            }
+        IntVec3 westOpen = new IntVec3(sec.minX - 9, 0, sec.minZ + 8), northOpen = new IntVec3(sec.minX + 8, 0, sec.maxZ + 7);
+        IntVec3 east9 = new IntVec3(sec.minX, 0, westOpen.z), east15 = new IntVec3(sec.minX + 6, 0, westOpen.z), south7 = new IntVec3(northOpen.x, 0, sec.maxZ);
+        try
+        {
+            map.roofCollapseBuffer.Clear();
+            Flush(map);
+            int quads = Masks().Sum(s => s.verts.Count / 4);
+            bool covers = MaskOver(sec.CenterCell) && MaskOver(new IntVec3(sec.minX, 0, sec.minZ)) && MaskOver(new IntVec3(sec.maxX, 0, sec.maxZ));
+            c.Event("mask-solid-section", new { section = sec.ToString(), solidified = changed.Count, quads, covers });
+            Check(c, "a fully solid +1 section draws exactly one shadow mask quad over it", quads == 1 && covers, new { quads, covers });
+
+            tg.SetTerrain(westOpen, ABDefOf.AB_OpenAir);
+            var sent = AllSections(map).Where(s => (s.dirtyFlags & maskFlag) != 0).Select(s => s.CellRect.ToString()).ToList();
+            Flush(map);
+            bool at9 = MaskOver(east9), at15 = MaskOver(east15);
+            tg.SetTerrain(westOpen, ABDefOf.AB_MountainTop);
+            tg.SetTerrain(northOpen, ABDefOf.AB_OpenAir);
+            Flush(map);
+            bool at7 = MaskOver(south7);
+            tg.SetTerrain(northOpen, ABDefOf.AB_MountainTop);
+            c.Event("mask-reach", new { westOpen = westOpen.ToString(), northOpen = northOpen.ToString(), east9 = east9.ToString(), east15 = east15.ToString(),
+                south7 = south7.ToString(), at9, at15, at7, sent });
+            Check(c, "a solid section 9 and 15 cells east of an opening, and 7 south of one, has the shadow mask over those cells",
+                at9 && at15 && at7, new { at9, at15, at7 });
+            Check(c, "opening a cell 9 from a solid section leaves its mask in place and sends no AB_ShadowMask", at9 && sent.Count == 0, new { at9, sent });
+        }
+        finally
+        {
+            tg.SetTerrain(westOpen, ABDefOf.AB_MountainTop);
+            tg.SetTerrain(northOpen, ABDefOf.AB_MountainTop);
+            foreach (var (at, def) in changed)
+                tg.SetTerrain(at, def);
+            map.roofCollapseBuffer.Clear();
+            Flush(map);
+        }
+    }
+
+    /// <summary>A ground-floor cell turned see-through over a basement wall: the lower sun shadows draw only for upper
+    /// floors, so the ground section emits no shadow there. Restores everything after.</summary>
+    static void NoShadowsOnGround(Context c, Map map, ABBandMap bands, TerrainGrid tg)
+    {
+        if (bands.surfaceBand < 1)
+        {
+            c.Event("ground-shadow-skipped", new { reason = "no basement", bands.surfaceBand });
+            return;
+        }
+        CellRect groundBand = bands.RectOfBand(bands.surfaceBand);
+        IntVec3 g = IntVec3.Invalid, low = IntVec3.Invalid;
+        foreach (IntVec3 x in groundBand.ContractedBy(3))
+        {
+            IntVec3 b = bands.Translate(x, bands.surfaceBand - 1);
+            if (b.InBounds(map) && !bands.InGutter(b) && x.GetEdifice(map) == null && !tg.TerrainAt(x).IsWater
+                && x.GetFirstPawn(map) == null && !map.fogGrid.IsFogged(x))
+            {
+                g = x;
+                low = b;
+                break;
+            }
+        }
+        if (!g.IsValid)
+        {
+            Check(c, "a clear ground cell over a basement cell exists", false);
+            return;
+        }
+        TerrainDef gWas = tg.TerrainAt(g), lowWas = tg.TerrainAt(low);
+        Building lowEd = low.GetEdifice(map);
+        ThingDef lowDef = lowEd?.def;
+        bool lowFogged = map.fogGrid.IsFogged(low);
+        Thing wall = null;
+        SectionLayer layer = map.mapDrawer.SectionAt(g).GetLayer(typeof(SectionLayer_ABBelowShadows));
+        try
+        {
+            lowEd?.DeSpawn();
+            tg.SetTerrain(low, TerrainDefOf.Soil);
+            wall = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), low, map);
+            map.fogGrid.Unfog(low);
+            tg.SetTerrain(g, ABDefOf.AB_OpenAir);
+            map.roofCollapseBuffer.Clear();
+            Flush(map);
+            layer.Regenerate();
+            int verts = layer.subMeshes.Where(s => IsShadowShader(s.material)).Sum(s => s.verts.Count);
+            bool resolves = ABBands.TryResolveVisibleBelow(map, bands, g, out IntVec3 shown, out int drop);
+            c.Event("ground-shadow", new { ground = g.ToString(), basement = low.ToString(), verts, resolves, shown = shown.ToString(), drop });
+            Check(c, "a see-through ground cell over a basement wall draws no lower sun shadow", verts == 0, new { verts, resolves });
+        }
+        finally
+        {
+            tg.SetTerrain(g, gWas);
+            if (wall != null && wall.Spawned)
+                wall.Destroy(DestroyMode.Vanish);
+            tg.SetTerrain(low, lowWas);
+            if (lowDef != null && low.GetEdifice(map) == null)
+                GenSpawn.Spawn(lowDef, low, map, WipeMode.Vanish);
+            if (lowFogged)
+                map.fogGrid.Refog(CellRect.SingleCell(low));
+            map.roofCollapseBuffer.Clear();
+            Flush(map);
+        }
+    }
+
+    /// <summary>A view 3 cells east of a +1 section, with the sun's shadow vector forced to 8 cells east: the
+    /// section's lower sun shadows land in the view, so they must be drawn, as vanilla's own sun shadows are.</summary>
+    static void ShadowsDrawnFromOffScreen(Context c, Map map, IntVec3 corner)
+    {
+        Section s = map.mapDrawer.SectionAt(corner);
+        var layer = (SectionLayer_Dynamic)s.GetLayer(typeof(SectionLayer_ABBelowShadows));
+        CellRect r = s.CellRect;
+        CellRect view = CellRect.FromLimits(r.maxX + 4, r.minZ, r.maxX + 13, r.maxZ).ClipInsideMap(map);
+        FieldInfo over = AccessTools.Field(typeof(SectionLayer_ABBelowShadows), "ShadowVectorOverride");
+        if (view.IsEmpty || view.minX <= r.maxX + 3)
+        {
+            Check(c, "a section with room for a view east of it exists", false, new { section = r.ToString() });
+            return;
+        }
+        bool still = false, moved = false;
+        try
+        {
+            over?.SetValue(null, (Vector2?)Vector2.zero);
+            still = layer.ShouldDrawDynamic(view);
+            over?.SetValue(null, (Vector2?)new Vector2(8f, 0f));
+            moved = layer.ShouldDrawDynamic(view);
+        }
+        finally
+        {
+            over?.SetValue(null, null);
+        }
+        c.Event("shadow-view", new { section = r.ToString(), view = view.ToString(), hook = over != null, still, moved });
+        Check(c, "lower sun shadows of a section 3 cells off screen are drawn when the sun vector carries them 8 cells onto it",
+            over != null && !still && moved, new { hook = over != null, still, moved });
+    }
+
+    /// <summary>A rock's graphic swapped to another rock's and back gives the same flat rock materials as before the
+    /// swap, not a new set each time.</summary>
+    static void FlatRockSwapBack(Context c)
+    {
+        ThingDef rock = ThingDefOf.Granite;
+        ThingDef donor = DefDatabase<ThingDef>.GetNamedSilentFail("Marble") ?? DefDatabase<ThingDef>.GetNamedSilentFail("Limestone");
+        GraphicData a = rock.graphicData;
+        Material queue = MatBases.ShadowMask;
+        MethodInfo plain = AccessTools.Method(typeof(SectionLayer_ABMountainCap), "FlatRockField", new[] { typeof(ThingDef), typeof(bool) });
+        MethodInfo queued = AccessTools.Method(typeof(SectionLayer_ABMountainCap), "FlatRockField", new[] { typeof(ThingDef), typeof(Material), typeof(bool) });
+        Material Field(ThingDef r) => (Material)plain.Invoke(null, new object[] { r, false });
+        Material Queued(ThingDef r) => (Material)queued.Invoke(null, new object[] { r, queue, false });
+        Material a1, b1, a2, qa1, qa2;
+        try
+        {
+            a1 = Field(rock);
+            qa1 = Queued(rock);
+            rock.graphicData = donor.graphicData;
+            b1 = Field(rock);
+            rock.graphicData = a;
+            a2 = Field(rock);
+            qa2 = Queued(rock);
+        }
+        finally
+        {
+            rock.graphicData = a;
+        }
+        c.Event("flat-rock-swap", new { rock = rock.defName, donor = donor?.defName, a1 = a1?.GetInstanceID(), b1 = b1?.GetInstanceID(), a2 = a2?.GetInstanceID(),
+            qa1 = qa1?.GetInstanceID(), qa2 = qa2?.GetInstanceID() });
+        Check(c, "a rock graphic swapped away and back reuses its flat rock materials", a1 != null && b1 != null && a1 != b1 && a1 == a2 && qa1 == qa2,
+            new { same = a1 == a2, sameQueued = qa1 == qa2, swapped = a1 != b1 });
+    }
+
+    /// <summary>A +1 mass rim cell where the rock root fill draws the ground past the rim: the cap leaves its flat
+    /// rock field out there. With the root fill broken, or its ledge tile switch off, the root fill draws nothing, so
+    /// the cap must draw its field on the cell.</summary>
+    static void CapFieldWithoutRootFill(Context c, Map map, ABBandMap bands)
+    {
+        CellRect band = bands.RectOfBand(bands.surfaceBand + 1);
+        Type rootT = typeof(SectionLayer_ABRockRootFill);
+        TerrainGrid tg = map.terrainGrid;
+        // Drawn somewhere in the cell: a triangle holds one of five points in it (fields may be merged quads).
+        bool Covers(LayerSubMesh s, IntVec3 x) => new[] { (0.5f, 0.5f), (0.25f, 0.25f), (0.75f, 0.25f), (0.25f, 0.75f), (0.75f, 0.75f) }
+            .Any(p => HoldsPoint(s, x.x + p.Item1, x.z + p.Item2));
+        bool Field(IntVec3 x) => map.mapDrawer.SectionAt(x).GetLayer(typeof(SectionLayer_ABMountainCap)).subMeshes
+            .Any(s => s.material != null && s.material.name.StartsWith("AB_FlatRockField_") && s.verts.Count > 0 && Covers(s, x));
+        // The root fill prints the ground past the rim at that ground's own cells, moved up by its drop when drawn.
+        FieldInfo order = AccessTools.Field(typeof(ABProjectedSectionLayer), "projectedInOrder");
+        bool RootDraws(IntVec3 x)
+        {
+            SectionLayer l = map.mapDrawer.SectionAt(x).GetLayer(rootT);
+            var drops = (order?.GetValue(l) as List<(LayerSubMesh mesh, int drop)>)?.ToDictionary(e => e.mesh, e => e.drop);
+            return l.subMeshes.Any(s => s.verts.Count > 0
+                && Covers(s, new IntVec3(x.x, 0, x.z - (drops != null && drops.TryGetValue(s, out int d) ? d : 0))));
+        }
+        // Both builds have these: the ground the root fill picks past the rim, and the ledge tile it needs.
+        MethodInfo pick = AccessTools.Method(rootT, "TryPickLedgeGround");
+        MethodInfo interior = AccessTools.Method(typeof(SectionLayer_ABMountainCap), "LedgeInteriorTileFor");
+        IntVec3 cell = IntVec3.Invalid;
+        int picked = 0;
+        var holes = new List<string>();
+        foreach (IntVec3 x in band.ContractedBy(2))
+        {
+            if (tg.TerrainAt(x) != ABDefOf.AB_MountainTop || bands.InGutter(x) || map.fogGrid.IsFogged(x) || x.GetEdifice(map) != null)
+                continue;
+            if (!(bool)pick.Invoke(null, new object[] { map, bands, tg, ABDefOf.AB_MountainTop, x, null, null, null }))
+                continue;
+            bool root = RootDraws(x), field = Field(x);
+            // A cell drawn by neither: a hole showing the floor below.
+            if (!root && !field)
+                holes.Add(x.ToString());
+            if (interior.Invoke(null, new object[] { map, bands, x }) == null)
+                continue;
+            picked++;
+            if (!cell.IsValid && root && !field)
+                cell = x;
+        }
+        c.Event("cap-field-root-fill-holes", new { count = holes.Count, cells = holes.Take(20).ToArray() });
+        Check(c, "no +1 mass cell past which the root fill could pick ground is left without both the cap's rock field and the root fill",
+            holes.Count == 0, new { count = holes.Count, cells = holes.Take(20).ToArray() });
+        if (!cell.IsValid)
+        {
+            Check(c, "a +1 mass rim cell where the root fill draws the ground past the rim and the cap leaves its field out exists", false, new { picked });
+            return;
+        }
+        FieldInfo broken = AccessTools.Field(rootT, "broken");
+        FieldInfo ledge = AccessTools.Field(typeof(SectionLayer_ABMountainCap), "LedgeRockTile");
+        SectionLayer cap = map.mapDrawer.SectionAt(cell).GetLayer(typeof(SectionLayer_ABMountainCap));
+        bool withBroken, withLedgeOff;
+        try
+        {
+            broken.SetValue(null, true);
+            cap.Regenerate();
+            withBroken = Field(cell);
+            broken.SetValue(null, false);
+            ledge.SetValue(null, false);
+            cap.Regenerate();
+            withLedgeOff = Field(cell);
+        }
+        finally
+        {
+            broken.SetValue(null, false);
+            ledge.SetValue(null, true);
+            cap.Regenerate();
+        }
+        c.Event("cap-field-root-fill", new { cell = cell.ToString(), withBroken, withLedgeOff });
+        Check(c, "the cap draws its rock field on a rim cell when the root fill is broken or its ledge tile is off",
+            withBroken && withLedgeOff, new { withBroken, withLedgeOff });
+    }
+
+    /// <summary>True when one of the submesh's triangles holds the point (x, z).</summary>
+    static bool HoldsPoint(LayerSubMesh s, float px, float pz)
+    {
+        for (int i = 0; i + 2 < s.tris.Count; i += 3)
+            if (TriangleHolds(s.verts[s.tris[i]], s.verts[s.tris[i + 1]], s.verts[s.tris[i + 2]], px, pz))
+                return true;
+        return false;
+    }
+
+    /// <summary>True when the triangle (in x and z) holds the point, edges included.</summary>
+    internal static bool TriangleHolds(Vector3 a, Vector3 b, Vector3 d, float px, float pz)
+    {
+        float d1 = (px - b.x) * (a.z - b.z) - (a.x - b.x) * (pz - b.z);
+        float d2 = (px - d.x) * (b.z - d.z) - (b.x - d.x) * (pz - d.z);
+        float d3 = (px - a.x) * (d.z - a.z) - (d.x - a.x) * (pz - a.z);
+        bool neg = d1 < 0 || d2 < 0 || d3 < 0, pos = d1 > 0 || d2 > 0 || d3 > 0;
+        return !(neg && pos);
+    }
+
+    /// <summary>The thin rock rooftop's label and description load from its def.</summary>
+    static void ThinRooftopLabel(Context c)
+    {
+        TerrainDef t = ABDefOf.AB_ThinRockRooftop;
+        c.Event("thin-rooftop-label", new { t.label, labelCap = t.LabelCap.ToString(), t.description });
+        Check(c, "the thin rock rooftop keeps its label and description", t.label == "thin rock rooftop"
+            && t.description != null && t.description.StartsWith("The bare stone top of a thin rock roof"), new { t.label, t.description });
     }
 
     /// <summary>A terrain change on floor +1 one cell in from a section's south-west corner dirties the shadow mask and
@@ -3214,6 +3691,14 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         c.Event("section-edge-shade", new { corner = corner.ToString(), cases });
         Check(c, "a floor laid near a section edge reshades the neighbouring section, and removing it clears the shade", ok, cases);
         MaskAcrossSectionEdge(c, map, bands, tg, corner);
+        CoverAcrossSectionEdge(c, map, bands, tg, corner);
+        MaskOnEverySolid(c, map, bands, tg);
+        NoShadowsOnGround(c, map, bands, tg);
+        ShadowsDrawnFromOffScreen(c, map, corner);
+        DimOnOtherMap(c, map, bands, corner);
+        FlatRockSwapBack(c);
+        CapFieldWithoutRootFill(c, map, bands);
+        ThinRooftopLabel(c);
         if (bands.bandCount - 1 - bands.surfaceBand >= 2)
             NoMirrorOfReachFlags(c, map, bands, tg, corner);
         if (bands.bandCount - 1 - bands.surfaceBand >= 2)
@@ -4692,6 +5177,43 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                     after = after?.defName, upSections = upSecs.Count, shadeFlags });
                 Check(c, "mining a rock that leaves the cap's rock the same dirties no cap-rock box on the floor above",
                     before == after && shadeFlags == 0, new { before = before?.defName, after = after?.defName, shadeFlags });
+
+                // The same under fogged mass whose rock the cap never drew (no rock recorded): no box either.
+                GenSpawn.Spawn(def, rockAt, map, WipeMode.Vanish);
+                tg.SetTerrain(rockAt, groundWas);
+                map.roofCollapseBuffer.Clear();
+                Flush(map);
+                CellRect fogRect = CellRect.CenteredOn(up, 2).ClipInsideMap(map);
+                var unfogged = fogRect.Cells.Where(x => !map.fogGrid.IsFogged(x)).ToList();
+                map.fogGrid.Refog(fogRect);
+                Building hidden = rockAt.GetEdifice(map);
+                object memo = AccessTools.Field(bands.GetType(), "capMemo")?.GetValue(bands);
+                ushort[] lastRock = memo == null ? null : AccessTools.Field(memo.GetType(), "lastRock")?.GetValue(memo) as ushort[];
+                results["rock mined below fogged mass"] = DirtyCount(map, () =>
+                {
+                    if (lastRock != null)
+                        foreach (IntVec3 y in CellRect.CenteredOn(up, 1))
+                            lastRock[y.z * map.Size.x + y.x] = 0;
+                    hidden.DeSpawn();
+                });
+                ulong fogFlags = upSecs.Aggregate(0UL, (a, s) => a | (s.dirtyFlags & depthShade));
+                foreach (IntVec3 y in unfogged)
+                    map.fogGrid.Unfog(y);
+                Flush(map);
+                // A real change: a different rock where the mined one stood.
+                ThingDef otherRock = new[] { "Marble", "Limestone", "Slate", "Sandstone", "Granite" }
+                    .Select(n => DefDatabase<ThingDef>.GetNamedSilentFail(n)).First(d => d != null && d != def);
+                Thing swapped = null;
+                results["other rock built below mass"] = DirtyCount(map, () => swapped = GenSpawn.Spawn(otherRock, rockAt, map, WipeMode.Vanish));
+                ulong swapFlags = upSecs.Aggregate(0UL, (a, s) => a | (s.dirtyFlags & depthShade));
+                if (swapped != null && swapped.Spawned)
+                {
+                    ((Building)swapped).canChangeTerrainOnDestroyed = false;
+                    swapped.Destroy(DestroyMode.Vanish);
+                }
+                c.Event("perf-mining-unknown", new { memo = memo != null, lastRock = lastRock != null, fogFlags, otherRock = otherRock.defName, swapFlags });
+                Check(c, "mining under fogged mass the cap never drew sends no cap-rock box, and a real rock change still does",
+                    lastRock != null && fogFlags == 0 && swapFlags != 0, new { fogFlags, swapFlags, lastRock = lastRock != null });
             }
             finally
             {
