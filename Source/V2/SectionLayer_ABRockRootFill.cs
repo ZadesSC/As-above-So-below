@@ -32,6 +32,9 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
 
     /// <summary>Test hook: the next this many regenerations throw, to drive the failure path.</summary>
     internal static int FailForTest;
+
+    /// <summary>Test hook: the next regeneration first updates this section, to drive a nested update.</summary>
+    internal static Section NestedUpdateForTest;
     private static readonly Color32 White = new Color32(byte.MaxValue, byte.MaxValue, byte.MaxValue, byte.MaxValue);
     public override bool Visible => !broken && ABGuard.On(ABGuard.Rendering);
 
@@ -148,6 +151,12 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
         Map map = section.map;
         try
         {
+            if (NestedUpdateForTest != null)
+            {
+                Section inner = NestedUpdateForTest;
+                NestedUpdateForTest = null;
+                inner.TryUpdate(inner.CellRect);
+            }
             if (FailForTest > 0)
             {
                 FailForTest--;

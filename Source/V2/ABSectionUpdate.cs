@@ -5,46 +5,68 @@ using Verse;
 namespace AsAboveSoBelow;
 
 /// <summary>Section.TryUpdate zeroes the section's dirty flags when it returns, so flags set on
-/// that section while it updates, from inside one of its layers' Regenerate, are lost, and the
+/// a section while it updates, from inside one of its layers' Regenerate, are lost, and the
 /// layers it has already run that pass stay stale. <see cref="Dirty"/> holds such flags and sets
-/// them once the update has returned, so the layers rebuild on the next update.</summary>
+/// them once the section's update has returned, so the layers rebuild on the next update.
+///
+/// Updates can nest (a layer of one section updating another). Every section with an update
+/// running is tracked, and a held flag waits for the outermost update of its section to return,
+/// by exception too. With no update running, Dirty sets the flags at once.</summary>
 [HarmonyPatch(typeof(Section), nameof(Section.TryUpdate))]
 public static class ABSectionUpdate
 {
-    private static Section active;
-    private static ulong pending;
+    // The sections with an update running, outermost first, and the flags held for each.
+    private static Section[] active = new Section[4];
+    private static ulong[] held = new ulong[4];
+    private static int depth;
 
-    /// <summary>Sets <paramref name="flags"/> on the section, or after its update if it is updating now.</summary>
+    /// <summary>Sets <paramref name="flags"/> on the section, or after its outermost update if
+    /// one is running.</summary>
     internal static void Dirty(Section s, ulong flags)
     {
         if (s == null)
         {
             return;
         }
-        if (s == active)
+        for (int i = 0; i < depth; i++)
         {
-            pending |= flags;
+            if (active[i] == s)
+            {
+                held[i] |= flags;
+                return;
+            }
         }
-        else
-        {
-            s.dirtyFlags |= flags;
-        }
+        s.dirtyFlags |= flags;
     }
 
-    public static void Prefix(Section __instance, out (Section, ulong) __state)
+    public static void Prefix(Section __instance, out bool __state)
     {
-        __state = (active, pending);
-        active = __instance;
-        pending = 0;
+        if (depth == active.Length)
+        {
+            Array.Resize(ref active, depth * 2);
+            Array.Resize(ref held, depth * 2);
+        }
+        active[depth] = __instance;
+        held[depth] = 0;
+        depth++;
+        __state = true;
     }
 
-    public static Exception Finalizer(Exception __exception, Section __instance, (Section, ulong) __state)
+    public static Exception Finalizer(Exception __exception, bool __state)
     {
-        ulong held = pending;
-        (active, pending) = __state;
-        if (held != 0)
+        if (!__state || depth == 0)
         {
-            __instance.dirtyFlags |= held;
+            return __exception;
+        }
+        depth--;
+        Section s = active[depth];
+        ulong flags = held[depth];
+        active[depth] = null;
+        held[depth] = 0;
+        if (flags != 0)
+        {
+            // Held for an outer update of the same section, if there is one; Dirty finds it.
+            Dirty(s, flags);
         }
         return __exception;
     }
