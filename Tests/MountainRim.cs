@@ -3237,6 +3237,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         int slot = bands.Slot, upper = bands.bandCount - 1 - bands.surfaceBand;
         int bx = corner.x, z0 = corner.z + 3;
         IntVec3 ledge = new IntVec3(bx - 1, 0, z0), drop = new IntVec3(bx, 0, z0), ground = new IntVec3(bx, 0, z0 - slot);
+        IntVec3 underLedge = new IntVec3(bx - 1, 0, z0 - slot);
         IntVec3 Lift(IntVec3 x, int k) => new IntVec3(x.x, 0, x.z + k * slot);
         var terrain = new List<(IntVec3 at, TerrainDef def)>();
         void Set(IntVec3 x, TerrainDef def)
@@ -3245,22 +3246,30 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             tg.SetTerrain(x, def);
             map.fogGrid.Unfog(x);
         }
-        Type rootType = ModType("SectionLayer_ABRockRootFill"), shadeType = ModType("SectionLayer_ABDepthShade");
+        Type rootType = ModType("SectionLayer_ABRockRootFill"), shadeType = ModType("SectionLayer_ABDepthShade"), viewType = typeof(SectionLayer_ABBelowV2);
         string Drawn(Type t, IntVec3 at)
         {
             SectionLayer layer = map.mapDrawer.SectionAt(at).GetLayer(t);
             return layer == null ? "-" : LayerDigest(layer, map.mapDrawer.SectionAt(at).CellRect) + "|" + string.Join(",", layer.subMeshes
                 .Where(q => q != null && !q.disabled && q.verts.Count > 0 && q.material != null).Select(q => q.material.GetInstanceID()).OrderBy(i => i));
         }
-        Building rock = ground.GetEdifice(map);
-        ThingDef rockDef = rock?.def;
+        // Natural rock on the ground around the drop and the ledge is lifted, so the ground shows and the cap's rock
+        // there stays the fallback through every step.
+        var rocks = CellRect.FromLimits(bx - 2, z0 - slot - 1, bx + 1, z0 - slot + 1).ClipInsideMap(map).Cells
+            .Select(x => x.GetEdifice(map)).Where(b => b != null && b.def.building != null && b.def.building.isNaturalRock)
+            .Select(b => (at: b.Position, def: b.def, thing: b)).ToList();
+        // A natural terrain that fades over soil, for the ground under the ledge.
+        TerrainDef fadesOverSoil = new[] { "Gravel", "Sand", "SoftSand", "MossyTerrain", "Mud" }
+            .Select(n => DefDatabase<TerrainDef>.GetNamedSilentFail(n))
+            .FirstOrDefault(t => t != null && t.renderPrecedence > TerrainDefOf.Soil.renderPrecedence && t.edgeType != TerrainDef.TerrainEdgeType.Hard);
         bool groundPolluted = ModsConfig.BiotechActive && map.pollutionGrid.IsPolluted(ground);
         var steps = new List<object>();
         bool ok = true;
         SetDim(0.12f);
         try
         {
-            rock?.DeSpawn();
+            foreach (var r in rocks)
+                r.thing.DeSpawn();
             for (int k = 1; k <= Math.Min(upper, 2); k++)
             {
                 foreach (IntVec3 x in CellRect.FromLimits(bx - 4, z0 - 3, bx - 1, z0 + 3))
@@ -3269,6 +3278,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                     Set(Lift(x, k - 1), air);
             }
             Set(ground, TerrainDefOf.Soil);
+            Set(underLedge, TerrainDefOf.Soil);
             if (ModsConfig.BiotechActive)
                 map.pollutionGrid.SetPolluted(ground, false);
             Flush(map);
@@ -3286,19 +3296,29 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             }
             if (ModsConfig.BiotechActive)
                 Step("ground polluted", () => map.pollutionGrid.SetPolluted(ground, true), rootType, ledge);
+            // The view through the drop draws the ground under it with the edge fades of the ground beside it, which is
+            // under the solid ledge and in the other section.
+            if (fadesOverSoil != null)
+                Step("ground under the ledge changed (" + fadesOverSoil.defName + "), seen in the view through the drop",
+                    () => tg.SetTerrain(underLedge, fadesOverSoil), viewType, drop);
+            else
+                ok = false;
             Step("floor laid on the ground", () => tg.SetTerrain(ground, TerrainDefOf.WoodPlankFloor), rootType, ledge);
             ColorDef paint = DefDatabase<ColorDef>.AllDefsListForReading.FirstOrDefault(d => d.colorType == ColorType.Structure)
                 ?? DefDatabase<ColorDef>.AllDefsListForReading.FirstOrDefault();
             Step("floor painted", () => tg.SetTerrainColor(ground, paint), rootType, ledge);
             if (upper >= 2)
             {
+                // The +2 ledge's root fill sees the ground through two open floors.
+                Step("floor removed from the ground, seen from the +2 ledge", () => tg.SetTerrain(ground, TerrainDefOf.Soil), rootType, Lift(ledge, 1));
                 // The +2 ledge's rim shade dims by how many floors its drop looks down; a floor on +1 under the +2 drop
                 // makes it one floor instead of two.
                 Step("floor laid on +1 under the +2 drop", () => tg.SetTerrain(drop, TerrainDefOf.WoodPlankFloor), shadeType, Lift(ledge, 1));
             }
-            c.Event("ground-below-across-edge", new { ledge = ledge.ToString(), drop = drop.ToString(), ground = ground.ToString(), steps });
-            Check(c, "pollution, a floor or paint seen through a drop across a section edge redraws the root fill under the ledge"
-                + (upper >= 2 ? ", and a floor under a +2 drop redraws the +2 rim shade" : "") + ", as a fresh regeneration draws them", ok, steps);
+            c.Event("ground-below-across-edge", new { ledge = ledge.ToString(), drop = drop.ToString(), ground = ground.ToString(),
+                fadesOverSoil = fadesOverSoil?.defName, rocksLifted = rocks.Count, steps });
+            Check(c, "ground changes beside a drop across a section edge redraw what reads them: the view's edge fade, the root fill under the ledge"
+                + (upper >= 2 ? ", the +2 root fill through two open floors and the +2 rim shade" : "") + ", as a fresh regeneration draws them", ok, steps);
         }
         finally
         {
@@ -3307,8 +3327,9 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 map.pollutionGrid.SetPolluted(ground, groundPolluted);
             for (int i = terrain.Count - 1; i >= 0; i--)
                 tg.SetTerrain(terrain[i].at, terrain[i].def);
-            if (rockDef != null && ground.GetEdifice(map) == null)
-                GenSpawn.Spawn(rockDef, ground, map, WipeMode.Vanish);
+            foreach (var r in rocks)
+                if (r.at.GetEdifice(map) == null)
+                    GenSpawn.Spawn(r.def, r.at, map, WipeMode.Vanish);
             map.roofCollapseBuffer.Clear();
             SetDim(0f);
             Flush(map);
