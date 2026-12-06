@@ -245,10 +245,13 @@ namespace AsAboveSoBelow
         /// leaves every submesh on a clone, which is how a finished mesh must be drawn.
         /// Levels past <see cref="MaxLevels"/> share its clone, so they share its submesh too.
         /// </summary>
+        /// <summary>Dev switch: off walks the submeshes even when the level is already selected.</summary>
+        internal static bool SkipSameLevel = true;
+
         internal static void SelectShadowLevel(List<LayerSubMesh> subs, ref int current, int next)
         {
             next = Math.Min(next, MaxLevels);
-            if (next == current && next > 0)
+            if (SkipSameLevel && next == current && next > 0)
             {
                 // Already there: vanilla's materials hold this level's submeshes, and no clone
                 // is at this level (switching to a level turns its clones back to vanilla's).

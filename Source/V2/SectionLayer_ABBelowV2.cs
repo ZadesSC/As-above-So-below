@@ -815,7 +815,7 @@ namespace AsAboveSoBelow
                 return false;
             }
             // Material.shader is a native call; the answer is kept per material for the bake.
-            if (tintOf.TryGetValue(m, out bool tints))
+            if (CacheVertexTint && tintOf.TryGetValue(m, out bool tints))
             {
                 return tints;
             }
@@ -824,6 +824,9 @@ namespace AsAboveSoBelow
             tintOf[m] = tints;
             return tints;
         }
+
+        /// <summary>Dev switch: off reads the shader of every submesh a print added to.</summary>
+        internal static bool CacheVertexTint = true;
 
         /// <summary><see cref="TakesVertexTint"/> per material, cleared at the start of each bake.
         /// Bakes run on the main thread.</summary>
