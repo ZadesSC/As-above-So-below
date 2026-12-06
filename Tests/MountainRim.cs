@@ -593,12 +593,16 @@ public sealed class RooftopKindsScenario : Rwtf.Scenario
 //                   - on a mountain top rim cell the tile is queued over the field, all below the cutout family;
 //                   - mountain top draws flat rock, not the rock's rough terrain;
 //                   - with Biotech, a polluted mountain top cell draws the flat rock with vanilla's stone pollution
-//                     overlay, fading onto the clean cell beside it, and not under snow of 0.4 or more;
+//                     overlay, fading onto the clean cell beside it, and not under snow or sand (Odyssey) of 0.4 or
+//                     more or while the gravship controller hides pollution;
 //                   - a mined floor gets no flat rock field; at a drop it gets the rock's edge tile and the root fill,
 //                     and one row in the rim's rock fade;
-//                   - a rock wall on mountain top shows flat rock under its rounded corners;
+//                   - a rock wall on mountain top shows flat rock under its rounded corners, polluted (Biotech) on a
+//                     polluted ledge;
 //                   - on an interior mass cell beside soil and the rim: field < meadow fade < the rim's rock fade <
-//                     cap snow < cutout; the sand cell one row in from the rim gets the rock fade too;
+//                     cap snow < cutout; the rock fade is TerrainFadeRough with vanilla's alpha-add noise, on vanilla's
+//                     terrain edge fan (9 verts, 8 triangles meeting the centre); the sand cell one row in from the
+//                     rim gets the rock fade too;
 //                   - a power conduit and a sleeping spot on rim cells sit above everything the cap draws there;
 //                   - snow at depth 0.5 is drawn over the cap on a mass cell, a soil rim cell and the soil cell one row
 //                     in (under the rim's rock fade), with vanilla's snow cleared there, and is absent at depth 0;
@@ -780,6 +784,13 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         int fieldQueue = besideMats.Where(m => m.name.StartsWith("AB_FlatRockField_")).Select(m => m.renderQueue).DefaultIfEmpty(-1).Max();
         int meadowQueue = besideMats.Where(m => fadeClones != null && fadeClones.ContainsValue(m)).Select(m => m.renderQueue).DefaultIfEmpty(-1).Max();
         int rockFadeQueue = besideMats.Where(m => m.name.StartsWith("AB_FlatRockFade_")).Select(m => m.renderQueue).DefaultIfEmpty(-1).Max();
+        Material rockFadeMat = besideMats.FirstOrDefault(m => m.name.StartsWith("AB_FlatRockFade_"));
+        var rockFadeTris = CellTriangles(map, typeof(SectionLayer_ABMountainCap), massBeside, m => m == rockFadeMat);
+        int rockFadeVerts = rockFadeTris.SelectMany(t => t).Distinct().Count();
+        Vector3 centre = new Vector3(massBeside.x + 0.5f, 0f, massBeside.z + 0.5f);
+        bool rockFadePie = rockFadeTris.Count == 8 && rockFadeTris.All(t => t.Any(v => Mathf.Abs(v.x - centre.x) < 0.001f && Mathf.Abs(v.z - centre.z) < 0.001f));
+        string rockFadeShader = rockFadeMat?.shader?.name;
+        Texture rockFadeAdd = rockFadeMat != null && rockFadeMat.HasProperty(ShaderPropertyIDs.AlphaAddTex) ? rockFadeMat.GetTexture(ShaderPropertyIDs.AlphaAddTex) : null;
         IntVec3 sandIn = Up(map, new IntVec3(Soil.minX + 3, 0, Soil.minZ + 1));
         TerrainDef sandInDef = tg.TerrainAt(sandIn);
         int sandQueue = sandInDef != null ? tg.GetMaterial(sandInDef, false, null).renderQueue : -1;
@@ -788,7 +799,8 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             massIn = massIn.ToString(), massInMaterials = massInMats.Select(m => m.name + " q" + m.renderQueue).ToArray(),
             massBeside = massBeside.ToString(), fieldQueue, meadowQueue, rockFadeQueue,
             besideMaterials = besideMats.Select(m => m.name + " q" + m.renderQueue).ToArray(),
-            sandIn = sandIn.ToString(), sandInDef = sandInDef?.defName, sandQueue, sandRockFade });
+            sandIn = sandIn.ToString(), sandInDef = sandInDef?.defName, sandQueue, sandRockFade,
+            rockFadeShader, rockFadeAdd = rockFadeAdd?.name, rockFadeTris = rockFadeTris.Count, rockFadeVerts, rockFadePie });
 
         // Things on rim cells sit above the cap's geometry there.
         var thingAltitudes = rimThings.Select(t => new
@@ -938,6 +950,11 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         c.Check("beside soil and the rim: field < meadow fade < the rim's rock fade < cap snow < cutout",
             fieldQueue > 0 && meadowQueue > fieldQueue && rockFadeQueue > meadowQueue && capSnowQueue is int cq && cq > rockFadeQueue && cq < cutout,
             new { fieldQueue, meadowQueue, rockFadeQueue, capSnowQueue, cutout });
+        c.Check("the rim's rock fade is vanilla's rough stone fade: TerrainFadeRough with its alpha-add noise",
+            rockFadeMat != null && rockFadeMat.shader == ShaderDatabase.TerrainFadeRough && rockFadeAdd != null && rockFadeAdd == TexGame.AlphaAddTex,
+            new { rockFadeShader, rockFadeAdd = rockFadeAdd?.name });
+        c.Check("the rim's rock fade is vanilla's terrain edge fan: 9 verts and 8 triangles meeting the centre per cell",
+            rockFadeVerts == 9 && rockFadePie, new { cell = massBeside.ToString(), rockFadeTris = rockFadeTris.Count, rockFadeVerts });
         c.Check("the sand cell one row in from the rim gets the rim's rock fade, over the sand", sandRockFade > sandQueue && sandQueue > 0,
             new { sandIn = sandIn.ToString(), sandInDef = sandInDef?.defName, sandQueue, sandRockFade });
         foreach (IntVec3 x in new[] { snowMass, snowSoilRim, snowSoilIn })
@@ -1037,10 +1054,9 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         return (cell.x - rect.minX) * rect.Height + (cell.z - rect.minZ);
     }
 
-    /// <summary>An atlas sub-tile (vanilla's MaterialAtlasPool scale), the rock's edge tile.</summary>
     /// <summary>Pollution on an interior mountain top cell, as vanilla draws it on stone floors: the flat rock
-    /// with the rough stone pollution overlay (TerrainFadeRoughLinearAdd), not drawn under snow of 0.4 or more.
-    /// Needs Biotech.</summary>
+    /// with the rough stone pollution overlay (TerrainFadeRoughLinearAdd), not drawn under snow or sand of 0.4 or
+    /// more or while the gravship controller hides pollution. Needs Biotech; the sand check needs Odyssey.</summary>
     static void Pollution(Context c, Map map)
     {
         if (!ModsConfig.BiotechActive)
@@ -1051,29 +1067,61 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         IntVec3 cell = Up(map, new IntVec3(Soil.minX - 1, 0, Soil.minZ + 4));
         bool Polluted(List<Material> mats) => mats.Any(m => m.name.StartsWith("AB_FlatRockPolluted_"));
         bool Clean(List<Material> mats) => mats.Any(m => m.name.StartsWith("AB_FlatRockField_"));
+        PropertyInfo hide = AccessTools.Property(typeof(WorldComponent_GravshipController), "DisableDrawingPollution");
+        bool hideWas = WorldComponent_GravshipController.DisableDrawingPollution;
         List<Material> clean = CapMaterialsIn(map, cell);
         map.pollutionGrid.SetPolluted(cell, true);
-        List<Material> polluted = CapMaterialsIn(map, cell);
-        IntVec3 beside = cell + IntVec3.South;
-        List<Material> besideMats = CapMaterialsIn(map, beside);
-        bool besideFade = besideMats.Any(m => m.name.StartsWith("AB_FlatRockPollutedFade_")) && Clean(besideMats) && !Polluted(besideMats);
-        Material pm = polluted.FirstOrDefault(m => m.name.StartsWith("AB_FlatRockPolluted_"));
-        Texture burn = pm != null && pm.HasProperty(ShaderPropertyIDs.BurnTex) ? pm.GetTexture(ShaderPropertyIDs.BurnTex) : null;
-        bool vanillaShader = pm != null && pm.shader == ShaderTypeDefOf.TerrainFadeRoughLinearAdd.Shader;
-        map.snowGrid.SetDepth(cell, 0.5f);
-        List<Material> snowy = CapMaterialsIn(map, cell);
-        map.snowGrid.SetDepth(cell, 0f);
-        c.Event("rim-pollution", new { cell = cell.ToString(), terrain = map.terrainGrid.TerrainAt(cell)?.defName,
-            clean = clean.Select(m => m.name).ToArray(), polluted = polluted.Select(m => m.name).ToArray(),
-            snowy = snowy.Select(m => m.name).ToArray(), burn = burn?.name, shader = pm?.shader?.name });
-        c.Check("an unpolluted mountain top cell draws the plain flat rock", Clean(clean) && !Polluted(clean));
-        c.Check("a polluted mountain top cell draws the flat rock with vanilla's stone pollution overlay",
-            Polluted(polluted) && !Clean(polluted) && vanillaShader && burn != null && burn.name == "RoughStonePollutionOverlay",
-            new { burn = burn?.name, shader = pm?.shader?.name });
-        c.Check("pollution is not drawn under snow of 0.4 or more, as vanilla", Clean(snowy) && !Polluted(snowy));
-        c.Check("pollution fades onto the clean mountain top beside it on vanilla's edge fan", besideFade,
-            new { beside = beside.ToString(), materials = besideMats.Select(m => m.name).ToArray() });
-        map.pollutionGrid.SetPolluted(cell, false);
+        try
+        {
+            List<Material> polluted = CapMaterialsIn(map, cell);
+            IntVec3 beside = cell + IntVec3.South;
+            List<Material> besideMats = CapMaterialsIn(map, beside);
+            bool besideFade = besideMats.Any(m => m.name.StartsWith("AB_FlatRockPollutedFade_")) && Clean(besideMats) && !Polluted(besideMats);
+            Material pm = polluted.FirstOrDefault(m => m.name.StartsWith("AB_FlatRockPolluted_"));
+            Texture burn = pm != null && pm.HasProperty(ShaderPropertyIDs.BurnTex) ? pm.GetTexture(ShaderPropertyIDs.BurnTex) : null;
+            bool vanillaShader = pm != null && pm.shader == ShaderTypeDefOf.TerrainFadeRoughLinearAdd.Shader;
+            map.snowGrid.SetDepth(cell, 0.5f);
+            List<Material> snowy = CapMaterialsIn(map, cell);
+            map.snowGrid.SetDepth(cell, 0f);
+            List<Material> sandy = null;
+            float sandDepth = -1f;
+            if (ModsConfig.OdysseyActive)
+            {
+                map.sandGrid.SetDepth(cell, 0.5f);
+                sandDepth = cell.GetSandDepth(map);
+                sandy = CapMaterialsIn(map, cell);
+                map.sandGrid.SetDepth(cell, 0f);
+            }
+            hide.SetValue(null, true);
+            List<Material> hidden = CapMaterialsIn(map, cell);
+            hide.SetValue(null, hideWas);
+            c.Event("rim-pollution", new { cell = cell.ToString(), terrain = map.terrainGrid.TerrainAt(cell)?.defName,
+                clean = clean.Select(m => m.name).ToArray(), polluted = polluted.Select(m => m.name).ToArray(),
+                snowy = snowy.Select(m => m.name).ToArray(), sandy = sandy?.Select(m => m.name).ToArray(), sandDepth,
+                hidden = hidden.Select(m => m.name).ToArray(), burn = burn?.name, shader = pm?.shader?.name });
+            c.Check("an unpolluted mountain top cell draws the plain flat rock", Clean(clean) && !Polluted(clean));
+            c.Check("a polluted mountain top cell draws the flat rock with vanilla's stone pollution overlay",
+                Polluted(polluted) && !Clean(polluted) && vanillaShader && burn != null && burn.name == "RoughStonePollutionOverlay",
+                new { burn = burn?.name, shader = pm?.shader?.name });
+            c.Check("pollution is not drawn under snow of 0.4 or more, as vanilla", Clean(snowy) && !Polluted(snowy));
+            if (sandy != null)
+                c.Check("pollution is not drawn under sand of 0.4 or more, as vanilla", sandDepth >= 0.4f && Clean(sandy) && !Polluted(sandy),
+                    new { sandDepth, sandy = sandy.Select(m => m.name).ToArray() });
+            else
+                c.Event("rim-pollution-sand-skipped", new { reason = "Odyssey is not active" });
+            c.Check("pollution is not drawn while the gravship controller hides it, as vanilla", Clean(hidden) && !Polluted(hidden),
+                new { hidden = hidden.Select(m => m.name).ToArray() });
+            c.Check("pollution fades onto the clean mountain top beside it on vanilla's edge fan", besideFade,
+                new { beside = beside.ToString(), materials = besideMats.Select(m => m.name).ToArray() });
+        }
+        finally
+        {
+            hide.SetValue(null, hideWas);
+            if (ModsConfig.OdysseyActive)
+                map.sandGrid.SetDepth(cell, 0f);
+            map.snowGrid.SetDepth(cell, 0f);
+            map.pollutionGrid.SetPolluted(cell, false);
+        }
     }
 
     /// <summary>Rough-hewn floor (a rock's mining leave-terrain) keeps vanilla's look: the cap draws no flat rock
@@ -1129,14 +1177,27 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             c.Event("rim-wall-corners", new { cell = cell.ToString(), mats = mats.Select(m => m.name + " " + m.mainTexture?.name).ToArray() });
             c.Check("a rock wall on mountain top shows flat rock under its rounded corners, not rough terrain", flat && !rough,
                 new { mats = mats.Select(m => m.name).ToArray() });
+            if (ModsConfig.BiotechActive)
+            {
+                foreach (IntVec3 x in GenAdj.CellsAdjacent8Way(new TargetInfo(cell, map)))
+                    map.pollutionGrid.SetPolluted(x, true);
+                List<Material> pmats = LayerMaterialsIn(map, rootType, cell);
+                c.Event("rim-wall-corners-polluted", new { mats = pmats.Select(m => m.name).ToArray() });
+                c.Check("a rock wall on a polluted ledge shows the polluted flat rock under its rounded corners",
+                    pmats.Any(m => m.name.StartsWith("AB_FlatRockPolluted_")), new { mats = pmats.Select(m => m.name).ToArray() });
+            }
         }
         finally
         {
+            if (ModsConfig.BiotechActive)
+                foreach (IntVec3 x in GenAdj.CellsAdjacent8Way(new TargetInfo(cell, map)))
+                    map.pollutionGrid.SetPolluted(x, false);
             wall.canChangeTerrainOnDestroyed = false;
             wall.Destroy(DestroyMode.Vanish);
         }
     }
 
+    /// <summary>An atlas sub-tile (vanilla's MaterialAtlasPool scale), the rock's edge tile.</summary>
     static bool IsAtlasTile(Material m) => Mathf.Abs(m.mainTextureScale.x - 0.1875f) < 0.001f;
 
     /// <summary>A layer's materials with geometry over the cell, after regenerating its section. Projected
@@ -1157,6 +1218,38 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
                 if (TriangleIn(mesh, drop, cell) && !mats.Contains(mesh.material))
                     mats.Add(mesh.material);
         return mats;
+    }
+
+    /// <summary>The triangles (vertex positions, y dropped) of a layer's meshes with a picked material whose centroid
+    /// is inside the cell, after regenerating its section. Only meshes drawn in place (drop 0).</summary>
+    static List<Vector3[]> CellTriangles(Map map, Type layerType, IntVec3 cell, Func<Material, bool> pick)
+    {
+        var tris = new List<Vector3[]>();
+        SectionLayer layer = layerType == null ? null : map.mapDrawer.SectionAt(cell).GetLayer(layerType);
+        if (layer == null)
+            return tris;
+        layer.Regenerate();
+        var subs = new List<LayerSubMesh>(layer.subMeshes);
+        var projected = layer is ABProjectedSectionLayer
+            ? AccessTools.Field(typeof(ABProjectedSectionLayer), "projectedInOrder")?.GetValue(layer) as List<(LayerSubMesh mesh, int drop)>
+            : null;
+        if (projected != null)
+            subs.AddRange(projected.Where(p => p.drop == 0 && !subs.Contains(p.mesh)).Select(p => p.mesh));
+        foreach (LayerSubMesh s in subs)
+        {
+            if (!pick(s.material))
+                continue;
+            for (int i = 0; i + 2 < s.tris.Count; i += 3)
+            {
+                Vector3[] t = { s.verts[s.tris[i]], s.verts[s.tris[i + 1]], s.verts[s.tris[i + 2]] };
+                for (int k = 0; k < 3; k++)
+                    t[k].y = 0f;
+                Vector3 m = (t[0] + t[1] + t[2]) / 3f;
+                if (m.x > cell.x && m.x < cell.x + 1 && m.z > cell.z && m.z < cell.z + 1)
+                    tris.Add(t);
+            }
+        }
+        return tris;
     }
 
     /// <summary>True when a triangle of the mesh, shifted north by <paramref name="drop"/>, has its centroid

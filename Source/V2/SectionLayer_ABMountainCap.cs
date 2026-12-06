@@ -72,7 +72,7 @@ namespace AsAboveSoBelow
             }
             int cutout = ShaderDatabase.Cutout != null ? ShaderDatabase.Cutout.renderQueue : terrain + 450;
             // Above every land terrain, and far enough below the cutout family that the field
-            // (lowQueue), the depth shade's rim quad (+1), tiles (+2), meadow fades (+3 + up to 39),
+            // (lowQueue), the depth shade's rim quad and the pollution fade (+1), tiles (+2), meadow fades (+3 + up to 39),
             // the rim's rock fade (+43) and the cap snow (+44) all fit under it in that order.
             // Edge shadows (above cutout) draw over all of them.
             lowQueue = Mathf.Min(terrain + 1, cutout - 50);
@@ -435,8 +435,8 @@ namespace AsAboveSoBelow
             // Linked rock is flat, like the top of a vanilla rock wall; rock without an atlas
             // (Better Mountains variants) keeps its rough terrain.
             bool polluted = DrawsPolluted(map, at);
-            Material mat = FlatRockField(rock, polluted);
-            bool flatRock = mat != null;
+            bool flatRock = TryFlatRock(rock, out FlatRock flat);
+            Material mat = flatRock ? (polluted && flat.fieldPolluted != null ? flat.fieldPolluted : flat.field) : null;
             if (mat == null)
             {
                 if (rough == null)
@@ -461,7 +461,7 @@ namespace AsAboveSoBelow
             ABNineFan.AddFan(sub, at.x, at.z, y, covered, White, ClearWhite);
             if (flatRock && !polluted)
             {
-                EmitPollutionFade(layer, map, at, y, rock, drop, covered);
+                EmitPollutionFade(layer, map, at, y, flat, drop, covered);
             }
             return true;
         }
@@ -872,7 +872,7 @@ namespace AsAboveSoBelow
             {
                 return grid.GetMaterial(def, false, null);
             }
-            bool polluted = sample.IsPolluted(map) && def.graphicPolluted != BaseContent.BadGraphic;
+            bool polluted = DrawsPolluted(map, sample) && def.graphicPolluted != BaseContent.BadGraphic;
             ColorDef color = grid.TerrainAt(sample) == def ? grid.ColorAt(sample) : null;
             return grid.GetMaterial(def, polluted, color);
         }
@@ -955,8 +955,8 @@ namespace AsAboveSoBelow
         /// FadeRough). Literal def-matching missed the rough patches, so the fill drew
         /// its wall lip with no fade against them - a hard "wall" seam INSIDE what
         /// should read as one seamless level. Mined-floor leave-terrains (RoughHewn)
-        /// are natural=false and stay MASS cells, so the two classifications never
-        /// overlap. Built floors are Hard-edged and deliberately excluded (a hard line
+        /// are natural=false and not meadow; the cap leaves them to vanilla
+        /// (<see cref="IsMinedFloor"/>). Built floors are Hard-edged and deliberately excluded (a hard line
         /// against laid flooring is the vanilla look), and water is excluded outright -
         /// water materials must never be cloned into foreign render queues.</summary>
         internal static bool IsMeadowGround(TerrainDef t)
@@ -1080,7 +1080,7 @@ namespace AsAboveSoBelow
             return new FadeKey
             {
                 def = def,
-                polluted = n.IsPolluted(map) && def.graphicPolluted != BaseContent.BadGraphic,
+                polluted = DrawsPolluted(map, n) && def.graphicPolluted != BaseContent.BadGraphic,
                 color = grid.TerrainAt(n) == def ? grid.ColorAt(n) : null,
             };
         }
@@ -1247,14 +1247,24 @@ namespace AsAboveSoBelow
         private static bool[] pollutionCovered;
 
         /// <summary>On a clean mass cell, the polluted flat rock of mass neighbours fading in on
-        /// vanilla's 9-vertex edge fan, as vanilla fades polluted terrain onto clean terrain.</summary>
-        private static void EmitPollutionFade(MapDrawLayer layer, Map map, IntVec3 at, float y, ThingDef rock, int drop, bool[] field)
+        /// vanilla's 9-vertex edge fan, as vanilla fades polluted terrain onto clean terrain.
+        /// A neighbour under a floor-covering edifice or fog does not fade, as vanilla counts
+        /// one under such an edifice as Underwall.</summary>
+        private static void EmitPollutionFade(MapDrawLayer layer, Map map, IntVec3 at, float y, FlatRock flat, int drop, bool[] field)
         {
-            if (!ModsConfig.BiotechActive || !TryFlatRock(rock, out FlatRock flat) || flat.pollutedFade == null)
+            if (flat.pollutedFade == null)
             {
                 return;
             }
-            bool At(IntVec3 n) => n.InBounds(map) && IsCapMassTerrain(map.terrainGrid.TerrainAt(n)) && DrawsPolluted(map, n);
+            bool At(IntVec3 n)
+            {
+                if (!DrawsPolluted(map, n) || !IsCapMassTerrain(map.terrainGrid.TerrainAt(n)) || map.fogGrid.IsFogged(n))
+                {
+                    return false;
+                }
+                Building edifice = n.GetEdifice(map);
+                return edifice == null || !edifice.def.coversFloor;
+            }
             bool[] covered = pollutionCovered ?? (pollutionCovered = new bool[9]);
             ABNineFan.Cover(covered, At(at + IntVec3.North), At(at + IntVec3.South), At(at + IntVec3.East), At(at + IntVec3.West),
                 At(at + IntVec3.South + IntVec3.West), At(at + IntVec3.North + IntVec3.West),
@@ -1351,7 +1361,7 @@ namespace AsAboveSoBelow
 
         /// <summary>
         /// The inner edge of the rim: on an interior mass or ground cell beside a rim tile, the
-        /// rim's flat rock fades in on vanilla's 9-vertex edge fan, as rough stone fades onto
+        /// rim's flat rock fades in on vanilla's terrain edge fan, as rough stone fades onto
         /// soil at a vanilla mountain foot. The material is vanilla's TerrainFadeRough, whose
         /// noise texture makes the edge ragged. The rim tiles themselves stay flat rock.
         /// </summary>
@@ -1379,7 +1389,7 @@ namespace AsAboveSoBelow
                 return false;
             }
             ABNineFan.Cover(fanCovered, rim[0], rim[1], rim[2], rim[3], rim[4], rim[5], rim[6], rim[7]);
-            ABNineFan.AddFan(ABProjectedSectionLayer.TerrainSubMesh(layer, material, zOffset),
+            ABNineFan.AddPie(ABProjectedSectionLayer.TerrainSubMesh(layer, material, zOffset),
                 c.x, c.z, y + MeadowFadeAltBias, fanCovered, White, ClearWhite);
             return true;
         }

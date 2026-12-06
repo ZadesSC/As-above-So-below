@@ -185,7 +185,7 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
                     bool flag4 = building != null && (building.def.mineable || (building.def.building != null && building.def.building.isNaturalRock));
                     if ((!flag4 & flag) && SectionLayer_ABMountainCap.LedgeRockTile && aBBandMap.LevelOf(intVec) > 0 && (IsOpenLedge(terrainGrid.TerrainAt(intVec)) || IsRimGround(map, aBBandMap, terrainGrid, intVec)) && TryPickLedgeGround(map, aBBandMap, terrainGrid, aB_MountainTop, intVec, out var def, out var sample, out int drop) && SectionLayer_ABMountainCap.LedgeInteriorTileFor(map, aBBandMap, intVec) != null)
                     {
-                        Material material = terrainGrid.GetMaterial(def, sample.IsValid && sample.IsPolluted(map) && def.graphicPolluted != BaseContent.BadGraphic, sample.IsValid ? terrainGrid.ColorAt(sample) : null);
+                        Material material = terrainGrid.GetMaterial(def, sample.IsValid && SectionLayer_ABMountainCap.DrawsPolluted(map, sample) && def.graphicPolluted != BaseContent.BadGraphic, sample.IsValid ? terrainGrid.ColorAt(sample) : null);
                         Material material2 = IsOpenLedge(terrainGrid.TerrainAt(intVec)) ? GroundClone(material) : RimGroundClone(material);
                         if (material2 != null)
                         {
@@ -208,9 +208,11 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
                         // The rock's rough terrain stands for an open ledge beside the wall, or
                         // mountain top seen through a drop; the cap draws both as flat rock, so
                         // the wall's rounded corners show flat rock. Other ground shows itself.
-                        Material material4 = !sample2.IsValid && def2 == building.def.building?.naturalTerrain
-                            ? SectionLayer_ABMountainCap.FlatRockField(building.def) : null;
-                        material4 = material4 ?? terrainGrid.GetMaterial(def2, sample2.IsValid && sample2.IsPolluted(map) && def2.graphicPolluted != BaseContent.BadGraphic, sample2.IsValid ? terrainGrid.ColorAt(sample2) : null);
+                        bool polluted2 = sample2.IsValid && SectionLayer_ABMountainCap.DrawsPolluted(map, sample2);
+                        Material material4 = def2 == building.def.building?.naturalTerrain
+                            && (!sample2.IsValid || IsOpenLedge(terrainGrid.TerrainAt(sample2)))
+                            ? SectionLayer_ABMountainCap.FlatRockField(building.def, polluted2) : null;
+                        material4 = material4 ?? terrainGrid.GetMaterial(def2, polluted2 && def2.graphicPolluted != BaseContent.BadGraphic, sample2.IsValid ? terrainGrid.ColorAt(sample2) : null);
                         Material material5 = GroundClone(material4);
                         if (material5 != null)
                         {
@@ -416,13 +418,14 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
             }
 
             // An open ledge beside the rock: the rock's rough terrain, which the caller swaps
-            // for the flat rock the cap draws the ledge with when the rock has an atlas.
+            // for the flat rock the cap draws the ledge with when the rock has an atlas. The
+            // ledge is the sample, for its pollution.
             if (IsOpenLedge(terrainDef2))
             {
                 if (terrainDef != null)
                 {
                     def = terrainDef;
-                    sample = IntVec3.Invalid;
+                    sample = intVec;
                     return true;
                 }
             }
