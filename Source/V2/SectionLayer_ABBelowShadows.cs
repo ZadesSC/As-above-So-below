@@ -156,7 +156,10 @@ namespace AsAboveSoBelow
         /// So each floor's things shade that floor and nothing nearer the viewer.
         ///
         /// These queues are shared with vanilla: the Tornado draws at 3176 and the OrbitalBeam
-        /// at 3177, and Odyssey's gravship shadow at 3176 (tied with the level 0 mask). Anomaly's
+        /// at 3177, and Odyssey's gravship shadow at 3176 (tied with the level 0 mask). The tie is
+        /// harmless in either order: the masks write only stencil bit 4, with no colour or depth,
+        /// and the gravship shadow tests only bit 128, which GravshipMask writes at 3160
+        /// (Shaders.Map.xml). Anomaly's
         /// darkness and the gravship body draw at 3180, so the levels stop at
         /// <see cref="MaxLevels"/>: shadows from three or more levels down share the
         /// two-level queue and can fall on solids two levels down. The deepest level has no
@@ -307,10 +310,10 @@ namespace AsAboveSoBelow
         /// <summary>The view grown against the sun vector, as vanilla's SunShadows layer does, so
         /// a section off screen whose shadows land on screen is drawn.
         ///
-        /// Only Section.DrawDynamicSections calls this, for sections out of view, just before
-        /// it draws them. Section.TryUpdate regenerates only sections in view and leaves the
-        /// others dirty, so a dirty layer that will be drawn is regenerated here first, and
-        /// Dirty is cleared as TryUpdate does.</summary>
+        /// Side effect: this can regenerate the layer. Only Section.DrawDynamicSections calls
+        /// it, for sections out of view, just before it draws them. Section.TryUpdate
+        /// regenerates only sections in view and leaves the others dirty, so a dirty layer that
+        /// will be drawn is regenerated here first, and Dirty is cleared as TryUpdate does.</summary>
         public override bool ShouldDrawDynamic(CellRect view)
         {
             if (!section.CellRect.Overlaps(SunShadowsViewRect(section.map, view)))
