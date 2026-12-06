@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "e53b6ccdfc6205c8f72583d3626febe1c2b92e249f1960a85fae3c9aa7185c75",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "2db75e6ef2305696a3a96ee8446aa8b3ca0909ac2b8de746255277a7146fd209",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -166,7 +166,7 @@
     "Source/V2/ABMechCommandRange.cs": "0e6e0fc10a5126c5ec9df4f579f1740db102fef6e20a1336d630eb5248474fcc",
     "Source/V2/ABMinedRockLookup.cs": "24ef7664ffb196e38531fb11edfcbc42a0460fa9c7179dec541392429d6ea0da",
     "Source/V2/ABMouseDescend.cs": "6032173991c51cefca0797cad5ded9f9953cc81233b2cc8c200d0c4c176d566a",
-    "Source/V2/ABNineFan.cs": "0171b63535d0e928b74fc2c028aa6c20bb0810041a24a342ae7c017126d85460",
+    "Source/V2/ABNineFan.cs": "7829ccbff1a5e8efa2e4f429d88a52a40e01c3137494d0fa06466b85629ea6f3",
     "Source/V2/ABOrbitRules.cs": "651e96e50abbb927cf37cb6f1adc3f089f0111f4d24485a3dd229c46e610f993",
     "Source/V2/ABOrbitalDebrisBands.cs": "ce96d8cb6ecdde7c2fe2ad108419363c83dc8c3c8782375a1d75a2f49206224c",
     "Source/V2/ABPathBandScope.cs": "28d6aa420d6948b956698bf620e4a07f23cead09ecfba20ec5ee5c87fa531106",
@@ -237,8 +237,8 @@
     "Source/V2/SectionLayer_ABBelowV2.cs": "c1ab4ec3fbcb62b478aca34f4d471d8b375d9eb45a4cda66cbb28df74e3fa055",
     "Source/V2/SectionLayer_ABCapSnow.cs": "e5be1a3dd9141dad06ca1060f8bd3c1f2a437e983810c313e02cee6bc99c6187",
     "Source/V2/SectionLayer_ABDepthShade.cs": "49eb57529451497d6ffa1a49e029adf42534d9702f82e1c60db50bcea4fe81b0",
-    "Source/V2/SectionLayer_ABMountainCap.cs": "48a492f5c0d67d94476f1aa10672ef7050eaf9421ec20a582efcf9ecbf9e1f7a",
-    "Source/V2/SectionLayer_ABRockRootFill.cs": "d620f47fe2bfbe44aed8ceecbc9ca7f08e83cd00ef55147f9434e170acb1f656",
+    "Source/V2/SectionLayer_ABMountainCap.cs": "f9bad37ef6c5349e244d658d153d8533a23937dc11bea4e9bd80edaa0414c8b0",
+    "Source/V2/SectionLayer_ABRockRootFill.cs": "08cf3ef3f6717c6278f4661f36faf357e9c6edcfd6eea75c6b1af73286dcdf9a",
     "Source/V2/Showcase.cs": "f22b1218c962cfc97aa1eb6f776db0dea96b249217a3ca6a55e1244a98e2fdab",
     "Source/V2/ShowcaseUnloadWatcher.cs": "75c57490e684feba43439313f59a34ccebeabcfb1eb8b54f2e7f544347768043",
     "Source/VehicleRamps/AASBVehicleRamps.csproj": "2659816ceef590ea846bc99a2572d573fb610d846094d3c65daaa7757055c3e0",
