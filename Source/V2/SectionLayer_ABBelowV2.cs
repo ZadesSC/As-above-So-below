@@ -1000,34 +1000,27 @@ namespace AsAboveSoBelow
                         {
                             break; // nothing above a gutter column can look down it
                         }
-                        // A structural change also reaches the cells beside the column when any cell
-                        // around it is see-through: the view's edge fades, the root fill and the depth
-                        // shade's rim read the floor below one cell sideways of what they look through,
-                        // and that cell may be in another section. (The two-argument overload only
-                        // does this for Buildings, Fog and Roofs, never for our flags.)
+                        // A structural change also reaches the cells beside the column when a cell
+                        // within two of it is see-through. The view's edge fades, the root fill and
+                        // the depth shade's rim read the floor below one cell sideways of what they
+                        // look through, and a solid cell's lower sun shadow borrows its drop from a
+                        // see-through neighbour and reads the rocks beside the cell under it; any of
+                        // those cells may be in another section. (The two-argument overload only does
+                        // this for Buildings, Fog and Roofs, never for our flags.)
                         bool openAround = AnyOpenAround(map, bands, above);
-                        map.mapDrawer.MapMeshDirty(above, upFlags, regenAdjacentCells: structural && openAround, regenAdjacentSections: false);
+                        bool beside = structural && (openAround || AnyOpenWithin(map, bands, above, 2));
+                        map.mapDrawer.MapMeshDirty(above, upFlags, regenAdjacentCells: beside, regenAdjacentSections: false);
                         steps++;
-                        // ⚠ THE ASCENT RULE - the inverse of ABBands.TryResolveVisibleBelow,
-                        // and it was missing here while the descent rule was being enforced
-                        // in ten other places. A band can only show this cell if EVERY level
-                        // between them is see-through; the first opaque floor, rooftop or
-                        // mountain cap hides it from that band AND from every band above.
-                        //
-                        // Mirroring past that point invalidated sections that provably
-                        // cannot display the change. It is the most expensive kind of waste
-                        // this codebase has, because the unit is not a cell but a SECTION
-                        // REGENERATION: on a seven-band map, one mined rock rebuilt six
-                        // section stacks, each running seven of our layers plus vanilla's -
-                        // and the lighting layer allocated a fresh Unity Mesh per section on
-                        // top. Steady-state fps never showed it; it lands entirely in the
-                        // hitches during mining and construction.
-                        //
-                        // The FIRST step above is deliberately unconditional:
-                        // SectionLayer_ABMountainCap derives its cap from the band exactly
-                        // one Slot below whether that cell is see-through or not, so band + 1
-                        // must always be told regardless of what the ascent rule says.
-                        if (!openAround)
+                        // The climb stops at the first floor with nothing see-through around the
+                        // column: no floor above can see down to the change through it. The first
+                        // step is always taken, as the mountain cap derives from the floor exactly
+                        // one below whether or not it is see-through. One exception: the view draws
+                        // through mass (BuildDepthStack) and shows the floor under it wherever the
+                        // mass fill is eroded, which needs nothing see-through on this floor. So a
+                        // structural change under mass also climbs to the next floor when there
+                        // is something open there to look down from, or more mass to look through.
+                        if (!openAround && !(structural && MassAround(map, above) && b + 1 < bands.bandCount
+                            && MayLookDown(map, bands, bands.Translate(loc, b + 1))))
                         {
                             break;
                         }
@@ -1169,6 +1162,27 @@ namespace AsAboveSoBelow
         /// Nine terrain reads per band is array indexing plus two reference compares. It buys
         /// back whole section regenerations, so the trade is not close.
         /// </summary>
+        /// <summary>Does a cell within one of <paramref name="c"/> carry mass, which the view
+        /// draws through?</summary>
+        private static bool MassAround(Map map, IntVec3 c)
+        {
+            for (int i = 0; i < 9; i++)
+            {
+                if (SectionLayer_ABMountainCap.CarriesMass(map, i == 8 ? c : c + GenAdj.AdjacentCells[i]))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Can a view on <paramref name="c"/>'s floor look down near it: a see-through
+        /// cell or mass within one, outside the gutter?</summary>
+        private static bool MayLookDown(Map map, ABBandMap bands, IntVec3 c)
+        {
+            return c.InBounds(map) && !bands.InGutter(c) && (AnyOpenAround(map, bands, c) || MassAround(map, c));
+        }
+
         private static bool AnyOpenAround(Map map, ABBandMap bands, IntVec3 c)
         {
             TerrainGrid terrain = map.terrainGrid;
