@@ -524,6 +524,16 @@ namespace AsAboveSoBelow
         /// <summary>True when the cell's <see cref="ReachKey"/> differs from the one last seen
         /// for it, and records the new one. The keys are first read for the whole floor on the
         /// first call, when this cell's earlier key is unknown, so it counts as changed.</summary>
+        /// <summary>Marks the cell's reach key unknown, so its next dirty counts as a change.</summary>
+        internal static void ForgetReachKey(Map map, IntVec3 c)
+        {
+            byte[] keys = map != null ? ABBands.CompOf(map)?.reachKeys : null;
+            if (keys != null && c.InBounds(map))
+            {
+                keys[map.cellIndices.CellToIndex(c)] = 0;
+            }
+        }
+
         private static bool ReachKeyChanged(Map map, ABBandMap bands, IntVec3 loc)
         {
             if (!OnlyOnReachChange)
