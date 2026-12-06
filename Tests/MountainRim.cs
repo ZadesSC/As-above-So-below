@@ -2938,69 +2938,88 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             new { same = a1 == a2, sameQueued = qa1 == qa2, swapped = a1 != b1, swappedQueued = qa1 != qb1 });
     }
 
-    /// <summary>A +1 mass rim cell where the rock root fill draws the ground past the rim: the cap leaves its flat
-    /// rock field out there. With the root fill broken, or its ledge tile switch off, the root fill draws nothing, so
-    /// the cap must draw its field on the cell.</summary>
-    static void CapFieldWithoutRootFill(Context c, Map map, ABBandMap bands)
+    // Drawn somewhere in the cell: a triangle holds one of five points in it (fields may be merged quads).
+    static bool CoversCell(LayerSubMesh s, IntVec3 x) => new[] { (0.5f, 0.5f), (0.25f, 0.25f), (0.75f, 0.25f), (0.25f, 0.75f), (0.75f, 0.75f) }
+        .Any(p => HoldsPoint(s, x.x + p.Item1, x.z + p.Item2));
+
+    /// <summary>The cap draws its flat rock field in the cell.</summary>
+    internal static bool CapFieldAt(Map map, IntVec3 x) => map.mapDrawer.SectionAt(x).GetLayer(typeof(SectionLayer_ABMountainCap)).subMeshes
+        .Any(s => s.material != null && s.material.name.StartsWith("AB_FlatRockField_") && s.verts.Count > 0 && CoversCell(s, x));
+
+    /// <summary>The root fill draws the ground past the rim in the cell. It prints that ground at its own cells and
+    /// moves it up by its drop when drawn. False while the layer is not visible (broken).</summary>
+    internal static bool RootDrawsAt(Map map, IntVec3 x)
     {
-        CellRect band = bands.RectOfBand(bands.surfaceBand + 1);
+        SectionLayer l = map.mapDrawer.SectionAt(x).GetLayer(typeof(SectionLayer_ABRockRootFill));
+        if (!l.Visible)
+            return false;
+        var drops = (AccessTools.Field(typeof(ABProjectedSectionLayer), "projectedInOrder")?.GetValue(l) as List<(LayerSubMesh mesh, int drop)>)
+            ?.ToDictionary(e => e.mesh, e => e.drop);
+        return l.subMeshes.Any(s => s.verts.Count > 0
+            && CoversCell(s, new IntVec3(x.x, 0, x.z - (drops != null && drops.TryGetValue(s, out int d) ? d : 0))));
+    }
+
+    /// <summary>Visible +1 mass cells past which the root fill can pick ground (both builds have these tests).
+    /// <paramref name="withTile"/>: only those that also have the ledge tile the root fill needs.</summary>
+    internal static List<IntVec3> RimCells(Map map, ABBandMap bands, bool withTile)
+    {
         Type rootT = typeof(SectionLayer_ABRockRootFill);
-        TerrainGrid tg = map.terrainGrid;
-        // Drawn somewhere in the cell: a triangle holds one of five points in it (fields may be merged quads).
-        bool Covers(LayerSubMesh s, IntVec3 x) => new[] { (0.5f, 0.5f), (0.25f, 0.25f), (0.75f, 0.25f), (0.25f, 0.75f), (0.75f, 0.75f) }
-            .Any(p => HoldsPoint(s, x.x + p.Item1, x.z + p.Item2));
-        bool Field(IntVec3 x) => map.mapDrawer.SectionAt(x).GetLayer(typeof(SectionLayer_ABMountainCap)).subMeshes
-            .Any(s => s.material != null && s.material.name.StartsWith("AB_FlatRockField_") && s.verts.Count > 0 && Covers(s, x));
-        // The root fill prints the ground past the rim at that ground's own cells, moved up by its drop when drawn.
-        FieldInfo order = AccessTools.Field(typeof(ABProjectedSectionLayer), "projectedInOrder");
-        bool RootDraws(IntVec3 x)
-        {
-            SectionLayer l = map.mapDrawer.SectionAt(x).GetLayer(rootT);
-            var drops = (order?.GetValue(l) as List<(LayerSubMesh mesh, int drop)>)?.ToDictionary(e => e.mesh, e => e.drop);
-            return l.subMeshes.Any(s => s.verts.Count > 0
-                && Covers(s, new IntVec3(x.x, 0, x.z - (drops != null && drops.TryGetValue(s, out int d) ? d : 0))));
-        }
-        // Both builds have these: the ground the root fill picks past the rim, and the ledge tile it needs.
         MethodInfo pick = AccessTools.Method(rootT, "TryPickLedgeGround");
         MethodInfo interior = AccessTools.Method(typeof(SectionLayer_ABMountainCap), "LedgeInteriorTileFor");
-        IntVec3 cell = IntVec3.Invalid;
-        int picked = 0;
-        var holes = new List<string>();
-        foreach (IntVec3 x in band.ContractedBy(2))
+        TerrainGrid tg = map.terrainGrid;
+        var cells = new List<IntVec3>();
+        foreach (IntVec3 x in bands.RectOfBand(bands.surfaceBand + 1).ContractedBy(2))
         {
             if (tg.TerrainAt(x) != ABDefOf.AB_MountainTop || bands.InGutter(x) || map.fogGrid.IsFogged(x) || x.GetEdifice(map) != null)
                 continue;
             if (!(bool)pick.Invoke(null, new object[] { map, bands, tg, ABDefOf.AB_MountainTop, x, null, null, null }))
                 continue;
-            bool root = RootDraws(x), field = Field(x);
-            // A cell drawn by neither: a hole showing the floor below.
-            if (!root && !field)
-                holes.Add(x.ToString());
-            if (interior.Invoke(null, new object[] { map, bands, x }) == null)
+            if (withTile && interior.Invoke(null, new object[] { map, bands, x }) == null)
                 continue;
-            picked++;
-            if (!cell.IsValid && root && !field)
-                cell = x;
+            cells.Add(x);
         }
+        return cells;
+    }
+
+    /// <summary>Updates the map's sections as in play, then draws those holding the cells.</summary>
+    internal static void UpdateAndDraw(Map map, IEnumerable<IntVec3> cells)
+    {
+        Flush(map);
+        foreach (Section s in cells.Select(x => map.mapDrawer.SectionAt(x)).Distinct())
+            s.DrawSection();
+    }
+
+    /// <summary>A +1 mass rim cell where the rock root fill draws the ground past the rim: the cap leaves its flat
+    /// rock field out there. With its ledge tile switch off the root fill draws nothing, so the cap must draw its
+    /// field. The root fill is then switched off and on with the dev action, from this map and from another one.
+    /// After each switch this map updates and draws as in play: every rim cell must have the root fill or the cap's
+    /// field, and the chosen cell has the field while the root fill is off, and the root fill and no field while
+    /// it is on.</summary>
+    static void CapFieldWithoutRootFill(Context c, Map map, ABBandMap bands)
+    {
+        Type rootT = typeof(SectionLayer_ABRockRootFill);
+        var all = RimCells(map, bands, false);
+        var holes = all.Where(x => !RootDrawsAt(map, x) && !CapFieldAt(map, x)).Select(x => x.ToString()).ToList();
         c.Event("cap-field-root-fill-holes", new { count = holes.Count, cells = holes.Take(20).ToArray() });
         Check(c, "no +1 mass cell past which the root fill could pick ground is left without both the cap's rock field and the root fill",
             holes.Count == 0, new { count = holes.Count, cells = holes.Take(20).ToArray() });
+        var rims = RimCells(map, bands, true);
+        IntVec3 cell = rims.Where(x => RootDrawsAt(map, x) && !CapFieldAt(map, x)).DefaultIfEmpty(IntVec3.Invalid).First();
         if (!cell.IsValid)
         {
-            Check(c, "a +1 mass rim cell where the root fill draws the ground past the rim and the cap leaves its field out exists", false, new { picked });
+            Check(c, "a +1 mass rim cell where the root fill draws the ground past the rim and the cap leaves its field out exists", false, new { picked = rims.Count });
             return;
         }
         FieldInfo broken = AccessTools.Field(rootT, "broken");
         FieldInfo enabled = AccessTools.Field(rootT, "Enabled");
         FieldInfo ledge = AccessTools.Field(typeof(SectionLayer_ABMountainCap), "LedgeRockTile");
-        Section sec = map.mapDrawer.SectionAt(cell);
-        SectionLayer cap = sec.GetLayer(typeof(SectionLayer_ABMountainCap));
+        SectionLayer cap = map.mapDrawer.SectionAt(cell).GetLayer(typeof(SectionLayer_ABMountainCap));
         bool withLedgeOff;
         try
         {
             ledge.SetValue(null, false);
             cap.Regenerate();
-            withLedgeOff = Field(cell);
+            withLedgeOff = CapFieldAt(map, cell);
         }
         finally
         {
@@ -3010,62 +3029,47 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         c.Event("cap-field-ledge-off", new { cell = cell.ToString(), withLedgeOff });
         Check(c, "the cap draws its rock field on a rim cell when its ledge tile is off", withLedgeOff, new { withLedgeOff });
 
-        // The root fill switched off with the dev action, back on, and broken, each with another map current. This map
-        // then updates and draws as in play, with no forced rebuild.
         Map other = Find.Maps.FirstOrDefault(m => m != map);
-        if (other == null)
+        MethodInfo toggle = typeof(ABMod).Assembly.GetTypes().Select(t => AccessTools.Method(t, "V2ToggleRockRootFill")).FirstOrDefault(m => m != null);
+        if (other == null || toggle == null)
         {
-            Check(c, "a second map exists for the root fill check", false);
+            Check(c, "a second map and the root fill toggle exist", false, new { other = other != null, toggle = toggle != null });
             return;
         }
-        MethodInfo toggle = typeof(ABMod).Assembly.GetTypes().Select(t => AccessTools.Method(t, "V2ToggleRockRootFill")).FirstOrDefault(m => m != null);
-        // The handler the root fill runs when it throws; without it, all the old handler did was set the flag.
-        MethodInfo breakIt = AccessTools.Method(rootT, "Break");
-        MethodInfo changed = AccessTools.Method(rootT, "RootFillChanged");
-        bool Update()
+        var steps = new List<object>();
+        bool allGood = true;
+        void Step(string name, Map from, bool wantOn)
         {
-            Flush(map);
-            sec.DrawSection();
-            return Field(cell);
-        }
-        void OnOther(Action a)
-        {
-            Current.Game.CurrentMap = other;
-            try { a(); }
+            Current.Game.CurrentMap = from;
+            try { toggle.Invoke(null, null); }
             finally { Current.Game.CurrentMap = map; }
+            UpdateAndDraw(map, rims);
+            bool on = (bool)enabled.GetValue(null);
+            var gaps = rims.Where(x => !RootDrawsAt(map, x) && !CapFieldAt(map, x)).Select(x => x.ToString()).ToList();
+            bool root = RootDrawsAt(map, cell), field = CapFieldAt(map, cell);
+            bool good = on == wantOn && gaps.Count == 0 && (wantOn ? root && !field : field);
+            allGood &= good;
+            steps.Add(new { name, on, gaps = gaps.Count, firstGaps = gaps.Take(5).ToArray(), root, field, good });
         }
-        bool off = false, on = true, whenBroken = false;
         try
         {
-            OnOther(() => toggle.Invoke(null, null));
-            off = Update();
-            OnOther(() => toggle.Invoke(null, null));
-            on = Update();
-            OnOther(() =>
-            {
-                if (breakIt != null)
-                    breakIt.Invoke(null, new object[] { null });
-                else
-                    broken.SetValue(null, true);
-            });
-            whenBroken = Update();
+            Step("off from this map", map, false);
+            Step("on from the other map", other, true);
+            Step("off from the other map", other, false);
+            Step("on from this map", map, true);
         }
         finally
         {
             Current.Game.CurrentMap = map;
             broken.SetValue(null, false);
             enabled.SetValue(null, true);
-            if (changed != null)
-                changed.Invoke(null, new object[] { null });
-            else
-                foreach (Map m in Find.Maps)
-                    m.mapDrawer.WholeMapChanged(Flag("AB_DepthShade"));
-            Flush(map);
-            Flush(other);
+            foreach (Map m in Find.Maps)
+                if (m.mapDrawer != null && AccessTools.Field(typeof(MapDrawer), "sections").GetValue(m.mapDrawer) != null)
+                    m.mapDrawer.RegenerateEverythingNow();
         }
-        c.Event("cap-field-root-fill", new { cell = cell.ToString(), other = other.uniqueID, toggle = toggle != null, breakHandler = breakIt != null, off, on, whenBroken });
-        Check(c, "with the root fill switched off or broken on another map, this map's cap draws its rock field on a rim cell after a normal update, and drops it when the root fill is back on",
-            toggle != null && off && !on && whenBroken, new { off, on, whenBroken });
+        c.Event("cap-field-root-fill", new { cell = cell.ToString(), other = other.uniqueID, rims = rims.Count, steps });
+        Check(c, "with the root fill switched off and on from this map and another, every rim cell keeps the root fill or the cap's field after a normal update, and the root fill draws where the cap drops its field",
+            allGood, steps);
     }
 
     /// <summary>True when one of the submesh's triangles holds the point (x, z).</summary>
@@ -3748,7 +3752,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
     }
 
     /// <summary>Regenerates every dirty section through vanilla's own update.</summary>
-    static void Flush(Map map)
+    internal static void Flush(Map map)
     {
         foreach (Section s in ((Section[,])AccessTools.Field(typeof(MapDrawer), "sections").GetValue(map.mapDrawer)))
             s.TryUpdate(CellRect.WholeMap(map));
@@ -5485,4 +5489,126 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
     }
 
     public override void Teardown(Context c) => RimShots.Stop();
+}
+
+// Round 3 of the #131 review: the rock root fill failing for real. Uses MountainRimFixture (same host config and
+// contract).
+//
+//   aasb.root-fill-break  A test hook makes the root fill's next regeneration throw, first while a section updates as
+//                         in play, then while the map's sections are built from scratch. Each time the original
+//                         error must be logged once with no second error, and the cap must draw its rock field on a
+//                         rim cell after a normal update. The run logs those errors on purpose, and rwtf counts every
+//                         error, so the run reports them as unexpected: the scenario records the errors it saw in its
+//                         own events.
+public sealed class RootFillBreakScenario : Rwtf.Scenario
+{
+    public override string Id => "aasb.root-fill-break";
+    public override string Intent => "A real root fill failure leaves every rim cell with the cap's rock field, and logs only the original error";
+    public override string[] SupportedGameVersions => new[] { "1.7" };
+    public override FixtureProvider Fixture => new MountainRimFixture();
+    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2" };
+
+    static bool checks = true;
+
+    static void Check(Context c, string name, bool ok, object detail = null)
+    {
+        if (checks)
+            c.Check(name, ok, detail);
+        else
+            c.Event("check-skipped", new { name, ok, detail });
+    }
+
+    static readonly List<string> errors = new List<string>();
+
+    static void OnLog(string text, string stack, LogType type)
+    {
+        if (type == LogType.Error || type == LogType.Exception || type == LogType.Assert)
+            lock (errors)
+                errors.Add(text ?? "");
+    }
+
+    /// <summary>Runs <paramref name="act"/> and returns the errors logged during it.</summary>
+    static List<string> ErrorsDuring(Action act, out Exception thrown)
+    {
+        thrown = null;
+        lock (errors)
+            errors.Clear();
+        Application.logMessageReceivedThreaded += OnLog;
+        try { act(); }
+        catch (Exception e) { thrown = e; }
+        finally { Application.logMessageReceivedThreaded -= OnLog; }
+        lock (errors)
+            return errors.ToList();
+    }
+
+    public override void Assert(Context c)
+    {
+        checks = c.Parameter("checks", "1") != "0";
+        Map map = c.Map;
+        var bands = ABBands.CompOf(map);
+        Type rootT = typeof(SectionLayer_ABRockRootFill);
+        FieldInfo hook = AccessTools.Field(rootT, "FailForTest");
+        FieldInfo broken = AccessTools.Field(rootT, "broken");
+        FieldInfo sectionsF = AccessTools.Field(typeof(MapDrawer), "sections");
+        FloorAboveScenario.Flush(map);
+        var rims = FloorAboveScenario.RimCells(map, bands, true);
+        IntVec3 cell = rims.Where(x => FloorAboveScenario.RootDrawsAt(map, x) && !FloorAboveScenario.CapFieldAt(map, x))
+            .DefaultIfEmpty(IntVec3.Invalid).First();
+        c.Event("root-fill-break-setup", new { hook = hook != null, rims = rims.Count, cell = cell.ToString() });
+        if (hook == null || !cell.IsValid)
+        {
+            Check(c, "the root fill has a test fault hook and a rim cell where it draws exists", false, new { hook = hook != null, cell = cell.ToString() });
+            return;
+        }
+        bool Original(string e) => e.Contains("Rock root fill failed") && e.Contains("test fault in the rock root fill");
+        void Restore()
+        {
+            hook.SetValue(null, 0);
+            broken.SetValue(null, false);
+            map.mapDrawer.RegenerateEverythingNow();
+            FloorAboveScenario.Flush(map);
+        }
+        try
+        {
+            // 1. While the cell's section updates as in play.
+            Section sec = map.mapDrawer.SectionAt(cell);
+            var updateErrors = ErrorsDuring(() =>
+            {
+                hook.SetValue(null, 1);
+                sec.dirtyFlags |= (ulong)ABDefOf.AB_BelowStructure;
+                sec.TryUpdate(sec.CellRect);
+                sec.DrawSection();
+            }, out Exception updateThrown);
+            bool updateBroken = (bool)broken.GetValue(null), updateField = FloorAboveScenario.CapFieldAt(map, cell);
+            c.Event("root-fill-break-update", new { errors = updateErrors.Select(e => e.Length > 300 ? e.Substring(0, 300) : e).ToArray(),
+                thrown = updateThrown?.Message, broken = updateBroken, field = updateField });
+            Check(c, "a root fill failure while its section updates logs the original error once, and that section's cap draws its field",
+                updateThrown == null && updateBroken && updateErrors.Count == 1 && Original(updateErrors[0]) && updateField,
+                new { errors = updateErrors.Count, original = updateErrors.Count > 0 && Original(updateErrors[0]), broken = updateBroken, field = updateField });
+            Restore();
+            bool restored = FloorAboveScenario.RootDrawsAt(map, cell) && !FloorAboveScenario.CapFieldAt(map, cell);
+
+            // 2. While the map's sections are built from scratch, as on a map's first draw.
+            foreach (Section s in (Section[,])sectionsF.GetValue(map.mapDrawer))
+                s?.Dispose();
+            sectionsF.SetValue(map.mapDrawer, null);
+            var buildErrors = ErrorsDuring(() =>
+            {
+                hook.SetValue(null, 1);
+                map.mapDrawer.RegenerateEverythingNow();
+            }, out Exception buildThrown);
+            bool buildBroken = (bool)broken.GetValue(null);
+            FloorAboveScenario.UpdateAndDraw(map, rims);
+            var gaps = rims.Where(x => !FloorAboveScenario.CapFieldAt(map, x)).Select(x => x.ToString()).ToList();
+            c.Event("root-fill-break-build", new { restored, errors = buildErrors.Select(e => e.Length > 300 ? e.Substring(0, 300) : e).ToArray(),
+                thrown = buildThrown?.Message, broken = buildBroken, rims = rims.Count, gaps = gaps.Count, firstGaps = gaps.Take(10).ToArray() });
+            Check(c, "a root fill failure while the map's sections are first built logs the original error once and no second error, and every rim cell gets the cap's field",
+                restored && buildThrown == null && buildBroken && buildErrors.Count == 1 && Original(buildErrors[0]) && gaps.Count == 0,
+                new { restored, errors = buildErrors.Count, original = buildErrors.Count > 0 && Original(buildErrors[0]), thrown = buildThrown?.Message, broken = buildBroken, gaps = gaps.Count });
+        }
+        finally
+        {
+            Restore();
+        }
+    }
 }
