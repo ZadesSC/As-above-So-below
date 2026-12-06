@@ -94,60 +94,6 @@ namespace AsAboveSoBelow
             return q >= 500 ? Mathf.Max(current, q) : current;
         }
 
-        /// <summary>Probe support: names the fill branch and material the cap
-        /// layer would use at one cell, plus the queue relationship against
-        /// the cap terrain underlay - so a "wrong look" report pins the
-        /// failing stage (branch choice, variant harvest, tint, or queue
-        /// inversion) without guesswork.</summary>
-        internal static string DebugCapFillInfo(Map sky, Map ground, IntVec3 c)
-        {
-            try
-            {
-                EnsureQueue();
-                ThingDef rock = GroundRockAt(ground, c) ?? FallbackRock(sky);
-                Graphic g = LiveGraphicFor(rock);
-                System.Text.StringBuilder sb = new System.Text.StringBuilder();
-                sb.Append("fill: rock=").Append(rock?.defName ?? "null")
-                    .Append(" graphic=").Append(g?.GetType().Name ?? "null")
-                    .Append(" drawSize=").Append(g != null ? g.drawSize.ToString() : "-");
-                if (g is Graphic_Linked)
-                {
-                    Material baseMat = AtlasBaseFor(rock);
-                    sb.Append(" branch=atlas baseMat=")
-                        .Append(baseMat != null ? baseMat.name : "NULL");
-                }
-                else
-                {
-                    Material[] variants = VariantsFor(rock);
-                    if (variants != null)
-                    {
-                        Material chosen = variants[StableCellIndex(c, variants.Length)];
-                        Material clone = QueueClone(chosen);
-                        sb.Append(" branch=variant count=").Append(variants.Length)
-                            .Append(" mat=").Append(chosen != null ? chosen.name : "NULL")
-                            .Append(" shader=").Append(chosen != null && chosen.shader != null ? chosen.shader.name : "-")
-                            .Append(" color=").Append(chosen != null ? chosen.color.ToString() : "-")
-                            .Append(" cloneQueue=").Append(clone != null ? clone.renderQueue : -1);
-                    }
-                    else
-                    {
-                        Material flat = AtlasBaseFor(rock);
-                        sb.Append(" branch=FALLBACK-FLAT mat=")
-                            .Append(flat != null ? flat.name : "NULL");
-                    }
-                }
-                Material capMat = ABDefOf.AB_MountainTop?.graphic?.MatSingle;
-                sb.Append(" lowQueue=").Append(lowQueue)
-                    .Append(" capTerrainQueue=").Append(capMat != null ? capMat.renderQueue : -1)
-                    .Append(" guard=").Append(ABGuard.On(ABGuard.Rendering) ? "on" : "OFF");
-                return sb.ToString();
-            }
-            catch (System.Exception e)
-            {
-                return "fill probe failed: " + e.Message;
-            }
-        }
-
         private static readonly AccessTools.FieldRef<Graphic_Linked, Graphic> SubGraphicRef =
             AccessTools.FieldRefAccess<Graphic_Linked, Graphic>("subGraphic");
 
@@ -304,81 +250,13 @@ namespace AsAboveSoBelow
             return clone;
         }
 
-        /// <summary>
-        /// DEV A/B SWITCH (debug action "AB2: toggle mass field fade") for the retracting
-        /// field.
-        ///
-        /// OFF restores the historical behaviour: the rock field is a full-cell opaque quad.
-        /// ON erodes it to the same neighbour rule the atlas tile's link mask uses, so the
-        /// fill ends underneath the stylised outline instead of squaring it off.
-        ///
-        /// The reported symptom, from a night shot of a multi-level mountain: "at the
-        /// mountain edges we get both the stylized black border of mineable rock AND the
-        /// square texture", compounding once per level because every level draws its own
-        /// field. The cause is that vanilla rock is ONLY the atlas tile - its transparent
-        /// rounded corners are the silhouette - while we draw an opaque quad underneath and
-        /// fill those corners back in.
-        /// </summary>
-        internal static bool MassFieldFadeEnabled = true;
-
-        /// <summary>
-        /// DEV A/B SWITCH (debug action "AB2: toggle mass depth cut") for the multi-level
-        /// descent.
-        ///
-        /// OFF resolves one level per column, the shared descent's own answer. ON keeps
-        /// descending THROUGH mass and stops at the first solid floor, drawing each level
-        /// deepest-first so a mountain reads as one mass continuing down instead of a stack of
-        /// tiers each lying on the next.
-        ///
-        /// ⚠ THIS IS THE ONE TOGGLE WITH A REAL RUNTIME COST. A column over deep mass emits up
-        /// to one fill and one outline PER LEVEL rather than one of each, and section
-        /// regeneration is this mod's documented hot spot (the unit of waste is a section
-        /// regenerate, not a cell). If a mountainous map ever starts stuttering while panning,
-        /// turn this off FIRST - it is the cheapest way to confirm or clear it.
-        /// </summary>
-        /// <summary>⚠ DEFAULTS ON, ACCEPTED ON LOOK ONLY (run #260, `massDepthCut=True` in the
-        /// bisect stamp, three stone types, Mountain+Caves). It briefly defaulted OFF while
-        /// the hole bug was open; that is no longer the shipped state.
-        ///
-        /// ⚠ THE FRAME COST WAS NEVER MEASURED. A column over deep mass emits up to one fill
-        /// and one outline PER LEVEL, and section regeneration is this mod's documented hot
-        /// spot. If a mountainous map stutters while panning, this is the FIRST switch to
-        /// throw - and if it turns out to be the cause, flipping this default back is the
-        /// whole fix.</summary>
-        internal static bool MassDepthCutEnabled = true;
-
-        /// <summary>Field clones for rock without an atlas: its rough terrain material,
-        /// re-queued to draw over the cap terrain, under everything else.</summary>
-        private static readonly Dictionary<Material, Material> fieldClones = new Dictionary<Material, Material>();
-
-        private static Material FieldClone(Material source)
-        {
-            if (source == null)
-            {
-                return null;
-            }
-            if (fieldClones.TryGetValue(source, out Material clone))
-            {
-                return clone;
-            }
-            if (fieldClones.Count > 512)
-            {
-                fieldClones.Clear();
-            }
-            clone = new Material(source) { renderQueue = lowQueue };
-            fieldClones[source] = clone;
-            return clone;
-        }
-
         /// <summary>Fade-capable field clone. Vanilla's generated stone terrains are
         /// <c>FadeRough</c> (`TerrainDefGenerator_Stone` sets it on both `_Rough` and
         /// `_RoughHewn`), so their materials already honour vertex alpha and carry the rough
         /// alpha-add mask that makes the retreating edge organic rather than a straight
         /// line. The swap below is for MODDED rock that ships a Hard-edged rough terrain:
         /// a Hard shader ignores vertex alpha outright, so without it the fan would render
-        /// as a full opaque square and the fix would silently do nothing on that rock.
-        /// Kept separate from <see cref="FieldClone"/> so the cap's opaque in-band quads
-        /// cannot change shader as a side effect.</summary>
+        /// as a full opaque square and the fix would silently do nothing on that rock.</summary>
         private static readonly Dictionary<Material, Material> fieldFadeClones = new Dictionary<Material, Material>();
 
         private static Material FieldFadeClone(Material source)
@@ -445,17 +323,12 @@ namespace AsAboveSoBelow
                     return false;
                 }
                 Material source = TerrainMaterialAt(map, rough, at);
-                mat = MassFieldFadeEnabled ? FieldFadeClone(source) : FieldClone(source);
+                mat = FieldFadeClone(source);
             }
             LayerSubMesh sub = ABProjectedSectionLayer.TerrainSubMesh(layer, mat, drop);
             if (sub == null)
             {
                 return false;
-            }
-            if (!MassFieldFadeEnabled)
-            {
-                AddTerrainQuad(sub, at, y, White, White);
-                return true;
             }
             bool[] covered = fieldCovered ?? (fieldCovered = new bool[9]);
             ABNineFan.CoverInterior(covered, n, s, e, w, sw, nw, ne, se);
@@ -550,34 +423,6 @@ namespace AsAboveSoBelow
                 Linked(map, source + IntVec3.North + IntVec3.West),
                 Linked(map, source + IntVec3.North + IntVec3.East),
                 Linked(map, source + IntVec3.South + IntVec3.East));
-        }
-
-        /// <summary>Terrain-mesh-shaped quad: verts + colors + tris, deliberately NO
-        /// uvs - terrain shaders sample world position, and per-quad uvs are the
-        /// documented muddy-smear trap. Terrain materials get their own submeshes, so
-        /// uv-free and uv-carrying geometry never share one mesh.</summary>
-        private static void AddTerrainQuad(LayerSubMesh sub, IntVec3 c, float y,
-            Color32 south, Color32 north)
-        {
-            if (sub == null)
-            {
-                return;
-            }
-            int n = sub.verts.Count;
-            sub.verts.Add(new Vector3(c.x, y, c.z));
-            sub.verts.Add(new Vector3(c.x, y, c.z + 1));
-            sub.verts.Add(new Vector3(c.x + 1, y, c.z + 1));
-            sub.verts.Add(new Vector3(c.x + 1, y, c.z));
-            sub.colors.Add(south);
-            sub.colors.Add(north);
-            sub.colors.Add(north);
-            sub.colors.Add(south);
-            sub.tris.Add(n);
-            sub.tris.Add(n + 1);
-            sub.tris.Add(n + 2);
-            sub.tris.Add(n);
-            sub.tris.Add(n + 2);
-            sub.tris.Add(n + 3);
         }
 
         public SectionLayer_ABMountainCap(Section section) : base(section)
@@ -831,23 +676,16 @@ namespace AsAboveSoBelow
 
         internal static RimSurface SurfaceOf(TerrainGrid grid, IntVec3 c, TerrainDef top)
         {
-            if (IsMassTerrain(top))
+            if (IsCapMassTerrain(top))
             {
                 return RimSurface.Mass;
             }
             TerrainDef under = grid.UnderTerrainAt(c);
             if (under != null)
             {
-                return IsMassTerrain(under) || IsNaturalGround(under) || IsMinedFloor(under) ? RimSurface.Floor : RimSurface.None;
+                return IsCapMassTerrain(under) || IsNaturalGround(under) || IsMinedFloor(under) ? RimSurface.Floor : RimSurface.None;
             }
             return IsNaturalGround(top) || IsMinedFloor(top) ? RimSurface.Ground : RimSurface.None;
-        }
-
-        /// <summary>Terrain the cap draws as rock: mountain top and the thin rock rooftop (it
-        /// looks like mountain top, #68). Mined floors keep vanilla's look.</summary>
-        internal static bool IsMassTerrain(TerrainDef t)
-        {
-            return IsCapMassTerrain(t);
         }
 
         /// <summary>A rock's mining leave-terrain (rough-hewn stone): vanilla draws it, and the
@@ -857,8 +695,8 @@ namespace AsAboveSoBelow
             return t != null && ABMinedRockLookup.TryGetMinedRockDef(t, out _);
         }
 
-        /// <summary>Sky-band terrain that is mountain mass with no edifice: mountain top and the
-        /// thin rock rooftop, which renders as mass (#68).</summary>
+        /// <summary>Sky-band terrain the cap draws as rock: mountain top and the thin rock
+        /// rooftop, which renders as mass (#68). Mined floors keep vanilla's look.</summary>
         internal static bool IsCapMassTerrain(TerrainDef t)
         {
             return t != null && (t == ABDefOf.AB_MountainTop || t == ABDefOf.AB_ThinRockRooftop);
@@ -1868,7 +1706,7 @@ namespace AsAboveSoBelow
                 return true;
             }
             TerrainDef t = grid.TerrainAt(c);
-            return IsMassTerrain(t);
+            return IsCapMassTerrain(t);
         }
 
         /// <summary>The GROUND map's rock def at (or beside) the column: the standing
@@ -2295,11 +2133,6 @@ namespace AsAboveSoBelow
             sub.tris.Add(vi + 2);
             sub.tris.Add(vi + 3);
         }
-        internal static int MassMaskForProbe(Map map, IntVec3 c)
-        {
-            return (MassLinked(map, c + IntVec3.North) ? 1 : 0) | (MassLinked(map, c + IntVec3.East) ? 2 : 0) | (MassLinked(map, c + IntVec3.South) ? 4 : 0) | (MassLinked(map, c + IntVec3.West) ? 8 : 0);
-        }
-
 
         internal static Material LedgeInteriorTileFor(Map map, ABBandMap bands, IntVec3 ledge)
         {

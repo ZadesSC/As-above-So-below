@@ -76,7 +76,7 @@ namespace AsAboveSoBelow
 
         public static string StateSummary()
         {
-            return "terrain=" + DrawBelowTerrain + " things=" + DrawBelowThings + " airMask=" + DrawBelowAirMask + " lighting=" + DrawBelowLighting + " belowWater=" + DrawBelowWater + " massFieldFade=" + SectionLayer_ABMountainCap.MassFieldFadeEnabled + " massDepthCut=" + SectionLayer_ABMountainCap.MassDepthCutEnabled + " rockRootFill=" + SectionLayer_ABRockRootFill.Enabled + " ledgeRockTile=" + SectionLayer_ABMountainCap.LedgeRockTile + " cornerFillers=" + SectionLayer_ABMountainCap.CornerFillersEnabled + " stoneBorder=" + SectionLayer_ABMountainCap.StoneBorderRule + " southStretch=" + SectionLayer_ABMountainCap.SouthFillerStretch + " shadowFix=" + SectionLayer_ABRockRootFill.ShadowFixActive;
+            return "terrain=" + DrawBelowTerrain + " things=" + DrawBelowThings + " airMask=" + DrawBelowAirMask + " lighting=" + DrawBelowLighting + " belowWater=" + DrawBelowWater + " rockRootFill=" + SectionLayer_ABRockRootFill.Enabled + " ledgeRockTile=" + SectionLayer_ABMountainCap.LedgeRockTile + " cornerFillers=" + SectionLayer_ABMountainCap.CornerFillersEnabled + " stoneBorder=" + SectionLayer_ABMountainCap.StoneBorderRule + " southStretch=" + SectionLayer_ABMountainCap.SouthFillerStretch + " shadowFix=" + SectionLayer_ABRockRootFill.ShadowFixActive;
         }
         internal static bool TracingAllowed => ABMod.Settings != null && ABMod.Settings.verboseLogging;
 

@@ -353,7 +353,7 @@ namespace AsAboveSoBelow
             // mass: they keep vanilla's look from every level.
             bool flag3 = SectionLayer_ABMountainCap.IsCapMassTerrain(terrainDef);
             bool flag4 = false;
-            if (mayErode && SectionLayer_ABMountainCap.MassFieldFadeEnabled && SectionLayer_ABMountainCap.TryMassFillCoverage(map, below, flag3, fanCovered))
+            if (mayErode && SectionLayer_ABMountainCap.TryMassFillCoverage(map, below, flag3, fanCovered))
             {
                 CellTerrain backdrop;
                 if (levels > 1)
@@ -421,7 +421,7 @@ namespace AsAboveSoBelow
         {
             depthCell[0] = first;
             int count = 1;
-            if (!SectionLayer_ABMountainCap.MassDepthCutEnabled || bands.Slot <= 0)
+            if (bands.Slot <= 0)
             {
                 return count;
             }
