@@ -2114,6 +2114,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             {
                 TwoFloors(c, map, bands, tg);
                 NoColumnRock(c, map, tg);
+                GroundRockChangeFromAbove(c, map, tg);
                 MassBesideFloors(c, map, tg);
             }
             if (upper >= 3)
@@ -2307,6 +2308,68 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         }
     }
 
+    /// <summary>A ground edit under a closed patch of floor +1's mountain top reaches the view from +2 through
+    /// vanilla's dirty-section update. With no natural rock in the column or beside it, the ground cell under the
+    /// block's centre is made a mined floor of a rock other than the map's fallback rock, so the cap's rock there is
+    /// that rock; laying wood over it turns the cap's rock to the fallback. The view from +2 must follow, though floor
+    /// +1 has no opening near the cell. Restores the rocks and terrain after.</summary>
+    static void GroundRockChangeFromAbove(Context c, Map map, TerrainGrid tg)
+    {
+        int slot = ABBands.CompOf(map).Slot;
+        IntVec3 g = Block(2).CenterCell, one = Up(map, g), two = Up(map, g, 2);
+        var capRock = AccessTools.Method(typeof(SectionLayer_ABMountainCap), "CapRockAt");
+        ThingDef CapRock() => (ThingDef)capRock.Invoke(null, new object[] { map, one, slot });
+        var removed = new List<(IntVec3 at, ThingDef def)>();
+        foreach (IntVec3 col in GenAdj.CellsAdjacent8Way(new TargetInfo(g, map)).Concat(new[] { g }))
+            for (IntVec3 x = col; x.z >= 0; x = new IntVec3(x.x, 0, x.z - slot))
+            {
+                Building rock = x.GetEdifice(map);
+                if (rock != null && rock.def.building != null && rock.def.building.isNaturalRock)
+                {
+                    removed.Add((x, rock.def));
+                    rock.DeSpawn();
+                }
+            }
+        map.roofCollapseBuffer.Clear();
+        TerrainDef was = tg.TerrainAt(g);
+        try
+        {
+            ThingDef fallback = CapRock();
+            ThingDef mined = new[] { "Limestone", "Marble", "Sandstone", "Slate", "Granite" }.Select(n => DefDatabase<ThingDef>.GetNamedSilentFail(n))
+                .First(d => d != null && d != fallback && d.building?.leaveTerrain != null);
+            tg.SetTerrain(g, mined.building.leaveTerrain);
+            Flush(map);
+            Subs(map, two, typeof(SectionLayer_ABBelowV2), true).ToList();
+            ThingDef before = CapRock();
+            List<string> MatsNow() => Subs(map, two, typeof(SectionLayer_ABBelowV2), false)
+                .Where(q => q.material != null && Enumerable.Range(0, q.tris.Count / 3).Any(i =>
+                {
+                    Vector3 m = (q.verts[q.tris[3 * i]] + q.verts[q.tris[3 * i + 1]] + q.verts[q.tris[3 * i + 2]]) / 3f;
+                    return m.x > one.x && m.x < one.x + 1 && m.z > one.z && m.z < one.z + 1;
+                })).Select(q => q.material.name).Distinct().OrderBy(n => n).ToList();
+            var matsBefore = MatsNow();
+            tg.SetTerrain(g, TerrainDefOf.WoodPlankFloor);
+            Flush(map);
+            ThingDef after = CapRock();
+            var matsAfter = MatsNow();
+            bool closed = !GenAdj.CellsAdjacent8Way(new TargetInfo(one, map)).Concat(new[] { one }).Any(x => ABBands.ShowsBelow(tg.TerrainAt(x)));
+            bool ok = closed && before == mined && after == fallback && matsBefore.Contains("AB_FlatRockField_" + mined.defName)
+                && matsAfter.Contains("AB_FlatRockField_" + fallback.defName) && !matsAfter.Contains("AB_FlatRockField_" + mined.defName);
+            c.Event("ground-rock-change-from-above", new { ground = g.ToString(), view = two.ToString(), mined = mined.defName,
+                fallback = fallback?.defName, before = before?.defName, after = after?.defName, closed, matsBefore, matsAfter });
+            Check(c, "laying a floor over a mined floor under closed mountain top turns the view from +2 to the cap's new rock", ok,
+                new { before = before?.defName, after = after?.defName, matsBefore, matsAfter });
+        }
+        finally
+        {
+            tg.SetTerrain(g, was);
+            foreach (var r in removed)
+                GenSpawn.Spawn(r.def, r.at, map);
+            map.roofCollapseBuffer.Clear();
+            Flush(map);
+        }
+    }
+
     /// <summary>From +2, a mountain top cell of floor +1 with laid floor to its south and west and mass to its north
     /// and east, and no rim tile beside it, draws as the cap draws it there: the flat rock field and no edge tile, as
     /// floors link with the mass (#19). Floor +1 around the mountain top block is made mountain top for this, so the
@@ -2352,12 +2415,13 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         }
         var drawn = layer.subMeshes.Where(s => IsShadowShader(s.material) && s.verts.Count > 0).ToList();
         var queues = drawn.Select(s => s.material.name + " q" + s.material.renderQueue).Distinct().OrderBy(n => n).ToArray();
-        // ShadowQueue clamps to the deepest level.
-        int deepest = (int)AccessTools.Method(typeof(SectionLayer_ABBelowShadows), "ShadowQueue").Invoke(null, new object[] { 99 });
-        bool onDeepest = drawn.All(s => s.material.renderQueue == deepest);
-        c.Event("three-floor-shadow-submeshes", new { view = view.ToString(), counts, shadowSubs, queues, deepest });
+        // Shadows three levels down share the two-level queue, 3179, and every mask draws before 3180.
+        const int deepest = 3179;
+        int maskMax = (int)AccessTools.Method(typeof(SectionLayer_ABBelowShadows), "MaskQueue").Invoke(null, new object[] { 99 });
+        bool onDeepest = drawn.All(s => s.material.renderQueue == deepest) && maskMax < 3180;
+        c.Event("three-floor-shadow-submeshes", new { view = view.ToString(), counts, shadowSubs, queues, deepest, maskMax });
         Check(c, "from three floors up, rebuilding the below layer over a ground wall keeps the same submeshes", drawn.Count > 0
-            && counts.Distinct().Count() == 1 && shadowSubs.Distinct().Count() == 1 && onDeepest, new { counts, shadowSubs, queues });
+            && counts.Distinct().Count() == 1 && shadowSubs.Distinct().Count() == 1 && onDeepest, new { counts, shadowSubs, queues, maskMax });
     }
 
     /// <summary>Shadow masks across section edges, through vanilla's dirty-section update: a cell 5 cells west of the
@@ -2431,7 +2495,9 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
 
     /// <summary>A terrain change on floor +1 one cell in from a section's south-west corner dirties the shadow mask and
     /// depth shade of the sections west, south and south-west of it on +1. Those private flags must not be mirrored up:
-    /// the matching sections on +2 stay clean, while the cell's own section on +2 is dirtied as usual.</summary>
+    /// the matching sections on +2 stay clean, while the cell's own section on +2 is dirtied as usual. With a slot of
+    /// 128 (9 more than a multiple of 17), a south or north reach dirty within 8 rows of a +1 section edge mirrors into
+    /// the cell's own +2 section, so only the west probe can tell the two builds apart.</summary>
     static void NoMirrorOfReachFlags(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
     {
         IntVec3 cell = new IntVec3(corner.x + 1, 0, corner.z + 3);

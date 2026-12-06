@@ -959,6 +959,10 @@ namespace AsAboveSoBelow
                     // it (a terrain change on the viewing level moves anchors too). Exactly
                     // the sections it covers, not a 3x3 block, and only for those columns.
                     DirtyMultiCellFootprints(map, bands, loc, fromBand, mirrorFlag);
+                    if ((dirtyFlags & ((ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings)) != 0)
+                    {
+                        steps += DirtyCapRockViews(map, bands, loc, fromBand, mirrorFlag);
+                    }
                     for (int b = fromBand + 1; b < bands.bandCount; b++)
                     {
                         IntVec3 above = bands.Translate(loc, b);
@@ -1006,6 +1010,83 @@ namespace AsAboveSoBelow
             {
                 mirroring = false;
                 Log.ErrorOnce(ABLog.Tag + " V2: dirty mirror threw: " + e, 762195871);
+            }
+        }
+
+        /// <summary>
+        /// A rock, or a mined floor, changing at <paramref name="loc"/> changes the rock the
+        /// cap resolves for the solid cells one floor up within one cell of it
+        /// (SectionLayer_ABMountainCap.CapRockAt reads the cell below and its neighbours),
+        /// and so their field, edge tiles and the rim fades within one more cell. Those cells
+        /// are drawn by the cap on that floor and by the below view of every floor above that
+        /// can see down to them, even when the floor between has no opening near loc, which
+        /// is where the ascent rule stops. Dirties the cells within two of loc's column on
+        /// the floor above when any of them is solid, then on each floor above while that
+        /// floor has an opening within two cells. Returns the number of floors dirtied.
+        /// </summary>
+        private static int DirtyCapRockViews(Map map, ABBandMap bands, IntVec3 loc, int fromBand, ulong flag)
+        {
+            int capBand = fromBand + 1;
+            if (capBand >= bands.bandCount)
+            {
+                return 0;
+            }
+            IntVec3 cap = bands.Translate(loc, capBand);
+            if (!cap.InBounds(map) || bands.InGutter(cap) || !AnyWithin(map, bands, cap, false))
+            {
+                return 0;
+            }
+            DirtyBox(map, cap, flag);
+            int floors = 1;
+            for (int b = capBand + 1; b < bands.bandCount; b++)
+            {
+                IntVec3 view = bands.Translate(loc, b);
+                if (!view.InBounds(map) || bands.InGutter(view) || !AnyWithin(map, bands, view, true))
+                {
+                    break;
+                }
+                DirtyBox(map, view, flag);
+                floors++;
+            }
+            return floors;
+        }
+
+        /// <summary>Is any cell within two of <paramref name="c"/> (outside the gutter)
+        /// see-through, or with <paramref name="open"/> false, solid?</summary>
+        private static bool AnyWithin(Map map, ABBandMap bands, IntVec3 c, bool open)
+        {
+            TerrainGrid terrain = map.terrainGrid;
+            for (int dx = -2; dx <= 2; dx++)
+            {
+                for (int dz = -2; dz <= 2; dz++)
+                {
+                    IntVec3 n = new IntVec3(c.x + dx, 0, c.z + dz);
+                    if (n.InBounds(map) && !bands.InGutter(n) && ABBands.ShowsBelow(terrain.TerrainAt(n)) == open)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Dirties every section the cells within two of <paramref name="c"/> fall in.
+        /// Sections are wider than the box, so its corners and centre reach all of them.</summary>
+        private static void DirtyBox(Map map, IntVec3 c, ulong flag)
+        {
+            for (int dx = -2; dx <= 2; dx += 2)
+            {
+                for (int dz = -2; dz <= 2; dz += 2)
+                {
+                    if (dx != 0 && dz != 0 || dx == 0 && dz == 0)
+                    {
+                        IntVec3 n = new IntVec3(c.x + dx, 0, c.z + dz);
+                        if (n.InBounds(map))
+                        {
+                            map.mapDrawer.MapMeshDirty(n, flag, regenAdjacentCells: false, regenAdjacentSections: false);
+                        }
+                    }
+                }
             }
         }
 
