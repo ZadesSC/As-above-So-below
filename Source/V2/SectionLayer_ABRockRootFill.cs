@@ -309,8 +309,10 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
     internal static void RootFillChanged(Map except)
     {
         ABCapMemo.Bump();
-        // AB_BelowStructure: listed by the root fill and the cap. AB_DepthShade: the cap's snow and sand.
-        ulong flags = (ulong)ABDefOf.AB_BelowStructure | (ulong)ABDefOf.AB_DepthShade;
+        // Every layer that reads the root fill's state: the root fill and the cap (AB_BelowStructure),
+        // the cap's snow and sand (AB_DepthShade), and the lower lighting, which bakes LitAsOpenEdge
+        // into its vertex colours (AB_BelowThings).
+        ulong flags = (ulong)ABDefOf.AB_BelowStructure | (ulong)ABDefOf.AB_DepthShade | (ulong)ABDefOf.AB_BelowThings;
         foreach (Map m in Find.Maps)
         {
             try
