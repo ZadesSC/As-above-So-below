@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using HarmonyLib;
 using RimWorld;
 using UnityEngine;
@@ -19,51 +20,112 @@ namespace AsAboveSoBelow
     /// cells (<see cref="Patch_SectionLayer_Snow_ABCap"/>), so no cell gets snow twice, and
     /// a rim cell matches the vanilla snow one row in.
     /// </summary>
-    public class SectionLayer_ABCapSnow : SectionLayer
+    public class SectionLayer_ABCapSnow : SectionLayer_ABCapCover
     {
-        /// <summary>Above the cap's fade fans (+0.05 over the Floor altitude).</summary>
-        private const float AltBias = 0.06f;
-
         private static readonly CachedTexture PollutedSnowTex = new CachedTexture("Other/SnowPolluted");
 
         private static Material snowClone;
+
+        public SectionLayer_ABCapSnow(Section section) : base(section, MapMeshFlagDefOf.Snow)
+        {
+        }
+
+        public override bool Visible => DebugViewSettings.drawSnow && base.Visible;
+
+        internal static Material SnowMaterial => QueuedClone(MatBases.Snow, ref snowClone);
+
+        protected override Material Material => SnowMaterial;
+
+        protected override Texture2D PollutedTexture => PollutedSnowTex.Texture;
+
+        protected override Type VanillaLayer => typeof(SectionLayer_Snow);
+
+        protected override float DepthAt(Map map, IntVec3 c) => map.snowGrid.GetDepth(c);
+
+        protected override List<List<int>> VertexWeights => SectionLayer_Snow.vertexWeights;
+    }
+
+    /// <summary>
+    /// Odyssey's windswept sand on the cells the mountain cap draws on: the same shape as
+    /// <see cref="SectionLayer_ABCapSnow"/>, with vanilla's sand fan and a clone of its sand
+    /// material. Vanilla's own sand is cleared on these cells
+    /// (<see cref="Patch_SectionLayer_Sand_ABCap"/>).
+    /// </summary>
+    public class SectionLayer_ABCapSand : SectionLayer_ABCapCover
+    {
+        private static readonly CachedTexture PollutedSandTex = new CachedTexture("Other/WindsweptSandPolluted");
+
+        private static Material sandClone;
+
+        public SectionLayer_ABCapSand(Section section) : base(section, MapMeshFlagDefOf.Sand)
+        {
+        }
+
+        public override bool Visible => ModsConfig.OdysseyActive && DebugViewSettings.drawSand && base.Visible;
+
+        internal static Material SandMaterial => QueuedClone(MatBases.Sand, ref sandClone);
+
+        protected override Material Material => SandMaterial;
+
+        protected override Texture2D PollutedTexture => PollutedSandTex.Texture;
+
+        protected override Type VanillaLayer => typeof(SectionLayer_Sand);
+
+        protected override float DepthAt(Map map, IntVec3 c) => ModsConfig.OdysseyActive ? c.GetSandDepth(map) : 0f;
+
+        protected override List<List<int>> VertexWeights => SectionLayer_Sand.vertexWeights;
+    }
+
+    /// <summary>A snow-like cover (snow, sand) drawn over the cap. See
+    /// <see cref="SectionLayer_ABCapSnow"/>.</summary>
+    public abstract class SectionLayer_ABCapCover : SectionLayer
+    {
+        /// <summary>Above the cap's fade fans (+0.05 over the Floor altitude).</summary>
+        private const float AltBias = 0.06f;
 
         private readonly float[] adjValues = new float[9];
 
         private readonly Color32[] fanColors = new Color32[9];
 
-        private static readonly int[] FanTris = { 7, 0, 1, 1, 2, 3, 3, 4, 5, 5, 6, 7, 7, 1, 8, 1, 3, 8, 3, 5, 8, 5, 7, 8 };
-
         private readonly bool[] capCells = new bool[17 * 17];
 
         private readonly bool[] lastCapCells = new bool[17 * 17];
 
-        public SectionLayer_ABCapSnow(Section section) : base(section)
+        protected SectionLayer_ABCapCover(Section section, MapMeshFlagDef cover) : base(section)
         {
-            // Snow for depth; terrain, buildings and fog for which cells the cap draws on.
-            relevantChangeTypes = (ulong)MapMeshFlagDefOf.Snow | (ulong)MapMeshFlagDefOf.Terrain
+            // The cover's own flag for depth; terrain, buildings and fog for which cells the
+            // cap draws on.
+            relevantChangeTypes = (ulong)cover | (ulong)MapMeshFlagDefOf.Terrain
                 | (ulong)MapMeshFlagDefOf.Buildings | (ulong)MapMeshFlagDefOf.FogOfWar;
         }
 
-        public override bool Visible => DebugViewSettings.drawSnow && ABGuard.On(ABGuard.Rendering);
+        public override bool Visible => ABGuard.On(ABGuard.Rendering);
 
-        internal static Material SnowMaterial
+        /// <summary>Over the cap's fades (up to its low queue + 43), under the cutout family.</summary>
+        internal static int CoverQueue => SectionLayer_ABMountainCap.LowQueue + 44;
+
+        protected abstract Material Material { get; }
+
+        protected abstract Texture2D PollutedTexture { get; }
+
+        protected abstract Type VanillaLayer { get; }
+
+        protected abstract float DepthAt(Map map, IntVec3 c);
+
+        protected abstract List<List<int>> VertexWeights { get; }
+
+        protected static Material QueuedClone(Material source, ref Material clone)
         {
-            get
+            if (source == null)
             {
-                Material source = MatBases.Snow;
-                if (source == null)
-                {
-                    return null;
-                }
-                if (snowClone == null)
-                {
-                    snowClone = new Material(source);
-                }
-                // Over the cap's fades (up to its low queue + 43), under the cutout family.
-                snowClone.renderQueue = SectionLayer_ABMountainCap.LowQueue + 44;
-                return snowClone;
+                return null;
             }
+            if (clone == null)
+            {
+                clone = new Material(source);
+            }
+            clone.renderQueue = CoverQueue;
+            return clone;
         }
 
         public override void Regenerate()
@@ -94,12 +156,12 @@ namespace AsAboveSoBelow
                 }
                 if (capChanged)
                 {
-                    // Vanilla's snow only regenerates on snow changes; clear it again on the
-                    // cells that just joined or left the cap.
-                    section.GetLayer(typeof(SectionLayer_Snow))?.Regenerate();
+                    // Vanilla's layer only regenerates on its own changes; clear it again on
+                    // the cells that just joined or left the cap.
+                    section.GetLayer(VanillaLayer)?.Regenerate();
                 }
 
-                Material mat = SnowMaterial;
+                Material mat = Material;
                 if (mat == null)
                 {
                     return;
@@ -107,7 +169,7 @@ namespace AsAboveSoBelow
                 LayerSubMesh sub = GetSubMesh(mat);
                 if (ModsConfig.BiotechActive)
                 {
-                    sub.material.SetTexture(ShaderPropertyIDs.PollutedTex, PollutedSnowTex.Texture);
+                    sub.material.SetTexture(ShaderPropertyIDs.PollutedTex, PollutedTexture);
                 }
                 float y = AltitudeLayer.Floor.AltitudeFor() + AltBias;
                 i = 0;
@@ -125,21 +187,20 @@ namespace AsAboveSoBelow
             }
             catch (Exception e)
             {
-                ABGuard.Disable(ABGuard.Rendering, e, "cap snow layer");
+                ABGuard.Disable(ABGuard.Rendering, e, GetType().Name);
             }
         }
 
-        /// <summary>Vanilla SectionLayer_Snow's fan for one cell: the same vertex order and
+        /// <summary>Vanilla's snow or sand fan for one cell: the same vertex order and
         /// triangles as SectionLayerGeometryMaker_Solid, the same depth and pollution averages.
-        /// Skipped when no vertex has snow.</summary>
+        /// Skipped when no vertex has any cover.</summary>
         private void AddCellFan(Map map, LayerSubMesh sub, IntVec3 c, float y)
         {
-            SnowGrid snow = map.snowGrid;
-            float own = snow.GetDepth(c);
+            float own = DepthAt(map, c);
             for (int k = 0; k < 9; k++)
             {
                 IntVec3 n = c + GenAdj.AdjacentCellsAndInsideForUV[k];
-                adjValues[k] = n.InBounds(map) ? snow.GetDepth(n) : own;
+                adjValues[k] = n.InBounds(map) ? DepthAt(map, n) : own;
             }
             Color32[] colors = fanColors;
             bool any = false;
@@ -157,31 +218,16 @@ namespace AsAboveSoBelow
             {
                 adjValues[k] = map.pollutionGrid.IsPolluted(c + GenAdj.AdjacentCellsAndInsideForUV[k]) ? 1f : 0f;
             }
-            int first = sub.verts.Count;
-            float x = c.x;
-            float z = c.z;
-            sub.verts.Add(new Vector3(x, y, z));
-            sub.verts.Add(new Vector3(x, y, z + 0.5f));
-            sub.verts.Add(new Vector3(x, y, z + 1f));
-            sub.verts.Add(new Vector3(x + 0.5f, y, z + 1f));
-            sub.verts.Add(new Vector3(x + 1f, y, z + 1f));
-            sub.verts.Add(new Vector3(x + 1f, y, z + 0.5f));
-            sub.verts.Add(new Vector3(x + 1f, y, z));
-            sub.verts.Add(new Vector3(x + 0.5f, y, z));
-            sub.verts.Add(new Vector3(x + 0.5f, y, z + 0.5f));
             for (int v = 0; v < 9; v++)
             {
-                sub.colors.Add(new Color32(Convert.ToByte(Average(v) * 255f), byte.MaxValue, byte.MaxValue, colors[v].a));
+                colors[v] = new Color32(Convert.ToByte(Average(v) * 255f), byte.MaxValue, byte.MaxValue, colors[v].a);
             }
-            for (int t = 0; t < FanTris.Length; t++)
-            {
-                sub.tris.Add(first + FanTris[t]);
-            }
+            ABNineFan.AddFan(sub, c.x, c.z, y, colors);
         }
 
         private float Average(int vertex)
         {
-            var weights = SectionLayer_Snow.vertexWeights[vertex];
+            var weights = VertexWeights[vertex];
             float sum = 0f;
             for (int m = 0; m < weights.Count; m++)
             {
@@ -197,10 +243,29 @@ namespace AsAboveSoBelow
     [HarmonyPatch(typeof(SectionLayer_Snow), nameof(SectionLayer_Snow.Regenerate))]
     public static class Patch_SectionLayer_Snow_ABCap
     {
+        private static void Postfix(SectionLayer_Snow __instance)
+        {
+            CapCoverClear.Clear(__instance, MatBases.Snow, "vanilla snow under the cap");
+        }
+    }
+
+    /// <summary>Clears vanilla's sand on the cells <see cref="SectionLayer_ABCapSand"/>
+    /// draws, as <see cref="Patch_SectionLayer_Snow_ABCap"/> does for snow.</summary>
+    [HarmonyPatch(typeof(SectionLayer_Sand), nameof(SectionLayer_Sand.Regenerate))]
+    public static class Patch_SectionLayer_Sand_ABCap
+    {
+        private static void Postfix(SectionLayer_Sand __instance)
+        {
+            CapCoverClear.Clear(__instance, MatBases.Sand, "vanilla sand under the cap");
+        }
+    }
+
+    internal static class CapCoverClear
+    {
         private static readonly AccessTools.FieldRef<SectionLayer, Section> SectionOf =
             AccessTools.FieldRefAccess<SectionLayer, Section>("section");
 
-        private static void Postfix(SectionLayer_Snow __instance)
+        internal static void Clear(SectionLayer layer, Material material, string what)
         {
             try
             {
@@ -208,7 +273,7 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
-                Section section = SectionOf(__instance);
+                Section section = SectionOf(layer);
                 Map map = section?.map;
                 ABBandMap bands = map != null ? ABBands.CompOf(map) : null;
                 if (bands == null || !bands.Banded || !SectionLayer_ABMountainCap.SectionHasUpperFloor(map, bands, section.CellRect))
@@ -216,9 +281,9 @@ namespace AsAboveSoBelow
                     return;
                 }
                 LayerSubMesh sub = null;
-                foreach (LayerSubMesh s in __instance.subMeshes)
+                foreach (LayerSubMesh s in layer.subMeshes)
                 {
-                    if (s.material == MatBases.Snow)
+                    if (s.material == material)
                     {
                         sub = s;
                         break;
@@ -257,7 +322,7 @@ namespace AsAboveSoBelow
             }
             catch (Exception e)
             {
-                ABGuard.Disable(ABGuard.Rendering, e, "vanilla snow under the cap");
+                ABGuard.Disable(ABGuard.Rendering, e, what);
             }
         }
     }
