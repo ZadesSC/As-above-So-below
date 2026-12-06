@@ -632,8 +632,8 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// <see cref="CapDrawsOn"/>, plus interior plateau ground beside a rim tile, where the cap
-        /// draws the rim's rock fade. The cap's snow and sand cover these cells in place of
+        /// <see cref="CapDrawsOn"/>, plus interior plateau ground beside a rim tile whose rock has
+        /// the flat fade, where the cap draws the rim's rock fade. The cap's snow and sand cover these cells in place of
         /// vanilla's, which draw under the fade.
         /// </summary>
         internal static bool CapCovers(Map map, ABBandMap bands, IntVec3 cell)
@@ -653,9 +653,11 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
+            // Only a rim whose rock has the flat fade draws one over this cell.
             for (int k = 0; k < 8; k++)
             {
-                if (IsRimTileCell(map, bands, cell + MeadowOffsets[k]))
+                IntVec3 n = cell + MeadowOffsets[k];
+                if (IsRimTileCell(map, bands, n) && TryFlatRock(CapRockAt(map, n, bands.Slot), out _))
                 {
                     return true;
                 }
@@ -983,7 +985,7 @@ namespace AsAboveSoBelow
         /// can switch it. Not a built rooftop or a laid floor.</summary>
         internal static bool ReadsGroundRock(Map map, ABBandMap bands, IntVec3 c)
         {
-            return CapSurfaceAt(map, bands, c, out _);
+            return IsCapMassTerrain(map.terrainGrid.TerrainAt(c)) || CapSurfaceAt(map, bands, c, out _);
         }
 
         /// <summary>A cell the cap draws an edge tile on.</summary>
@@ -1620,7 +1622,8 @@ namespace AsAboveSoBelow
         /// all, so nothing was failing to print - the decoration simply lived elsewhere.
         ///
         /// Interior cells (mask 15) draw no tile: the field under them already reads as rock.
-        /// They get only the meadow and rim rock fades, and return true. Cells holding natural
+        /// They get only the meadow and rim rock fades, and return true, whatever the rock's
+        /// graphic (a variant rock's sprite is an edge, as on the cap's own floor). Cells holding natural
         /// rock return false - their own wall sprite carries the edge, and the below view
         /// prints that itself.
         /// </summary>
@@ -1642,6 +1645,27 @@ namespace AsAboveSoBelow
             }
 
             EnsureQueue();
+            bool n = Linked(map, source + IntVec3.North);
+            bool e = Linked(map, source + IntVec3.East);
+            bool s = Linked(map, source + IntVec3.South);
+            bool w = Linked(map, source + IntVec3.West);
+            int mask = (n ? 1 : 0) | (e ? 2 : 0) | (s ? 4 : 0) | (w ? 8 : 0);
+            if (mask == 15)
+            {
+                // Interior, whatever the rock's graphic: the field below already reads as rock;
+                // only the fades go on top, as the cap draws it on its own floor.
+                if (fanScratch == null || adjScratch == null)
+                {
+                    return false;
+                }
+                // True even with no fade: the cap's rule makes this cell interior, so the mass
+                // representation must not add a lip or a variant sprite against floors and
+                // rooftops (#19).
+                EmitMeadowFadeAt(layer, map, grid, source, zOffset, altitude, fanScratch, adjScratch);
+                EmitRimRockFade(layer, map, bands, source, zOffset, altitude, fanScratch);
+                return true;
+            }
+
             ThingDef rock = GroundRockAt(map, source + new IntVec3(0, 0, -bands.Slot)) ?? FallbackRock(map);
             if (!(LiveGraphicFor(rock) is Graphic_Linked))
             {
@@ -1651,25 +1675,6 @@ namespace AsAboveSoBelow
             if (atlas == null)
             {
                 return false;
-            }
-
-            bool n = Linked(map, source + IntVec3.North);
-            bool e = Linked(map, source + IntVec3.East);
-            bool s = Linked(map, source + IntVec3.South);
-            bool w = Linked(map, source + IntVec3.West);
-            int mask = (n ? 1 : 0) | (e ? 2 : 0) | (s ? 4 : 0) | (w ? 8 : 0);
-            if (mask == 15)
-            {
-                // Interior: the field below already reads as rock; only the fades go on top.
-                if (fanScratch == null || adjScratch == null)
-                {
-                    return false;
-                }
-                // True even with no fade: the cap's rule makes this cell interior, so the mass
-                // representation must not add a lip against floors and rooftops (#19).
-                EmitMeadowFadeAt(layer, map, grid, source, zOffset, altitude, fanScratch, adjScratch);
-                EmitRimRockFade(layer, map, bands, source, zOffset, altitude, fanScratch);
-                return true;
             }
             Material tile = QueueClone(MaterialAtlasPool.SubMaterialFromAtlas(atlas, (LinkDirections)mask));
             LayerSubMesh tileMesh = tile != null ? layer.GetSubMesh(tile) : null;

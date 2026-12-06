@@ -2114,6 +2114,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             {
                 TwoFloors(c, map, bands, tg);
                 NoColumnRock(c, map, tg);
+                VariantInteriorFromAbove(c, map, bands, tg);
                 GroundRockChangeFromAbove(c, map, tg);
                 MassBesideFloors(c, map, tg);
             }
@@ -2743,8 +2744,9 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
     /// the variant rock ends R's rim: through vanilla's update, the fade on N must go, and the cap snow on R with it.
     /// Restores everything after.
     /// </summary>
-    static void RimRockTurnsVariant(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
+    static void RimRockTurnsVariant(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner, TerrainDef rimTerrain)
     {
+        bool mass = rimTerrain == ABDefOf.AB_MountainTop;
         int slot = bands.Slot;
         int cx = corner.x, cz = corner.z;
         IntVec3 r = new IntVec3(cx + 2, 0, cz - 1), n = new IntVec3(cx + 2, 0, cz), g = new IntVec3(r.x, 0, r.z - slot);
@@ -2759,6 +2761,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         }
         FieldInfo cachedGraphic = AccessTools.Field(typeof(GraphicData), "cachedGraphic");
         object oldGraphic = cachedGraphic.GetValue(variant.graphicData);
+        Graphic variantGraphic = VariantGraphic();
         var terrain = new List<(IntVec3 at, TerrainDef def)>();
         var snow = new List<(IntVec3 at, float depth)>();
         CellRect patch = CellRect.FromLimits(cx - 2, cz - 2, cx + 6, cz + 3);
@@ -2791,7 +2794,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 tg.SetTerrain(x, ABDefOf.AB_OpenAir);
             foreach (IntVec3 x in CellRect.FromLimits(cx - 1, cz, cx + 5, cz + 2))
                 tg.SetTerrain(x, TerrainDefOf.Soil);
-            tg.SetTerrain(r, TerrainDefOf.Soil);
+            tg.SetTerrain(r, rimTerrain);
             foreach (IntVec3 x in new[] { r + IntVec3.West, r + IntVec3.East })
             {
                 tg.SetTerrain(x, TerrainDefOf.Soil);
@@ -2802,28 +2805,34 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 map.fogGrid.Unfog(x);
                 map.snowGrid.SetDepth(x, 0.8f);
             }
-            cachedGraphic.SetValue(variant.graphicData, ThingDefOf.Plant_TreeOak.graphic);
+            cachedGraphic.SetValue(variant.graphicData, variantGraphic);
             Flush(map);
             var drawsOn = AccessTools.Method(typeof(SectionLayer_ABMountainCap), "CapDrawsOn");
             bool Rim() => (bool)drawsOn.Invoke(null, new object[] { map, bands, r });
+            var coversM = AccessTools.Method(typeof(SectionLayer_ABMountainCap), "CapCovers");
+            bool CoversN() => (bool)coversM.Invoke(null, new object[] { map, bands, n });
             Type capSnow = ModType("SectionLayer_ABCapSnow");
             bool IsRockFade(Material m) => m?.name != null && m.name.StartsWith("AB_FlatRockFade_");
             int[] Read() => new[] { TrisIn(map, typeof(SectionLayer_ABMountainCap), n, IsRockFade), TrisIn(map, capSnow, r, m => m != null) };
-            bool rimBefore = Rim();
+            bool rimBefore = Rim(), coverBefore = CoversN();
             int[] before = Read();
             tg.SetTerrain(g, variant.building.leaveTerrain);
             ulong shade = (ulong)ABDefOf.AB_DepthShade;
             var flags = SectionsOf(map, r, 2).Select(x => map.mapDrawer.SectionAt(x).dirtyFlags).ToList();
             Flush(map);
-            bool rimAfter = Rim();
+            bool rimAfter = Rim(), coverAfter = CoversN();
             int[] after = Read();
             bool linkedGraphic = variant.graphicData.Graphic is Graphic_Linked;
-            c.Event("rim-rock-turns-variant", new { r = r.ToString(), n = n.ToString(), g = g.ToString(), variant = variant.defName, linkedGraphic,
-                rimBefore, rimAfter, fadeOnN = new[] { before[0], after[0] }, capSnowOnR = new[] { before[1], after[1] }, flags });
-            Check(c, "a ground edit that turns a soil rim's rock to a variant rock removes its fade across the section boundary and its cap snow",
-                !linkedGraphic && rimBefore && !rimAfter && before[0] > 0 && after[0] == 0 && before[1] > 0 && after[1] == 0
-                    && flags.All(f => (f & shade) != 0),
-                new { rimBefore, rimAfter, fadeOnN = new[] { before[0], after[0] }, capSnowOnR = new[] { before[1], after[1] }, flags });
+            c.Event("rim-rock-turns-variant", new { rim = rimTerrain.defName, r = r.ToString(), n = n.ToString(), g = g.ToString(), variant = variant.defName,
+                linkedGraphic, rimBefore, rimAfter, coverOnN = new[] { coverBefore, coverAfter }, fadeOnN = new[] { before[0], after[0] },
+                capSnowOnR = new[] { before[1], after[1] }, flags });
+            bool common = !linkedGraphic && rimBefore && coverBefore && !coverAfter && before[0] > 0 && after[0] == 0 && before[1] > 0
+                && flags.All(f => (f & shade) != 0);
+            // A soil rim stops being drawn and loses its cap snow; a mass rim is still drawn (its variant sprite) and keeps it.
+            bool ok = common && (mass ? rimAfter && after[1] > 0 : !rimAfter && after[1] == 0);
+            Check(c, mass ? "a ground edit that turns a mass rim's rock to a variant rock removes its fade and cap cover across the section boundary, and keeps the rim's own cover"
+                : "a ground edit that turns a soil rim's rock to a variant rock removes its fade across the section boundary and its cap snow", ok,
+                new { rimBefore, rimAfter, coverOnN = new[] { coverBefore, coverAfter }, fadeOnN = new[] { before[0], after[0] }, capSnowOnR = new[] { before[1], after[1] }, flags });
         }
         finally
         {
@@ -2832,6 +2841,94 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 map.snowGrid.SetDepth(s.at, s.depth);
             foreach (var r2 in removed)
                 GenSpawn.Spawn(r2.def, r2.at, map);
+            foreach (var t in Enumerable.Reverse(terrain))
+                tg.SetTerrain(t.at, t.def);
+            map.roofCollapseBuffer.Clear();
+            Flush(map);
+        }
+    }
+
+    /// <summary>A variant rock's graphic for the tests: a Graphic_Random with drawable subgraphics (a stone chunk's),
+    /// as Better Mountains gives rock. Core has no natural rock drawn that way.</summary>
+    static Graphic VariantGraphic() => DefDatabase<ThingDef>.GetNamed("ChunkGranite").graphicData.Graphic;
+
+    /// <summary>The textures of <see cref="VariantGraphic"/>'s subgraphics.</summary>
+    static HashSet<Texture> VariantTextures() => new HashSet<Texture>(((Graphic[])AccessTools.Field(typeof(Graphic_Random), "subGraphics")
+        .GetValue(VariantGraphic())).Select(g => g.MatSingle.mainTexture));
+
+    /// <summary>
+    /// From +2, a mountain top cell of floor +1 whose rock is a variant rock (a rock not on the map, its graphic
+    /// swapped for <see cref="VariantGraphic"/>, under a mined floor of it in the column) draws only the field when it
+    /// is interior, as the cap does on +1: mass on three sides and laid floor on the fourth. Opening the north side
+    /// makes it an edge, and its variant sprite must come back. Restores everything after.
+    /// </summary>
+    static void VariantInteriorFromAbove(Context c, Map map, ABBandMap bands, TerrainGrid tg)
+    {
+        int slot = bands.Slot;
+        IntVec3 g = Block(2).CenterCell, one = Up(map, g), two = Up(map, g, 2);
+        var allRocks = (List<ThingDef>)AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABBandRocks"), "AllRocksOnMap").Invoke(null, new object[] { map });
+        ThingDef variant = new[] { "Sandstone", "Marble", "Limestone", "Slate" }.Select(x => DefDatabase<ThingDef>.GetNamedSilentFail(x))
+            .FirstOrDefault(d => d != null && !allRocks.Contains(d) && d.building?.leaveTerrain != null);
+        if (variant == null)
+        {
+            Check(c, "a rock not on this map exists for the variant interior test", false);
+            return;
+        }
+        FieldInfo cachedGraphic = AccessTools.Field(typeof(GraphicData), "cachedGraphic");
+        object oldGraphic = cachedGraphic.GetValue(variant.graphicData);
+        var textures = VariantTextures();
+        var terrain = new List<(IntVec3 at, TerrainDef def)>();
+        foreach (IntVec3 x in CellRect.CenteredOn(one, 2))
+            terrain.Add((x, tg.TerrainAt(x)));
+        foreach (IntVec3 x in CellRect.CenteredOn(g, 2).ClipInsideMap(map))
+            terrain.Add((x, tg.TerrainAt(x)));
+        var removed = new List<(IntVec3 at, ThingDef def)>();
+        foreach (IntVec3 col in CellRect.CenteredOn(g, 2).ClipInsideMap(map))
+            for (IntVec3 x = col; x.z >= 0; x = new IntVec3(x.x, 0, x.z - slot))
+            {
+                Building rock = x.InBounds(map) ? x.GetEdifice(map) : null;
+                if (rock != null && rock.def.building != null && rock.def.building.isNaturalRock)
+                {
+                    removed.Add((x, rock.def));
+                    rock.DeSpawn();
+                }
+            }
+        map.roofCollapseBuffer.Clear();
+        try
+        {
+            foreach (IntVec3 x in CellRect.CenteredOn(g, 2).ClipInsideMap(map))
+                if (tg.TerrainAt(x).defName.EndsWith("_RoughHewn"))
+                    tg.SetTerrain(x, TerrainDefOf.Soil);
+            tg.SetTerrain(g, variant.building.leaveTerrain);
+            foreach (IntVec3 x in CellRect.CenteredOn(one, 2))
+            {
+                tg.SetTerrain(x, ABDefOf.AB_MountainTop);
+                map.fogGrid.Unfog(x);
+            }
+            tg.SetTerrain(one + IntVec3.South, TerrainDefOf.WoodPlankFloor);
+            cachedGraphic.SetValue(variant.graphicData, VariantGraphic());
+            var capRock = (ThingDef)AccessTools.Method(typeof(SectionLayer_ABMountainCap), "CapRockAt").Invoke(null, new object[] { map, one, slot });
+            bool Sprite() => Subs(map, two, typeof(SectionLayer_ABBelowV2), true).Any(q => q.material != null && textures.Contains(q.material.mainTexture)
+                && Enumerable.Range(0, q.tris.Count / 3).Any(i =>
+                {
+                    Vector3 m = (q.verts[q.tris[3 * i]] + q.verts[q.tris[3 * i + 1]] + q.verts[q.tris[3 * i + 2]]) / 3f;
+                    bool In(IntVec3 x) => m.x > x.x && m.x < x.x + 1 && m.z > x.z && m.z < x.z + 1;
+                    return In(one) || In(two);
+                }));
+            var matsInterior = BelowMatsIn(map, two, one);
+            bool interior = Sprite();
+            tg.SetTerrain(one + IntVec3.North, ABDefOf.AB_OpenAir);
+            bool edge = Sprite();
+            c.Event("variant-interior-from-above", new { cell = one.ToString(), variant = variant.defName, capRock = capRock?.defName,
+                linked = variant.graphicData.Graphic is Graphic_Linked, textures = textures.Count, matsInterior, interior, edge });
+            Check(c, "from two floors up, an interior mass cell of a variant rock draws no sprite, and an edge one does", capRock == variant
+                && textures.Count > 0 && !interior && edge, new { capRock = capRock?.defName, matsInterior, interior, edge });
+        }
+        finally
+        {
+            cachedGraphic.SetValue(variant.graphicData, oldGraphic);
+            foreach (var r in removed)
+                GenSpawn.Spawn(r.def, r.at, map);
             foreach (var t in Enumerable.Reverse(terrain))
                 tg.SetTerrain(t.at, t.def);
             map.roofCollapseBuffer.Clear();
@@ -2901,7 +2998,8 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         if (bands.bandCount - 1 - bands.surfaceBand >= 2)
             CapRockEdits(c, map, bands, tg, corner);
         FallbackRockOwnMap(c, map);
-        RimRockTurnsVariant(c, map, bands, tg, corner);
+        RimRockTurnsVariant(c, map, bands, tg, corner, TerrainDefOf.Soil);
+        RimRockTurnsVariant(c, map, bands, tg, corner, ABDefOf.AB_MountainTop);
         RimShadeInSolidSection(c, map, bands, tg, corner);
         CapAcrossSectionEdge(c, map, tg, corner);
     }
