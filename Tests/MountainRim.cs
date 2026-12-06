@@ -596,7 +596,9 @@ public sealed class RooftopKindsScenario : Rwtf.Scenario
 //                     overlay, fading onto the clean cell beside it, and not under snow or sand (Odyssey) of 0.4 or
 //                     more or while the gravship controller hides pollution; polluted soil beside mass fades on in its
 //                     polluted material, and in its clean one under snow; on a polluted plateau the rim tile and the
-//                     rim's rock fade one row in draw the pollution too, and neither does under snow;
+//                     rim's rock fade one row in draw the pollution too, the rim's clear of its outline, lip and
+//                     corner notches, without inverting on a one-cell ridge, and fading onto a clean rim cell beside it;
+//                     under snow a rim cell is drawn clean;
 //                   - a mined floor gets no flat rock field; at a drop it gets the rock's edge tile and the root fill,
 //                     and one row in the rim's rock fade;
 //                   - a rock wall on mountain top shows flat rock under its rounded corners, polluted (Biotech) on a
@@ -1177,6 +1179,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             map.snowGrid.SetDepth(plateauRim, 0.5f);
             map.snowGrid.SetDepth(plateauIn, 0.5f);
             List<Material> rimSnowy = LayerMaterialsIn(map, typeof(SectionLayer_ABMountainCap), plateauRim), inSnowy = CapMaterialsIn(map, plateauIn);
+            var rimSnowyVerts = RimOverlayVerts(map, plateauRim);
             map.snowGrid.SetDepth(plateauRim, 0f);
             map.snowGrid.SetDepth(plateauIn, 0f);
             c.Event("rim-pollution-plateau", new { rim = plateauRim.ToString(), inner = plateauIn.ToString(),
@@ -1189,10 +1192,14 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             c.Check("the rim's rock fade onto a polluted cell one row in carries the pollution, with no clean fade",
                 innerMats.Any(m => m.name.StartsWith("AB_FlatRockFadePolluted_")) && !innerMats.Any(m => m.name.StartsWith("AB_FlatRockFade_")),
                 new { innerMats = innerMats.Select(m => m.name).ToArray() });
-            c.Check("under snow of 0.4 or more the polluted rim tile and rock fade are drawn clean, as vanilla",
-                !rimSnowy.Any(m => m.name.StartsWith("AB_FlatRockRimPolluted_")) && inSnowy.Any(m => m.name.StartsWith("AB_FlatRockFade_"))
-                && !inSnowy.Any(m => m.name.StartsWith("AB_FlatRockFadePolluted_")),
-                new { rimSnowy = rimSnowy.Select(m => m.name).ToArray(), inSnowy = inSnowy.Select(m => m.name).ToArray() });
+            c.Check("under snow of 0.4 or more the rock fade is drawn clean, as vanilla",
+                inSnowy.Any(m => m.name.StartsWith("AB_FlatRockFade_")) && !inSnowy.Any(m => m.name.StartsWith("AB_FlatRockFadePolluted_")),
+                new { inSnowy = inSnowy.Select(m => m.name).ToArray() });
+            // A snowy rim cell is drawn clean; its polluted neighbours fade onto it, clear at its centre.
+            int snowyCentre = rimSnowyVerts.Where(v => Mathf.Abs(v.uv.x - 0.5f) < 0.01f && Mathf.Abs(v.uv.y - 0.5f) < 0.01f).Select(v => (int)v.a).DefaultIfEmpty(0).Max();
+            c.Check("under snow of 0.4 or more a polluted rim tile is drawn clean, with only its neighbours' pollution fading onto it",
+                snowyCentre == 0, new { snowyCentre, rimSnowy = rimSnowy.Select(m => m.name).ToArray() });
+            RimOverlayChecks(c, map, plateauRim, plateauIn);
         }
         finally
         {
@@ -1208,6 +1215,118 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             map.snowGrid.SetDepth(plateauIn, 0f);
             hide.SetValue(null, hideWas);
         }
+    }
+
+    /// <summary>The rim pollution overlay's vertices over the cell (by triangle centroid), as cell fractions with alpha.</summary>
+    static List<(Vector2 uv, byte a)> RimOverlayVerts(Map map, IntVec3 cell) =>
+        CellTriangleColours(map, typeof(SectionLayer_ABMountainCap), cell, m => m != null && m.name.StartsWith("AB_FlatRockRimPolluted_"))
+            .SelectMany(t => t).Select(v => (new Vector2(v.pos.x - cell.x, v.pos.z - cell.z), v.col.a)).ToList();
+
+    /// <summary>The rim pollution overlay's geometry on a polluted plateau: it stays inside the tile's outline and lip on
+    /// open sides, out of a corner's rounded notch, does not invert on a one-cell north-south ridge, and fades from a
+    /// polluted rim cell onto a clean one beside it. Terrain and pollution are restored after.</summary>
+    static void RimOverlayChecks(Context c, Map map, IntVec3 rim, IntVec3 inner)
+    {
+        Type capType = typeof(SectionLayer_ABMountainCap);
+        var linkedM = AccessTools.Method(capType, "Linked");
+        var rimTileM = AccessTools.Method(capType, "IsRimTileCell");
+        bool Linked(IntVec3 x) => (bool)linkedM.Invoke(null, new object[] { map, x });
+        bool RimTile(IntVec3 x) => (bool)rimTileM.Invoke(null, new object[] { map, ABBands.CompOf(map), x });
+        TerrainGrid tg = map.terrainGrid;
+        TerrainDef air = ABDefOf.AB_OpenAir;
+        const float Inset = 0.25f, InsetSouth = 0.55f;
+
+        // Open sides: nothing visible within the outline and lip.
+        bool w = Linked(rim + IntVec3.West), e = Linked(rim + IntVec3.East), so = Linked(rim + IntVec3.South), n = Linked(rim + IntVec3.North);
+        var verts = RimOverlayVerts(map, rim);
+        var outside = verts.Where(v => v.a > 0 && ((!w && v.uv.x <= Inset + 0.001f) || (!e && v.uv.x >= 1f - Inset - 0.001f)
+            || (!so && v.uv.y <= InsetSouth + 0.001f) || (!n && v.uv.y >= 1f - Inset - 0.001f))).Select(v => v.uv + " a" + v.a).ToArray();
+        c.Check("the rim pollution overlay is opaque inside the tile and clear over its outline and lip on open sides",
+            verts.Any(v => v.a == 255) && outside.Length == 0 && !(w && e && so && n),
+            new { rim = rim.ToString(), open = new { w = !w, e = !e, s = !so, n = !n }, outside, verts = verts.Count });
+
+        // A corner whose two sides link but whose diagonal does not shows the tile's rounded notch: no pollution in it.
+        var corners = new[] { (dx: -1, dz: -1), (dx: -1, dz: 1), (dx: 1, dz: 1), (dx: 1, dz: -1) };
+        IntVec3 notchDiag = IntVec3.Invalid;
+        (int dx, int dz) notch = (0, 0);
+        foreach (var k in corners)
+        {
+            IntVec3 d = rim + new IntVec3(k.dx, 0, k.dz);
+            if (Linked(rim + new IntVec3(k.dx, 0, 0)) && Linked(rim + new IntVec3(0, 0, k.dz)) && d.InBounds(map)
+                && d.GetEdifice(map) == null && tg.TerrainAt(d) != air && !ABBands.ShowsBelow(tg.TerrainAt(d)))
+            {
+                notchDiag = d;
+                notch = k;
+                break;
+            }
+        }
+        if (notchDiag.IsValid)
+        {
+            TerrainDef was = tg.TerrainAt(notchDiag);
+            tg.SetTerrain(notchDiag, air);
+            try
+            {
+                var nv = RimOverlayVerts(map, rim);
+                Vector2 corner = new Vector2(notch.dx > 0 ? 1f : 0f, notch.dz > 0 ? 1f : 0f);
+                var inNotch = nv.Where(v => v.a > 0 && Mathf.Max(Mathf.Abs(v.uv.x - corner.x), Mathf.Abs(v.uv.y - corner.y)) <= Inset + 0.001f)
+                    .Select(v => v.uv + " a" + v.a).ToArray();
+                c.Check("the rim pollution overlay stays out of a corner's rounded notch (both sides linked, the diagonal open)",
+                    nv.Any(v => v.a > 0) && inNotch.Length == 0, new { rim = rim.ToString(), diagonal = notchDiag.ToString(), inNotch });
+            }
+            finally
+            {
+                tg.SetTerrain(notchDiag, was);
+            }
+        }
+        else
+            c.Event("rim-pollution-notch-skipped", new { rim = rim.ToString(), reason = "no corner with both sides linked and a solid diagonal" });
+
+        // A one-cell north-south ridge: the south lip and north outline insets overlap the fades; nothing inverts.
+        IntVec3 ridgeN = inner + IntVec3.North, ridgeS = inner + IntVec3.South;
+        TerrainDef wasN = tg.TerrainAt(ridgeN), wasS = tg.TerrainAt(ridgeS);
+        tg.SetTerrain(ridgeN, air);
+        tg.SetTerrain(ridgeS, air);
+        try
+        {
+            var tris = CellTriangleColours(map, capType, inner, m => m != null && m.name.StartsWith("AB_FlatRockRimPolluted_"));
+            // The cap's winding (SW, NW, NE) has a negative signed area; an inverted row flips it.
+            float Area((Vector3 pos, Color32 col)[] t) =>
+                (t[1].pos.x - t[0].pos.x) * (t[2].pos.z - t[0].pos.z) - (t[1].pos.z - t[0].pos.z) * (t[2].pos.x - t[0].pos.x);
+            int flipped = tris.Count(t => Area(t) > 1e-5f);
+            var rv = tris.SelectMany(t => t).Where(v => v.col.a > 0).Select(v => v.pos.z - inner.z).ToList();
+            bool inBand = rv.Count > 0 && rv.All(z => z > InsetSouth + 0.001f && z < 1f - Inset - 0.001f);
+            c.Check("on a one-cell north-south ridge the rim pollution overlay stays between the lip and the outline without inverting",
+                tris.Count > 0 && flipped == 0 && inBand, new { cell = inner.ToString(), tris = tris.Count, flipped, zs = rv.Distinct().OrderBy(z => z).ToArray() });
+        }
+        finally
+        {
+            tg.SetTerrain(ridgeN, wasN);
+            tg.SetTerrain(ridgeS, wasS);
+        }
+
+        // Pollution ending between two rim cells fades onto the clean one, as vanilla, instead of stopping at the edge.
+        IntVec3 clean = GenAdj.CardinalDirections.Select(d => rim + d).FirstOrDefault(x => x.InBounds(map) && RimTile(x) && x.IsPolluted(map));
+        if (clean.IsValid && clean != IntVec3.Zero)
+        {
+            map.pollutionGrid.SetPolluted(clean, false);
+            try
+            {
+                var cv = RimOverlayVerts(map, clean);
+                IntVec3 toward = rim - clean;
+                // Distance from the shared edge, in cell fractions.
+                float FromEdge(Vector2 uv) => toward.x > 0 ? 1f - uv.x : toward.x < 0 ? uv.x : toward.z > 0 ? 1f - uv.y : uv.y;
+                int nearEdge = cv.Where(v => FromEdge(v.uv) < 0.2f).Select(v => (int)v.a).DefaultIfEmpty(0).Max();
+                int centre = cv.Where(v => Mathf.Abs(v.uv.x - 0.5f) < 0.01f && Mathf.Abs(v.uv.y - 0.5f) < 0.01f).Select(v => (int)v.a).DefaultIfEmpty(0).Max();
+                c.Check("pollution ending between two rim cells fades onto the clean one from the shared edge, clear at its centre",
+                    nearEdge > 0 && centre == 0, new { polluted = rim.ToString(), clean = clean.ToString(), nearEdge, centre, verts = cv.Count });
+            }
+            finally
+            {
+                map.pollutionGrid.SetPolluted(clean, true);
+            }
+        }
+        else
+            c.Event("rim-pollution-boundary-skipped", new { rim = rim.ToString(), reason = "no polluted rim tile beside it" });
     }
 
     /// <summary>Rough-hewn floor (a rock's mining leave-terrain) keeps vanilla's look: the cap draws no flat rock
@@ -1573,7 +1692,8 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
 //                       and before every lower-floor sun shadow (a wall on the ground under open air), and a wall on
 //                       the plateau block still casts its own;
 //                     - with parameter upper=2: from two floors up the thin rock rooftop draws like the mountain top
-//                       beside it, lower-floor snow on mass draws over the mass, and two levels dim twice;
+//                       beside it, lower-floor snow on mass draws over the mass, two levels dim twice, and (Biotech) a
+//                       polluted rim on the floor below draws vanilla's stone pollution over its edge tile;
 //                     - with Odyssey: sand on a mass cell is drawn by the cap's sand layer and cleared from vanilla's;
 //                     - a floor laid 0-2 cells inside a section shades the neighbouring section across the edge (west
 //                       and south), and removing it clears the shade;
@@ -1962,6 +2082,32 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         foreach (int k in new[] { 1, 2 })
             foreach (IntVec3 x in Block(k).ExpandedBy(1))
                 map.snowGrid.SetDepth(Up(map, x), 0f);
+
+        // Pollution on floor +1's mass seen from +2: the rim tile draws vanilla's stone pollution there too.
+        if (ModsConfig.BiotechActive)
+        {
+            foreach (IntVec3 x in Block(2).ExpandedBy(1))
+                map.pollutionGrid.SetPolluted(Up(map, x), true);
+            try
+            {
+                IntVec3 rimSrc = new IntVec3(Block(2).CenterCell.x, 0, Block(2).maxZ);
+                IntVec3 one = Up(map, rimSrc), two = Up(map, rimSrc, 2);
+                var subs = Subs(map, two, typeof(SectionLayer_ABBelowV2), true).Where(q => q.verts.Count > 0 && HasVertIn(q, one)).ToList();
+                var names = subs.Select(q => q.material?.name ?? "null").Distinct().ToArray();
+                bool overlay = subs.Any(q => q.material != null && q.material.name.StartsWith("AB_FlatRockRimPolluted_")
+                    && q.colors.Where((col, i) => col.a > 0 && q.verts[i].x > one.x && q.verts[i].x < one.x + 1 && q.verts[i].z > one.z && q.verts[i].z < one.z + 1).Any());
+                c.Event("two-floor-rim-pollution", new { rim = one.ToString(), view = two.ToString(), names });
+                Check(c, "from two floors up, a polluted rim on the floor below draws vanilla's stone pollution over its edge tile", overlay,
+                    new { names });
+            }
+            finally
+            {
+                foreach (IntVec3 x in Block(2).ExpandedBy(1))
+                    map.pollutionGrid.SetPolluted(Up(map, x), false);
+            }
+        }
+        else
+            c.Event("two-floor-rim-pollution-skipped", new { reason = "Biotech is not active" });
 
         // Sun shadows seen from +2. A ground wall beside floor +1's floor block casts onto it from +2's view only
         // after the level 1 mask over the block; floor +1's own wall (on the plateau block) casts before it.

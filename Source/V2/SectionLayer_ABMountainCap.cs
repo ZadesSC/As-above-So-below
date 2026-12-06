@@ -703,7 +703,7 @@ namespace AsAboveSoBelow
                     AddQuad(tileMesh, cell.x, cell.z, cell.x + 1, cell.z + 1, y, White, White);
                     emitted = true;
                     AddCornerFillers(tileMesh, map, cell, y, n, e, s, w, nw, ne, sw, se);
-                    EmitRimPollution(this, map, cell, y, rock, n, e, s, w);
+                    emitted |= EmitRimPollution(this, map, cell, 0, y, rock, n, e, s, w, nw, ne, sw, se);
                 }
 
                 if (emitted)
@@ -1257,7 +1257,7 @@ namespace AsAboveSoBelow
         [ThreadStatic]
         private static bool[] pollutionCovered;
 
-        /// <summary>On a clean mass cell, the polluted flat rock of mass neighbours fading in with
+        /// <summary>On a clean mass cell, the polluted flat rock of mass and rim tile neighbours fading in with
         /// vanilla's edge coverage on fog of war's triangulation, as vanilla fades polluted
         /// terrain onto clean terrain.
         /// A neighbour under a floor-covering edifice or fog does not fade, as vanilla counts
@@ -1268,15 +1268,8 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            bool At(IntVec3 n)
-            {
-                if (!DrawsPolluted(map, n) || !IsCapMassTerrain(map.terrainGrid.TerrainAt(n)) || map.fogGrid.IsFogged(n))
-                {
-                    return false;
-                }
-                Building edifice = n.GetEdifice(map);
-                return edifice == null || !edifice.def.coversFloor;
-            }
+            ABBandMap bands = ABBands.CompOf(map);
+            bool At(IntVec3 n) => PollutesNeighbours(map, bands, n);
             bool[] covered = pollutionCovered ?? (pollutionCovered = new bool[9]);
             ABNineFan.Cover(covered, At(at + IntVec3.North), At(at + IntVec3.South), At(at + IntVec3.East), At(at + IntVec3.West),
                 At(at + IntVec3.South + IntVec3.West), At(at + IntVec3.North + IntVec3.West),
@@ -1410,59 +1403,209 @@ namespace AsAboveSoBelow
         private const float RimPollutionFade = 0.15f;
 
         [ThreadStatic]
-        private static float[] rimGridX, rimGridZ;
+        private static List<float> rimLinesX, rimLinesZ;
+
+        [ThreadStatic]
+        private static bool[] rimPollutionFrom;
+
+        // Vanilla's terrain edge fan in SectionLayer_Terrain's order: S mid, SW, W mid, NW, N mid,
+        // NE, E mid, SE, as cell fractions. The centre (0.5, 0.5) is always clear.
+        private static readonly Vector2[] PiePoints =
+        {
+            new Vector2(0.5f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0.5f), new Vector2(0f, 1f),
+            new Vector2(0.5f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0.5f), new Vector2(1f, 0f),
+        };
 
         /// <summary>
-        /// Vanilla's stone pollution over a polluted rim tile's flat interior: the polluted flat
-        /// rock, drawn over the tile on a 4x4 vertex grid that stops short of each open side's
-        /// outline and lip and fades out over <see cref="RimPollutionFade"/> before it, with
-        /// vanilla's rough alpha-add noise. Linked sides run to the cell edge, so pollution is
-        /// continuous with the field and the next tile.
+        /// Vanilla's stone pollution over a rim tile's flat interior, in the polluted flat rock
+        /// (<see cref="FlatRock.rimPolluted"/>), drawn at <paramref name="c"/> shifted by
+        /// <paramref name="zOffset"/> (the view from a floor above passes its drop).
+        ///
+        /// On a polluted cell it covers the whole interior. On a clean one, polluted neighbours
+        /// fade onto it as vanilla fades polluted terrain onto clean terrain: SectionLayer_Terrain's
+        /// coverage on its edge fan, opaque at the polluted side, clear at the centre.
+        ///
+        /// Either way it is masked to the tile's flat interior: it stops short of each open
+        /// side's outline and lip, and of a corner's rounded notch where both sides link but the
+        /// diagonal does not (no corner filler), fading out over <see cref="RimPollutionFade"/>.
+        /// The mask is sampled on a grid through every inset line and the cell's midlines, and
+        /// each grid square is a four-triangle fan around its centre, so every corner fades the
+        /// same way.
         /// </summary>
-        private static void EmitRimPollution(MapDrawLayer layer, Map map, IntVec3 cell, float y, ThingDef rock,
-            bool n, bool e, bool s, bool w)
+        internal static bool EmitRimPollution(MapDrawLayer layer, Map map, IntVec3 c, int zOffset, float y, ThingDef rock,
+            bool n, bool e, bool s, bool w, bool nw, bool ne, bool sw, bool se)
         {
-            if (!DrawsPolluted(map, cell) || !TryFlatRock(rock, out FlatRock flat) || flat.rimPolluted == null)
+            if (!ModsConfig.BiotechActive || !TryFlatRock(rock, out FlatRock flat) || flat.rimPolluted == null)
             {
-                return;
+                return false;
             }
-            float[] xs = rimGridX ?? (rimGridX = new float[4]);
-            float[] zs = rimGridZ ?? (rimGridZ = new float[4]);
-            float west = w ? 0f : RimArtInset, east = e ? 0f : RimArtInset;
-            float south = s ? 0f : RimArtInsetSouth, north = n ? 0f : RimArtInset;
-            xs[0] = cell.x + west;
-            xs[1] = xs[0] + (w ? 0f : RimPollutionFade);
-            xs[3] = cell.x + 1 - east;
-            xs[2] = xs[3] - (e ? 0f : RimPollutionFade);
-            zs[0] = cell.z + south;
-            zs[1] = zs[0] + (s ? 0f : RimPollutionFade);
-            zs[3] = cell.z + 1 - north;
-            zs[2] = zs[3] - (n ? 0f : RimPollutionFade);
-            LayerSubMesh sub = ABProjectedSectionLayer.TerrainSubMesh(layer, flat.rimPolluted, 0);
+            bool polluted = DrawsPolluted(map, c);
+            bool[] from = rimPollutionFrom ?? (rimPollutionFrom = new bool[8]);
+            if (!polluted)
+            {
+                ABBandMap bands = ABBands.CompOf(map);
+                bool any = false;
+                for (int k = 0; k < 8; k++)
+                {
+                    from[k] = false;
+                }
+                for (int k = 0; k < 8; k++)
+                {
+                    if (!PollutesNeighbours(map, bands, c + GenAdj.AdjacentCellsAroundBottom[k]))
+                    {
+                        continue;
+                    }
+                    any = true;
+                    from[k] = true;
+                    if (k % 2 == 0)
+                    {
+                        from[(k + 7) % 8] = true;
+                        from[(k + 1) % 8] = true;
+                    }
+                }
+                if (!any)
+                {
+                    return false;
+                }
+            }
+            bool notchSW = s && w && !sw, notchNW = n && w && !nw, notchNE = n && e && !ne, notchSE = s && e && !se;
+
+            List<float> xs = rimLinesX ?? (rimLinesX = new List<float>(8));
+            List<float> zs = rimLinesZ ?? (rimLinesZ = new List<float>(8));
+            xs.Clear();
+            zs.Clear();
+            xs.Add(0f); xs.Add(0.5f); xs.Add(1f);
+            zs.Add(0f); zs.Add(0.5f); zs.Add(1f);
+            void Near(List<float> lines, float inset)
+            {
+                lines.Add(inset);
+                lines.Add(inset + RimPollutionFade);
+            }
+            void Far(List<float> lines, float inset)
+            {
+                lines.Add(1f - inset);
+                lines.Add(1f - inset - RimPollutionFade);
+            }
+            if (!w || notchSW || notchNW) Near(xs, RimArtInset);
+            if (!e || notchNE || notchSE) Far(xs, RimArtInset);
+            if (!s) Near(zs, RimArtInsetSouth);
+            if (notchSW || notchSE) Near(zs, RimArtInset);
+            if (!n || notchNW || notchNE) Far(zs, RimArtInset);
+            SortLines(xs);
+            SortLines(zs);
+
+            float Ramp(float d, float inset) => Mathf.Clamp01((d - inset) / RimPollutionFade);
+            float Alpha(float u, float v)
+            {
+                float m = 1f;
+                if (!w) m = Mathf.Min(m, Ramp(u, RimArtInset));
+                if (!e) m = Mathf.Min(m, Ramp(1f - u, RimArtInset));
+                if (!s) m = Mathf.Min(m, Ramp(v, RimArtInsetSouth));
+                if (!n) m = Mathf.Min(m, Ramp(1f - v, RimArtInset));
+                if (notchSW) m = Mathf.Min(m, Ramp(Mathf.Max(u, v), RimArtInset));
+                if (notchNW) m = Mathf.Min(m, Ramp(Mathf.Max(u, 1f - v), RimArtInset));
+                if (notchNE) m = Mathf.Min(m, Ramp(Mathf.Max(1f - u, 1f - v), RimArtInset));
+                if (notchSE) m = Mathf.Min(m, Ramp(Mathf.Max(1f - u, v), RimArtInset));
+                return m <= 0f || polluted ? m : m * PieAlpha(from, u, v);
+            }
+
+            LayerSubMesh sub = ABProjectedSectionLayer.TerrainSubMesh(layer, flat.rimPolluted, zOffset);
+            // Lifted like the fades: the tile under it writes depth at y.
+            float vy = y + MeadowFadeAltBias;
+            int cols = xs.Count, rows = zs.Count;
             int v0 = sub.verts.Count;
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < cols; i++)
             {
-                for (int j = 0; j < 4; j++)
+                for (int j = 0; j < rows; j++)
                 {
-                    // Lifted like the fades: the tile under it writes depth at y.
-                    sub.verts.Add(new Vector3(xs[i], y + MeadowFadeAltBias, zs[j]));
-                    bool edge = (i == 0 && !w) || (i == 3 && !e) || (j == 0 && !s) || (j == 3 && !n);
-                    sub.colors.Add(edge ? ClearWhite : White);
+                    sub.verts.Add(new Vector3(c.x + xs[i], vy, c.z + zs[j]));
+                    sub.colors.Add(AlphaColor(Alpha(xs[i], zs[j])));
                 }
             }
-            for (int i = 0; i < 3; i++)
+            bool drew = false;
+            for (int i = 0; i + 1 < cols; i++)
             {
-                for (int j = 0; j < 3; j++)
+                for (int j = 0; j + 1 < rows; j++)
                 {
-                    int a = v0 + i * 4 + j;
-                    sub.tris.Add(a);
-                    sub.tris.Add(a + 1);
-                    sub.tris.Add(a + 5);
-                    sub.tris.Add(a);
-                    sub.tris.Add(a + 5);
-                    sub.tris.Add(a + 4);
+                    int a = v0 + i * rows + j, b = a + 1, d = a + rows, f = d + 1;
+                    if (sub.colors[a].a == 0 && sub.colors[b].a == 0 && sub.colors[d].a == 0 && sub.colors[f].a == 0)
+                    {
+                        float cu = (xs[i] + xs[i + 1]) * 0.5f, cv = (zs[j] + zs[j + 1]) * 0.5f;
+                        if (Alpha(cu, cv) <= 0f)
+                        {
+                            continue;
+                        }
+                    }
+                    float mu = (xs[i] + xs[i + 1]) * 0.5f, mv = (zs[j] + zs[j + 1]) * 0.5f;
+                    int m = sub.verts.Count;
+                    sub.verts.Add(new Vector3(c.x + mu, vy, c.z + mv));
+                    sub.colors.Add(AlphaColor(Alpha(mu, mv)));
+                    // A fan around the square's centre: SW, NW, NE, SE.
+                    sub.tris.Add(a); sub.tris.Add(b); sub.tris.Add(m);
+                    sub.tris.Add(b); sub.tris.Add(f); sub.tris.Add(m);
+                    sub.tris.Add(f); sub.tris.Add(d); sub.tris.Add(m);
+                    sub.tris.Add(d); sub.tris.Add(a); sub.tris.Add(m);
+                    drew = true;
                 }
             }
+            return drew;
+        }
+
+        private static Color32 AlphaColor(float a) => new Color32(255, 255, 255, (byte)Mathf.RoundToInt(Mathf.Clamp01(a) * 255f));
+
+        /// <summary>Clamps to the cell, sorts, and drops near-duplicates. Inset lines from
+        /// opposite sides that cross (a one-cell ridge) simply interleave; the mask, not the
+        /// line order, decides the alpha, so nothing inverts.</summary>
+        private static void SortLines(List<float> lines)
+        {
+            for (int i = 0; i < lines.Count; i++)
+            {
+                lines[i] = Mathf.Clamp01(lines[i]);
+            }
+            lines.Sort();
+            for (int i = lines.Count - 1; i > 0; i--)
+            {
+                if (lines[i] - lines[i - 1] < 0.001f)
+                {
+                    lines.RemoveAt(i);
+                }
+            }
+        }
+
+        /// <summary>Alpha at (u, v) of vanilla's terrain edge fan with the given perimeter
+        /// coverage (SectionLayer_Terrain's order), linear across each of its eight triangles,
+        /// which all meet the clear centre.</summary>
+        private static float PieAlpha(bool[] covered, float u, float v)
+        {
+            Vector2 p = new Vector2(u, v), centre = new Vector2(0.5f, 0.5f);
+            for (int k = 0; k < 8; k++)
+            {
+                Vector2 a = PiePoints[k], b = PiePoints[(k + 1) % 8];
+                float den = (b.y - centre.y) * (a.x - centre.x) + (centre.x - b.x) * (a.y - centre.y);
+                float la = ((b.y - centre.y) * (p.x - centre.x) + (centre.x - b.x) * (p.y - centre.y)) / den;
+                float lb = ((centre.y - a.y) * (p.x - centre.x) + (a.x - centre.x) * (p.y - centre.y)) / den;
+                if (la >= -0.0001f && lb >= -0.0001f && la + lb <= 1.0001f)
+                {
+                    return (covered[k] ? la : 0f) + (covered[(k + 1) % 8] ? lb : 0f);
+                }
+            }
+            return 0f;
+        }
+
+        /// <summary>A neighbour whose pollution fades onto a clean rim tile: drawn polluted, mass or
+        /// a rim tile, and not fogged or under a floor-covering edifice (vanilla's Underwall).</summary>
+        private static bool PollutesNeighbours(Map map, ABBandMap bands, IntVec3 n)
+        {
+            if (!DrawsPolluted(map, n) || map.fogGrid.IsFogged(n))
+            {
+                return false;
+            }
+            Building edifice = n.GetEdifice(map);
+            if (edifice != null && edifice.def.coversFloor)
+            {
+                return false;
+            }
+            return IsCapMassTerrain(map.terrainGrid.TerrainAt(n)) || (bands != null && IsRimTileCell(map, bands, n));
         }
 
         /// <summary>A solid cell whose four sides are all linked: the cap draws no rim there.</summary>
@@ -1654,6 +1797,8 @@ namespace AsAboveSoBelow
             bool sw = Linked(map, source + IntVec3.South + IntVec3.West);
             bool se = Linked(map, source + IntVec3.South + IntVec3.East);
             AddCornerFillers(tileMesh, map, at, altitude, n, e, s, w, nw, ne, sw, se);
+            // In source coordinates on the projected mesh, like the fades.
+            EmitRimPollution(layer, map, source, zOffset, altitude, rock, n, e, s, w, nw, ne, sw, se);
             return true;
         }
 
