@@ -451,6 +451,9 @@ namespace AsAboveSoBelow
                     for (int z = rect.minZ; z <= rect.maxZ; z++)
                     {
                         IntVec3 here = new IntVec3(x, 0, z);
+                        // Upper floors only. Nothing in play makes a ground-floor cell see-through
+                        // (sky sync rewrites only the terrain it derives), but if one ever is, the
+                        // basement seen through it gets no lower sun shadows.
                         if (bands.BandOf(here) <= bands.surfaceBand || bands.InGutter(here))
                         {
                             continue;
