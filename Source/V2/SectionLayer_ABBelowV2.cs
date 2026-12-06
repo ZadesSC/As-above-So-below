@@ -947,6 +947,14 @@ namespace AsAboveSoBelow
                 // "mineables disappear on floor 2" class), so ADD THE FLAG when adding a
                 // layer - the mirror is no longer flag-agnostic.
                 ulong mirrorFlag = (ulong)ABDefOf.AB_BelowThings;
+                // The cap, depth shade, root fill and lower sun shadows read only the floor
+                // below's terrain, buildings, fog and roofs; they list AB_BelowStructure, sent
+                // only for those, so an item, plant, filth or snow change below leaves them be.
+                ulong structureFlags = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings
+                    | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)MapMeshFlagDefOf.Roofs;
+                ulong upFlags = (dirtyFlags & structureFlags) != 0
+                    ? mirrorFlag | (ulong)ABDefOf.AB_BelowStructure
+                    : mirrorFlag;
                 mirroring = true;
                 try
                 {
@@ -961,7 +969,7 @@ namespace AsAboveSoBelow
                     DirtyMultiCellFootprints(map, bands, loc, fromBand, mirrorFlag);
                     if ((dirtyFlags & ((ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings)) != 0)
                     {
-                        steps += DirtyCapRockViews(map, bands, loc, fromBand, mirrorFlag);
+                        steps += DirtyCapRockViews(map, bands, loc, fromBand, upFlags);
                     }
                     for (int b = fromBand + 1; b < bands.bandCount; b++)
                     {
@@ -970,7 +978,7 @@ namespace AsAboveSoBelow
                         {
                             break; // nothing above a gutter column can look down it
                         }
-                        map.mapDrawer.MapMeshDirty(above, mirrorFlag);
+                        map.mapDrawer.MapMeshDirty(above, upFlags);
                         steps++;
                         // ⚠ THE ASCENT RULE - the inverse of ABBands.TryResolveVisibleBelow,
                         // and it was missing here while the descent rule was being enforced

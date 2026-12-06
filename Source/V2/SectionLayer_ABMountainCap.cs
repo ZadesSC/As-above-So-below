@@ -428,10 +428,11 @@ namespace AsAboveSoBelow
         public SectionLayer_ABMountainCap(Section section) : base(section)
         {
             // Buildings and FogOfWar: a natural rock edifice or fog leaves a cell to vanilla.
+            // AB_BelowStructure: the rock below, which sets the cap's rock (CapRockAt).
             // AB_DepthShade: terrain changing in the next section, which can reach a rock
             // fade here (it reads cells two away).
             relevantChangeTypes = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings
-                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowThings
+                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowStructure
                 | (ulong)ABDefOf.AB_DepthShade;
         }
 

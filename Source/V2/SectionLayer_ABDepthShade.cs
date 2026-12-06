@@ -88,12 +88,13 @@ namespace AsAboveSoBelow
 
         public SectionLayer_ABDepthShade(Section section) : base(section)
         {
-            // Terrain for which cells are solid or see-through; AB_BelowThings, the mirror
-            // of a lower floor's changes, for how many levels a cell looks down (a floor laid
-            // under it changes that); AB_DepthShade for solids changing up to Reach cells
-            // away in a neighbouring section. Buildings and FogOfWar for the rim shade, which
-            // follows the cap's cells (a mined rock wall or lifted fog adds one).
-            relevantChangeTypes = (ulong)MapMeshFlagDefOf.Terrain | (ulong)ABDefOf.AB_BelowThings
+            // Terrain for which cells are solid or see-through; AB_BelowStructure, the mirror
+            // of a lower floor's terrain and building changes, for how many levels a cell
+            // looks down (a floor laid under it changes that); AB_DepthShade for solids
+            // changing up to Reach cells away in a neighbouring section. Buildings and
+            // FogOfWar for the rim shade, which follows the cap's cells (a mined rock wall or
+            // lifted fog adds one).
+            relevantChangeTypes = (ulong)MapMeshFlagDefOf.Terrain | (ulong)ABDefOf.AB_BelowStructure
                 | (ulong)ABDefOf.AB_DepthShade | (ulong)MapMeshFlagDefOf.Buildings
                 | (ulong)MapMeshFlagDefOf.FogOfWar;
         }

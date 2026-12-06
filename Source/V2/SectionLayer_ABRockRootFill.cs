@@ -84,7 +84,8 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
 
     public SectionLayer_ABRockRootFill(Section section) : base(section)
     {
-        relevantChangeTypes = (ulong)MapMeshFlagDefOf.Buildings | (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Roofs | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowThings;
+        // AB_BelowStructure: the ground seen through a drop, on the floor below.
+        relevantChangeTypes = (ulong)MapMeshFlagDefOf.Buildings | (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Roofs | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowStructure;
     }
 
     private static bool ShadowsOn(Map map)

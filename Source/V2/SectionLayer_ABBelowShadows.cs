@@ -265,11 +265,11 @@ namespace AsAboveSoBelow
 
         public SectionLayer_ABBelowShadows(Section section) : base(section)
         {
-            // AB_BelowThings: the mirrored below-change signal (§36c-B1). Casters live on
-            // the band below; their appearance/disappearance arrives only via the mirror.
+            // AB_BelowStructure: casters (edifices), their fog and the view down change on the
+            // floors below, and reach here only through the mirror.
             // AB_ShadowMask: a see-through cell opened or closed within MaskReach of the section.
             relevantChangeTypes = (ulong)MapMeshFlagDefOf.Buildings | (ulong)MapMeshFlagDefOf.Terrain
-                | (ulong)ABDefOf.AB_BelowThings | (ulong)ABDefOf.AB_ShadowMask;
+                | (ulong)ABDefOf.AB_BelowStructure | (ulong)ABDefOf.AB_ShadowMask;
         }
 
         public override bool Visible

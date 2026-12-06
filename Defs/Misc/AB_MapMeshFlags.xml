@@ -1,12 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Defs>
 
-  <!-- Dirty flag consumed by SectionLayer_ABMountainCap's relevantChangeTypes.
-       Originally introduced for V1's sky-side below-things layer; the mountain cap
-       still lists it so a mirrored below-content change can repaint the cap without
-       dirtying every other layer in the section. -->
+  <!-- Dirty flag the upward mirror (Patch_MapDrawer_ABMirrorDirtyUp) sends to the floors
+       above any change: the see-below layers that print the floor below list it. -->
   <MapMeshFlagDef>
     <defName>AB_BelowThings</defName>
+  </MapMeshFlagDef>
+
+  <!-- Dirty flag the upward mirror sends only for terrain, building, fog and roof changes
+       below: the cap, the depth shade, the rock root fill and the lower sun shadows read
+       nothing else of the floor below. -->
+  <MapMeshFlagDef>
+    <defName>AB_BelowStructure</defName>
   </MapMeshFlagDef>
 
   <!-- Dirty flag for SectionLayer_ABDepthShade: a terrain change near a section edge
