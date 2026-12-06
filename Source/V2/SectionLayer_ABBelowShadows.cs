@@ -305,10 +305,31 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>The view grown against the sun vector, as vanilla's SunShadows layer does, so
-        /// a section off screen whose shadows land on screen is drawn.</summary>
+        /// a section off screen whose shadows land on screen is drawn.
+        ///
+        /// Only Section.DrawDynamicSections calls this, for sections out of view, just before
+        /// it draws them. Section.TryUpdate regenerates only sections in view and leaves the
+        /// others dirty, so a dirty layer that will be drawn is regenerated here first, and
+        /// Dirty is cleared as TryUpdate does.</summary>
         public override bool ShouldDrawDynamic(CellRect view)
         {
-            return section.CellRect.Overlaps(SunShadowsViewRect(section.map, view));
+            if (!section.CellRect.Overlaps(SunShadowsViewRect(section.map, view)))
+            {
+                return false;
+            }
+            if (Dirty && Visible)
+            {
+                try
+                {
+                    Regenerate();
+                }
+                catch (Exception e)
+                {
+                    Log.Error($"Could not regenerate layer {this.ToStringSafe()}: {e}");
+                }
+                Dirty = false;
+            }
+            return true;
         }
 
         /// <summary>Dev switch for tests: when set, used instead of the sun's shadow vector.</summary>
