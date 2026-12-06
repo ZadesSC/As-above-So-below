@@ -975,10 +975,9 @@ namespace AsAboveSoBelow
                 // VANILLA layers - ThingsGeneral is the 1.6 atlas bake - for content those
                 // layers cannot render; #315 measured that waste at ~15-25 ms per 48-cell
                 // burst, and the session's 83-100 ms worst frames were exactly these bursts.
-                // Every AB below layer now lists AB_BelowThings in relevantChangeTypes;
-                // a below layer that misses the flag goes stale on below changes (the
-                // "mineables disappear on floor 2" class), so ADD THE FLAG when adding a
-                // layer - the mirror is no longer flag-agnostic.
+                // A below layer that prints what the floor below holds lists AB_BelowThings;
+                // one that misses it goes stale on below changes (the "mineables disappear
+                // on floor 2" class), so add it when adding such a layer.
                 ulong mirrorFlag = (ulong)ABDefOf.AB_BelowThings;
                 // The cap, depth shade, root fill and lower sun shadows read only the floor
                 // below's terrain, buildings, fog and roofs; they list AB_BelowStructure, sent

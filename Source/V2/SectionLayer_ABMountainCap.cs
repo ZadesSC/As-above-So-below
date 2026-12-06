@@ -1783,9 +1783,9 @@ namespace AsAboveSoBelow
             return IsCapMassTerrain(t);
         }
 
-        /// <summary>The GROUND map's rock def at (or beside) the column: the standing
-        /// mountain rock below, else the nearest one within a cardinal step, else the
-        /// leave-terrain of a mined ground cell. Regen-time reads only.</summary>
+        /// <summary>The floor below's rock def at the column: the standing rock there, else
+        /// the rock a mined floor there was cut from, else the first standing rock of its 8
+        /// neighbours in GenAdj.AdjacentCells order. Regen-time reads only.</summary>
         private static ThingDef GroundRockAt(Map ground, IntVec3 c)
         {
             if (ground == null || ground.Disposed || !c.InBounds(ground))

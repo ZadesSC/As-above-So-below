@@ -765,7 +765,7 @@ namespace AsAboveSoBelow
                 }
 
                 bool flag3 = SectionLayer_ABMountainCap.LedgeRockTile && SectionLayer_ABMountainCap.LedgeInteriorTileFor(currentMap, aBBandMap, intVec) != null;
-                stringBuilder.Append("  cap: open mass cell, rough field + ").Append((num2 == 15) ? "no edge tile (mask 15)" : ("atlas edge tile " + MaskText(num2) + " with lip inset")).AppendLine();
+                stringBuilder.Append("  cap: open mass cell, flat rock field + ").Append((num2 == 15) ? "no edge tile (mask 15)" : ("atlas edge tile " + MaskText(num2) + " with lip inset")).AppendLine();
 
                 if ((flag && aBBandMap.LevelOf(intVec) > 0) & flag3)
                 {
