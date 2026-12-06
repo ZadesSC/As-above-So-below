@@ -1610,6 +1610,9 @@ namespace AsAboveSoBelow
             return IsMassCell(map, grid, n) || SurfaceOf(grid, n, grid.TerrainAt(n)) != RimSurface.None;
         }
 
+        [ThreadStatic]
+        private static bool[] projectedKeep;
+
         /// <summary>
         /// The mass SILHOUETTE for one cell, emitted into ANOTHER layer at a z offset.
         ///
@@ -1622,7 +1625,7 @@ namespace AsAboveSoBelow
         /// all, so nothing was failing to print - the decoration simply lived elsewhere.
         ///
         /// Interior cells (mask 15) draw no tile: the field under them already reads as rock.
-        /// They get only the meadow and rim rock fades, and return true, whatever the rock's
+        /// They get only the fades (pollution, meadow, rim rock), and return true, whatever the rock's
         /// graphic (a variant rock's sprite is an edge, as on the cap's own floor). Cells holding natural
         /// rock return false - their own wall sprite carries the edge, and the below view
         /// prints that itself.
@@ -1661,7 +1664,18 @@ namespace AsAboveSoBelow
                 // True even with no fade: the cap's rule makes this cell interior, so the mass
                 // representation must not add a lip or a variant sprite against floors and
                 // rooftops (#19).
-                EmitMeadowFadeAt(layer, map, grid, source, zOffset, altitude, fanScratch, adjScratch);
+                // The field's coverage, as on +1: a diagonal drop clears its corner vertex.
+                bool[] keep = projectedKeep ?? (projectedKeep = new bool[9]);
+                ABNineFan.CoverInterior(keep, true, true, true, true,
+                    Linked(map, source + IntVec3.South + IntVec3.West), Linked(map, source + IntVec3.North + IntVec3.West),
+                    Linked(map, source + IntVec3.North + IntVec3.East), Linked(map, source + IntVec3.South + IntVec3.East));
+                // The field below is drawn without the cap's pollution fade (the terrain edge pass
+                // skips mass), so it goes on here, as EmitFieldAt adds it on +1.
+                if (!DrawsPolluted(map, source) && TryFlatRock(CapRockAt(map, source, bands.Slot), out FlatRock flat))
+                {
+                    EmitPollutionFade(layer, map, source, altitude, flat, zOffset, keep);
+                }
+                EmitMeadowFadeAt(layer, map, grid, source, zOffset, altitude, fanScratch, adjScratch, keep);
                 EmitRimRockFade(layer, map, bands, source, zOffset, altitude, fanScratch);
                 return true;
             }

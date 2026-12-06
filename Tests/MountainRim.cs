@@ -2115,6 +2115,9 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 TwoFloors(c, map, bands, tg);
                 NoColumnRock(c, map, tg);
                 VariantInteriorFromAbove(c, map, bands, tg);
+                if (ModsConfig.BiotechActive)
+                    PollutionFadeFromAbove(c, map, bands, tg);
+                MeadowCornerFromAbove(c, map, bands, tg);
                 GroundRockChangeFromAbove(c, map, tg);
                 MassBesideFloors(c, map, tg);
             }
@@ -2605,7 +2608,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
     /// sand) and on each floor above; with a built rooftop, which takes no rock from below, no floor above +1 is. Then,
     /// for mountain top, through vanilla's update, each floor above draws <paramref name="probe"/> (a +1 cell beside
     /// the column) in the cap's new rock. Restores everything after.</summary>
-    static void CapRockEdit(Context c, Map map, ABBandMap bands, TerrainGrid tg, string name, IntVec3 one, IntVec3 probe, TerrainDef patch)
+    static void CapRockEdit(Context c, Map map, ABBandMap bands, TerrainGrid tg, string name, IntVec3 one, IntVec3 probe, TerrainDef patch, string cover = null)
     {
         int slot = bands.Slot, upper = bands.bandCount - 1 - bands.surfaceBand;
         bool mass = patch == ABDefOf.AB_MountainTop;
@@ -2661,12 +2664,28 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         var capRockM = AccessTools.Method(typeof(SectionLayer_ABMountainCap), "CapRockAt");
         ThingDef CapRock(IntVec3 x) => (ThingDef)capRockM.Invoke(null, new object[] { map, x, slot });
         Thing spawned = null;
+        var covers = new List<Thing>();
+        var fogged = new List<IntVec3>();
         try
         {
             Flush(map);
             ThingDef before = CapRock(probe);
-            ThingDef rock = new[] { "Marble", "Limestone", "Sandstone", "Slate", "Granite" }.Select(n => DefDatabase<ThingDef>.GetNamedSilentFail(n))
-                .First(d => d != null && d != before);
+            var rocks = new[] { "Marble", "Limestone", "Sandstone", "Slate", "Granite" }.Select(n => DefDatabase<ThingDef>.GetNamedSilentFail(n)).ToList();
+            ThingDef rock = rocks.First(d => d != null && d != before);
+            // Every +1 cell within one of the column fogged, or holding natural rock (of a third kind, so its own field
+            // from above is neither rock): none is a cap surface, and only its mass terrain opens the gate.
+            foreach (IntVec3 x in CellRect.CenteredOn(one, 1).ClipInsideMap(map))
+            {
+                if (cover == "fog")
+                {
+                    map.fogGrid.Refog(CellRect.SingleCell(x));
+                    fogged.Add(x);
+                }
+                else if (cover == "rock")
+                    covers.Add(GenSpawn.Spawn(rocks.First(d => d != null && d != before && d != rock), x, map, WipeMode.Vanish));
+            }
+            if (cover != null)
+                Flush(map);
             spawned = GenSpawn.Spawn(rock, g, map, WipeMode.Vanish);
             map.roofCollapseBuffer.Clear();
             ulong below = (ulong)ABDefOf.AB_BelowThings, shade = (ulong)ABDefOf.AB_DepthShade;
@@ -2689,7 +2708,8 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             if (mass)
             {
                 ok &= after != before;
-                for (int k = 1; k < upper; k++)
+                // A fogged +1 cell is not drawn from above; its dirty is what counts.
+                for (int k = 1; k < upper && cover != "fog"; k++)
                 {
                     IntVec3 view = Lift(probe, k);
                     var mats = Subs(map, view, typeof(SectionLayer_ABBelowV2), false).Where(q => q.material != null
@@ -2706,15 +2726,22 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             var around = CellRect.CenteredOn(pg, 1).ClipInsideMap(map).Cells.Select(x => x.x + ":" + x.z + "=" + tg.TerrainAt(x)?.defName
                 + "/" + (x.GetEdifice(map)?.def.defName ?? "-")).ToArray();
             c.Event("cap-rock-edit-ground", new { name, probeGround = pg.ToString(), around, band = bands.BandOf(pg), gBand = bands.BandOf(g) });
-            c.Event("cap-rock-edit", new { name, one = one.ToString(), probe = probe.ToString(), patch = patch.defName, rock = rock.defName,
+            c.Event("cap-rock-edit", new { name, cover, one = one.ToString(), probe = probe.ToString(), patch = patch.defName, rock = rock.defName,
                 before = before?.defName, after = after?.defName, floors, views });
-            Check(c, mass ? "a ground rock edit under closed mountain top " + name + " dirties every section in reach on +1 and above, and the views take the new rock"
+            string under = cover == "fog" ? "fogged mountain top " : cover == "rock" ? "mountain top holding natural rock " : "closed mountain top ";
+            Check(c, mass ? "a ground rock edit under " + under + name + " dirties every section in reach on +1 and above"
+                    + (cover == "fog" ? "" : ", and the views take the new rock")
                 : "a ground rock edit under a built rooftop " + name + " dirties nothing above +1 beyond the column's own section", ok, new { floors, views });
         }
         finally
         {
             if (spawned != null && spawned.Spawned)
                 spawned.DeSpawn();
+            foreach (Thing t in covers)
+                if (t.Spawned)
+                    t.DeSpawn();
+            foreach (IntVec3 x in fogged)
+                map.fogGrid.Unfog(x);
             foreach (var r in removed)
                 GenSpawn.Spawn(r.def, r.at, map);
             foreach (var t in Enumerable.Reverse(terrain))
@@ -2732,6 +2759,8 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         IntVec3 edge = new IntVec3(map.Size.x - 2, 0, corner.z);
         CapRockEdit(c, map, bands, tg, "at the map's east edge across a section boundary", edge, edge + IntVec3.South, ABDefOf.AB_MountainTop);
         CapRockEdit(c, map, bands, tg, "at a section corner", corner, corner + IntVec3.West, ABDefOf.AB_RoofSurface);
+        CapRockEdit(c, map, bands, tg, "at a section corner", corner, corner + IntVec3.West, ABDefOf.AB_MountainTop, "fog");
+        CapRockEdit(c, map, bands, tg, "at a section corner", corner, corner + IntVec3.West, ABDefOf.AB_MountainTop, "rock");
     }
 
     /// <summary>
@@ -2845,6 +2874,178 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 tg.SetTerrain(t.at, t.def);
             map.roofCollapseBuffer.Clear();
             Flush(map);
+        }
+    }
+
+    /// <summary>Triangles of <paramref name="pick"/>'s materials in the +2 view's below layer whose centroid falls in
+    /// <paramref name="source"/> (the +1 cell, where projected geometry sits) or <paramref name="view"/>.</summary>
+    static int ViewTris(Map map, IntVec3 view, IntVec3 source, Func<Material, bool> pick)
+    {
+        int n = 0;
+        foreach (LayerSubMesh q in Subs(map, view, typeof(SectionLayer_ABBelowV2), false))
+        {
+            if (!q.finalized || q.material == null || !pick(q.material))
+                continue;
+            for (int i = 0; i + 2 < q.tris.Count; i += 3)
+            {
+                Vector3 m = (q.verts[q.tris[i]] + q.verts[q.tris[i + 1]] + q.verts[q.tris[i + 2]]) / 3f;
+                bool In(IntVec3 x) => m.x > x.x && m.x < x.x + 1 && m.z > x.z && m.z < x.z + 1;
+                if (In(source) || In(view))
+                    n++;
+            }
+        }
+        return n;
+    }
+
+    /// <summary>The highest vertex alpha at <paramref name="cell"/>'s north east corner, among triangles of
+    /// <paramref name="pick"/>'s materials that lie in the cell (or in it shifted <paramref name="dz"/> north); -1 when
+    /// no such triangle has a vertex there.</summary>
+    static int CornerAlpha(IEnumerable<LayerSubMesh> subs, IntVec3 cell, bool east, float dz, Func<Material, bool> pick)
+    {
+        int best = -1;
+        foreach (LayerSubMesh q in subs)
+        {
+            if (!q.finalized || q.material == null || !pick(q.material) || q.colors.Count < q.verts.Count)
+                continue;
+            for (int i = 0; i + 2 < q.tris.Count; i += 3)
+            {
+                Vector3 m = (q.verts[q.tris[i]] + q.verts[q.tris[i + 1]] + q.verts[q.tris[i + 2]]) / 3f;
+                float shift = m.z > cell.z + dz - 1 ? dz : 0f;
+                if (!(m.x > cell.x && m.x < cell.x + 1 && m.z - shift > cell.z && m.z - shift < cell.z + 1))
+                    continue;
+                for (int k = 0; k < 3; k++)
+                {
+                    Vector3 v = q.verts[q.tris[i + k]];
+                    if (Mathf.Abs(v.x - (east ? cell.x + 1 : cell.x)) < 0.01f && Mathf.Abs(v.z - shift - (cell.z + 1)) < 0.01f)
+                        best = Mathf.Max(best, q.colors[q.tris[i + k]].a);
+                }
+            }
+        }
+        return best;
+    }
+
+    /// <summary>Lays a closed mountain top patch (radius 3) on floor +1 around <paramref name="one"/>, unfogged, over
+    /// a ground cleared of rock within 2 of its column, so the cap's rock there is the map's fallback. Returns the
+    /// changes to undo with <see cref="UndoPatch"/>.</summary>
+    static (List<(IntVec3 at, TerrainDef def)> terrain, List<(IntVec3 at, ThingDef def)> rocks) PatchOne(Map map, ABBandMap bands, TerrainGrid tg, IntVec3 one)
+    {
+        int slot = bands.Slot;
+        IntVec3 g = new IntVec3(one.x, 0, one.z - slot);
+        var terrain = new List<(IntVec3 at, TerrainDef def)>();
+        foreach (IntVec3 x in CellRect.CenteredOn(one, 3).ClipInsideMap(map))
+        {
+            terrain.Add((x, tg.TerrainAt(x)));
+            tg.SetTerrain(x, ABDefOf.AB_MountainTop);
+            map.fogGrid.Unfog(x);
+        }
+        foreach (IntVec3 x in CellRect.CenteredOn(g, 3).ClipInsideMap(map))
+            terrain.Add((x, tg.TerrainAt(x)));
+        var removed = new List<(IntVec3 at, ThingDef def)>();
+        foreach (IntVec3 col in CellRect.CenteredOn(g, 3).ClipInsideMap(map))
+            for (IntVec3 x = col; x.z >= 0; x = new IntVec3(x.x, 0, x.z - slot))
+            {
+                Building rock = x.InBounds(map) ? x.GetEdifice(map) : null;
+                if (rock != null && rock.def.building != null && rock.def.building.isNaturalRock)
+                {
+                    removed.Add((x, rock.def));
+                    rock.DeSpawn();
+                }
+            }
+        foreach (IntVec3 x in CellRect.CenteredOn(g, 3).ClipInsideMap(map))
+            if (tg.TerrainAt(x).defName.EndsWith("_RoughHewn"))
+                tg.SetTerrain(x, TerrainDefOf.Soil);
+        map.roofCollapseBuffer.Clear();
+        return (terrain, removed);
+    }
+
+    static void UndoPatch(Map map, TerrainGrid tg, (List<(IntVec3 at, TerrainDef def)> terrain, List<(IntVec3 at, ThingDef def)> rocks) undo)
+    {
+        foreach (var r in undo.rocks)
+            GenSpawn.Spawn(r.def, r.at, map);
+        foreach (var t in Enumerable.Reverse(undo.terrain))
+            tg.SetTerrain(t.at, t.def);
+        map.roofCollapseBuffer.Clear();
+        Flush(map);
+    }
+
+    /// <summary>
+    /// Biotech. On a closed +1 mountain top patch, a polluted interior cell beside a clean one: the clean cell gets
+    /// the polluted flat rock fading in on +1 (the cap's field) and, seen from +2, the same fade once (as many
+    /// triangles as on +1); the polluted cell gets none. Restores everything after.
+    /// </summary>
+    static void PollutionFadeFromAbove(Context c, Map map, ABBandMap bands, TerrainGrid tg)
+    {
+        IntVec3 g = Block(2).CenterCell, one = Up(map, g), two = Up(map, g, 2);
+        IntVec3 dirty = one, clean = one + IntVec3.East;
+        var undo = PatchOne(map, bands, tg, one);
+        var pollution = new List<(IntVec3 at, bool was)>();
+        var snow = new List<(IntVec3 at, float depth)>();
+        try
+        {
+            foreach (IntVec3 x in CellRect.CenteredOn(one, 3))
+            {
+                pollution.Add((x, x.IsPolluted(map)));
+                map.pollutionGrid.SetPolluted(x, x == dirty);
+                snow.Add((x, map.snowGrid.GetDepth(x)));
+                map.snowGrid.SetDepth(x, 0f);
+            }
+            Flush(map);
+            Func<Material, bool> fade = m => m.name.StartsWith("AB_FlatRockPollutedFade_");
+            var capType = typeof(SectionLayer_ABMountainCap);
+            int onOne = TrisIn(map, capType, clean, fade), onOneDirty = TrisIn(map, capType, dirty, fade);
+            int fromTwo = ViewTris(map, two + IntVec3.East, clean, fade);
+            int fromTwoDirty = ViewTris(map, two, dirty, fade);
+            var mats = BelowMatsIn(map, two + IntVec3.East, clean);
+            c.Event("pollution-fade-from-above", new { clean = clean.ToString(), onOne, onOneDirty, fromTwo, fromTwoDirty, mats });
+            Check(c, "from two floors up, a clean interior mass cell beside a polluted one shows the pollution fade once, as on +1",
+                onOne > 0 && fromTwo == onOne && onOneDirty == 0 && fromTwoDirty == 0, new { onOne, fromTwo, onOneDirty, fromTwoDirty, mats });
+        }
+        finally
+        {
+            foreach (var p in pollution)
+                map.pollutionGrid.SetPolluted(p.at, p.was);
+            foreach (var sn in snow)
+                map.snowGrid.SetDepth(sn.at, sn.depth);
+            UndoPatch(map, tg, undo);
+        }
+    }
+
+    /// <summary>
+    /// On a closed +1 mountain top patch, an interior cell X with soil to its north and open air to its north east (a
+    /// diagonal drop): the cap's soil fade goes onto X, but not at X's north east corner, beside the drop. On +1 and
+    /// seen from +2 alike, with as many triangles. Restores everything after.
+    /// </summary>
+    static void MeadowCornerFromAbove(Context c, Map map, ABBandMap bands, TerrainGrid tg)
+    {
+        IntVec3 g = Block(2).CenterCell, x = Up(map, g), two = Up(map, g, 2);
+        var undo = PatchOne(map, bands, tg, x);
+        try
+        {
+            tg.SetTerrain(x + IntVec3.North, TerrainDefOf.Soil);
+            tg.SetTerrain(x + IntVec3.North + IntVec3.East, ABDefOf.AB_OpenAir);
+            Flush(map);
+            Texture soil = tg.GetMaterial(TerrainDefOf.Soil, false, null)?.mainTexture;
+            Func<Material, bool> meadow = m => soil != null && m.mainTexture == soil;
+            int slot = bands.Slot;
+            var capSubs = Subs(map, x, typeof(SectionLayer_ABMountainCap), false).ToList();
+            // The cap's own meadow fade, by its queue: from above, the view's terrain edge pass also fades the soil onto
+            // the cell, on the depth queue.
+            var capQueues = new HashSet<int>(capSubs.Where(q => q.finalized && q.material != null && meadow(q.material)).Select(q => q.material.renderQueue));
+            Func<Material, bool> soilFade = meadow;
+            meadow = m => soilFade(m) && capQueues.Contains(m.renderQueue);
+            var viewSubs = Subs(map, two, typeof(SectionLayer_ABBelowV2), false).ToList();
+            int oneNE = CornerAlpha(capSubs, x, true, 0, meadow), oneNW = CornerAlpha(capSubs, x, false, 0, meadow);
+            int twoNE = CornerAlpha(viewSubs, x, true, slot, meadow), twoNW = CornerAlpha(viewSubs, x, false, slot, meadow);
+            int fromTwo = ViewTris(map, two, x, meadow), onOne = TrisIn(map, typeof(SectionLayer_ABMountainCap), x, meadow);
+            var viewMats = viewSubs.Where(q => q.finalized && q.material != null && soilFade(q.material)).Select(q => q.material.name + "/" + q.material.renderQueue
+                + "/" + ViewTris(map, two, x, m => m == q.material)).ToList();
+            c.Event("meadow-corner-from-above", new { x = x.ToString(), oneNE, oneNW, twoNE, twoNW, onOne, fromTwo, viewMats });
+            Check(c, "the meadow fade on an interior mass cell clears the corner beside a diagonal drop, on +1 and from two floors up",
+                oneNW > 0 && twoNW > 0 && oneNE == 0 && twoNE == 0 && fromTwo == onOne, new { oneNE, oneNW, twoNE, twoNW, fromTwo });
+        }
+        finally
+        {
+            UndoPatch(map, tg, undo);
         }
     }
 
