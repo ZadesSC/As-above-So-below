@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "18f6989abc32660c4a3948a09333c5c4ae2b99f9fbe006c17d6470b8d63c3597",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "a4dd3af0c113530db1eb4c9da1e3c292af4c626f051db7ccc02af7139ef32f2a",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -65,7 +65,7 @@
     "Source/Compat/VanillaGravshipCompat.cs": "55d6e340efa576a019e840c4ee114fbb4dd569d94a30c64fa362e1aebe5653c7",
     "Source/Compat/VanillaLandmarksCompat.cs": "c2a94f21e99fb90d2424bc61f30f607995bbe9e629bf4df76fd37756f996142d",
     "Source/Core/ABBlame.cs": "a90a8167241ff662fde3075e4a671ff8701c6b7b550f76f89bfe72173b0fa726",
-    "Source/Core/ABDefOf.cs": "b2d7de67f58891603883160184827f55acb1d9f20e15cc245679ecefc39134a1",
+    "Source/Core/ABDefOf.cs": "36ce77010088ab5c4aebd4b2ebbdbb09230b57d70c492231882a373f3210a714",
     "Source/Core/ABGameComp.cs": "d8f77bae5b6584fce6f3c1f34e7b7309751d26b7255871a69fdd41b4cea46343",
     "Source/Core/ABGameHooks.cs": "5c773a55024a72f6b9a08188c0087ab174dfb28cb09987d4a5d1dacc4d7f33e9",
     "Source/Core/ABGuard.cs": "233719f16a76c70769f79548eaf4d0cc844de5d07c713ec955a8e17b1bc986dc",
@@ -232,12 +232,12 @@
     "Source/V2/Patch_WorldCameraDriver_ABBandParallax.cs": "ed6173aeb18fbc4740e4cd92bbb6dde85bc72f16ba40ea3419e71731b3b17594",
     "Source/V2/PlaceWorker_ABLinkApproach.cs": "2a5d35727bb69715ae4af0d3cc942f44d491ac51f6ff3adf2bd756adaec371f1",
     "Source/V2/SectionLayer_ABBelowLighting.cs": "bfab07c9c777692386983036cfd5d6c49d1f9d71678b3949d758bfa32fb11c31",
-    "Source/V2/SectionLayer_ABBelowShadows.cs": "3935736f869c404dea2df7b3fd99450b722038e2a2be438ab1876cae8e72b16b",
+    "Source/V2/SectionLayer_ABBelowShadows.cs": "4a4aac8c1142d0aa55510747ac01868acd665ad8907d75c28f56d7321c3a035c",
     "Source/V2/SectionLayer_ABBelowSnow.cs": "6294ea12e776c04ae865fd6a64cda6c55688dcaad936731d425667c18b6561e2",
-    "Source/V2/SectionLayer_ABBelowV2.cs": "d5bf2af15ca2d6029a635a779377e5428e779e8553ea6c93cb33020f639944ac",
+    "Source/V2/SectionLayer_ABBelowV2.cs": "186795dd237e24730e76bacbcbe860e565960e0dc3593c45c31f55d325bda3de",
     "Source/V2/SectionLayer_ABCapSnow.cs": "e5be1a3dd9141dad06ca1060f8bd3c1f2a437e983810c313e02cee6bc99c6187",
-    "Source/V2/SectionLayer_ABDepthShade.cs": "49eb57529451497d6ffa1a49e029adf42534d9702f82e1c60db50bcea4fe81b0",
-    "Source/V2/SectionLayer_ABMountainCap.cs": "d0dc957a0063b652becb34e17e5d11999315e52e3fa6d3715beace446bb2c523",
+    "Source/V2/SectionLayer_ABDepthShade.cs": "8941b38b275c79f03487c3bc9210195278e0cfeadcfb4395ac16cb1bc0afa32c",
+    "Source/V2/SectionLayer_ABMountainCap.cs": "030c168722613e0bdca8a78e7f3909ce6d68a6ae4110556f90c8e07109dd580f",
     "Source/V2/SectionLayer_ABRockRootFill.cs": "18c5da821491efb49b2cd7203c2fa2a595bf5c3fb65f357ceaf8104183b26550",
     "Source/V2/Showcase.cs": "f22b1218c962cfc97aa1eb6f776db0dea96b249217a3ca6a55e1244a98e2fdab",
     "Source/V2/ShowcaseUnloadWatcher.cs": "75c57490e684feba43439313f59a34ccebeabcfb1eb8b54f2e7f544347768043",
