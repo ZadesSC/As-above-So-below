@@ -59,8 +59,9 @@ namespace AsAboveSoBelow
                 catch (Exception e)
                 {
                     // The cap memo's version patch keeps the memo honest; without it every cap
-                    // answer can go stale.
-                    if (type == typeof(Patch_MapDrawer_ABCapMemoVersion))
+                    // answer can go stale. Without ABSectionUpdate, flags set on a section during
+                    // its own update are lost and its layers stay stale.
+                    if (type == typeof(Patch_MapDrawer_ABCapMemoVersion) || type == typeof(ABSectionUpdate))
                     {
                         Log.Error(ABLog.Tag + " Skipped patch class " + type.Name + ": " + e.Message);
                     }
