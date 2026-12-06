@@ -291,19 +291,40 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
     }
 
     /// <summary>The cap leaves its rock field out where the root fill draws the ground past the
-    /// rim (TryLedgeGroundUnder), so when the root fill is switched on or off, or breaks, every
-    /// loaded banded map's caps rebuild as their sections next update. <paramref name="except"/>
-    /// is a map the caller rebuilds itself.</summary>
+    /// rim (TryLedgeGroundUnder), so when the root fill is switched on or off, or breaks, the
+    /// root fill and the cap rebuild together on every loaded banded map as their sections next
+    /// update. <paramref name="except"/> is a map the caller rebuilds itself.
+    ///
+    /// Flags are set section by section, skipping sections not built yet: this can run while
+    /// RegenerateEverythingNow is still building a map's sections, where WholeMapChanged would
+    /// throw on the empty entries. Sections built later read the new state anyway.</summary>
     internal static void RootFillChanged(Map except)
     {
         ABCapMemo.Bump();
+        // AB_BelowStructure: listed by the root fill and the cap. AB_DepthShade: the cap's snow and sand.
+        ulong flags = (ulong)ABDefOf.AB_BelowStructure | (ulong)ABDefOf.AB_DepthShade;
         foreach (Map m in Find.Maps)
         {
-            ABBandMap bands = m != except ? ABBands.CompOf(m) : null;
-            if (bands != null && bands.Banded && m.mapDrawer != null && Patch_MapDrawer_ABMirrorDirtyUp.HasSections(m.mapDrawer))
+            try
             {
-                // Listed by the cap and its snow and sand (and the depth shade).
-                m.mapDrawer.WholeMapChanged((ulong)ABDefOf.AB_DepthShade);
+                ABBandMap bands = m != except ? ABBands.CompOf(m) : null;
+                Section[,] sections = bands != null && bands.Banded && m.mapDrawer != null
+                    ? Patch_MapDrawer_ABMirrorDirtyUp.SectionsOf(m.mapDrawer) : null;
+                if (sections == null)
+                {
+                    continue;
+                }
+                foreach (Section s in sections)
+                {
+                    if (s != null)
+                    {
+                        s.dirtyFlags |= flags;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Error("[As above, So below] Could not mark map " + m?.uniqueID + " for a rock root fill rebuild: " + e);
             }
         }
     }

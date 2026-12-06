@@ -873,6 +873,13 @@ namespace AsAboveSoBelow
             return SectionsRef(drawer) != null;
         }
 
+        /// <summary>The drawer's sections, or null. Entries are null while RegenerateEverythingNow
+        /// is still building a map's sections.</summary>
+        internal static Section[,] SectionsOf(MapDrawer drawer)
+        {
+            return SectionsRef(drawer);
+        }
+
         private static bool mirroring;
 
         /// <summary>For each thing bigger than one cell at <paramref name="loc"/> or under it
