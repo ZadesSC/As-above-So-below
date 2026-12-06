@@ -5636,19 +5636,26 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
     public override void Teardown(Context c) => RimShots.Stop();
 }
 
-// Rounds 3 and 4 of the #131 review: the rock root fill failing for real. Uses MountainRimFixture (same host config
-// and contract).
+// The #131 review (PR #135): the rock root fill failing for real. Uses MountainRimFixture (same host config and
+// contract).
 //
-//   aasb.root-fill-break  A test hook makes the root fill's next regeneration throw:
-//                         1. while the rim cell's section updates as in play, with only the root fill layer dirty
-//                            (no flag the cap lists), so only Break's own cap rebuild can give that section its field;
+//   aasb.root-fill-break  A test hook makes the root fill's next regeneration throw. Steps 1a-1e stage an exposed rock
+//                         under a thick roof on +1, so the section's lower lighting changes when the root fill breaks:
+//                         1a. while the rock's section updates as in play, with only the root fill layer dirty;
+//                         1b. in another section updated from inside the rock section's update;
+//                         1c. in the rock section updated again from inside its own update (from another layer);
+//                         1d. as 1b, with another mod's finalizer on Section.TryUpdate throwing as the inner update ends;
+//                         1e. while the rock section, out of view, regenerates its dirty layers as it draws.
+//                         After each, the map updates and draws once as in play: the rock's lighting must have changed,
+//                         every root fill reader in its section must match a fresh rebuild, and every rim cell must have
+//                         the cap's rock field. 1b-1d also check that Break ran inside both updates and that the outer
+//                         section came out holding the root fill flags. Then the root fill throws:
 //                         2. while the map's sections are built from scratch;
 //                         3. on the other map;
-//                         4. in a section of this map that holds no rim cell.
-//                         After each, this map updates and draws as in play and every rim cell must have the cap's rock
-//                         field (for 1, the rim cell's section). Errors are captured across the whole case: exactly
-//                         one per forced failure, each the original error with its details. rwtf counts every error,
-//                         so it reports these as unexpected.
+//                         4. in a section of this map that holds no rim cell;
+//                         and every rim cell must have the cap's field after the next update. Errors are captured
+//                         across the whole case: exactly one per forced failure, each the original error with its
+//                         details. rwtf counts every error, so it reports these as unexpected.
 public sealed class RootFillBreakScenario : Rwtf.Scenario
 {
     public override string Id => "aasb.root-fill-break";
@@ -5678,14 +5685,50 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
 
     static string Short(string e) => e.Length > 300 ? e.Substring(0, 300) : e;
 
-    static Section nestInner;
+    static Section nestInner, throwOn;
+    static bool nestCaught;
+    static Section[] breakStack;
+    static readonly Exception marker = new InvalidOperationException("test finalizer fault");
 
-    /// <summary>For a DLL without NestedUpdateForTest: the next root fill regeneration first updates nestInner.</summary>
+    /// <summary>The next root fill regeneration first updates nestInner, catching the test finalizer's fault.</summary>
     static void NestPrefix()
     {
         Section inner = nestInner;
         nestInner = null;
-        inner?.TryUpdate(inner.CellRect);
+        try { inner?.TryUpdate(inner.CellRect); }
+        catch (Exception e) when (e == marker) { nestCaught = true; }
+    }
+
+    /// <summary>Another mod's finalizer on Section.TryUpdate that throws when throwOn's update ends.</summary>
+    static void ThrowFinalizer(Section __instance)
+    {
+        if (__instance == throwOn && !nestCaught)
+            throw marker;
+    }
+
+    static Section boundsOuter;
+
+    /// <summary>After boundsOuter's update has run its layers, while it still runs: dirties its root fill and updates the
+    /// same section again, from its lower shadows' RefreshSubMeshBounds.</summary>
+    static void BoundsPostfix(MapDrawLayer __instance)
+    {
+        Section s = boundsOuter;
+        if (s == null || __instance != s.GetLayer(typeof(SectionLayer_ABBelowShadows)))
+            return;
+        boundsOuter = null;
+        s.GetLayer(typeof(SectionLayer_ABRockRootFill)).Dirty = true;
+        s.TryUpdate(s.CellRect);
+    }
+
+    /// <summary>Records the sections with an update running when Break first runs.</summary>
+    static void BreakPrefix()
+    {
+        if (breakStack != null)
+            return;
+        Type t = typeof(SectionLayer_ABRockRootFill).Assembly.GetType("AsAboveSoBelow.ABSectionUpdate");
+        var active = t == null ? null : AccessTools.Field(t, "active")?.GetValue(null) as Section[];
+        object depth = t == null ? null : AccessTools.Field(t, "depth")?.GetValue(null);
+        breakStack = active != null && depth is int d ? active.Take(d).ToArray() : new Section[0];
     }
 
     public override void Assert(Context c)
@@ -5740,7 +5783,7 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
         // Stages the rock, fails the root fill with fail(section of the rock), then updates and draws the map once
         // as in play. The rock's lighting must have changed, and every root fill reader in its section must match a
         // fresh rebuild.
-        void RockStep(string step, string name, Func<Section, object> fail)
+        void RockStep(string step, string name, Func<Section, (object detail, bool ok)> fail)
         {
             Action undo = FloorAboveScenario.StageRock(map, pos);
             Section sec = map.mapDrawer.SectionAt(pos);
@@ -5752,7 +5795,7 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
                 bool capDirtyBefore = sec.GetLayer(typeof(SectionLayer_ABMountainCap)).Dirty;
                 bool lightDirtyBefore = sec.GetLayer(typeof(SectionLayer_ABBelowLighting)).Dirty;
                 forced++;
-                object extra = fail(sec);
+                var (extra, extraOk) = fail(sec);
                 FloorAboveScenario.UpdateAndDraw(map, new[] { pos, cell });
                 string litAfter = FloorAboveScenario.LightAlphas(sec);
                 var stale = FloorAboveScenario.StaleReaders(new[] { sec });
@@ -5761,18 +5804,90 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
                 bool isBroken = (bool)broken.GetValue(null), litChanged = litAfter != litBefore;
                 results.Add(new { step, section = sec.CellRect.ToString(), rock = pos.ToString(), hasRim = sec == map.mapDrawer.SectionAt(cell),
                     broken = isBroken, capDirtyBefore, lightDirtyBefore, lit = litBefore != null, litChanged, stale, gaps = gaps.Count, field, extra });
-                Check(c, name, isBroken && !capDirtyBefore && !lightDirtyBefore && litBefore != null && litChanged && stale.Count == 0 && gaps.Count == 0 && field,
+                Check(c, name, isBroken && !capDirtyBefore && !lightDirtyBefore && litBefore != null && litChanged && stale.Count == 0 && gaps.Count == 0 && field && extraOk,
                     new { capDirtyBefore, lightDirtyBefore, lit = litBefore != null, litChanged, stale, gaps = gaps.Count, field, extra });
             }
             finally { undo(); }
             Restore();
+        }
+        Section OtherSection(Section sec) => map.mapDrawer.SectionAt(IntVec3.Zero) != sec ? map.mapDrawer.SectionAt(IntVec3.Zero)
+            : map.mapDrawer.SectionAt(new IntVec3(map.Size.x - 1, 0, 0));
+        // Fails the root fill in inner's update, run from inside the root fill of sec's update: through the hook, or
+        // through a Harmony prefix on a DLL without it or when a test finalizer must throw (its fault is caught
+        // there). The outer section must come out holding the root fill flags, and Break must have run with sec's
+        // update outermost and inner's innermost.
+        (object, bool) Nested(Section sec, Section inner, bool throwing)
+        {
+            if (inner != sec)
+            {
+                inner.GetLayer(rootT).Dirty = true;
+                inner.dirtyFlags |= (ulong)ABDefOf.AB_ShadowMask;
+            }
+            bool viaHook = nestHook != null && !throwing;
+            breakStack = null;
+            nestCaught = false;
+            throwOn = throwing ? inner : null;
+            harmony = harmony ?? new Harmony("aasb.test.root-fill-nested");
+            harmony.Patch(AccessTools.Method(rootT, "Break"), prefix: new HarmonyMethod(typeof(RootFillBreakScenario), nameof(BreakPrefix)));
+            if (throwing)
+                harmony.Patch(AccessTools.Method(typeof(Section), nameof(Section.TryUpdate)),
+                    finalizer: new HarmonyMethod(typeof(RootFillBreakScenario), nameof(ThrowFinalizer)) { priority = Priority.Last });
+            bool same = inner == sec;
+            string via;
+            if (same)
+            {
+                // A layer's own Regenerate can't be re-entered, so the second update comes from another layer once
+                // the first has run its layers, and the root fill fails only in the second.
+                via = "bounds";
+                boundsOuter = sec;
+                harmony.Patch(AccessTools.DeclaredMethod(typeof(SectionLayer_ABBelowShadows), "RefreshSubMeshBounds"), postfix: new HarmonyMethod(typeof(RootFillBreakScenario), nameof(BoundsPostfix)));
+            }
+            else if (viaHook)
+            {
+                via = "hook";
+                nestHook.SetValue(null, inner);
+            }
+            else
+            {
+                via = "harmony";
+                nestInner = inner;
+                harmony.Patch(AccessTools.Method(rootT, "RegenerateGeometry"), prefix: new HarmonyMethod(typeof(RootFillBreakScenario), nameof(NestPrefix)));
+            }
+            ulong outerAfter;
+            try
+            {
+                if (same)
+                {
+                    hook.SetValue(null, 1);
+                    sec.dirtyFlags |= (ulong)ABDefOf.AB_ShadowMask;
+                    sec.TryUpdate(sec.CellRect);
+                }
+                else
+                    FailIn(sec, sec.CellRect);
+                outerAfter = sec.dirtyFlags;
+            }
+            finally
+            {
+                nestHook?.SetValue(null, null);
+                nestInner = null;
+                boundsOuter = null;
+                throwOn = null;
+                harmony.UnpatchAll(harmony.Id);
+            }
+            sec.DrawSection();
+            ulong rootFlags = (ulong)ABDefOf.AB_BelowStructure | (ulong)ABDefOf.AB_BelowThings;
+            bool outerKept = (outerAfter & rootFlags) == rootFlags;
+            var stack = breakStack ?? new Section[0];
+            bool nested = stack.Length >= 2 && stack[0] == sec && stack[stack.Length - 1] == inner;
+            return (new { via, inner = inner.CellRect.ToString(), same, depthAtBreak = stack.Length, nested,
+                outerFlags = outerAfter, outerKept, throwing, caught = nestCaught }, nested && outerKept && (!throwing || nestCaught));
         }
         lock (errors)
             errors.Clear();
         Application.logMessageReceivedThreaded += OnLog;
         try
         {
-            // 1. A section while it updates, holding an exposed rock the lower lighting lights as an open edge, and
+            // 1a. A section while it updates, holding an exposed rock the lower lighting lights as an open edge, and
             // the rim cell when there is room for the rock there. Only the root fill is dirty, so the section's lighting
             // and cap don't run in this update; they must still match a fresh rebuild after the next one.
             RockStep("update", "a root fill failure while only its own layer updates leaves that section's lighting and cap matching a fresh rebuild after the next update, and every rim cell with the cap's field",
@@ -5780,41 +5895,24 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
                 {
                     FailIn(sec, sec.CellRect);
                     sec.DrawSection();
-                    return null;
+                    return (null, true);
                 });
 
             // 1b. The same, but the failure comes in another section's update run from inside this one's, so the
             // flags for this section are set while two updates are running.
-            RockStep("nested update", "a root fill failure in a section updated from inside another section's update leaves the outer section's lighting and cap matching a fresh rebuild after the next update",
-                sec =>
-                {
-                    Section inner = map.mapDrawer.SectionAt(IntVec3.Zero) != sec ? map.mapDrawer.SectionAt(IntVec3.Zero) : map.mapDrawer.SectionAt(new IntVec3(map.Size.x - 1, 0, 0));
-                    inner.GetLayer(rootT).Dirty = true;
-                    inner.dirtyFlags |= (ulong)ABDefOf.AB_ShadowMask;
-                    string via = nestHook != null ? "hook" : "harmony";
-                    if (nestHook != null)
-                        nestHook.SetValue(null, inner);
-                    else
-                    {
-                        nestInner = inner;
-                        harmony = harmony ?? new Harmony("aasb.test.root-fill-nested");
-                        harmony.Patch(AccessTools.Method(rootT, "RegenerateGeometry"), prefix: new HarmonyMethod(typeof(RootFillBreakScenario), nameof(NestPrefix)));
-                    }
-                    try
-                    {
-                        FailIn(sec, sec.CellRect);
-                    }
-                    finally
-                    {
-                        nestHook?.SetValue(null, null);
-                        nestInner = null;
-                        harmony?.UnpatchAll(harmony.Id);
-                    }
-                    sec.DrawSection();
-                    return new { via, inner = inner.CellRect.ToString(), innerBroke = (int)hook.GetValue(null) == 0 };
-                });
+            RockStep("nested update", "a root fill failure in a section updated from inside another section's update leaves the outer section's flags held and its lighting and cap matching a fresh rebuild after the next update",
+                sec => Nested(sec, OtherSection(sec), false));
 
-            // 1c. The root fill dirty in a section out of view, so the update leaves it, and the failure comes when
+            // 1c. The same section updated again from inside its own update.
+            RockStep("nested same section", "a root fill failure in a section updated again from inside its own update leaves its flags held and its lighting and cap matching a fresh rebuild after the next update",
+                sec => Nested(sec, sec, false));
+
+            // 1d. As 1b, with another mod's finalizer on Section.TryUpdate throwing when the inner update ends, so
+            // Harmony runs the finalizers again.
+            RockStep("nested, throwing finalizer", "a root fill failure in a nested update whose later finalizer throws leaves the outer section's flags held and its lighting and cap matching a fresh rebuild after the next update",
+                sec => Nested(sec, OtherSection(sec), true));
+
+            // 1e. The root fill dirty in a section out of view, so the update leaves it, and the failure comes when
             // the section draws and regenerates its dirty layers, outside any update.
             RockStep("draw", "a root fill failure while a section out of view regenerates its dirty layers as it draws leaves its lighting and cap matching a fresh rebuild after the next update",
                 sec =>
@@ -5822,7 +5920,7 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
                     FailIn(sec, new CellRect(-100, -100, 1, 1));
                     bool leftDirty = sec.GetLayer(rootT).Dirty;
                     sec.DrawSection();
-                    return new { leftDirty };
+                    return (new { leftDirty }, true);
                 });
 
             // 2. The map's sections built from scratch, as on a map's first draw.
