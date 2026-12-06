@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "49a0686e33f78bfa22ae5e32c398a5493e8e8b1614e4e9a449fcffd858f62a4c",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "ed5fff59a081ebeb2debb5502c2a34fedbe4a7489211f9b23b753422b0bd4a73",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -139,7 +139,7 @@
     "Source/V2/ABDevTools.V2Biome.cs": "08b92c92ce167f2397968bb2614212f31425602bcfb13ca0fa9d8cb3ded90c78",
     "Source/V2/ABDevTools.V2Carrier.cs": "47812d4637f132f2b90fc33bd88e05df02adaa92c73c661fb135039c0f26d258",
     "Source/V2/ABDevTools.V2Combat.cs": "c22296d3a659a5f83cd817e12b27ab8ec0014bc588a704238d4c4d3bdd687c31",
-    "Source/V2/ABDevTools.V2Diagnostics.cs": "f752cef9e518056a76e0f322eeef84e625fd45412ec7c24992f0544fa3155fac",
+    "Source/V2/ABDevTools.V2Diagnostics.cs": "c7a33e5dd683f654a82ab2fc834dc58f6a36339b1e90333d34e085c2cbfd3076",
     "Source/V2/ABDevTools.V2Leap.cs": "918fbb937a2910b9ec8b97262af97564f1a58eb18693d3c449c52e1a9c9186ff",
     "Source/V2/ABDevTools.V2Mine.cs": "04a5481b76bc6031134d02b63e96d5d9c9104ac88514d56c99665a59931a58f8",
     "Source/V2/ABDevTools.V2PathProbe.cs": "6e434f8fd7cc923961cd467e734032582d95106c1da7f6971a761740a5c0bcd3",
@@ -233,13 +233,13 @@
     "Source/V2/Patch_WorldCameraDriver_ABBandParallax.cs": "ed6173aeb18fbc4740e4cd92bbb6dde85bc72f16ba40ea3419e71731b3b17594",
     "Source/V2/PlaceWorker_ABLinkApproach.cs": "2a5d35727bb69715ae4af0d3cc942f44d491ac51f6ff3adf2bd756adaec371f1",
     "Source/V2/SectionLayer_ABBelowLighting.cs": "bfab07c9c777692386983036cfd5d6c49d1f9d71678b3949d758bfa32fb11c31",
-    "Source/V2/SectionLayer_ABBelowShadows.cs": "1d5f548717823e783d01a2f0e2237aa959148c135e67b758392872a238fc9ff9",
+    "Source/V2/SectionLayer_ABBelowShadows.cs": "6ff92a731bc05f9b61ef8a14325ac6af520b7b8ce8eb1c6c1d57af59e761e27b",
     "Source/V2/SectionLayer_ABBelowSnow.cs": "3a73becff4b17b52730139b854c699a7fa2f55b68bfb3f3366c02fb124f9d4c4",
-    "Source/V2/SectionLayer_ABBelowV2.cs": "afdb697a6e10f5da0b8ddc7697c8b3b96afc94e24d662da13eb17533f2dd20fc",
+    "Source/V2/SectionLayer_ABBelowV2.cs": "4fe74f7eaea9156b613c7f15dfeeae9090a45a2e1b86d3af632c5948d8067a8b",
     "Source/V2/SectionLayer_ABCapSnow.cs": "0a7561bc895652e39895a29bec8d62b496718c7ac21e5b7ced64a549a2678eb7",
     "Source/V2/SectionLayer_ABDepthShade.cs": "d2ada4ecb0f69e81932e90c50822cf4ffe903c87b79a062550fbc14f072a08e2",
     "Source/V2/SectionLayer_ABMountainCap.cs": "25d81d112700fb7653c221dc9fa88d0621d9c982290b26f2c97dac43f1362500",
-    "Source/V2/SectionLayer_ABRockRootFill.cs": "fa102bef0d282d4aa33101ff56eacfacd3997d1622e24cebf19a16925c35deae",
+    "Source/V2/SectionLayer_ABRockRootFill.cs": "16ec278c9fc6fa77a0847d28aec1c624acc3e30a3eac187955e72b7433014c27",
     "Source/V2/Showcase.cs": "f22b1218c962cfc97aa1eb6f776db0dea96b249217a3ca6a55e1244a98e2fdab",
     "Source/V2/ShowcaseUnloadWatcher.cs": "75c57490e684feba43439313f59a34ccebeabcfb1eb8b54f2e7f544347768043",
     "Source/VehicleRamps/AASBVehicleRamps.csproj": "2659816ceef590ea846bc99a2572d573fb610d846094d3c65daaa7757055c3e0",
