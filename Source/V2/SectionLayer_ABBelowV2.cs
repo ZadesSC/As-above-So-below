@@ -993,7 +993,6 @@ namespace AsAboveSoBelow
                     {
                         steps += DirtyCapRockViews(map, bands, loc, fromBand, upFlags);
                     }
-                    bool seen = structural;
                     for (int b = fromBand + 1; b < bands.bandCount; b++)
                     {
                         IntVec3 above = bands.Translate(loc, b);
@@ -1001,13 +1000,13 @@ namespace AsAboveSoBelow
                         {
                             break; // nothing above a gutter column can look down it
                         }
-                        // A structural change also reaches the cells beside the column, while the
-                        // column down to it is see-through: the root fill, the depth shade's rim and
-                        // the view read the floor below through a drop one cell sideways, and that
-                        // cell may be in another section. (The two-argument overload only does this
-                        // for Buildings, Fog and Roofs, never for our flags.)
-                        seen &= ABBands.ShowsBelow(map.terrainGrid.TerrainAt(above));
-                        map.mapDrawer.MapMeshDirty(above, upFlags, regenAdjacentCells: seen, regenAdjacentSections: false);
+                        // A structural change also reaches the cells beside the column when any cell
+                        // around it is see-through: the view's edge fades, the root fill and the depth
+                        // shade's rim read the floor below one cell sideways of what they look through,
+                        // and that cell may be in another section. (The two-argument overload only
+                        // does this for Buildings, Fog and Roofs, never for our flags.)
+                        bool openAround = AnyOpenAround(map, bands, above);
+                        map.mapDrawer.MapMeshDirty(above, upFlags, regenAdjacentCells: structural && openAround, regenAdjacentSections: false);
                         steps++;
                         // ⚠ THE ASCENT RULE - the inverse of ABBands.TryResolveVisibleBelow,
                         // and it was missing here while the descent rule was being enforced
@@ -1028,7 +1027,7 @@ namespace AsAboveSoBelow
                         // SectionLayer_ABMountainCap derives its cap from the band exactly
                         // one Slot below whether that cell is see-through or not, so band + 1
                         // must always be told regardless of what the ascent rule says.
-                        if (!AnyOpenAround(map, bands, above))
+                        if (!openAround)
                         {
                             break;
                         }
