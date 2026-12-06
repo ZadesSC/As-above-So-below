@@ -25,8 +25,12 @@ namespace AsAboveSoBelow
         /// band renderer keys visibility off "is the cell above this one AB_OpenAir".</summary>
         public static TerrainDef AB_OpenAir;
 
-        /// <summary>Walkable rooftop surface in a band above a roofed structure.</summary>
+        /// <summary>Walkable rooftop above a built roof on the level below.</summary>
         public static TerrainDef AB_RoofSurface;
+
+        /// <summary>Walkable rooftop above a thin rock roof on the level below (#68). Same
+        /// properties as AB_RoofSurface; test for either with ABBands.IsRooftop.</summary>
+        public static TerrainDef AB_ThinRockRooftop;
 
         /// <summary>Peak surface generated where a mountain rises into the sky band.</summary>
         public static TerrainDef AB_MountainTop;
@@ -35,9 +39,20 @@ namespace AsAboveSoBelow
         /// impassable so it is not a walkway. Maintained by ABSkySync.</summary>
         public static TerrainDef AB_WallTop;
 
-        /// <summary>Dirty flag in SectionLayer_ABMountainCap's relevantChangeTypes, so a
-        /// below-content change can repaint the cap without dirtying every other layer.</summary>
+        /// <summary>Dirty flag the upward mirror sends to the floors above any change below.</summary>
         public static MapMeshFlagDef AB_BelowThings;
+
+        /// <summary>Dirty flag the upward mirror sends to the floors above a terrain, building,
+        /// fog or roof change below.</summary>
+        public static MapMeshFlagDef AB_BelowStructure;
+
+        /// <summary>Dirty flag for SectionLayer_ABDepthShade, sent to the next section over
+        /// when terrain changes within the drop shadow's reach of its edge.</summary>
+        public static MapMeshFlagDef AB_DepthShade;
+
+        /// <summary>Dirty flag for SectionLayer_ABBelowShadows, sent to the sections within its
+        /// mask reach when terrain changes on an upper floor.</summary>
+        public static MapMeshFlagDef AB_ShadowMask;
 
         static ABDefOf()
         {

@@ -39,11 +39,11 @@ namespace AsAboveSoBelow
         /// before any landing is accepted. `CanReachColony` is slow when it fails.</summary>
         public const int ReachChecks = 50;
 
-        /// <summary>Rooftop terrain: the top side of a roof on the floor below. Every rooftop
-        /// terrain goes here (a thin-rock rooftop, #68, would join this test).</summary>
+        /// <summary>Rooftop terrain, built or thin rock. Kept for binary compatibility with
+        /// other mods; use ABBands.IsRooftop.</summary>
         public static bool IsRooftopTerrain(TerrainDef t)
         {
-            return t != null && t == ABDefOf.AB_RoofSurface;
+            return ABBands.IsRooftop(t);
         }
 
         /// <summary>A rooftop with no floor laid on it and nothing built on it. It counts as
@@ -55,7 +55,7 @@ namespace AsAboveSoBelow
 
         private static bool IsBareRooftop(Map map, IntVec3 c, TerrainDef terrain)
         {
-            return IsRooftopTerrain(terrain) && c.GetFirstBuilding(map) == null;
+            return ABBands.IsRooftop(terrain) && c.GetFirstBuilding(map) == null;
         }
 
         /// <summary>True when a drop falls through this sky cell to the floor below.</summary>

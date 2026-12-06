@@ -1,3 +1,4 @@
+using System;
 using HarmonyLib;
 using Verse;
 
@@ -84,10 +85,46 @@ namespace AsAboveSoBelow
     [HarmonyPatch(typeof(TerrainGrid), nameof(TerrainGrid.RemoveGravshipTerrainUnsafe))]
     public static class Patch_TerrainGrid_ABSeeBelowDirtyGravship
     {
-        private static void Postfix(Map ___map)
+        private static void Postfix(Map ___map, IntVec3 cell)
         {
             ABBands.CompOf(___map)?.DirtySeeBelowCache();
             ABPollutionCount.Invalidate(___map);
+            ABCapMemo.Bump();
+            // Written without a MapMeshDirty: the cell's reach key can no longer be trusted.
+            Patch_MapDrawer_ABDepthShadeReach.ForgetReachKey(___map, cell);
+        }
+    }
+
+    /// <summary>Under-terrain writes make no MapMeshDirty (ABSkySync.WriteDerived, the wall-top
+    /// under-layer preserve after SetTerrain's dirty), so the cap memo's answers are dropped
+    /// and a change to the cell's reach key dirties the reach layers.</summary>
+    [HarmonyPatch(typeof(TerrainGrid), nameof(TerrainGrid.SetUnderTerrain))]
+    public static class Patch_TerrainGrid_ABReachKeyUnder
+    {
+        private static void Prefix(Map ___map, IntVec3 c, out byte __state)
+        {
+            __state = 0;
+            try
+            {
+                __state = Patch_MapDrawer_ABDepthShadeReach.ReachKeyBeforeUnderWrite(___map, c);
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " V2: under-terrain reach key threw: " + e, 762195996);
+            }
+        }
+
+        private static void Postfix(Map ___map, IntVec3 c, byte __state)
+        {
+            ABCapMemo.Bump();
+            try
+            {
+                Patch_MapDrawer_ABDepthShadeReach.UnderTerrainWritten(___map, c, __state);
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " V2: under-terrain reach key threw: " + e, 762195996);
+            }
         }
     }
 }
