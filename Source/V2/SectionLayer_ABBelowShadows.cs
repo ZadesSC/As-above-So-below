@@ -200,16 +200,29 @@ namespace AsAboveSoBelow
                 cache[level] = new Material(fade ? MatBases.SunShadowFade : MatBases.SunShadow)
                     { name = (fade ? "AB_BelowSunShadowFade_" : "AB_BelowSunShadow_") + level, renderQueue = ShadowQueue(level) };
                 levelOf[cache[level]] = level;
+                clonesChanged = true;
             }
             return cache[level];
         }
 
+        private static Color syncedSun, syncedFade;
+
+        private static bool clonesChanged = true;
+
         /// <summary>Vanilla sets the shadow colour (time of day, weather) on its two shadow
-        /// materials every frame; the clones follow it here.</summary>
+        /// materials every frame; the clones follow it here when it or the set of clones
+        /// changed.</summary>
         internal static void SyncShadowColors()
         {
             Color sun = MatBases.SunShadow.color;
             Color fade = MatBases.SunShadowFade.color;
+            if (!clonesChanged && sun == syncedSun && fade == syncedFade)
+            {
+                return;
+            }
+            clonesChanged = false;
+            syncedSun = sun;
+            syncedFade = fade;
             for (int i = 1; i <= MaxLevels; i++)
             {
                 if (shadows[i] != null)
@@ -532,6 +545,11 @@ namespace AsAboveSoBelow
         /// </summary>
         private bool EmitMask(Map map, ABBandMap bands, CellRect rect)
         {
+            // Only upper-floor cells get a mask.
+            if (!SectionLayer_ABMountainCap.SectionHasUpperFloor(map, bands, rect))
+            {
+                return false;
+            }
             TerrainGrid grid = map.terrainGrid;
             bool near = false;
             foreach (IntVec3 c in rect.ExpandedBy(MaskReach).ClipInsideMap(map))
@@ -1000,9 +1018,16 @@ namespace AsAboveSoBelow
     [HarmonyPatch(typeof(SkyManager), nameof(SkyManager.SkyManagerUpdate))]
     public static class Patch_SkyManager_ABBelowShadowColors
     {
-        private static void Postfix()
+        private static readonly AccessTools.FieldRef<SkyManager, Map> MapRef =
+            AccessTools.FieldRefAccess<SkyManager, Map>("map");
+
+        private static void Postfix(SkyManager __instance)
         {
-            SectionLayer_ABBelowShadows.SyncShadowColors();
+            // Vanilla sets the shadow colours only for the current map.
+            if (MapRef(__instance) == Find.CurrentMap)
+            {
+                SectionLayer_ABBelowShadows.SyncShadowColors();
+            }
         }
     }
 }
