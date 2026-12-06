@@ -19,9 +19,10 @@ namespace AsAboveSoBelow
     ///
     ///  - Natural rock edifices and fogged cells emit nothing: vanilla wall sprites and fog
     ///    draw them.
-    ///  - Mass cells (mountain top, the thin rock rooftop, mined floors) draw a flat field in
-    ///    the colour of the rock's atlas interior, like the top of a vanilla rock wall.
-    ///  - At a drop, mass and plateau ground draw the rock's linked atlas edge tile (lip and
+    ///  - Mass cells (mountain top and the thin rock rooftop) draw a flat field in the colour
+    ///    of the rock's atlas interior, like the top of a vanilla rock wall. Mined floors are
+    ///    left to vanilla and treated as plateau ground.
+    ///  - At a drop, mass and plateau ground (mined floors included) draw the rock's linked atlas edge tile (lip and
     ///    black outline, with vanilla's corner fillers). A rim cell is rock whatever its
     ///    surface. The built rooftop gets no rock lip.
     ///  - Laid floors are left to vanilla; at a drop they show as a full square, a balcony.
@@ -33,7 +34,8 @@ namespace AsAboveSoBelow
     ///    Mountains) has no atlas: mass cells draw its rough terrain, with the variant sprite
     ///    at a drop, and plateau ground at a drop gets no lip.
     ///  - Everything draws at the Floor altitude, under conduits, floor coverings and spots.
-    ///    The flat rock takes no paint or pollution; the rough field of variant rock does.
+    ///    The flat rock takes vanilla's stone pollution overlay but no paint; the rough field
+    ///    of variant rock takes both.
     /// Kill switch: Rendering; regenerates on terrain, building and fog changes.
     /// </summary>
     [StaticConstructorOnStartup]
@@ -432,7 +434,9 @@ namespace AsAboveSoBelow
             }
             // Linked rock is flat, like the top of a vanilla rock wall; rock without an atlas
             // (Better Mountains variants) keeps its rough terrain.
-            Material mat = FlatRockField(rock);
+            bool polluted = DrawsPolluted(map, at);
+            Material mat = FlatRockField(rock, polluted);
+            bool flatRock = mat != null;
             if (mat == null)
             {
                 if (rough == null)
@@ -455,6 +459,10 @@ namespace AsAboveSoBelow
             bool[] covered = fieldCovered ?? (fieldCovered = new bool[9]);
             ABNineFan.CoverInterior(covered, n, s, e, w, sw, nw, ne, se);
             ABNineFan.AddFan(sub, at.x, at.z, y, covered, White, ClearWhite);
+            if (flatRock && !polluted)
+            {
+                EmitPollutionFade(layer, map, at, y, rock, drop, covered);
+            }
             return true;
         }
 
@@ -476,7 +484,7 @@ namespace AsAboveSoBelow
         /// A ROCK EDIFICE brings its own outline (the Mineable's sprite, printed by the thing
         /// loop because reaching this code path already proves the cell is unfogged), and
         /// vanilla rock links with rock and the MAP EDGE - never with soil. So it retracts on
-        /// the MASS rule. Sky mass and deep mined floors are decorated by our own atlas tile,
+        /// the MASS rule. Sky mass is decorated by our own atlas tile,
         /// which uses the CAP's rule, where any solid cell of the floor counts as linked and
         /// no lip is drawn against it. Matching each fill to its own outline's rule is the whole point;
         /// using one rule for both would either square off the outcrops or eat the fill at
@@ -808,10 +816,11 @@ namespace AsAboveSoBelow
         {
             /// <summary>Not drawn: a built rooftop, or a floor on one.</summary>
             None,
-            /// <summary>Mountain top, thin rock rooftop or a mined floor: the rock field
-            /// everywhere, and a rock lip at a drop.</summary>
+            /// <summary>Mountain top or the thin rock rooftop: the rock field everywhere, and a
+            /// rock lip at a drop.</summary>
             Mass,
-            /// <summary>Natural plateau ground: a rock lip at a drop.</summary>
+            /// <summary>Natural plateau ground or a mined floor: drawn by vanilla, with a rock lip
+            /// at a drop.</summary>
             Ground,
             /// <summary>A floor laid on mass or natural ground. The cap leaves it to vanilla: at a
             /// drop it shows as a full square, a balcony. It still links the rock beside it.</summary>
@@ -827,16 +836,23 @@ namespace AsAboveSoBelow
             TerrainDef under = grid.UnderTerrainAt(c);
             if (under != null)
             {
-                return IsMassTerrain(under) || IsNaturalGround(under) ? RimSurface.Floor : RimSurface.None;
+                return IsMassTerrain(under) || IsNaturalGround(under) || IsMinedFloor(under) ? RimSurface.Floor : RimSurface.None;
             }
-            return IsNaturalGround(top) ? RimSurface.Ground : RimSurface.None;
+            return IsNaturalGround(top) || IsMinedFloor(top) ? RimSurface.Ground : RimSurface.None;
         }
 
-        /// <summary>Terrain the cap draws as rock: mountain top, the thin rock rooftop (it
-        /// looks like mountain top, #68) and mined floors.</summary>
+        /// <summary>Terrain the cap draws as rock: mountain top and the thin rock rooftop (it
+        /// looks like mountain top, #68). Mined floors keep vanilla's look.</summary>
         internal static bool IsMassTerrain(TerrainDef t)
         {
-            return IsCapMassTerrain(t) || (t != null && ABMinedRockLookup.TryGetMinedRockDef(t, out _));
+            return IsCapMassTerrain(t);
+        }
+
+        /// <summary>A rock's mining leave-terrain (rough-hewn stone): vanilla draws it, and the
+        /// cap treats it as ground, with a rock lip at a drop.</summary>
+        internal static bool IsMinedFloor(TerrainDef t)
+        {
+            return t != null && ABMinedRockLookup.TryGetMinedRockDef(t, out _);
         }
 
         /// <summary>Sky-band terrain that is mountain mass with no edifice: mountain top and the
@@ -1127,6 +1143,8 @@ namespace AsAboveSoBelow
             public Material atlas;
             public Texture2D tex;
             public Material field;
+            public Material fieldPolluted;
+            public Material pollutedFade;
             public Material fade;
         }
 
@@ -1174,34 +1192,112 @@ namespace AsAboveSoBelow
             // Vanilla's rough stone fade: its alpha-add noise texture makes the edge ragged.
             flat.fade.SetTexture(ShaderPropertyIDs.AlphaAddTex, TexGame.AlphaAddTex);
             flat.field.renderQueue = lowQueue; // the field's queue, under the tiles
+            flat.fieldPolluted = PollutedFlatRock(rock, tex);
+            if (flat.fieldPolluted != null)
+            {
+                // Pollution fading onto a clean neighbour, as vanilla's terrain edge fans do: the
+                // same material with vanilla's rough alpha-add noise, over the field (+0) and under
+                // the edge tile (+2).
+                flat.pollutedFade = new Material(flat.fieldPolluted) { name = "AB_FlatRockPollutedFade_" + rock.defName, renderQueue = lowQueue + 1 };
+                flat.pollutedFade.SetTexture(ShaderPropertyIDs.AlphaAddTex, TexGame.AlphaAddTex);
+            }
             flat.fade.renderQueue = lowQueue + 43; // over the meadow fades, under the cap snow (+44)
             flatRocks[rock] = flat;
             return true;
         }
 
-        /// <summary>The flat rock field material for <paramref name="rock"/>, or null when it
-        /// has no atlas.</summary>
-        internal static Material FlatRockField(ThingDef rock)
+        /// <summary>The flat rock with vanilla's stone pollution overlay, built as vanilla builds a
+        /// rough stone floor's polluted material (TerrainDef.PostLoad with the settings of
+        /// TerrainDefGenerator_Stone): TerrainFadeRoughLinearAdd with the rough stone pollution
+        /// overlay, on the flat colour in place of the polluted rough texture. Null without
+        /// Biotech. The alpha-add noise is left black so the field's retraction under the edge
+        /// tile stays exact.</summary>
+        private static Material PollutedFlatRock(ThingDef rock, Texture2D tex)
         {
-            return TryFlatRock(rock, out FlatRock flat) ? flat.field : null;
+            Shader shader = ModsConfig.BiotechActive ? ShaderTypeDefOf.TerrainFadeRoughLinearAdd?.Shader : null;
+            if (shader == null)
+            {
+                return null;
+            }
+            Material m = new Material(shader) { name = "AB_FlatRockPolluted_" + rock.defName, mainTexture = tex, renderQueue = lowQueue };
+            Texture2D overlay = ContentFinder<Texture2D>.Get("Terrain/Surfaces/RoughStonePollutionOverlay", false);
+            if (overlay != null)
+            {
+                m.SetTexture(ShaderPropertyIDs.BurnTex, overlay);
+            }
+            m.SetColor(ShaderPropertyIDs.BurnColor, Color.white);
+            m.SetVector(ShaderPropertyIDs.BurnScale, Vector2.one);
+            m.SetVector(ShaderPropertyIDs.ScrollSpeed, Vector2.zero);
+            m.SetColor(ShaderPropertyIDs.PollutionTintColor, Color.white);
+            m.SetTexture(ShaderPropertyIDs.AlphaAddTex, Texture2D.blackTexture);
+            m.SetFloat(ShaderPropertyIDs.IsPolluted, 1f);
+            return m;
         }
 
-        private static readonly Dictionary<(ThingDef, int), Material> flatRockQueued = new Dictionary<(ThingDef, int), Material>();
+        /// <summary>Vanilla's rule for drawing a cell's terrain polluted (SectionLayer_Terrain):
+        /// polluted, under 0.4 snow and sand, and not hidden by the gravship controller.</summary>
+        internal static bool DrawsPolluted(Map map, IntVec3 c)
+        {
+            return ModsConfig.BiotechActive && c.InBounds(map) && c.IsPolluted(map)
+                && map.snowGrid.GetDepth(c) < 0.4f && c.GetSandDepth(map) < 0.4f
+                && !WorldComponent_GravshipController.DisableDrawingPollution;
+        }
+
+        [ThreadStatic]
+        private static bool[] pollutionCovered;
+
+        /// <summary>On a clean mass cell, the polluted flat rock of mass neighbours fading in on
+        /// vanilla's 9-vertex edge fan, as vanilla fades polluted terrain onto clean terrain.</summary>
+        private static void EmitPollutionFade(MapDrawLayer layer, Map map, IntVec3 at, float y, ThingDef rock, int drop, bool[] field)
+        {
+            if (!ModsConfig.BiotechActive || !TryFlatRock(rock, out FlatRock flat) || flat.pollutedFade == null)
+            {
+                return;
+            }
+            bool At(IntVec3 n) => n.InBounds(map) && IsCapMassTerrain(map.terrainGrid.TerrainAt(n)) && DrawsPolluted(map, n);
+            bool[] covered = pollutionCovered ?? (pollutionCovered = new bool[9]);
+            ABNineFan.Cover(covered, At(at + IntVec3.North), At(at + IntVec3.South), At(at + IntVec3.East), At(at + IntVec3.West),
+                At(at + IntVec3.South + IntVec3.West), At(at + IntVec3.North + IntVec3.West),
+                At(at + IntVec3.North + IntVec3.East), At(at + IntVec3.South + IntVec3.East));
+            for (int i = 0; i < 9; i++)
+            {
+                covered[i] &= field[i]; // never past the field, which stops at the rock outline
+            }
+            if (!ABNineFan.Any(covered))
+            {
+                return;
+            }
+            ABNineFan.AddFan(ABProjectedSectionLayer.TerrainSubMesh(layer, flat.pollutedFade, drop), at.x, at.z, y, covered, White, ClearWhite);
+        }
+
+        /// <summary>The flat rock field material for <paramref name="rock"/>, polluted when asked
+        /// and available, or null when the rock has no atlas.</summary>
+        internal static Material FlatRockField(ThingDef rock, bool polluted = false)
+        {
+            if (!TryFlatRock(rock, out FlatRock flat))
+            {
+                return null;
+            }
+            return polluted && flat.fieldPolluted != null ? flat.fieldPolluted : flat.field;
+        }
+
+        private static readonly Dictionary<(ThingDef, int, bool), Material> flatRockQueued = new Dictionary<(ThingDef, int, bool), Material>();
 
         /// <summary>The flat rock field at <paramref name="queueOf"/>'s render queue, for a view
         /// that orders it as the terrain it replaces. Null when the rock has no atlas.</summary>
-        internal static Material FlatRockField(ThingDef rock, Material queueOf)
+        internal static Material FlatRockField(ThingDef rock, Material queueOf, bool polluted)
         {
-            Material field = FlatRockField(rock);
+            Material field = FlatRockField(rock, polluted);
             if (field == null || queueOf == null)
             {
                 return field;
             }
-            if (!flatRockQueued.TryGetValue((rock, queueOf.renderQueue), out Material m) || m == null || m.mainTexture != field.mainTexture)
+            var key = (rock, queueOf.renderQueue, polluted);
+            if (!flatRockQueued.TryGetValue(key, out Material m) || m == null || m.mainTexture != field.mainTexture)
             {
                 // A stale clone (after an atlas swap) is left alive like the flat rock it came from.
                 m = new Material(field) { renderQueue = queueOf.renderQueue };
-                flatRockQueued[(rock, queueOf.renderQueue)] = m;
+                flatRockQueued[key] = m;
             }
             return m;
         }
@@ -1331,7 +1427,7 @@ namespace AsAboveSoBelow
             for (int j = 0; j < 8; j++)
             {
                 IntVec3 n = c + GenAdj.AdjacentCells[j];
-                if (!IsSolidCell(map, n) || IsMassCell(map, grid, n))
+                if (!IsSolidCell(map, n) || IsMassCell(map, grid, n) || IsMinedFloor(grid.TerrainAt(n)))
                 {
                     continue;
                 }
@@ -1508,7 +1604,7 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>A cell continues the mass when it holds natural rock (wall) or is
-        /// itself an open mass cell (mountain top, thin rock rooftop or mined floor).</summary>
+        /// itself an open mass cell (mountain top or thin rock rooftop).</summary>
         internal static bool IsMassCell(Map map, TerrainGrid grid, IntVec3 c)
         {
             Building ed = map.edificeGrid[c];

@@ -205,7 +205,12 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
                     bool flag5 = roofGrid.Roofed(intVec);
                     if ((mineable & flag) && aBBandMap.LevelOf(intVec) > 0 && terrainGrid.TerrainAt(intVec) == aB_MountainTop && IsExposedEdge(map, aBBandMap, flag, innerArray, cellIndices, roofGrid, intVec) && TryPickGround(map, aBBandMap, terrainGrid, building, intVec, out var def2, out var sample2, out int dropBelowRoot))
                     {
-                        Material material4 = terrainGrid.GetMaterial(def2, sample2.IsValid && sample2.IsPolluted(map) && def2.graphicPolluted != BaseContent.BadGraphic, sample2.IsValid ? terrainGrid.ColorAt(sample2) : null);
+                        // The rock's rough terrain stands for an open ledge beside the wall, or
+                        // mountain top seen through a drop; the cap draws both as flat rock, so
+                        // the wall's rounded corners show flat rock. Other ground shows itself.
+                        Material material4 = !sample2.IsValid && def2 == building.def.building?.naturalTerrain
+                            ? SectionLayer_ABMountainCap.FlatRockField(building.def) : null;
+                        material4 = material4 ?? terrainGrid.GetMaterial(def2, sample2.IsValid && sample2.IsPolluted(map) && def2.graphicPolluted != BaseContent.BadGraphic, sample2.IsValid ? terrainGrid.ColorAt(sample2) : null);
                         Material material5 = GroundClone(material4);
                         if (material5 != null)
                         {
@@ -410,8 +415,8 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
                 continue;
             }
 
-            // An open ledge beside the rock: its rough terrain goes under the rock's rounded
-            // corners. The cap draws the ledge itself as flat rock, so the two can differ.
+            // An open ledge beside the rock: the rock's rough terrain, which the caller swaps
+            // for the flat rock the cap draws the ledge with when the rock has an atlas.
             if (IsOpenLedge(terrainDef2))
             {
                 if (terrainDef != null)

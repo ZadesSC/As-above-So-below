@@ -592,6 +592,11 @@ public sealed class RooftopKindsScenario : Rwtf.Scenario
 //                     over every land terrain, so no corner past the rock outline shows the cell's own terrain;
 //                   - on a mountain top rim cell the tile is queued over the field, all below the cutout family;
 //                   - mountain top draws flat rock, not the rock's rough terrain;
+//                   - with Biotech, a polluted mountain top cell draws the flat rock with vanilla's stone pollution
+//                     overlay, fading onto the clean cell beside it, and not under snow of 0.4 or more;
+//                   - a mined floor gets no flat rock field; at a drop it gets the rock's edge tile and the root fill,
+//                     and one row in the rim's rock fade;
+//                   - a rock wall on mountain top shows flat rock under its rounded corners;
 //                   - on an interior mass cell beside soil and the rim: field < meadow fade < the rim's rock fade <
 //                     cap snow < cutout; the sand cell one row in from the rim gets the rock fade too;
 //                   - a power conduit and a sleeping spot on rim cells sit above everything the cap draws there;
@@ -927,6 +932,9 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             new { capMaxQueue, cutout });
         c.Check("mountain top draws flat rock, not the rock's rough terrain", flatField,
             new { materials = massInMats.Select(m => m.name).ToArray() });
+        Pollution(c, map);
+        MinedFloors(c, map);
+        RockWallCorners(c, map);
         c.Check("beside soil and the rim: field < meadow fade < the rim's rock fade < cap snow < cutout",
             fieldQueue > 0 && meadowQueue > fieldQueue && rockFadeQueue > meadowQueue && capSnowQueue is int cq && cq > rockFadeQueue && cq < cutout,
             new { fieldQueue, meadowQueue, rockFadeQueue, capSnowQueue, cutout });
@@ -1030,6 +1038,105 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
     }
 
     /// <summary>An atlas sub-tile (vanilla's MaterialAtlasPool scale), the rock's edge tile.</summary>
+    /// <summary>Pollution on an interior mountain top cell, as vanilla draws it on stone floors: the flat rock
+    /// with the rough stone pollution overlay (TerrainFadeRoughLinearAdd), not drawn under snow of 0.4 or more.
+    /// Needs Biotech.</summary>
+    static void Pollution(Context c, Map map)
+    {
+        if (!ModsConfig.BiotechActive)
+        {
+            c.Event("rim-pollution-skipped", new { reason = "Biotech is not active" });
+            return;
+        }
+        IntVec3 cell = Up(map, new IntVec3(Soil.minX - 1, 0, Soil.minZ + 4));
+        bool Polluted(List<Material> mats) => mats.Any(m => m.name.StartsWith("AB_FlatRockPolluted_"));
+        bool Clean(List<Material> mats) => mats.Any(m => m.name.StartsWith("AB_FlatRockField_"));
+        List<Material> clean = CapMaterialsIn(map, cell);
+        map.pollutionGrid.SetPolluted(cell, true);
+        List<Material> polluted = CapMaterialsIn(map, cell);
+        IntVec3 beside = cell + IntVec3.South;
+        List<Material> besideMats = CapMaterialsIn(map, beside);
+        bool besideFade = besideMats.Any(m => m.name.StartsWith("AB_FlatRockPollutedFade_")) && Clean(besideMats) && !Polluted(besideMats);
+        Material pm = polluted.FirstOrDefault(m => m.name.StartsWith("AB_FlatRockPolluted_"));
+        Texture burn = pm != null && pm.HasProperty(ShaderPropertyIDs.BurnTex) ? pm.GetTexture(ShaderPropertyIDs.BurnTex) : null;
+        bool vanillaShader = pm != null && pm.shader == ShaderTypeDefOf.TerrainFadeRoughLinearAdd.Shader;
+        map.snowGrid.SetDepth(cell, 0.5f);
+        List<Material> snowy = CapMaterialsIn(map, cell);
+        map.snowGrid.SetDepth(cell, 0f);
+        c.Event("rim-pollution", new { cell = cell.ToString(), terrain = map.terrainGrid.TerrainAt(cell)?.defName,
+            clean = clean.Select(m => m.name).ToArray(), polluted = polluted.Select(m => m.name).ToArray(),
+            snowy = snowy.Select(m => m.name).ToArray(), burn = burn?.name, shader = pm?.shader?.name });
+        c.Check("an unpolluted mountain top cell draws the plain flat rock", Clean(clean) && !Polluted(clean));
+        c.Check("a polluted mountain top cell draws the flat rock with vanilla's stone pollution overlay",
+            Polluted(polluted) && !Clean(polluted) && vanillaShader && burn != null && burn.name == "RoughStonePollutionOverlay",
+            new { burn = burn?.name, shader = pm?.shader?.name });
+        c.Check("pollution is not drawn under snow of 0.4 or more, as vanilla", Clean(snowy) && !Polluted(snowy));
+        c.Check("pollution fades onto the clean mountain top beside it on vanilla's edge fan", besideFade,
+            new { beside = beside.ToString(), materials = besideMats.Select(m => m.name).ToArray() });
+        map.pollutionGrid.SetPolluted(cell, false);
+    }
+
+    /// <summary>Rough-hewn floor (a rock's mining leave-terrain) keeps vanilla's look: the cap draws no flat rock
+    /// field on it. At a drop it is treated as ground: the rock's edge tile, with the rock root fill under it, and one
+    /// row in it gets the rim's rock fade. Restores the terrain after.</summary>
+    static void MinedFloors(Context c, Map map)
+    {
+        TerrainGrid tg = map.terrainGrid;
+        TerrainDef hewn = ThingDefOf.Granite.building.leaveTerrain;
+        Type rootType = AccessTools.TypeByName("AsAboveSoBelow.SectionLayer_ABRockRootFill");
+        IntVec3 rim = Up(map, new IntVec3(Soil.minX - 2, 0, Soil.minZ + 3));
+        IntVec3 inner = Up(map, new IntVec3(Soil.minX - 1, 0, Soil.minZ + 5));
+        TerrainDef rimWas = tg.TerrainAt(rim), innerWas = tg.TerrainAt(inner);
+        tg.SetTerrain(rim, hewn);
+        tg.SetTerrain(inner, hewn);
+        try
+        {
+            List<Material> rimMats = CapMaterialsIn(map, rim), innerMats = CapMaterialsIn(map, inner);
+            List<Material> rootMats = LayerMaterialsIn(map, rootType, rim);
+            bool Field(List<Material> mats) => mats.Any(m => m.name.StartsWith("AB_FlatRockField_"));
+            bool rimTile = rimMats.Any(IsAtlasTile);
+            bool rootUnder = rootMats.Count > 0;
+            bool innerFade = innerMats.Any(m => m.name.StartsWith("AB_FlatRockFade_"));
+            c.Event("rim-mined-floor", new { hewn = hewn?.defName, rim = rim.ToString(), inner = inner.ToString(),
+                rimWas = rimWas?.defName, innerWas = innerWas?.defName,
+                rimMats = rimMats.Select(m => m.name).ToArray(), innerMats = innerMats.Select(m => m.name).ToArray(),
+                rootMats = rootMats.Select(m => m.name).ToArray() });
+            c.Check("a mined floor keeps vanilla's look: no flat rock field on it", !Field(rimMats) && !Field(innerMats),
+                new { rimMats = rimMats.Select(m => m.name).ToArray(), innerMats = innerMats.Select(m => m.name).ToArray() });
+            c.Check("a mined floor at a drop is a ground rim: the rock's edge tile with the root fill under it", rimTile && rootUnder,
+                new { rimTile, rootUnder });
+            c.Check("a mined floor one row in from the rim gets the rim's rock fade", innerFade);
+        }
+        finally
+        {
+            tg.SetTerrain(rim, rimWas);
+            tg.SetTerrain(inner, innerWas);
+        }
+    }
+
+    /// <summary>A natural rock wall standing on mountain top: its rounded atlas corners show the flat rock the cap
+    /// draws on the open ledge beside it, not the rock's rough terrain. Removes the wall after.</summary>
+    static void RockWallCorners(Context c, Map map)
+    {
+        Type rootType = AccessTools.TypeByName("AsAboveSoBelow.SectionLayer_ABRockRootFill");
+        IntVec3 cell = Up(map, Thick.CenterCell);
+        Building wall = (Building)GenSpawn.Spawn(ThingDefOf.Granite, cell, map);
+        try
+        {
+            List<Material> mats = LayerMaterialsIn(map, rootType, cell);
+            bool flat = mats.Any(m => m.name.StartsWith("AB_FlatRockField_"));
+            bool rough = mats.Any(m => m.mainTexture != null && m.mainTexture.name.Contains("Rough"));
+            c.Event("rim-wall-corners", new { cell = cell.ToString(), mats = mats.Select(m => m.name + " " + m.mainTexture?.name).ToArray() });
+            c.Check("a rock wall on mountain top shows flat rock under its rounded corners, not rough terrain", flat && !rough,
+                new { mats = mats.Select(m => m.name).ToArray() });
+        }
+        finally
+        {
+            wall.canChangeTerrainOnDestroyed = false;
+            wall.Destroy(DestroyMode.Vanish);
+        }
+    }
+
     static bool IsAtlasTile(Material m) => Mathf.Abs(m.mainTextureScale.x - 0.1875f) < 0.001f;
 
     /// <summary>A layer's materials with geometry over the cell, after regenerating its section. Projected
@@ -1267,8 +1374,9 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
 //                     - a floor laid 0-2 cells inside a section shades the neighbouring section across the edge (west
 //                       and south), and removing it clears the shade;
 //                     - a rim cell of a section with no see-through cell gets the finalized rim shade; fog on it
-//                       removes the shade and lifting the fog brings it back, and so does mining a rock wall on it,
-//                       through vanilla's dirty-section update;
+//                       removes the shade and lifting the fog brings it back (this needs the depth shade's FogOfWar
+//                       flag), and a rock wall on it removes the shade and mining it brings it back (natural rock
+//                       covers the floor, so vanilla dirties Terrain there too), through vanilla's dirty-section update;
 //                     - opening a cell two cells across a section edge brings the cap's rock fade, cap snow and cap
 //                       sand onto the neighbouring section's cell, and closing it removes them.
 //                     Also times full-map regenerations of the new layers (event "regen-ms").
@@ -1682,9 +1790,6 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             && ownShadow.Max() < level1Mask, new { ownShadow, level1Mask });
     }
 
-    /// <summary>A floor laid 0-2 cells inside a section shades the neighbouring section's cell across the edge, and
-    /// removing it clears that shade again. Vanilla only dirties the sections of the changed cell and its 8 neighbours,
-    /// so the 1 and 2 cell cases need the depth shade's own dirty reach. Runs through vanilla's dirty-section update.</summary>
     /// <summary>Regenerates every dirty section through vanilla's own update.</summary>
     static void Flush(Map map)
     {
@@ -1705,6 +1810,9 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         return IntVec3.Invalid;
     }
 
+    /// <summary>A floor laid 0-2 cells inside a section shades the neighbouring section's cell across the edge, and
+    /// removing it clears that shade again. Vanilla only dirties the sections of the changed cell and its 8 neighbours,
+    /// so the 1 and 2 cell cases need the depth shade's own dirty reach. Runs through vanilla's dirty-section update.</summary>
     static void SectionEdges(Context c, Map map, ABBandMap bands, TerrainGrid tg)
     {
         TerrainDef air = ABDefOf.AB_OpenAir;
@@ -1808,7 +1916,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             bool mined = RimShadeOver(map, rim2);
             c.Event("rim-shade-mined", new { cell = rim2.ToString(), withRock, mined, before = before?.defName, after = after?.defName,
                 coversFloor = ThingDefOf.Granite.coversFloor });
-            Check(c, "mining a rock wall on a rim cell brings the rim shade without a terrain change", !withRock && mined && before == after,
+            Check(c, "mining a rock wall on a rim cell brings its rim shade back, with the terrain kept", !withRock && mined && before == after,
                 new { withRock, mined, before = before?.defName, after = after?.defName });
         }
         finally

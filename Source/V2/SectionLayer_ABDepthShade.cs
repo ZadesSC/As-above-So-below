@@ -283,8 +283,7 @@ namespace AsAboveSoBelow
         private static bool TryRimShade(Map map, ABBandMap bands, IntVec3 cell, int slot, out byte b)
         {
             b = 255;
-            if (!SectionLayer_ABMountainCap.CapDrawsOn(map, bands, cell)
-                || !SectionLayer_ABMountainCap.HasAtlasRock(map, bands, cell))
+            if (!SectionLayer_ABMountainCap.CapDrawsOn(map, bands, cell))
             {
                 return false;
             }
@@ -295,6 +294,11 @@ namespace AsAboveSoBelow
                     || map.terrainGrid.TerrainAt(n) == ABDefOf.AB_WallTop)
                 {
                     continue;
+                }
+                // Checked last: it is the costliest test, and most cells have no drop beside them.
+                if (!SectionLayer_ABMountainCap.HasAtlasRock(map, bands, cell))
+                {
+                    return false;
                 }
                 int levels = ABBands.TryResolveVisibleBelow(map, bands, n, out IntVec3 _, out int drop) && slot > 0
                     ? Mathf.Max(1, drop / slot) : 1;
