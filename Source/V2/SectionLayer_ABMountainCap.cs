@@ -1038,9 +1038,10 @@ namespace AsAboveSoBelow
 
         /// <summary>
         /// THE vanilla fade mechanic at the plateau boundary: each distinct meadow
-        /// terrain among the eight neighbours gets its own 9-vertex edge fan emitted
-        /// OVER this mass cell - the exact geometry SectionLayer_Terrain gives soil
-        /// fading onto rough stone at a vanilla mountain foot, with the meadow's own
+        /// terrain among the eight neighbours gets its own 9-vertex fan emitted OVER this
+        /// mass cell - SectionLayer_Terrain's edge coverage for soil fading onto rough
+        /// stone at a vanilla mountain foot, on fog of war's triangulation
+        /// (<see cref="ABNineFan.AddFan(LayerSubMesh, int, int, float, bool[], Color32, Color32)"/>), with the meadow's own
         /// world-position-sampled material so the texture continues seamlessly out of
         /// the meadow cell. Replaces the run-44 flat-tone skirt strips, which read as a
         /// painted gradient rather than grass creeping onto rock.
@@ -1085,7 +1086,8 @@ namespace AsAboveSoBelow
             };
         }
 
-        /// <summary>One vanilla edge fan over <paramref name="c"/> per distinct key among the
+        /// <summary>One fan (vanilla's edge coverage, fog of war's triangulation) over
+        /// <paramref name="c"/> per distinct key among the
         /// neighbours with a non-null <paramref name="adj"/> slot, above the cap's tile. Each fan
         /// covers the sides its key's neighbours are on. <paramref name="keep"/>,
         /// when given, clears the points on the cell's drop sides (CoverInterior of its links),
@@ -1246,8 +1248,9 @@ namespace AsAboveSoBelow
         [ThreadStatic]
         private static bool[] pollutionCovered;
 
-        /// <summary>On a clean mass cell, the polluted flat rock of mass neighbours fading in on
-        /// vanilla's 9-vertex edge fan, as vanilla fades polluted terrain onto clean terrain.
+        /// <summary>On a clean mass cell, the polluted flat rock of mass neighbours fading in with
+        /// vanilla's edge coverage on fog of war's triangulation, as vanilla fades polluted
+        /// terrain onto clean terrain.
         /// A neighbour under a floor-covering edifice or fog does not fade, as vanilla counts
         /// one under such an edifice as Underwall.</summary>
         private static void EmitPollutionFade(MapDrawLayer layer, Map map, IntVec3 at, float y, FlatRock flat, int drop, bool[] field)

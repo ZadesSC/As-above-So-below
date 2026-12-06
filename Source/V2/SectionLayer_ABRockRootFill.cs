@@ -419,13 +419,13 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
 
             // An open ledge beside the rock: the rock's rough terrain, which the caller swaps
             // for the flat rock the cap draws the ledge with when the rock has an atlas. The
-            // ledge is the sample, for its pollution.
+            // ledge is the sample, for its pollution, unless fogged.
             if (IsOpenLedge(terrainDef2))
             {
                 if (terrainDef != null)
                 {
                     def = terrainDef;
-                    sample = intVec;
+                    sample = map.fogGrid.IsFogged(intVec) ? IntVec3.Invalid : intVec;
                     return true;
                 }
             }
