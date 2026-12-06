@@ -29,6 +29,9 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
     private Color32 lastShade;
     private bool shadeDirty;
     internal static bool Enabled = true;
+
+    /// <summary>Test hook: the next this many regenerations throw, to drive the failure path.</summary>
+    internal static int FailForTest;
     private static readonly Color32 White = new Color32(byte.MaxValue, byte.MaxValue, byte.MaxValue, byte.MaxValue);
     public override bool Visible => !broken && ABGuard.On(ABGuard.Rendering);
 
@@ -145,6 +148,11 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
         Map map = section.map;
         try
         {
+            if (FailForTest > 0)
+            {
+                FailForTest--;
+                throw new InvalidOperationException("test fault in the rock root fill");
+            }
             ABBandMap aBBandMap = ABBands.CompOf(map);
             bool flag = aBBandMap?.Banded ?? false;
             int num;
@@ -259,8 +267,8 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
             ClearProjectedMeshes();
             ClearSubMeshes(MeshParts.All);
             shadeSub = null;
-            Break(section);
             Log.Error("[As above, So below] Rock root fill failed and is off for this session (rock corners fall back to vanilla). Details: " + ex);
+            Break(section);
         }
     }
 
