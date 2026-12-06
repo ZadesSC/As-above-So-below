@@ -975,9 +975,8 @@ namespace AsAboveSoBelow
                 // only for those, so an item, plant, filth or snow change below leaves them be.
                 ulong structureFlags = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings
                     | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)MapMeshFlagDefOf.Roofs;
-                ulong upFlags = (dirtyFlags & structureFlags) != 0
-                    ? mirrorFlag | (ulong)ABDefOf.AB_BelowStructure
-                    : mirrorFlag;
+                bool structural = (dirtyFlags & structureFlags) != 0;
+                ulong upFlags = structural ? mirrorFlag | (ulong)ABDefOf.AB_BelowStructure : mirrorFlag;
                 mirroring = true;
                 try
                 {
@@ -994,6 +993,7 @@ namespace AsAboveSoBelow
                     {
                         steps += DirtyCapRockViews(map, bands, loc, fromBand, upFlags);
                     }
+                    bool seen = structural;
                     for (int b = fromBand + 1; b < bands.bandCount; b++)
                     {
                         IntVec3 above = bands.Translate(loc, b);
@@ -1001,7 +1001,13 @@ namespace AsAboveSoBelow
                         {
                             break; // nothing above a gutter column can look down it
                         }
-                        map.mapDrawer.MapMeshDirty(above, upFlags);
+                        // A structural change also reaches the cells beside the column, while the
+                        // column down to it is see-through: the root fill, the depth shade's rim and
+                        // the view read the floor below through a drop one cell sideways, and that
+                        // cell may be in another section. (The two-argument overload only does this
+                        // for Buildings, Fog and Roofs, never for our flags.)
+                        seen &= ABBands.ShowsBelow(map.terrainGrid.TerrainAt(above));
+                        map.mapDrawer.MapMeshDirty(above, upFlags, regenAdjacentCells: seen, regenAdjacentSections: false);
                         steps++;
                         // ⚠ THE ASCENT RULE - the inverse of ABBands.TryResolveVisibleBelow,
                         // and it was missing here while the descent rule was being enforced
