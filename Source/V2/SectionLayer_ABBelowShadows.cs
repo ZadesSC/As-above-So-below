@@ -336,14 +336,15 @@ namespace AsAboveSoBelow
         internal static Vector2? ShadowVectorOverride = null;
 
         private static int viewFrame = -1;
-        private static Map viewMap;
+        // The map's id, not the map: a static reference would keep the last map alive after it is gone.
+        private static int viewMap = -1;
         private static CellRect viewIn, viewOut;
 
         /// <summary>Vanilla's SectionLayer_SunShadows.GetSunShadowsViewRect, cached per frame, map
         /// and view.</summary>
         internal static CellRect SunShadowsViewRect(Map map, CellRect rect)
         {
-            if (viewFrame == RealTime.frameCount && viewMap == map && viewIn == rect && ShadowVectorOverride == null)
+            if (viewFrame == RealTime.frameCount && viewMap == map.uniqueID && viewIn == rect && ShadowVectorOverride == null)
             {
                 return viewOut;
             }
@@ -371,7 +372,7 @@ namespace AsAboveSoBelow
                 return r;
             }
             viewFrame = RealTime.frameCount;
-            viewMap = map;
+            viewMap = map.uniqueID;
             viewIn = rect;
             viewOut = r;
             return viewOut;
