@@ -67,6 +67,7 @@ namespace AsAboveSoBelow
             int terrain = 0;
             terrain = MaxQ(terrain, TerrainDefOf.Soil?.graphic?.MatSingle);
             terrain = MaxQ(terrain, ABDefOf.AB_RoofSurface?.graphic?.MatSingle);
+            terrain = MaxQ(terrain, ABDefOf.AB_ThinRockRooftop?.graphic?.MatSingle);
             terrain = MaxQ(terrain, ABDefOf.AB_MountainTop?.graphic?.MatSingle);
             terrain = MaxQ(terrain, TerrainDefOf.MetalTile?.graphic?.MatSingle);
             terrain = MaxQ(terrain, TerrainDefOf.WoodPlankFloor?.graphic?.MatSingle);
@@ -814,11 +815,11 @@ namespace AsAboveSoBelow
             {
                 return true;
             }
-            // Rooftops abut the mass where a constructed roof below meets the mountain:
+            // Rooftops abut the mass where a built or thin rock roof below meets the mountain:
             // the roof tile fades into the ledge (Hard-edged, so its fade clone gets a
             // TerrainFadeRough shader swap in FadeCloneFor) instead of ending in a hard
             // line + atlas lip.
-            if (t == ABDefOf.AB_RoofSurface)
+            if (ABBands.IsRooftop(t))
             {
                 return true;
             }
@@ -935,7 +936,7 @@ namespace AsAboveSoBelow
                 if (c2.InBounds(map) && !IsMassCell(map, grid, aB_MountainTop, c2))
                 {
                     TerrainDef terrainDef = grid.TerrainAt(c2);
-                    if (terrainDef == ABDefOf.AB_RoofSurface)
+                    if (ABBands.IsRooftop(terrainDef))
                     {
                         flag3 = true;
                     }
@@ -969,7 +970,7 @@ namespace AsAboveSoBelow
                     }
                 }
 
-                if (!flag5 && (!StoneBorderRule || !((terrainDef2 == ABDefOf.AB_RoofSurface) ? (flag4 | flag2) : (flag2 | flag3))))
+                if (!flag5 && (!StoneBorderRule || !(ABBands.IsRooftop(terrainDef2) ? (flag4 | flag2) : (flag2 | flag3))))
                 {
                     Material material = FadeClone(map.terrainGrid.GetMaterial(terrainDef2, polluted: false, null));
                     if (!(material == null))

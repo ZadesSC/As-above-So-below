@@ -98,7 +98,7 @@ namespace AsAboveSoBelow
 
         internal static int terrainRefusedWaterAtDrop;
 
-        internal static int terrainRefusedCapOrRoof;
+        internal static int terrainRefusedMountainTopOrRooftop;
 
         /// <summary>No band hazard terrain within this many cells of a drop. Lifted verbatim
         /// from ABSkyBandGen's <c>MinTarnEdgeDist</c> and for the user's original reason:
@@ -226,10 +226,10 @@ namespace AsAboveSoBelow
             // Upper floors: keep the mountain top and rooftops. AB_MountainTop marks the mountain
             // mass and its rim; once repainted, the cap renderer no longer sees a mass cell, so the
             // rim loses its rock lip and shadow and soil ends straight at the void (#88).
-            // AB_RoofSurface is the top of a roof below, so soil or moss on it is just as wrong.
-            if (rejectOpenAir && (current == ABDefOf.AB_MountainTop || current == ABDefOf.AB_RoofSurface))
+            // A rooftop is the top of a roof below, so soil or moss on it is just as wrong.
+            if (rejectOpenAir && (current == ABDefOf.AB_MountainTop || ABBands.IsRooftop(current)))
             {
-                terrainRefusedCapOrRoof++;
+                terrainRefusedMountainTopOrRooftop++;
                 return false;
             }
             if (rejectOpenAir && IsEdgeHazard(newTerr))
@@ -343,7 +343,7 @@ namespace AsAboveSoBelow
                 if (rejectOpenAir)
                 {
                     TerrainDef terrain = cell.GetTerrain(map);
-                    if (terrain == ABDefOf.AB_RoofSurface || terrain == ABDefOf.AB_WallTop)
+                    if (ABBands.IsRooftop(terrain) || terrain == ABDefOf.AB_WallTop)
                     {
                         roofRejections++;
                         return false;

@@ -25,8 +25,12 @@ namespace AsAboveSoBelow
         /// band renderer keys visibility off "is the cell above this one AB_OpenAir".</summary>
         public static TerrainDef AB_OpenAir;
 
-        /// <summary>Walkable rooftop surface in a band above a roofed structure.</summary>
+        /// <summary>Walkable rooftop above a built roof on the level below.</summary>
         public static TerrainDef AB_RoofSurface;
+
+        /// <summary>Walkable rooftop above a thin rock roof on the level below (#68). Same
+        /// properties as AB_RoofSurface; test for either with ABBands.IsRooftop.</summary>
+        public static TerrainDef AB_ThinRockRooftop;
 
         /// <summary>Peak surface generated where a mountain rises into the sky band.</summary>
         public static TerrainDef AB_MountainTop;
