@@ -28,7 +28,8 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// Rebake the map mesh when a setting that lives in VERTICES changed.
+        /// Rebake the map mesh when a setting that lives in VERTICES changed: the current map
+        /// now, every other banded map as its sections next update.
         ///
         /// The depth falloff is baked at print time (that is the whole reason it is free
         /// per frame), so the running map keeps drawing the old scale until its sections
@@ -54,6 +55,18 @@ namespace AsAboveSoBelow
                 if (map?.mapDrawer != null)
                 {
                     map.mapDrawer.RegenerateEverythingNow();
+                }
+                // Every other banded map rebuilds its AB layers as its sections next update.
+                // Each AB layer lists at least one of these flags.
+                ulong flags = (ulong)ABDefOf.AB_BelowThings | (ulong)ABDefOf.AB_BelowStructure
+                    | (ulong)ABDefOf.AB_DepthShade | (ulong)ABDefOf.AB_ShadowMask;
+                foreach (Map other in Find.Maps)
+                {
+                    ABBandMap bands = other != map ? ABBands.CompOf(other) : null;
+                    if (bands != null && bands.Banded && other.mapDrawer != null && Patch_MapDrawer_ABMirrorDirtyUp.HasSections(other.mapDrawer))
+                    {
+                        other.mapDrawer.WholeMapChanged(flags);
+                    }
                 }
             }
             catch (System.Exception e)
