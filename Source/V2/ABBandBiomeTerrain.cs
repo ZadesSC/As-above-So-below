@@ -24,9 +24,11 @@ namespace AsAboveSoBelow
     /// makes modded biomes work on every level. Rule 54: search the capability.
     ///
     /// ⚠ ADDITIVE, NOT AUTHORITATIVE. This decorates terrain the band generators authored;
-    /// it does not replace them. Stone-category and water cells are skipped exactly as
-    /// <c>TileMutatorWorker_Patches</c> skips them, so a cavern's rock floor and a tarn's
-    /// water survive, and only the ordinary ground picks up the biome's blotches. The
+    /// it does not replace them. Stone-category and water cells are skipped, as
+    /// <c>TileMutatorWorker_Patches</c> skips them, and so are <c>AB_MountainTop</c> and
+    /// <c>AB_RoofSurface</c>, so a cavern's rock floor, a tarn's water, the upper-floor
+    /// mountain mass and rooftops survive, and only the ordinary ground picks up the
+    /// biome's blotches. The
     /// alternative - re-running <c>GenStep_Terrain</c> under the band scope - would give two
     /// owners one grid and flatten ABSkyBandGen's plateau/ledge classification.
     ///
@@ -49,10 +51,11 @@ namespace AsAboveSoBelow
         /// <summary>
         /// Apply the band biome's patch makers over one band.
         ///
-        /// Called from inside the band scope with the terrain guard armed, so out-of-band
-        /// writes, void cells and hazardous terrain at a drop are all refused by
-        /// <c>ABBandScope.AllowTerrainWrite</c> - this method does not need to know about
-        /// any of that, which is the point of having a guard at all (rule 37).
+        /// Called from inside the band scope with the terrain guard armed, so
+        /// <c>ABBandScope.AllowTerrainWrite</c> refuses out-of-band writes, void cells,
+        /// hazardous terrain at a drop and, on upper floors, writes over
+        /// <c>AB_MountainTop</c> and <c>AB_RoofSurface</c>. The skip below repeats the last
+        /// one so this pass stays correct on its own.
         /// </summary>
         internal static void PaintBand(Map map, CellRect rect, BiomeDef biome, int band)
         {
@@ -76,11 +79,12 @@ namespace AsAboveSoBelow
                     {
                         continue;
                     }
-                    // Vanilla's own skip list (TileMutatorWorker_Patches): never overwrite
-                    // stone or water. Stone is the band's structure - a cavern floor and a
-                    // mountain shoulder are load-bearing for how the level reads - and water
-                    // is somebody else's feature (a tarn, a cave pool).
-                    if (cur.categoryType == TerrainDef.TerrainCategoryType.Stone || cur.IsWater)
+                    // Skip stone and water, as TileMutatorWorker_Patches does. Also skip
+                    // AB_MountainTop and AB_RoofSurface: neither has a stone category, but one
+                    // marks the upper-floor mountain mass and the other a roof below, and
+                    // painting either removes the rim (#88).
+                    if (cur.categoryType == TerrainDef.TerrainCategoryType.Stone || cur.IsWater
+                        || cur == ABDefOf.AB_MountainTop || cur == ABDefOf.AB_RoofSurface)
                     {
                         continue;
                     }
