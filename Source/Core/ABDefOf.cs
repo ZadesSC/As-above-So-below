@@ -39,9 +39,12 @@ namespace AsAboveSoBelow
         /// impassable so it is not a walkway. Maintained by ABSkySync.</summary>
         public static TerrainDef AB_WallTop;
 
-        /// <summary>Dirty flag in SectionLayer_ABMountainCap's relevantChangeTypes, so a
-        /// below-content change can repaint the cap without dirtying every other layer.</summary>
+        /// <summary>Dirty flag the upward mirror sends to the floors above any change below.</summary>
         public static MapMeshFlagDef AB_BelowThings;
+
+        /// <summary>Dirty flag the upward mirror sends to the floors above a terrain, building,
+        /// fog or roof change below.</summary>
+        public static MapMeshFlagDef AB_BelowStructure;
 
         /// <summary>Dirty flag for SectionLayer_ABDepthShade, sent to the next section over
         /// when terrain changes within the drop shadow's reach of its edge.</summary>

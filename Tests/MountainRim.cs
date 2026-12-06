@@ -1810,10 +1810,18 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
 //                     - opening a cell two cells across a section edge brings the cap's rock fade, cap snow and cap
 //                       sand onto the neighbouring section's cell, and closing it removes them.
 //                     Also times full-map regenerations of the new layers (event "regen-ms").
+//                     Regeneration cost (PerfChecks): the cap snow skips sections with no snow and the cap sand does
+//                     nothing without Odyssey; the dimming overlay of an open section is a few rectangles; every
+//                     cap-family layer draws the same with the build's regeneration shortcuts off ("perf-digest" events
+//                     hash what each layer draws per section, for comparing builds); floor swaps, paint, pollution and
+//                     snow on +1 send no reach flags; an item below dirties only the view of it above; mining a rock that
+//                     leaves the cap's rock the same dirties no cap-rock box above. Events "perf-regen-ms",
+//                     "perf-dim-verts" and "perf-dirty-counts" hold the timings, vertex counts and dirty counts.
 //                     Media ("media" = "1" on a --rendered run, "shotTag" suffix): garden at noon and at night, the
 //                     repro wide shot, the snowy rim-north camera, dimming at 0, default and 0.4, the two-floor drop
-//                     (upper=2), the review round's from-+2 wall shadow and snow shots ("r2", upper=2) and a sand
-//                     deposit (Odyssey); "shots" picks some of them by name. On a build without
+//                     (upper=2), the review round's from-+2 wall shadow and snow shots ("r2", upper=2), +1's mass
+//                     block from +2 ("pfcap", upper=2), a polluted mass rim with the regeneration shortcuts off and on
+//                     ("poll", Biotech) and a sand deposit (Odyssey); "shots" picks some of them by name. On a build without
 //                     these features, "checks" = "0" records the checks as events so the run still reloads for media.
 public sealed class FloorAboveScenario : Rwtf.Scenario
 {
@@ -1856,25 +1864,21 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         return true;
     }
 
-    /// <summary>Red channel of the depth shade vertex at (px, pz), or 255 when the layer has none there. Reads the
-    /// mesh as last built; <paramref name="regenerate"/> rebuilds it first.</summary>
+    /// <summary>Red channel the depth shade draws at (px, pz), or 255 when it draws nothing there. Reads the mesh as
+    /// last built; <paramref name="regenerate"/> rebuilds it first.</summary>
     static int ShadeAt(Map map, IntVec3 cell, float px, float pz, bool regenerate = true)
     {
         Type t = ModType("SectionLayer_ABDepthShade");
         SectionLayer layer = map.mapDrawer.SectionAt(cell).GetLayer(t ?? typeof(SectionLayer_ABMountainCap));
         if (regenerate)
             layer.Regenerate();
+        // The colour drawn at the point, not a vertex's: flat dimming quads may be merged into larger rectangles.
         int best = 255;
         foreach (LayerSubMesh sub in layer.subMeshes)
         {
             if (sub.material?.shader != MatBases.EdgeShadow.shader || sub.colors.Count != sub.verts.Count)
                 continue;
-            for (int i = 0; i < sub.verts.Count; i++)
-            {
-                Vector3 v = sub.verts[i];
-                if (Mathf.Abs(v.x - px) < 0.01f && Mathf.Abs(v.z - pz) < 0.01f)
-                    best = Mathf.Min(best, sub.colors[i].r);
-            }
+            best = Mathf.Min(best, ColourAt(sub, px, pz));
         }
         return best;
     }
@@ -2125,6 +2129,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 ThreeFloors(c, map);
             Sand(c, map, bands);
             SectionEdges(c, map, bands, tg);
+            PerfChecks(c, map, bands, tg);
 
             try
             {
@@ -2527,8 +2532,11 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             var lowNeighbours = new[] { IntVec3.West, IntVec3.South, IntVec3.West + IntVec3.South }
                 .Select(d => Flags(cell + new IntVec3(d.x * Section.Size, 0, d.z * Section.Size))).ToArray();
             c.Event("reach-flag-mirror", new { cell = cell.ToString(), above = above.ToString(), own, upNeighbours = dirty, lowNeighbours });
-            Check(c, "a terrain change on +1 near a section corner dirties only its own section on +2, not the +2 sections its private reach flags reach on +1",
-                own != 0 && dirty.All(f => f == 0) && lowNeighbours.All(f => f != 0), new { own, upNeighbours = dirty, lowNeighbours });
+            // The +2 neighbours may take the mirror's own flags (a multi-cell thing's footprint, the cells beside the
+            // column); only the reach flags must stay on +1.
+            ulong reach = (ulong)ABDefOf.AB_DepthShade | (ulong)ABDefOf.AB_ShadowMask;
+            Check(c, "a terrain change on +1 near a section corner sends none of its private reach flags to the +2 sections they reach on +1",
+                own != 0 && dirty.All(f => (f & reach) == 0) && lowNeighbours.All(f => f != 0), new { own, upNeighbours = dirty, lowNeighbours });
         }
         finally
         {
@@ -2686,7 +2694,12 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             }
             if (cover != null)
                 Flush(map);
+            bool probed = CapRockBoxProbe.Patch();
+            CapRockBoxProbe.boxes = 0;
             spawned = GenSpawn.Spawn(rock, g, map, WipeMode.Vanish);
+            int boxes = CapRockBoxProbe.boxes;
+            string oneAfter = tg.TerrainAt(one)?.defName;
+            CapRockBoxProbe.Unpatch();
             map.roofCollapseBuffer.Clear();
             ulong below = (ulong)ABDefOf.AB_BelowThings, shade = (ulong)ABDefOf.AB_DepthShade;
             var floors = new List<object>();
@@ -2696,12 +2709,12 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 var secs = SectionsOf(map, Lift(one, k), 2);
                 var flags = secs.Select(x => map.mapDrawer.SectionAt(x).dirtyFlags).ToList();
                 bool all = k == 0 ? flags.All(f => (f & below) != 0 && (f & shade) != 0) : flags.All(f => (f & below) != 0);
-                // The column's own section above can be dirtied by the floor +1 change itself.
-                Section own = map.mapDrawer.SectionAt(Lift(one, k));
-                bool none = secs.Where(x => map.mapDrawer.SectionAt(x) != own).All(x => map.mapDrawer.SectionAt(x).dirtyFlags == 0);
-                ok &= mass ? all : k == 0 || none;
+                ok &= !mass || all;
                 floors.Add(new { floor = k + 1, sections = flags.Count, flags });
             }
+            // Under a rooftop the cap reads no rock from below, so no cap-rock box is sent. The mirror's own dirty may
+            // still reach the sections beside the column where the cell above it shows the floor below.
+            ok &= probed && (mass ? boxes > 0 : boxes == 0);
             Flush(map);
             ThingDef after = CapRock(probe);
             var views = new List<object>();
@@ -2712,14 +2725,21 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 for (int k = 1; k < upper && cover != "fog"; k++)
                 {
                     IntVec3 view = Lift(probe, k);
-                    var mats = Subs(map, view, typeof(SectionLayer_ABBelowV2), false).Where(q => q.material != null
+                    List<string> Mats() => Subs(map, view, typeof(SectionLayer_ABBelowV2), false).Where(q => q.material != null
                         && Enumerable.Range(0, q.tris.Count / 3).Any(i =>
                         {
                             Vector3 m = (q.verts[q.tris[3 * i]] + q.verts[q.tris[3 * i + 1]] + q.verts[q.tris[3 * i + 2]]) / 3f;
                             return m.x > probe.x && m.x < probe.x + 1 && m.z > probe.z && m.z < probe.z + 1;
-                        })).Select(q => q.material.name).Distinct().ToList();
-                    ok &= mats.Contains("AB_FlatRockField_" + after?.defName) && !mats.Contains("AB_FlatRockField_" + before?.defName);
-                    views.Add(new { floor = k + 1, mats });
+                        })).Select(q => q.material.name).Distinct().OrderBy(n => n).ToList();
+                    var mats = Mats();
+                    // The old rock can still fade in from a neighbouring mass cell that keeps it, so the dirty's mesh is
+                    // held to a fresh regeneration of the section rather than to the old rock's absence.
+                    map.mapDrawer.SectionAt(view).GetLayer(typeof(SectionLayer_ABBelowV2)).Regenerate();
+                    var fresh = Mats();
+                    ok &= mats.Contains("AB_FlatRockField_" + after?.defName) && mats.SequenceEqual(fresh);
+                    var massNear = GenAdj.AdjacentCells.Select(d => probe + d).Where(x => x.InBounds(map)
+                        && (bool)AccessTools.Method(typeof(SectionLayer_ABMountainCap), "IsCapMassTerrain").Invoke(null, new object[] { tg.TerrainAt(x) })).Select(x => x.x + ":" + x.z + "=" + CapRock(x)?.defName).ToArray();
+                    views.Add(new { floor = k + 1, mats, fresh, massNear });
                 }
             }
             IntVec3 pg = Lift(probe, -1);
@@ -2727,11 +2747,11 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 + "/" + (x.GetEdifice(map)?.def.defName ?? "-")).ToArray();
             c.Event("cap-rock-edit-ground", new { name, probeGround = pg.ToString(), around, band = bands.BandOf(pg), gBand = bands.BandOf(g) });
             c.Event("cap-rock-edit", new { name, cover, one = one.ToString(), probe = probe.ToString(), patch = patch.defName, rock = rock.defName,
-                before = before?.defName, after = after?.defName, floors, views });
+                before = before?.defName, after = after?.defName, floors, views, boxes, oneAfter });
             string under = cover == "fog" ? "fogged mountain top " : cover == "rock" ? "mountain top holding natural rock " : "closed mountain top ";
             Check(c, mass ? "a ground rock edit under " + under + name + " dirties every section in reach on +1 and above"
                     + (cover == "fog" ? "" : ", and the views take the new rock")
-                : "a ground rock edit under a built rooftop " + name + " dirties nothing above +1 beyond the column's own section", ok, new { floors, views });
+                : "a ground rock edit under a built rooftop " + name + " sends no cap-rock box above", ok, new { floors, views, boxes });
         }
         finally
         {
@@ -3203,6 +3223,117 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         RimRockTurnsVariant(c, map, bands, tg, corner, ABDefOf.AB_MountainTop);
         RimShadeInSolidSection(c, map, bands, tg, corner);
         CapAcrossSectionEdge(c, map, tg, corner);
+        GroundBelowAcrossEdge(c, map, bands, tg, corner);
+    }
+
+    /// <summary>A mountain-top ledge on floor +1 ends on the west side of a section edge, and the drop beside it is in
+    /// the next section. Pollution, a floor and paint on the ground seen through that drop change the root fill under
+    /// the ledge; with two upper floors the same ledge on +2 gets its rim shade from how far down the drop looks, so a
+    /// floor laid on +1 under it changes that. After each change, what the update drew must match a fresh
+    /// regeneration. Restores everything after.</summary>
+    static void GroundBelowAcrossEdge(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
+    {
+        TerrainDef air = ABDefOf.AB_OpenAir, top = ABDefOf.AB_MountainTop;
+        int slot = bands.Slot, upper = bands.bandCount - 1 - bands.surfaceBand;
+        int bx = corner.x, z0 = corner.z + 3;
+        IntVec3 ledge = new IntVec3(bx - 1, 0, z0), drop = new IntVec3(bx, 0, z0), ground = new IntVec3(bx, 0, z0 - slot);
+        IntVec3 underLedge = new IntVec3(bx - 1, 0, z0 - slot);
+        IntVec3 Lift(IntVec3 x, int k) => new IntVec3(x.x, 0, x.z + k * slot);
+        var terrain = new List<(IntVec3 at, TerrainDef def)>();
+        void Set(IntVec3 x, TerrainDef def)
+        {
+            terrain.Add((x, tg.TerrainAt(x)));
+            tg.SetTerrain(x, def);
+            map.fogGrid.Unfog(x);
+        }
+        Type rootType = ModType("SectionLayer_ABRockRootFill"), shadeType = ModType("SectionLayer_ABDepthShade"), viewType = typeof(SectionLayer_ABBelowV2);
+        string Drawn(Type t, IntVec3 at)
+        {
+            SectionLayer layer = map.mapDrawer.SectionAt(at).GetLayer(t);
+            return layer == null ? "-" : LayerDigest(layer, map.mapDrawer.SectionAt(at).CellRect) + "|" + string.Join(",", layer.subMeshes
+                .Where(q => q != null && !q.disabled && q.verts.Count > 0 && q.material != null).Select(q => q.material.GetInstanceID()).OrderBy(i => i));
+        }
+        // Natural rock on the ground around the drop and the ledge is lifted, so the ground shows and the cap's rock
+        // there stays the fallback through every step.
+        var rocks = CellRect.FromLimits(bx - 2, z0 - slot - 1, bx + 1, z0 - slot + 1).ClipInsideMap(map).Cells
+            .Select(x => x.GetEdifice(map)).Where(b => b != null && b.def.building != null && b.def.building.isNaturalRock)
+            .Select(b => (at: b.Position, def: b.def, thing: b)).ToList();
+        // A natural terrain that fades over soil, for the ground under the ledge.
+        TerrainDef fadesOverSoil = new[] { "Gravel", "Sand", "SoftSand", "MossyTerrain", "Mud" }
+            .Select(n => DefDatabase<TerrainDef>.GetNamedSilentFail(n))
+            .FirstOrDefault(t => t != null && t.renderPrecedence > TerrainDefOf.Soil.renderPrecedence && t.edgeType != TerrainDef.TerrainEdgeType.Hard);
+        bool groundPolluted = ModsConfig.BiotechActive && map.pollutionGrid.IsPolluted(ground);
+        var steps = new List<object>();
+        bool ok = true;
+        SetDim(0.12f);
+        try
+        {
+            foreach (var r in rocks)
+                r.thing.DeSpawn();
+            for (int k = 1; k <= Math.Min(upper, 2); k++)
+            {
+                foreach (IntVec3 x in CellRect.FromLimits(bx - 4, z0 - 3, bx - 1, z0 + 3))
+                    Set(Lift(x, k - 1), top);
+                foreach (IntVec3 x in CellRect.FromLimits(bx, z0 - 3, bx + 2, z0 + 3))
+                    Set(Lift(x, k - 1), air);
+            }
+            Set(ground, TerrainDefOf.Soil);
+            Set(underLedge, TerrainDefOf.Soil);
+            if (ModsConfig.BiotechActive)
+                map.pollutionGrid.SetPolluted(ground, false);
+            Flush(map);
+            void Step(string name, Action change, Type layer, IntVec3 at)
+            {
+                string before = Drawn(layer, at);
+                change();
+                Flush(map);
+                string updated = Drawn(layer, at);
+                map.mapDrawer.SectionAt(at).GetLayer(layer)?.Regenerate();
+                string fresh = Drawn(layer, at);
+                bool stepOk = updated == fresh && fresh != before;
+                ok &= stepOk;
+                steps.Add(new { name, layer = layer?.Name, at = at.ToString(), changed = fresh != before, matches = updated == fresh });
+            }
+            if (ModsConfig.BiotechActive)
+                Step("ground polluted", () => map.pollutionGrid.SetPolluted(ground, true), rootType, ledge);
+            // The view through the drop draws the ground under it with the edge fades of the ground beside it, which is
+            // under the solid ledge and in the other section.
+            if (fadesOverSoil != null)
+                Step("ground under the ledge changed (" + fadesOverSoil.defName + "), seen in the view through the drop",
+                    () => tg.SetTerrain(underLedge, fadesOverSoil), viewType, drop);
+            else
+                ok = false;
+            Step("floor laid on the ground", () => tg.SetTerrain(ground, TerrainDefOf.WoodPlankFloor), rootType, ledge);
+            ColorDef paint = DefDatabase<ColorDef>.AllDefsListForReading.FirstOrDefault(d => d.colorType == ColorType.Structure)
+                ?? DefDatabase<ColorDef>.AllDefsListForReading.FirstOrDefault();
+            Step("floor painted", () => tg.SetTerrainColor(ground, paint), rootType, ledge);
+            if (upper >= 2)
+            {
+                // The +2 ledge's root fill sees the ground through two open floors.
+                Step("floor removed from the ground, seen from the +2 ledge", () => tg.SetTerrain(ground, TerrainDefOf.Soil), rootType, Lift(ledge, 1));
+                // The +2 ledge's rim shade dims by how many floors its drop looks down; a floor on +1 under the +2 drop
+                // makes it one floor instead of two.
+                Step("floor laid on +1 under the +2 drop", () => tg.SetTerrain(drop, TerrainDefOf.WoodPlankFloor), shadeType, Lift(ledge, 1));
+            }
+            c.Event("ground-below-across-edge", new { ledge = ledge.ToString(), drop = drop.ToString(), ground = ground.ToString(),
+                fadesOverSoil = fadesOverSoil?.defName, rocksLifted = rocks.Count, steps });
+            Check(c, "ground changes beside a drop across a section edge redraw what reads them: the view's edge fade, the root fill under the ledge"
+                + (upper >= 2 ? ", the +2 root fill through two open floors and the +2 rim shade" : "") + ", as a fresh regeneration draws them", ok, steps);
+        }
+        finally
+        {
+            tg.SetTerrainColor(ground, null);
+            if (ModsConfig.BiotechActive)
+                map.pollutionGrid.SetPolluted(ground, groundPolluted);
+            for (int i = terrain.Count - 1; i >= 0; i--)
+                tg.SetTerrain(terrain[i].at, terrain[i].def);
+            foreach (var r in rocks)
+                if (r.at.GetEdifice(map) == null)
+                    GenSpawn.Spawn(r.def, r.at, map, WipeMode.Vanish);
+            map.roofCollapseBuffer.Clear();
+            SetDim(0f);
+            Flush(map);
+        }
     }
 
     static bool RimShadeOver(Map map, IntVec3 cell)
@@ -3376,6 +3507,716 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
     static IntVec3 GroundWallAt() => new IntVec3(Block(3).maxX + 1, 0, Block(3).CenterCell.z);
 
     /// <summary>Odyssey sand on a mass rim cell: drawn by the cap's sand layer, cleared from vanilla's.</summary>
+    // ---- Regeneration and redraw cost of the edge and cap layers -------------------------------------------------
+    //
+    // Everything below reads members that only some builds have through reflection, so the adapter compiles and runs
+    // against an older build too: there the checks of the new behaviour fail, and the "perf-*" events give the
+    // before numbers.
+
+    static Section[] AllSections(Map map) =>
+        ((Section[,])AccessTools.Field(typeof(MapDrawer), "sections").GetValue(map.mapDrawer)).Cast<Section>().ToArray();
+
+    static List<SectionLayer> LayersOf(Section s) => (List<SectionLayer>)AccessTools.Field(typeof(Section), "layers").GetValue(s);
+
+    /// <summary>A MapMeshDirty with no flags: dirties nothing, but drops any answers the build holds from earlier
+    /// regenerations, as every real change does.</summary>
+    static void Bump(Map map) => map.mapDrawer.MapMeshDirty(IntVec3.Zero, 0UL, false, false);
+
+    static readonly string[][] PerfSwitches =
+    {
+        new[] { "ABCapMemo", "Enabled" },
+        new[] { "SectionLayer_ABDepthShade", "MergeFlatQuads" },
+        new[] { "Patch_MapDrawer_ABDepthShadeReach", "OnlyOnReachChange" },
+        new[] { "Patch_MapDrawer_ABMirrorDirtyUp", "OnlyOnCapRockChange" },
+        new[] { "SectionLayer_ABBelowShadows", "SkipSameLevel" },
+        new[] { "SectionLayer_ABBelowV2", "CacheVertexTint" },
+    };
+
+    /// <summary>Sets the build's performance switches; false when it has none of them.</summary>
+    static bool SetPerfSwitches(bool on)
+    {
+        bool any = false;
+        foreach (string[] s in PerfSwitches)
+        {
+            FieldInfo f = AccessTools.Field(ModType(s[0]), s[1]);
+            if (f != null)
+            {
+                f.SetValue(null, on);
+                any = true;
+            }
+        }
+        return any;
+    }
+
+    static ulong Flag(string defName)
+    {
+        MapMeshFlagDef d = DefDatabase<MapMeshFlagDef>.GetNamedSilentFail(defName);
+        return d == null ? 0UL : (ulong)d;
+    }
+
+    /// <summary>Counts the mirror's cap-rock boxes (DirtyCapRockViews calls that dirtied a floor).</summary>
+    public static class CapRockBoxProbe
+    {
+        public static int boxes;
+        static Harmony harmony;
+
+        public static void Count(int __result)
+        {
+            if (__result > 0)
+                boxes++;
+        }
+
+        public static bool Patch()
+        {
+            if (harmony != null)
+                return true;
+            MethodInfo m = AccessTools.Method(ModType("Patch_MapDrawer_ABMirrorDirtyUp"), "DirtyCapRockViews");
+            if (m == null)
+                return false;
+            harmony = new Harmony("aasb.test.cap-rock-box");
+            harmony.Patch(m, postfix: new HarmonyMethod(typeof(CapRockBoxProbe), nameof(Count)));
+            return true;
+        }
+
+        public static void Unpatch()
+        {
+            harmony?.UnpatchAll("aasb.test.cap-rock-box");
+            harmony = null;
+        }
+    }
+
+    public static class PerfProbe
+    {
+        public static int capCovers, vanillaSand, vanillaSnow;
+        static Harmony harmony;
+
+        public static void CountCapCovers() => capCovers++;
+
+        public static void CountSand() => vanillaSand++;
+
+        public static void CountSnow() => vanillaSnow++;
+
+        public static void Patch()
+        {
+            if (harmony != null)
+                return;
+            harmony = new Harmony("aasb.test.perf-probe");
+            harmony.Patch(AccessTools.Method(typeof(SectionLayer_ABMountainCap), "CapCovers"),
+                postfix: new HarmonyMethod(typeof(PerfProbe), nameof(CountCapCovers)));
+            harmony.Patch(AccessTools.Method(typeof(SectionLayer_Sand), nameof(SectionLayer_Sand.Regenerate)),
+                prefix: new HarmonyMethod(typeof(PerfProbe), nameof(CountSand)));
+            harmony.Patch(AccessTools.Method(typeof(SectionLayer_Snow), nameof(SectionLayer_Snow.Regenerate)),
+                prefix: new HarmonyMethod(typeof(PerfProbe), nameof(CountSnow)));
+        }
+
+        public static void Unpatch()
+        {
+            harmony?.UnpatchAll("aasb.test.perf-probe");
+            harmony = null;
+        }
+    }
+
+    static readonly Type[] TimedLayers =
+    {
+        typeof(SectionLayer_ABMountainCap), typeof(SectionLayer_ABRockRootFill), typeof(SectionLayer_ABCapSnow),
+        typeof(SectionLayer_ABCapSand), typeof(SectionLayer_ABDepthShade), typeof(SectionLayer_ABBelowShadows),
+        typeof(SectionLayer_Snow), typeof(SectionLayer_ABBelowV2),
+    };
+
+    /// <summary>The layers that ask the cap's rim tests, in the order a section regenerates them.</summary>
+    static readonly Type[] CapFamily =
+    {
+        typeof(SectionLayer_ABMountainCap), typeof(SectionLayer_ABRockRootFill), typeof(SectionLayer_ABCapSnow),
+        typeof(SectionLayer_ABCapSand), typeof(SectionLayer_ABDepthShade), typeof(SectionLayer_Snow), typeof(SectionLayer_Sand),
+    };
+
+    /// <summary>Median of five full-map regenerations of one layer, each after a dirty, in ms.</summary>
+    static double FullRegenMs(Map map, Type t, int runs = 5)
+    {
+        Section[] secs = AllSections(map);
+        var times = new List<double>();
+        for (int r = 0; r <= runs; r++)
+        {
+            Bump(map);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            foreach (Section s in secs)
+                s.GetLayer(t)?.Regenerate();
+            sw.Stop();
+            if (r > 0)
+                times.Add(sw.Elapsed.TotalMilliseconds);
+        }
+        times.Sort();
+        return Math.Round(times[times.Count / 2], 2);
+    }
+
+    /// <summary>Median of five passes that regenerate every cap-family layer section by section, as a section's
+    /// update does after a change, in ms.</summary>
+    static double FamilyRegenMs(Map map, int runs = 5)
+    {
+        Section[] secs = AllSections(map);
+        var times = new List<double>();
+        for (int r = 0; r <= runs; r++)
+        {
+            Bump(map);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            foreach (Section s in secs)
+                foreach (Type t in CapFamily)
+                    s.GetLayer(t)?.Regenerate();
+            sw.Stop();
+            if (r > 0)
+                times.Add(sw.Elapsed.TotalMilliseconds);
+        }
+        times.Sort();
+        return Math.Round(times[times.Count / 2], 2);
+    }
+
+    static Dictionary<string, double> TimeLayers(Map map)
+    {
+        var d = new Dictionary<string, double>();
+        foreach (Type t in TimedLayers)
+            d[t.Name] = FullRegenMs(map, t);
+        d["capFamilyBySection"] = FamilyRegenMs(map);
+        return d;
+    }
+
+    // FNV-1a over a mesh's drawn content.
+    static ulong Mix(ulong h, int v)
+    {
+        unchecked
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                h ^= (byte)(v >> (8 * i));
+                h *= 1099511628211UL;
+            }
+        }
+        return h;
+    }
+
+    static ulong Mix(ulong h, float f) => Mix(h, BitConverter.ToInt32(BitConverter.GetBytes(f), 0));
+
+    static ulong Mix(ulong h, string s)
+    {
+        foreach (char ch in s ?? "")
+            h = Mix(h, ch);
+        return h;
+    }
+
+    /// <summary>Hash of what a layer draws: its enabled, non-empty submeshes by material, with their vertices,
+    /// colours, uvs and triangles. The depth shade's EdgeShadow submesh is hashed by the colour it draws at four
+    /// points in every section cell instead, so merging its flat quads leaves the hash alone.</summary>
+    static string LayerDigest(SectionLayer layer, CellRect rect)
+    {
+        ulong h = 14695981039346656037UL;
+        var subs = layer.subMeshes.Where(s => s != null && !s.disabled && s.verts.Count > 0 && s.material != null)
+            .OrderBy(s => s.material.name).ThenBy(s => s.material.renderQueue).ThenBy(s => s.verts.Count).ToList();
+        foreach (LayerSubMesh s in subs)
+        {
+            h = Mix(h, s.material.name);
+            h = Mix(h, s.material.renderQueue);
+            if (layer is SectionLayer_ABDepthShade && s.material == MatBases.EdgeShadow)
+            {
+                h = Mix(h, RasterDigest(s, rect));
+                continue;
+            }
+            foreach (Vector3 v in s.verts) { h = Mix(h, v.x); h = Mix(h, v.y); h = Mix(h, v.z); }
+            foreach (Color32 col in s.colors) h = Mix(h, col.r | col.g << 8 | col.b << 16 | col.a << 24);
+            foreach (Vector3 uv in s.uvs) { h = Mix(h, uv.x); h = Mix(h, uv.y); h = Mix(h, uv.z); }
+            foreach (int t in s.tris) h = Mix(h, t);
+        }
+        return subs.Count == 0 ? "-" : h.ToString("x16");
+    }
+
+    static readonly Vector2[] RasterPoints = { new Vector2(0.25f, 0.25f), new Vector2(0.75f, 0.25f), new Vector2(0.25f, 0.75f), new Vector2(0.75f, 0.75f) };
+
+    static string RasterDigest(LayerSubMesh s, CellRect rect)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (IntVec3 c in rect)
+            foreach (Vector2 p in RasterPoints)
+                sb.Append(ColourAt(s, c.x + p.x, c.z + p.y)).Append(',');
+        return sb.ToString();
+    }
+
+    /// <summary>Red channel the submesh draws at (px, pz): the lowest over the triangles holding the point, colours
+    /// interpolated as the GPU does, or 255 when none does.</summary>
+    static int ColourAt(LayerSubMesh s, float px, float pz)
+    {
+        int best = 255;
+        for (int i = 0; i + 2 < s.tris.Count; i += 3)
+        {
+            Vector3 a = s.verts[s.tris[i]], b = s.verts[s.tris[i + 1]], d = s.verts[s.tris[i + 2]];
+            if (px < Mathf.Min(a.x, Mathf.Min(b.x, d.x)) - 0.001f || px > Mathf.Max(a.x, Mathf.Max(b.x, d.x)) + 0.001f
+                || pz < Mathf.Min(a.z, Mathf.Min(b.z, d.z)) - 0.001f || pz > Mathf.Max(a.z, Mathf.Max(b.z, d.z)) + 0.001f)
+                continue;
+            float den = (b.z - d.z) * (a.x - d.x) + (d.x - b.x) * (a.z - d.z);
+            if (Mathf.Abs(den) < 1e-6f)
+                continue;
+            float l1 = ((b.z - d.z) * (px - d.x) + (d.x - b.x) * (pz - d.z)) / den;
+            float l2 = ((d.z - a.z) * (px - d.x) + (a.x - d.x) * (pz - d.z)) / den;
+            float l3 = 1f - l1 - l2;
+            if (l1 < -0.001f || l2 < -0.001f || l3 < -0.001f)
+                continue;
+            if (s.colors.Count != s.verts.Count)
+                return 255;
+            float r = l1 * s.colors[s.tris[i]].r + l2 * s.colors[s.tris[i + 1]].r + l3 * s.colors[s.tris[i + 2]].r;
+            best = Mathf.Min(best, Mathf.RoundToInt(r));
+        }
+        return best;
+    }
+
+    static readonly Type[] DigestLayers =
+    {
+        typeof(SectionLayer_ABMountainCap), typeof(SectionLayer_ABRockRootFill), typeof(SectionLayer_ABCapSnow),
+        typeof(SectionLayer_ABCapSand), typeof(SectionLayer_ABDepthShade), typeof(SectionLayer_ABBelowShadows),
+        typeof(SectionLayer_ABBelowV2), typeof(SectionLayer_Snow), typeof(SectionLayer_Sand), typeof(SectionLayer_Terrain),
+    };
+
+    /// <summary>Regenerates every layer of <see cref="DigestLayers"/> on the whole map and hashes each section's.</summary>
+    static Dictionary<string, string[]> MapDigest(Map map)
+    {
+        Bump(map);
+        Section[] secs = AllSections(map);
+        var d = new Dictionary<string, string[]>();
+        foreach (Type t in DigestLayers)
+        {
+            var list = new string[secs.Length];
+            for (int i = 0; i < secs.Length; i++)
+            {
+                SectionLayer layer = secs[i].GetLayer(t);
+                if (layer == null)
+                {
+                    list[i] = "none";
+                    continue;
+                }
+                layer.Regenerate();
+                list[i] = LayerDigest(layer, secs[i].CellRect);
+            }
+            d[t.Name] = list;
+        }
+        return d;
+    }
+
+    static int Mismatches(Dictionary<string, string[]> a, Dictionary<string, string[]> b) =>
+        a.Keys.Sum(k => a[k].Where((h, i) => !b.ContainsKey(k) || b[k][i] != h).Count());
+
+    /// <summary>Dirtied sections, and per layer the sections where the layer will regenerate, after
+    /// <paramref name="change"/>, read before vanilla's update.</summary>
+    static object DirtyCount(Map map, Action change)
+    {
+        Flush(map);
+        change();
+        int sections = 0;
+        var layers = new SortedDictionary<string, int>();
+        int total = 0;
+        foreach (Section s in AllSections(map))
+        {
+            if (s.dirtyFlags == 0)
+                continue;
+            sections++;
+            foreach (SectionLayer l in LayersOf(s))
+            {
+                if ((l.relevantChangeTypes & s.dirtyFlags) == 0)
+                    continue;
+                total++;
+                string n = l.GetType().Name;
+                if (n.StartsWith("SectionLayer_AB"))
+                    layers[n.Substring("SectionLayer_".Length)] = layers.TryGetValue(n.Substring("SectionLayer_".Length), out int k) ? k + 1 : 1;
+            }
+        }
+        return new { sections, layerRegens = total, layers };
+    }
+
+    static int MaxDepthShadeVerts(Map map, Section s) =>
+        s.GetLayer(typeof(SectionLayer_ABDepthShade)).subMeshes.Where(q => q.material == MatBases.EdgeShadow).Sum(q => q.verts.Count);
+
+    static void PerfChecks(Context c, Map map, ABBandMap bands, TerrainGrid tg)
+    {
+        int upper = bands.bandCount - 1 - bands.surfaceBand;
+        bool hasSwitches = SetPerfSwitches(true);
+        var snowWas = map.AllCells.Select(x => map.snowGrid.GetDepth(x)).ToArray();
+        void SetSnow(float d) { foreach (IntVec3 x in map.AllCells) map.snowGrid.SetDepth(x, d); }
+        void RestoreSnow() { int i = 0; foreach (IntVec3 x in map.AllCells) map.snowGrid.SetDepth(x, snowWas[i++]); }
+        try
+        {
+            // Timing: full-map regeneration per layer, dimming at its default, without and with snow.
+            SetDim(0.12f);
+            SetSnow(0f);
+            Flush(map);
+            var noSnow = TimeLayers(map);
+            SetSnow(0.5f);
+            Flush(map);
+            var snow = TimeLayers(map);
+            SetSnow(0f);
+            SetDim(0f);
+            Flush(map);
+            double shadeNoDim = FullRegenMs(map, typeof(SectionLayer_ABDepthShade));
+            SetDim(0.12f);
+            Flush(map);
+            c.Event("perf-regen-ms", new { upper, sections = AllSections(map).Length, noSnow, snow, depthShadeNoDim = shadeNoDim });
+            if (hasSwitches)
+            {
+                // The same timing in this run with the cap memo off, and with every shortcut off, interleaved with
+                // all on, so run-to-run noise does not enter the comparison. Medians of three rounds.
+                FieldInfo memoOn = AccessTools.Field(ModType("ABCapMemo"), "Enabled");
+                var ab = new Dictionary<string, List<Dictionary<string, double>>>();
+                foreach (string snowMode in new[] { "noSnow", "snow" })
+                {
+                    SetSnow(snowMode == "snow" ? 0.5f : 0f);
+                    Flush(map);
+                    for (int round = 0; round < 3; round++)
+                        foreach (string mode in new[] { "on", "memoOff", "allOff" })
+                        {
+                            SetPerfSwitches(mode != "allOff");
+                            if (mode == "memoOff")
+                                memoOn?.SetValue(null, false);
+                            Flush(map);
+                            string key = snowMode + "/" + mode;
+                            if (!ab.TryGetValue(key, out var list))
+                                ab[key] = list = new List<Dictionary<string, double>>();
+                            list.Add(TimeLayers(map));
+                        }
+                }
+                SetPerfSwitches(true);
+                SetSnow(0f);
+                Flush(map);
+                c.Event("perf-regen-ms-ab", ab.ToDictionary(kv => kv.Key, kv => kv.Value[0].Keys.ToDictionary(l => l,
+                    l => kv.Value.Select(d => d[l]).OrderBy(v => v).ElementAt(kv.Value.Count / 2))));
+            }
+
+            // The dimming overlay's vertices per open section: every cell an upper-floor see-through cell with no
+            // solid within the drop shadow's reach, so every cell draws a flat dimming quad.
+            Bump(map);
+            var open = AllSections(map).Where(s => s.CellRect.ExpandedBy(3).ClipInsideMap(map).Cells
+                .All(x => bands.BandOf(x) > bands.surfaceBand && !bands.InGutter(x) && tg.TerrainAt(x) == ABDefOf.AB_OpenAir)).ToList();
+            foreach (Section s in open)
+                s.GetLayer(typeof(SectionLayer_ABDepthShade)).Regenerate();
+            var openVerts = open.Select(s => MaxDepthShadeVerts(map, s)).ToList();
+            int allVerts = AllSections(map).Sum(s => { var l = s.GetLayer(typeof(SectionLayer_ABDepthShade)); l.Regenerate(); return l.subMeshes.Sum(q => q.verts.Count); });
+            c.Event("perf-dim-verts", new { openSections = open.Count, perOpenSection = openVerts.Distinct().OrderBy(v => v).ToArray(),
+                mean = openVerts.Count > 0 ? openVerts.Average() : -1, mapTotal = allVerts });
+            // A quad per cell is 4 vertices per cell; merged, the flat quads of an open section take at most a quarter
+            // of that, and a few rectangles on average.
+            Check(c, "the dimming overlay of an open section is a few rectangles, not a quad per cell",
+                open.Count > 0 && openVerts.All(v => v <= 17 * 17) && openVerts.Average() <= 64,
+                new { openSections = open.Count, verts = openVerts.Distinct().ToArray() });
+
+            // The look: what every cap-family layer draws, digested per section, with snow on every cell (snow on the
+            // cap, the vanilla clear) and pollution on a patch of +1 (Biotech); then the same with the performance
+            // switches off, which must draw the same.
+            var polluted = new List<IntVec3>();
+            if (ModsConfig.BiotechActive)
+                foreach (IntVec3 x in Block(2).ExpandedBy(4))
+                    if (!map.pollutionGrid.IsPolluted(Up(map, x)))
+                    {
+                        map.pollutionGrid.SetPolluted(Up(map, x), true);
+                        polluted.Add(Up(map, x));
+                    }
+            SetSnow(0.5f);
+            Flush(map);
+            var digestSnow = MapDigest(map);
+            SetSnow(0f);
+            Flush(map);
+            var digest = MapDigest(map);
+            c.Event("perf-digest", new { state = "snow", layers = digestSnow });
+            c.Event("perf-digest", new { state = "no-snow", layers = digest });
+            if (hasSwitches)
+            {
+                SetPerfSwitches(false);
+                SetSnow(0.5f);
+                Flush(map);
+                var offSnow = MapDigest(map);
+                SetSnow(0f);
+                Flush(map);
+                var off = MapDigest(map);
+                SetPerfSwitches(true);
+                int bad = Mismatches(digestSnow, offSnow) + Mismatches(digest, off);
+                c.Event("perf-digest-switches", new { mismatches = bad,
+                    where = digest.Keys.SelectMany(k => digest[k].Select((h, i) => (k, i, h)).Where(e => off[k][e.i] != e.h).Select(e => e.k + "#" + e.i)).Take(20).ToArray() });
+                Check(c, "every cap-family layer draws the same with the regeneration shortcuts off", bad == 0, new { bad });
+            }
+            else
+                Check(c, "every cap-family layer draws the same with the regeneration shortcuts off", false, new { reason = "no switches in this build" });
+            foreach (IntVec3 x in polluted)
+                map.pollutionGrid.SetPolluted(x, false);
+            Flush(map);
+
+            NoCoverPasses(c, map, bands, tg);
+            DirtyCounts(c, map, bands, tg);
+        }
+        finally
+        {
+            SetPerfSwitches(true);
+            PerfProbe.Unpatch();
+            RestoreSnow();
+            Flush(map);
+        }
+    }
+
+    /// <summary>The cap's snow and sand skip a section with no cover on it or beside it, and the sand does nothing
+    /// without Odyssey; snow falling later still draws over the cap and clears vanilla's.</summary>
+    static void NoCoverPasses(Context c, Map map, ABBandMap bands, TerrainGrid tg)
+    {
+        // A +1 section where the cap draws: the mass block's.
+        IntVec3 mass = Up(map, Block(2).CenterCell);
+        Section sec = map.mapDrawer.SectionAt(mass);
+        PerfProbe.Patch();
+        try
+        {
+            foreach (IntVec3 x in sec.CellRect.ExpandedBy(1).ClipInsideMap(map))
+                map.snowGrid.SetDepth(x, 0f);
+            Flush(map);
+            // From a fresh per-cell record, as at load: a full pass records the cap's cells and rebuilds vanilla's
+            // snow for them. With no snow there is nothing to draw or clear, so neither should happen. (The CapCovers
+            // count is only reported: the JIT may inline it past the probe.)
+            FieldInfo record = AccessTools.Field(typeof(SectionLayer_ABCapSnow).BaseType, "lastCapCells");
+            SectionLayer snowLayer = sec.GetLayer(typeof(SectionLayer_ABCapSnow));
+            record?.SetValue(snowLayer, new bool[17 * 17]);
+            PerfProbe.capCovers = 0;
+            PerfProbe.vanillaSnow = 0;
+            snowLayer.Regenerate();
+            int snowCalls = PerfProbe.capCovers, snowRegens = PerfProbe.vanillaSnow;
+            int snowRecorded = (record?.GetValue(snowLayer) as bool[])?.Count(b => b) ?? -1;
+            int sandCalls = -1, sandRegens = -1;
+            if (!ModsConfig.OdysseyActive)
+            {
+                PerfProbe.capCovers = 0;
+                PerfProbe.vanillaSand = 0;
+                var sandLayer = sec.GetLayer(typeof(SectionLayer_ABCapSand));
+                // A fresh record, as at load: the old build regenerated vanilla's sand on its first pass.
+                AccessTools.Field(sandLayer.GetType().BaseType, "lastCapCells")?.SetValue(sandLayer, new bool[17 * 17]);
+                sandLayer.Regenerate();
+                sandCalls = PerfProbe.capCovers;
+                sandRegens = PerfProbe.vanillaSand;
+            }
+            // A ground-floor section never draws the cap: its snow layer keeps no per-cell record.
+            Section ground = map.mapDrawer.SectionAt(new IntVec3(1, 0, 1));
+            SectionLayer groundSnow = ground.GetLayer(typeof(SectionLayer_ABCapSnow));
+            groundSnow.Regenerate();
+            object groundRecord = AccessTools.Field(typeof(SectionLayer_ABCapSnow).BaseType, "lastCapCells")?.GetValue(groundSnow);
+            c.Event("perf-no-cover", new { section = sec.CellRect.ToString(), snowCapCoversCalls = snowCalls, vanillaSnowRegens = snowRegens,
+                snowRecorded, odyssey = ModsConfig.OdysseyActive, sandCapCoversCalls = sandCalls, vanillaSandRegens = sandRegens,
+                groundRecord = groundRecord != null });
+            Check(c, "the cap snow skips a section with no snow: no cap pass, no vanilla snow rebuild", snowRegens == 0 && snowRecorded <= 0,
+                new { snowRegens, snowRecorded });
+            if (!ModsConfig.OdysseyActive)
+                Check(c, "without Odyssey the cap sand runs no cap test and never builds vanilla's sand mesh", sandCalls == 0 && sandRegens == 0,
+                    new { sandCalls, sandRegens });
+            Check(c, "a section the cap never draws on keeps no cap snow record", groundRecord == null);
+
+            // Snow falls on the mass block afterwards: the cap snow draws it, and vanilla's is cleared there.
+            foreach (IntVec3 x in Block(2))
+                map.snowGrid.SetDepth(Up(map, x), 0.8f);
+            Flush(map);
+            SectionLayer capSnow = sec.GetLayer(typeof(SectionLayer_ABCapSnow));
+            bool drawn = capSnow.subMeshes.Any(q => q.verts.Any(v => Mathf.Abs(v.x - (mass.x + 0.5f)) < 0.01f && Mathf.Abs(v.z - (mass.z + 0.5f)) < 0.01f));
+            SectionLayer vs = sec.GetLayer(typeof(SectionLayer_Snow));
+            LayerSubMesh vsub = vs.subMeshes.FirstOrDefault(q => q.material == MatBases.Snow);
+            CellRect sr = sec.CellRect;
+            int idx = ((mass.x - sr.minX) * sr.Height + (mass.z - sr.minZ)) * 9 + 8;
+            int vanillaAlpha = vsub != null && idx < vsub.colors.Count ? vsub.colors[idx].a : -1;
+            c.Event("perf-snow-later", new { mass = mass.ToString(), drawn, vanillaAlpha });
+            Check(c, "snow falling on a section the cap snow skipped draws over the cap and not twice", drawn && vanillaAlpha == 0,
+                new { drawn, vanillaAlpha });
+            foreach (IntVec3 x in Block(2))
+                map.snowGrid.SetDepth(Up(map, x), 0f);
+            Flush(map);
+        }
+        finally
+        {
+            PerfProbe.Unpatch();
+        }
+    }
+
+    /// <summary>How many sections and layers a change dirties, and checks that changes nothing reads leave the
+    /// layers alone while changes they read still reach them.</summary>
+    static void DirtyCounts(Context c, Map map, ABBandMap bands, TerrainGrid tg)
+    {
+        ulong depthShade = Flag("AB_DepthShade"), shadowMask = Flag("AB_ShadowMask"), structure = Flag("AB_BelowStructure"),
+            belowThings = Flag("AB_BelowThings");
+        var results = new Dictionary<string, object>();
+
+        // Floor changes on +1, one cell inside a section corner: the west and south sections are reached only by the
+        // depth shade's reach flags.
+        IntVec3 corner = OpenCorner(map, bands, tg);
+        if (corner.IsValid)
+        {
+            IntVec3 cell = corner + new IntVec3(1, 0, 1);
+            IntVec3 west = cell + new IntVec3(-Section.Size, 0, 0), south = cell + new IntVec3(0, 0, -Section.Size);
+            TerrainDef was = tg.TerrainAt(cell);
+            TerrainDef other = DefDatabase<TerrainDef>.GetNamedSilentFail("TileSandstone") ?? DefDatabase<TerrainDef>.GetNamedSilentFail("MetalTile");
+            ColorDef paint = DefDatabase<ColorDef>.AllDefsListForReading.FirstOrDefault();
+            bool Reached() => (map.mapDrawer.SectionAt(west).dirtyFlags & (depthShade | shadowMask)) != 0
+                || (map.mapDrawer.SectionAt(south).dirtyFlags & (depthShade | shadowMask)) != 0;
+            var reached = new Dictionary<string, bool>();
+            try
+            {
+                results["soil on open air"] = DirtyCount(map, () => tg.SetTerrain(cell, TerrainDefOf.Soil));
+                reached["soil on open air"] = Reached();
+                results["floor laid on soil"] = DirtyCount(map, () => tg.SetTerrain(cell, TerrainDefOf.WoodPlankFloor));
+                reached["floor laid on soil"] = Reached();
+                if (other != null)
+                {
+                    results["floor swapped"] = DirtyCount(map, () => tg.SetTerrain(cell, other));
+                    reached["floor swapped"] = Reached();
+                }
+                if (paint != null)
+                {
+                    results["floor painted"] = DirtyCount(map, () => tg.SetTerrainColor(cell, paint));
+                    reached["floor painted"] = Reached();
+                }
+                if (ModsConfig.BiotechActive)
+                {
+                    results["floor polluted"] = DirtyCount(map, () => map.pollutionGrid.SetPolluted(cell, true));
+                    reached["floor polluted"] = Reached();
+                    map.pollutionGrid.SetPolluted(cell, false);
+                }
+                results["snow past 0.4 on the floor"] = DirtyCount(map, () => map.snowGrid.SetDepth(cell, 0.6f));
+                reached["snow past 0.4 on the floor"] = Reached();
+                map.snowGrid.SetDepth(cell, 0f);
+                results["floor opened"] = DirtyCount(map, () => tg.SetTerrain(cell, was));
+                reached["floor opened"] = Reached();
+            }
+            finally
+            {
+                tg.SetTerrain(cell, was);
+                Flush(map);
+            }
+            c.Event("perf-reach", new { cell = cell.ToString(), reached });
+            bool solidFlips = reached["soil on open air"] && reached["floor laid on soil"] && reached["floor opened"];
+            bool quiet = reached.Where(kv => kv.Key != "soil on open air" && kv.Key != "floor laid on soil" && kv.Key != "floor opened").All(kv => !kv.Value);
+            Check(c, "an upper-floor change the reach layers do not read (floor swap, paint, pollution, snow) sends no reach flags; opening, closing and laying a floor still do",
+                solidFlips && quiet, reached);
+        }
+        else
+            Check(c, "an open section corner on +1 exists for the reach checks", false);
+
+        // A thing and a building on the ground under open air: the floor above's cap, depth shade, root fill and
+        // lower sun shadows read only the building.
+        IntVec3 g = new IntVec3(origin.x + 8, 0, origin.z + 9);
+        IntVec3 above = Up(map, g);
+        SectionLayer Layer(Type t) => map.mapDrawer.SectionAt(above).GetLayer(t);
+        bool Hit(Type t) => (Layer(t).relevantChangeTypes & map.mapDrawer.SectionAt(above).dirtyFlags) != 0;
+        Type[] reads = { typeof(SectionLayer_ABMountainCap), typeof(SectionLayer_ABDepthShade), typeof(SectionLayer_ABRockRootFill), typeof(SectionLayer_ABBelowShadows) };
+        Thing item = null, wall = null;
+        try
+        {
+            Thing steel = ThingMaker.MakeThing(ThingDefOf.Steel);
+            steel.stackCount = 20;
+            results["item spawned below"] = DirtyCount(map, () => item = GenSpawn.Spawn(steel, g, map));
+            var itemHits = reads.ToDictionary(t => t.Name, Hit);
+            bool belowView = Hit(typeof(SectionLayer_ABBelowV2));
+            results["item removed below"] = DirtyCount(map, () => item.Destroy());
+            item = null;
+            results["wall built below"] = DirtyCount(map, () => wall = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), g, map));
+            var wallHits = reads.ToDictionary(t => t.Name, Hit);
+            c.Event("perf-below-item", new { cell = g.ToString(), above = above.ToString(), itemHits, belowView, wallHits });
+            Check(c, "an item below dirties the view of it but not the cap, depth shade, root fill or lower sun shadows above",
+                belowView && itemHits.Values.All(v => !v), new { itemHits, belowView });
+            Check(c, "a building below still dirties the cap, depth shade, root fill and lower sun shadows above", wallHits.Values.All(v => v), wallHits);
+        }
+        finally
+        {
+            if (item != null && item.Spawned) item.Destroy();
+            if (wall != null && wall.Spawned) wall.Destroy();
+            Flush(map);
+        }
+
+        // Mining one rock inside a mountain under +1 mass: the cap's rock there stays the same.
+        IntVec3 rockAt = IntVec3.Invalid;
+        CellRect groundBand = bands.RectOfBand(bands.surfaceBand);
+        foreach (IntVec3 x in groundBand.ContractedBy(2))
+        {
+            Building ed = x.GetEdifice(map);
+            if (ed == null || !ed.def.mineable || ed.def.building == null || ed.def.building.isResourceRock || ed.def.building.naturalTerrain == null)
+                continue;
+            IntVec3 up = Up(map, x);
+            int lx = up.x % Section.Size, lz = up.z % Section.Size;
+            if (!(lx <= 1 || lx >= Section.Size - 2 || lz <= 1 || lz >= Section.Size - 2) || bands.InGutter(up) || map.fogGrid.IsFogged(up))
+                continue;
+            if (GenAdj.AdjacentCells.All(d => (x + d).GetEdifice(map)?.def == ed.def)
+                && CellRect.CenteredOn(up, 1).Cells.All(y => tg.TerrainAt(y) == ABDefOf.AB_MountainTop && y.GetEdifice(map) == null))
+            {
+                rockAt = x;
+                break;
+            }
+        }
+        // A map with no such rock (an unpinned DLC world) gets one built: a 3x3 of granite on open ground under a 3x3
+        // of mass on +1, near a section edge. Removed after.
+        var builtRocks = new List<Thing>();
+        var builtTerrain = new List<(IntVec3 at, TerrainDef def)>();
+        if (!rockAt.IsValid)
+        {
+            foreach (IntVec3 x in groundBand.ContractedBy(3))
+            {
+                IntVec3 up = Up(map, x);
+                int lx = up.x % Section.Size, lz = up.z % Section.Size;
+                if (!(lx <= 1 || lx >= Section.Size - 2 || lz <= 1 || lz >= Section.Size - 2) || !up.InBounds(map)
+                    || CellRect.CenteredOn(up, 1).Cells.Any(y => !y.InBounds(map) || bands.InGutter(y) || y.GetEdifice(map) != null)
+                    || CellRect.CenteredOn(x, 1).Cells.Any(y => y.GetEdifice(map) != null || map.fogGrid.IsFogged(y)))
+                    continue;
+                foreach (IntVec3 y in CellRect.CenteredOn(up, 1))
+                {
+                    builtTerrain.Add((y, tg.TerrainAt(y)));
+                    tg.SetTerrain(y, ABDefOf.AB_MountainTop);
+                    map.fogGrid.Unfog(y);
+                }
+                foreach (IntVec3 y in CellRect.CenteredOn(x, 1))
+                    builtRocks.Add(GenSpawn.Spawn(ThingDefOf.Granite, y, map, WipeMode.Vanish));
+                map.roofCollapseBuffer.Clear();
+                Flush(map);
+                rockAt = x;
+                break;
+            }
+        }
+        if (rockAt.IsValid)
+        {
+            Building rock = rockAt.GetEdifice(map);
+            ThingDef def = rock.def;
+            TerrainDef groundWas = tg.TerrainAt(rockAt);
+            IntVec3 up = Up(map, rockAt);
+            var capRock = AccessTools.Method(typeof(SectionLayer_ABMountainCap), "CapRockAt");
+            ThingDef before = (ThingDef)capRock.Invoke(null, new object[] { map, up, bands.Slot });
+            try
+            {
+                results["rock mined below mass"] = DirtyCount(map, () => rock.DeSpawn());
+                var upSecs = SectionsOf(map, up, 2).Select(x => map.mapDrawer.SectionAt(x)).Distinct().ToList();
+                ulong shadeFlags = upSecs.Aggregate(0UL, (a, s) => a | (s.dirtyFlags & depthShade));
+                ThingDef after = (ThingDef)capRock.Invoke(null, new object[] { map, up, bands.Slot });
+                c.Event("perf-mining", new { rock = rockAt.ToString(), built = builtRocks.Count > 0, def = def.defName, up = up.ToString(), before = before?.defName,
+                    after = after?.defName, upSections = upSecs.Count, shadeFlags });
+                Check(c, "mining a rock that leaves the cap's rock the same dirties no cap-rock box on the floor above",
+                    before == after && shadeFlags == 0, new { before = before?.defName, after = after?.defName, shadeFlags });
+            }
+            finally
+            {
+                if (!rock.Spawned)
+                    GenSpawn.Spawn(def, rockAt, map, WipeMode.Vanish);
+                tg.SetTerrain(rockAt, groundWas);
+                if (builtRocks.Count > 0)
+                {
+                    foreach (IntVec3 y in CellRect.CenteredOn(rockAt, 1))
+                    {
+                        Building b = y.GetEdifice(map);
+                        if (b != null && b.def == ThingDefOf.Granite)
+                        {
+                            b.canChangeTerrainOnDestroyed = false;
+                            b.Destroy(DestroyMode.Vanish);
+                        }
+                    }
+                    foreach (var (at, was) in builtTerrain)
+                        tg.SetTerrain(at, was);
+                }
+                map.roofCollapseBuffer.Clear();
+                Flush(map);
+            }
+        }
+        else
+            Check(c, "a rock inside a mountain under +1 mass near a section edge exists", false);
+
+        c.Event("perf-dirty-counts", results);
+    }
+
     static void Sand(Context c, Map map, ABBandMap bands)
     {
         if (!ModsConfig.OdysseyActive)
@@ -3442,6 +4283,31 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             Add("repro-wide", new IntVec3(95, 0, 280), 20f, () => { Hour(12); if (dim.HasValue) SetDim(dim.Value); });
         if (upper >= 2 && (only == "" || only.Contains("two")))
             Add("two-floor", Up(map, new IntVec3(origin.x + W / 2, 0, origin.z + H / 2), 2), 9f, () => { Hour(12); if (dim.HasValue) SetDim(dim.Value); });
+        if (upper >= 2 && (only == "" || only.Contains("pfcap")))
+            Add("p2-over-cap", Up(map, Block(2).CenterCell, 2), 6f, () => { Hour(12); if (dim.HasValue) SetDim(dim.Value); });
+        if (ModsConfig.BiotechActive && (only == "" || only.Contains("poll")))
+        {
+            // A polluted mountain-top rim on +1, drawn with the regeneration shortcuts off and on (the map is not pinned
+            // with DLCs, so builds cannot be compared on it).
+            void Redraw(bool on)
+            {
+                SetPerfSwitches(on);
+                map.mapDrawer.RegenerateEverythingNow();
+            }
+            Add("poll-rim-off", Up(map, Block(2).CenterCell), 5f, () =>
+            {
+                Hour(12);
+                if (dim.HasValue) SetDim(dim.Value);
+                foreach (IntVec3 x in Block(2).ExpandedBy(3)) map.pollutionGrid.SetPolluted(Up(map, x), true);
+                Redraw(false);
+            });
+            Add("poll-rim-on", Up(map, Block(2).CenterCell), 5f, () => Redraw(true));
+            if (upper >= 2)
+            {
+                Add("poll-p2-off", Up(map, Block(2).CenterCell, 2), 5f, () => Redraw(false));
+                Add("poll-p2-on", Up(map, Block(2).CenterCell, 2), 5f, () => Redraw(true));
+            }
+        }
         if (upper >= 2 && (only == "" || only.Contains("r2")))
         {
             // The ground wall's 09:00 shadow next to floor +1's floor block, from +2 and from +1.

@@ -84,10 +84,26 @@ namespace AsAboveSoBelow
     [HarmonyPatch(typeof(TerrainGrid), nameof(TerrainGrid.RemoveGravshipTerrainUnsafe))]
     public static class Patch_TerrainGrid_ABSeeBelowDirtyGravship
     {
-        private static void Postfix(Map ___map)
+        private static void Postfix(Map ___map, IntVec3 cell)
         {
             ABBands.CompOf(___map)?.DirtySeeBelowCache();
             ABPollutionCount.Invalidate(___map);
+            ABCapMemo.Bump();
+            // Written without a MapMeshDirty: the cell's reach key can no longer be trusted.
+            Patch_MapDrawer_ABDepthShadeReach.ForgetReachKey(___map, cell);
+        }
+    }
+
+    /// <summary>Under-terrain writes make no MapMeshDirty (ABSkySync.WriteDerived, the wall-top
+    /// under-layer preserve after SetTerrain's dirty), so the cap memo's answers are dropped
+    /// and the cell's reach key is forgotten, so its next dirty counts as a change.</summary>
+    [HarmonyPatch(typeof(TerrainGrid), nameof(TerrainGrid.SetUnderTerrain))]
+    public static class Patch_TerrainGrid_ABReachKeyUnder
+    {
+        private static void Postfix(Map ___map, IntVec3 c)
+        {
+            ABCapMemo.Bump();
+            Patch_MapDrawer_ABDepthShadeReach.ForgetReachKey(___map, c);
         }
     }
 }
