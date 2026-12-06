@@ -3402,6 +3402,8 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         new[] { "SectionLayer_ABDepthShade", "MergeFlatQuads" },
         new[] { "Patch_MapDrawer_ABDepthShadeReach", "OnlyOnReachChange" },
         new[] { "Patch_MapDrawer_ABMirrorDirtyUp", "OnlyOnCapRockChange" },
+        new[] { "SectionLayer_ABBelowShadows", "SkipSameLevel" },
+        new[] { "SectionLayer_ABBelowV2", "CacheVertexTint" },
     };
 
     /// <summary>Sets the build's performance switches; false when it has none of them.</summary>
@@ -3428,12 +3430,14 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
 
     public static class PerfProbe
     {
-        public static int capCovers, vanillaSand;
+        public static int capCovers, vanillaSand, vanillaSnow;
         static Harmony harmony;
 
         public static void CountCapCovers() => capCovers++;
 
         public static void CountSand() => vanillaSand++;
+
+        public static void CountSnow() => vanillaSnow++;
 
         public static void Patch()
         {
@@ -3444,6 +3448,8 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 postfix: new HarmonyMethod(typeof(PerfProbe), nameof(CountCapCovers)));
             harmony.Patch(AccessTools.Method(typeof(SectionLayer_Sand), nameof(SectionLayer_Sand.Regenerate)),
                 prefix: new HarmonyMethod(typeof(PerfProbe), nameof(CountSand)));
+            harmony.Patch(AccessTools.Method(typeof(SectionLayer_Snow), nameof(SectionLayer_Snow.Regenerate)),
+                prefix: new HarmonyMethod(typeof(PerfProbe), nameof(CountSnow)));
         }
 
         public static void Unpatch()
@@ -3774,9 +3780,17 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             foreach (IntVec3 x in sec.CellRect.ExpandedBy(1).ClipInsideMap(map))
                 map.snowGrid.SetDepth(x, 0f);
             Flush(map);
+            // From a fresh per-cell record, as at load: a full pass records the cap's cells and rebuilds vanilla's
+            // snow for them. With no snow there is nothing to draw or clear, so neither should happen. (The CapCovers
+            // count is only reported: the JIT may inline it past the probe.)
+            FieldInfo record = AccessTools.Field(typeof(SectionLayer_ABCapSnow).BaseType, "lastCapCells");
+            SectionLayer snowLayer = sec.GetLayer(typeof(SectionLayer_ABCapSnow));
+            record?.SetValue(snowLayer, new bool[17 * 17]);
             PerfProbe.capCovers = 0;
-            sec.GetLayer(typeof(SectionLayer_ABCapSnow)).Regenerate();
-            int snowCalls = PerfProbe.capCovers;
+            PerfProbe.vanillaSnow = 0;
+            snowLayer.Regenerate();
+            int snowCalls = PerfProbe.capCovers, snowRegens = PerfProbe.vanillaSnow;
+            int snowRecorded = (record?.GetValue(snowLayer) as bool[])?.Count(b => b) ?? -1;
             int sandCalls = -1, sandRegens = -1;
             if (!ModsConfig.OdysseyActive)
             {
@@ -3794,9 +3808,11 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             SectionLayer groundSnow = ground.GetLayer(typeof(SectionLayer_ABCapSnow));
             groundSnow.Regenerate();
             object groundRecord = AccessTools.Field(typeof(SectionLayer_ABCapSnow).BaseType, "lastCapCells")?.GetValue(groundSnow);
-            c.Event("perf-no-cover", new { section = sec.CellRect.ToString(), snowCapCoversCalls = snowCalls, odyssey = ModsConfig.OdysseyActive,
-                sandCapCoversCalls = sandCalls, vanillaSandRegens = sandRegens, groundRecord = groundRecord != null });
-            Check(c, "the cap snow runs no cap test on a section with no snow", snowCalls == 0, new { snowCalls });
+            c.Event("perf-no-cover", new { section = sec.CellRect.ToString(), snowCapCoversCalls = snowCalls, vanillaSnowRegens = snowRegens,
+                snowRecorded, odyssey = ModsConfig.OdysseyActive, sandCapCoversCalls = sandCalls, vanillaSandRegens = sandRegens,
+                groundRecord = groundRecord != null });
+            Check(c, "the cap snow skips a section with no snow: no cap pass, no vanilla snow rebuild", snowRegens == 0 && snowRecorded <= 0,
+                new { snowRegens, snowRecorded });
             if (!ModsConfig.OdysseyActive)
                 Check(c, "without Odyssey the cap sand runs no cap test and never builds vanilla's sand mesh", sandCalls == 0 && sandRegens == 0,
                     new { sandCalls, sandRegens });
