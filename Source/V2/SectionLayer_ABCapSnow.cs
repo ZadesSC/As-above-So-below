@@ -76,6 +76,9 @@ namespace AsAboveSoBelow
         protected override float DepthAt(Map map, IntVec3 c) => ModsConfig.OdysseyActive ? c.GetSandDepth(map) : 0f;
 
         protected override List<List<int>> VertexWeights => SectionLayer_Sand.vertexWeights;
+
+        /// <summary>Only Odyssey has windswept sand.</summary>
+        protected override bool CoverExists => ModsConfig.OdysseyActive;
     }
 
     /// <summary>A snow-like cover (snow, sand) drawn over the cap. See
@@ -89,9 +92,11 @@ namespace AsAboveSoBelow
 
         private readonly Color32[] fanColors = new Color32[9];
 
-        private readonly bool[] capCells = new bool[17 * 17];
+        [ThreadStatic]
+        private static bool[] capCells;
 
-        private readonly bool[] lastCapCells = new bool[17 * 17];
+        /// <summary>The cells drawn on at the last full pass; null until a pass finds one.</summary>
+        private bool[] lastCapCells;
 
         protected SectionLayer_ABCapCover(Section section, MapMeshFlagDef cover) : base(section)
         {
@@ -118,6 +123,9 @@ namespace AsAboveSoBelow
 
         protected abstract List<List<int>> VertexWeights { get; }
 
+        /// <summary>False when this cover cannot exist in the game at all.</summary>
+        protected virtual bool CoverExists => true;
+
         protected static Material QueuedClone(Material source, ref Material clone)
         {
             if (source == null)
@@ -143,19 +151,35 @@ namespace AsAboveSoBelow
             try
             {
                 ABBandMap bands = ABBands.CompOf(map);
-                if (bands == null || !bands.Banded || !SectionLayer_ABMountainCap.SectionHasUpperFloor(map, bands, section.CellRect))
+                if (!CoverExists || bands == null || !bands.Banded
+                    || !SectionLayer_ABMountainCap.SectionHasUpperFloor(map, bands, section.CellRect))
                 {
                     return;
                 }
                 CellRect rect = section.CellRect;
+                // No cover on the section or the cells beside it: every fan would be empty, and
+                // vanilla's layer has nothing to clear (it disables its mesh). Its clear runs
+                // again when cover arrives, as both layers regenerate on the cover's flag.
+                if (!AnyCover(map, rect))
+                {
+                    return;
+                }
+                bool[] cells = capCells ?? (capCells = new bool[17 * 17]);
                 bool capChanged = false;
                 int i = 0;
                 foreach (IntVec3 cell in rect)
                 {
                     bool draws = SectionLayer_ABMountainCap.CapCovers(map, bands, cell);
-                    capChanged |= draws != lastCapCells[i];
-                    capCells[i] = draws;
-                    lastCapCells[i] = draws;
+                    if (draws && lastCapCells == null)
+                    {
+                        lastCapCells = new bool[17 * 17];
+                    }
+                    if (lastCapCells != null)
+                    {
+                        capChanged |= draws != lastCapCells[i];
+                        lastCapCells[i] = draws;
+                    }
+                    cells[i] = draws;
                     i++;
                 }
                 if (capChanged)
@@ -179,7 +203,7 @@ namespace AsAboveSoBelow
                 i = 0;
                 foreach (IntVec3 cell in rect)
                 {
-                    if (capCells[i++])
+                    if (cells[i++])
                     {
                         AddCellFan(map, sub, cell, y);
                     }
@@ -193,6 +217,19 @@ namespace AsAboveSoBelow
             {
                 ABGuard.Disable(ABGuard.Rendering, e, GetType().Name);
             }
+        }
+
+        /// <summary>True when any cell of <paramref name="rect"/>, or beside it, has this cover.</summary>
+        private bool AnyCover(Map map, CellRect rect)
+        {
+            foreach (IntVec3 c in rect.ExpandedBy(1).ClipInsideMap(map))
+            {
+                if (DepthAt(map, c) > 0f)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>Vanilla's snow or sand fan for one cell: the same vertex order and
