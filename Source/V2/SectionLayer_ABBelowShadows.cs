@@ -611,21 +611,6 @@ namespace AsAboveSoBelow
             return emitted;
         }
 
-        /// <summary>
-        /// Is this cell, or any of its eight neighbours, see-through - and if so, how far
-        /// down does the view actually reach?
-        ///
-        /// The mask and the descent are answered together deliberately. A caster at a
-        /// mountain's outer edge sits under an OPAQUE cap, so it can never resolve a descent
-        /// of its own; the level it is casting onto is the one its see-through neighbours
-        /// look down at. The SMALLEST drop among the nine is taken: that is the highest
-        /// visible floor, which is the surface most of the surrounding view is showing, so
-        /// the shadow stays attached to the mass that threw it instead of being drawn
-        /// against a floor two levels further down that happens to peek through one corner.
-        /// </summary>
-        /// <remarks>The TerrainGrid parameter is gone: it had never been read inside this
-        /// method, and its only caller was fetching map.terrainGrid once per section purely
-        /// to hand it over. The shared gate resolves terrain itself.</remarks>
         /// <summary>Scratch list for the candidate depths. One instance: section layers
         /// regenerate on the main thread and this runs per cell of a 17x17 section, so a
         /// fresh List per cell would be pure GC churn on every terrain change.</summary>
