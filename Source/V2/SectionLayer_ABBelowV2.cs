@@ -1007,7 +1007,7 @@ namespace AsAboveSoBelow
                             break; // nothing above a gutter column can look down it
                         }
                         bool openAround = AnyOpenAround(map, bands, above);
-                        bool openNear = buildings && !openAround && AnyOpenWithin(map, bands, above, 2);
+                        bool openNear = buildings && !openAround && AnyOpenOnRing(map, bands, above, 2);
                         bool edge = AtSectionEdge(above);
                         if (shadowOnly)
                         {
@@ -1017,11 +1017,7 @@ namespace AsAboveSoBelow
                             {
                                 break;
                             }
-                            map.mapDrawer.MapMeshDirty(above, shadowFlag, regenAdjacentCells: false, regenAdjacentSections: false);
-                            if (edge)
-                            {
-                                DirtyBeside(map, above, shadowFlag);
-                            }
+                            map.mapDrawer.MapMeshDirty(above, shadowFlag, regenAdjacentCells: edge, regenAdjacentSections: false);
                             steps++;
                             continue;
                         }
@@ -1035,7 +1031,9 @@ namespace AsAboveSoBelow
                             regenAdjacentSections: false);
                         if (openNear && edge)
                         {
-                            DirtyBeside(map, above, shadowFlag);
+                            // Vanilla marks the neighbours' sections; the shadow mask flag alone
+                            // reaches none of our MapMeshDirty patches.
+                            map.mapDrawer.MapMeshDirty(above, shadowFlag, regenAdjacentCells: true, regenAdjacentSections: false);
                         }
                         steps++;
                         // The climb goes on while a floor above can see down to the change through
@@ -1080,11 +1078,14 @@ namespace AsAboveSoBelow
         /// and so their field, edge tiles and the rim fades within one more cell. When one of
         /// those cells reads the ground rock (mass, or a ground rim tile) and its rock is now
         /// different, the cells within two of loc's column are dirtied on that floor for the
-        /// cap and its snow and sand, then on each floor above while that floor has an opening
-        /// within three cells, even where the floor between has none near loc, which is where
-        /// the ascent rule stops. Mining one rock of a mountain usually leaves every one of
-        /// those cells on the same rock, and dirties nothing. Returns the number of floors
-        /// dirtied.
+        /// cap and its snow and sand. Mining one rock of a mountain usually leaves every one of
+        /// those cells on the same rock, and dirties nothing.
+        ///
+        /// That floor is drawn again by the views above it. A view looks straight down its own
+        /// column, through see-through cells and through mass (BuildDepthStack), and its edge
+        /// fades read one cell sideways. So each column within three of loc's is followed up
+        /// while its cells are see-through or mass, and a floor is dirtied where a followed
+        /// column is see-through on it. Returns the number of floors dirtied.
         /// </summary>
         private static int DirtyCapRockViews(Map map, ABBandMap bands, IntVec3 loc, int fromBand, ulong flag)
         {
@@ -1102,18 +1103,58 @@ namespace AsAboveSoBelow
             ulong capFlag = flag | (ulong)ABDefOf.AB_DepthShade;
             DirtyBox(map, cap, capFlag);
             int floors = 1;
+            const int reach = 3, side = 2 * reach + 1;
+            for (int i = 0; i < side * side; i++)
+            {
+                capViewColumns[i] = true;
+            }
+            TerrainGrid terrain = map.terrainGrid;
             for (int b = capBand + 1; b < bands.bandCount; b++)
             {
                 IntVec3 view = bands.Translate(loc, b);
-                if (!view.InBounds(map) || bands.InGutter(view) || !AnyOpenWithin(map, bands, view, 3))
+                bool any = false;
+                int minX = int.MaxValue, maxX = int.MinValue, minZ = int.MaxValue, maxZ = int.MinValue;
+                for (int dx = -reach; dx <= reach; dx++)
+                {
+                    for (int dz = -reach; dz <= reach; dz++)
+                    {
+                        int i = (dx + reach) * side + dz + reach;
+                        if (!capViewColumns[i])
+                        {
+                            continue;
+                        }
+                        IntVec3 c = new IntVec3(view.x + dx, 0, view.z + dz);
+                        bool open = c.InBounds(map) && !bands.InGutter(c) && ABBands.ShowsBelow(terrain.TerrainAt(c));
+                        if (!open && !(c.InBounds(map) && !bands.InGutter(c) && SectionLayer_ABMountainCap.CarriesMass(map, c)))
+                        {
+                            capViewColumns[i] = false;
+                            continue;
+                        }
+                        any = true;
+                        if (open)
+                        {
+                            minX = Math.Min(minX, c.x);
+                            maxX = Math.Max(maxX, c.x);
+                            minZ = Math.Min(minZ, c.z);
+                            maxZ = Math.Max(maxZ, c.z);
+                        }
+                    }
+                }
+                if (!any)
                 {
                     break;
                 }
-                DirtyBox(map, view, flag);
-                floors++;
+                if (minX <= maxX)
+                {
+                    DirtyRect(map, minX, maxX, minZ, maxZ, flag);
+                    floors++;
+                }
             }
             return floors;
         }
+
+        /// <summary>DirtyCapRockViews' columns still followed up, within three of the change.</summary>
+        private static readonly bool[] capViewColumns = new bool[49];
 
         /// <summary>Dev switch: off dirties whenever a cell near takes its rock from below,
         /// whether or not that rock changed.</summary>
@@ -1142,14 +1183,15 @@ namespace AsAboveSoBelow
             return changed;
         }
 
-        /// <summary>Is any cell within <paramref name="radius"/> of <paramref name="c"/>
-        /// (outside the gutter) see-through?</summary>
-        private static bool AnyOpenWithin(Map map, ABBandMap bands, IntVec3 c, int radius)
+        /// <summary>Is any cell exactly <paramref name="radius"/> from <paramref name="c"/>
+        /// (outside the gutter) see-through? For when the cells nearer are already known not to be.</summary>
+        private static bool AnyOpenOnRing(Map map, ABBandMap bands, IntVec3 c, int radius)
         {
             TerrainGrid terrain = map.terrainGrid;
             for (int dx = -radius; dx <= radius; dx++)
             {
-                for (int dz = -radius; dz <= radius; dz++)
+                int step = dx == -radius || dx == radius ? 1 : 2 * radius;
+                for (int dz = -radius; dz <= radius; dz += step)
                 {
                     IntVec3 n = new IntVec3(c.x + dx, 0, c.z + dz);
                     if (n.InBounds(map) && !bands.InGutter(n) && ABBands.ShowsBelow(terrain.TerrainAt(n)))
@@ -1165,8 +1207,17 @@ namespace AsAboveSoBelow
         /// <paramref name="c"/> fall in, clipped to the map.</summary>
         internal static void DirtyBox(Map map, IntVec3 c, ulong flag)
         {
-            int minX = Math.Max(c.x - 2, 0), maxX = Math.Min(c.x + 2, map.Size.x - 1);
-            int minZ = Math.Max(c.z - 2, 0), maxZ = Math.Min(c.z + 2, map.Size.z - 1);
+            DirtyRect(map, c.x - 2, c.x + 2, c.z - 2, c.z + 2, flag);
+        }
+
+        /// <summary>Dirties, once each, every section the rectangle's cells fall in, clipped to
+        /// the map.</summary>
+        private static void DirtyRect(Map map, int minX, int maxX, int minZ, int maxZ, ulong flag)
+        {
+            minX = Math.Max(minX, 0);
+            maxX = Math.Min(maxX, map.Size.x - 1);
+            minZ = Math.Max(minZ, 0);
+            maxZ = Math.Min(maxZ, map.Size.z - 1);
             for (int sx = minX / Section.Size; sx <= maxX / Section.Size; sx++)
             {
                 for (int sz = minZ / Section.Size; sz <= maxZ / Section.Size; sz++)
@@ -1217,20 +1268,6 @@ namespace AsAboveSoBelow
         {
             int lx = c.x % Section.Size, lz = c.z % Section.Size;
             return lx == 0 || lz == 0 || lx == Section.Size - 1 || lz == Section.Size - 1;
-        }
-
-        /// <summary>Dirties <paramref name="flag"/> in the sections of <paramref name="c"/>'s eight
-        /// neighbours.</summary>
-        private static void DirtyBeside(Map map, IntVec3 c, ulong flag)
-        {
-            for (int i = 0; i < 8; i++)
-            {
-                IntVec3 n = c + GenAdj.AdjacentCells[i];
-                if (n.InBounds(map))
-                {
-                    map.mapDrawer.MapMeshDirty(n, flag, regenAdjacentCells: false, regenAdjacentSections: false);
-                }
-            }
         }
 
         /// <summary>Does a cell within one of <paramref name="c"/> carry mass, which the view
