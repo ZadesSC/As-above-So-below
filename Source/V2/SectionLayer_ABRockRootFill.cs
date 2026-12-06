@@ -183,8 +183,7 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
                         continue;
                     }
 
-                    bool flag4 = building != null && (building.def.mineable || (building.def.building != null && building.def.building.isNaturalRock));
-                    if ((!flag4 & flag) && SectionLayer_ABMountainCap.LedgeRockTile && aBBandMap.LevelOf(intVec) > 0 && (IsOpenLedge(terrainGrid.TerrainAt(intVec)) || IsRimGround(map, aBBandMap, terrainGrid, intVec)) && TryPickLedgeGround(map, aBBandMap, terrainGrid, aB_MountainTop, intVec, out var def, out var sample, out int drop) && SectionLayer_ABMountainCap.LedgeInteriorTileFor(map, aBBandMap, intVec) != null)
+                    if (TryLedgeGroundUnder(map, aBBandMap, terrainGrid, intVec, out var def, out var sample, out int drop))
                     {
                         Material material = terrainGrid.GetMaterial(def, sample.IsValid && SectionLayer_ABMountainCap.DrawsPolluted(map, sample) && def.graphicPolluted != BaseContent.BadGraphic, sample.IsValid ? terrainGrid.ColorAt(sample) : null);
                         Material material2 = IsOpenLedge(terrainGrid.TerrainAt(intVec)) ? GroundClone(material) : RimGroundClone(material);
@@ -354,6 +353,29 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
     private static bool IsOpenLedge(TerrainDef t)
     {
         return SectionLayer_ABMountainCap.IsCapMassTerrain(t);
+    }
+
+    /// <summary>Does the root fill draw the ground seen past the rim under this cell? The cap
+    /// leaves out its rock field there, so both read this one test.</summary>
+    internal static bool TryLedgeGroundUnder(Map map, ABBandMap bands, TerrainGrid terrain, IntVec3 c, out TerrainDef def, out IntVec3 sample, out int drop)
+    {
+        def = null;
+        sample = IntVec3.Invalid;
+        drop = 0;
+        if (!Enabled || broken || !ABGuard.On(ABGuard.Rendering) || !SectionLayer_ABMountainCap.LedgeRockTile
+            || bands == null || !bands.Banded || !c.InBounds(map) || map.fogGrid.IsFogged(c) || bands.InGutter(c)
+            || bands.LevelOf(c) <= 0)
+        {
+            return false;
+        }
+        Building b = map.edificeGrid[c];
+        if (b != null && (b.def.mineable || (b.def.building != null && b.def.building.isNaturalRock)))
+        {
+            return false;
+        }
+        return (IsOpenLedge(terrain.TerrainAt(c)) || IsRimGround(map, bands, terrain, c))
+            && TryPickLedgeGround(map, bands, terrain, ABDefOf.AB_MountainTop, c, out def, out sample, out drop)
+            && SectionLayer_ABMountainCap.LedgeInteriorTileFor(map, bands, c) != null;
     }
 
     internal static bool TryPickLedgeGround(Map map, ABBandMap bands, TerrainGrid terrain, TerrainDef mountainTop, IntVec3 c, out TerrainDef def, out IntVec3 sample, out int drop)

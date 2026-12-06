@@ -509,8 +509,8 @@ namespace AsAboveSoBelow
                         // The rock field: flat rock for atlas rock, rough terrain otherwise. It retracts
                         // from open sides; an edge cell's rounded atlas corners show the ground the
                         // rock root fill picks there instead, when it picks one.
-                        bool rootFillUnder = mask != 15 && atlas != null && SectionLayer_ABRockRootFill.Enabled
-                            && SectionLayer_ABRockRootFill.TryPickLedgeGround(map, bands, grid, ABDefOf.AB_MountainTop, cell, out _, out _, out _);
+                        bool rootFillUnder = mask != 15 && atlas != null
+                            && SectionLayer_ABRockRootFill.TryLedgeGroundUnder(map, bands, grid, cell, out _, out _, out _);
                         if (!rootFillUnder)
                         {
                             emitted |= EmitFieldAt(this, map, cell, y, rock, rough, n, s, e, w, sw, nw, ne, se);
