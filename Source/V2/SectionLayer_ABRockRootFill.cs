@@ -329,7 +329,7 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
     /// outline. Laid floors are not rims; vanilla draws them.</summary>
     private static bool IsRimGround(Map map, ABBandMap bands, TerrainGrid terrain, IntVec3 c)
     {
-        return !SectionLayer_ABMountainCap.IsMassTerrain(terrain.TerrainAt(c)) && SectionLayer_ABMountainCap.CapDrawsOn(map, bands, c);
+        return !SectionLayer_ABMountainCap.IsCapMassTerrain(terrain.TerrainAt(c)) && SectionLayer_ABMountainCap.CapDrawsOn(map, bands, c);
     }
 
     private static readonly Dictionary<Material, Material> rimGroundClones = new Dictionary<Material, Material>();
@@ -352,7 +352,7 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
 
     private static bool IsOpenLedge(TerrainDef t)
     {
-        return SectionLayer_ABMountainCap.IsMassTerrain(t);
+        return SectionLayer_ABMountainCap.IsCapMassTerrain(t);
     }
 
     internal static bool TryPickLedgeGround(Map map, ABBandMap bands, TerrainGrid terrain, TerrainDef mountainTop, IntVec3 c, out TerrainDef def, out IntVec3 sample, out int drop)

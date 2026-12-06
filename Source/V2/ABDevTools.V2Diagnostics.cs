@@ -847,7 +847,7 @@ namespace AsAboveSoBelow
 
                     TerrainDef terrainDef = terrainGrid.TerrainAt(intVec3);
                     Building edifice2 = intVec3.GetEdifice(currentMap);
-                    stringBuilder.Append("    -").Append(j).Append(' ').Append(intVec3).Append(" level=").Append(aBBandMap.LevelOf(intVec3)).Append(" terrain=").Append(terrainDef?.defName ?? "null").Append(" edifice=").Append(edifice2?.def.defName ?? "none").Append(" fogged=").Append(currentMap.fogGrid.IsFogged(intVec3)).Append(" mass=").Append(SectionLayer_ABMountainCap.IsMassCell(currentMap, terrainGrid, intVec3)).Append(" capMask=").Append(MaskText(CapMask(currentMap, terrainGrid, aB_MountainTop, intVec3))).Append(" massMask=").Append(MaskText(SectionLayer_ABMountainCap.MassMaskForProbe(currentMap, intVec3))).AppendLine();
+                    stringBuilder.Append("    -").Append(j).Append(' ').Append(intVec3).Append(" level=").Append(aBBandMap.LevelOf(intVec3)).Append(" terrain=").Append(terrainDef?.defName ?? "null").Append(" edifice=").Append(edifice2?.def.defName ?? "none").Append(" fogged=").Append(currentMap.fogGrid.IsFogged(intVec3)).Append(" mass=").Append(SectionLayer_ABMountainCap.IsMassCell(currentMap, terrainGrid, intVec3)).Append(" capMask=").Append(MaskText(CapMask(currentMap, terrainGrid, aB_MountainTop, intVec3))).AppendLine();
                     if (!ABBands.ShowsBelow(terrainDef))
                     {
                         break;
@@ -855,7 +855,7 @@ namespace AsAboveSoBelow
                 }
             }
 
-            stringBuilder.Append("  flags: ledgeRockTile=").Append(SectionLayer_ABMountainCap.LedgeRockTile).Append(" cornerFillers=").Append(SectionLayer_ABMountainCap.CornerFillersEnabled).Append(" stoneBorder=").Append(SectionLayer_ABMountainCap.StoneBorderRule).Append(" southStretch=").Append(SectionLayer_ABMountainCap.SouthFillerStretch).Append(" massFieldFade=").Append(SectionLayer_ABMountainCap.MassFieldFadeEnabled).Append(" rockRootFill=").Append(SectionLayer_ABRockRootFill.Enabled).AppendLine();
+            stringBuilder.Append("  flags: ledgeRockTile=").Append(SectionLayer_ABMountainCap.LedgeRockTile).Append(" cornerFillers=").Append(SectionLayer_ABMountainCap.CornerFillersEnabled).Append(" stoneBorder=").Append(SectionLayer_ABMountainCap.StoneBorderRule).Append(" southStretch=").Append(SectionLayer_ABMountainCap.SouthFillerStretch).Append(" rockRootFill=").Append(SectionLayer_ABRockRootFill.Enabled).AppendLine();
             Log.Warning(stringBuilder.ToString());
             intVec2 = intVec;
             Messages.Message("AB2: rock edge probe logged " + intVec2.ToString(), MessageTypeDefOf.TaskCompletion, historical: false);
