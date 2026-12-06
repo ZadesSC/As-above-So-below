@@ -46,6 +46,7 @@ namespace AsAboveSoBelow
         {
             SectionLayer_ABMountainCap.LedgeRockTile = !SectionLayer_ABMountainCap.LedgeRockTile;
             Messages.Message("AB2: ledge rock tile " + (SectionLayer_ABMountainCap.LedgeRockTile ? "ON (ground under ledge rock corners)" : "OFF (no ground under ledge rock corners)"), MessageTypeDefOf.TaskCompletion, historical: false);
+            SectionLayer_ABRockRootFill.RootFillChanged(Find.CurrentMap);
             V2ApplyBisect();
         }
 
