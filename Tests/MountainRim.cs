@@ -3072,26 +3072,60 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             allGood, steps);
     }
 
-    /// <summary>Every layer that reads the root fill's state, by the audit in PR #135 round 4: the root fill and the
-    /// cap (TryLedgeGroundUnder), the cap's snow and sand (they follow the cap), and the lower lighting
-    /// (LitAsOpenEdge). An exposed granite rock under a thick roof on +1, and a rim cell where the root fill draws: the
-    /// root fill is switched off and on from the other map, and after each switch this map updates and draws as in
-    /// play. Each of those layers in both sections must then match a fresh rebuild.</summary>
-    static void RootFillToggleRebuildsReaders(Context c, Map map, ABBandMap bands)
+    /// <summary>Every layer that reads the root fill's state (PR #135 audit): the root fill and the cap
+    /// (TryLedgeGroundUnder) and the lower lighting (LitAsOpenEdge). The cap's snow and sand are kept as a control.</summary>
+    internal static readonly Type[] RootFillReaders = { typeof(SectionLayer_ABBelowLighting), typeof(SectionLayer_ABRockRootFill),
+        typeof(SectionLayer_ABMountainCap), typeof(SectionLayer_ABCapSnow), typeof(SectionLayer_ABCapSand) };
+
+    /// <summary>The lower lighting's vertex alphas, or null when it has no mesh.</summary>
+    internal static string LightAlphas(Section s)
     {
-        Map other = Find.Maps.FirstOrDefault(m => m != map);
-        MethodInfo toggle = typeof(ABMod).Assembly.GetTypes().Select(t => AccessTools.Method(t, "V2ToggleRockRootFill")).FirstOrDefault(m => m != null);
-        var rims = RimCells(map, bands, true);
-        IntVec3 rim = rims.Where(x => RootDrawsAt(map, x) && !CapFieldAt(map, x)).DefaultIfEmpty(IntVec3.Invalid).First();
-        IntVec3 pos = bands.RectOfBand(bands.surfaceBand + 1).ContractedBy(8).Cells
-            .Where(x => CellRect.CenteredOn(x, 1).Cells.All(y => y.GetEdifice(map) == null && y.GetTerrain(map) == ABDefOf.AB_OpenAir))
-            .DefaultIfEmpty(IntVec3.Invalid).First();
-        if (other == null || toggle == null || !rim.IsValid || !pos.IsValid)
-        {
-            Check(c, "a second map, the root fill toggle, a rim cell and room for a rock on +1 exist", false,
-                new { other = other != null, toggle = toggle != null, rim = rim.ToString(), pos = pos.ToString() });
-            return;
-        }
+        SectionLayer l = s.GetLayer(typeof(SectionLayer_ABBelowLighting));
+        var m = l == null ? null : AccessTools.Field(typeof(SectionLayer_ABBelowLighting), "mesh").GetValue(l) as LayerSubMesh;
+        return m?.mesh == null || m.mesh.vertexCount == 0 ? null : string.Join(",", m.mesh.colors32.Select(x => x.a));
+    }
+
+    /// <summary>Hash of what a root fill reader draws; the lower lighting by its vertex alphas.</summary>
+    internal static string ReaderDigest(Section s, SectionLayer l)
+    {
+        if (l is SectionLayer_ABBelowLighting)
+            return "light:" + (LightAlphas(s) ?? "none");
+        return LayerDigest(l, s.CellRect);
+    }
+
+    /// <summary>The root fill readers in the sections that draw differently once regenerated from scratch.</summary>
+    internal static List<string> StaleReaders(IEnumerable<Section> sections)
+    {
+        var stale = new List<string>();
+        foreach (Section s in sections)
+            foreach (Type t in RootFillReaders)
+            {
+                SectionLayer l = s.GetLayer(t);
+                if (l == null)
+                    continue;
+                string seen = ReaderDigest(s, l);
+                l.Regenerate();
+                if (ReaderDigest(s, l) != seen)
+                    stale.Add(t.Name + "@" + s.CellRect);
+            }
+        return stale;
+    }
+
+    /// <summary>A +1 cell with open air in the 3x3 around it, for <see cref="StageRock"/>; cells in
+    /// <paramref name="prefer"/> come first.</summary>
+    internal static IntVec3 RockSpot(Map map, ABBandMap bands, Func<IntVec3, bool> prefer = null)
+    {
+        var spots = bands.RectOfBand(bands.surfaceBand + 1).ContractedBy(8).Cells
+            .Where(x => CellRect.CenteredOn(x, 1).Cells.All(y => y.GetEdifice(map) == null && y.GetTerrain(map) == ABDefOf.AB_OpenAir));
+        if (prefer != null)
+            spots = spots.OrderBy(x => prefer(x) ? 0 : 1);
+        return spots.DefaultIfEmpty(IntVec3.Invalid).First();
+    }
+
+    /// <summary>An exposed granite rock under a thick roof at pos, on mountain top with no roof or fog around it, so
+    /// the lower lighting lights it as an open edge. Returns the undo, which rebuilds the map's meshes.</summary>
+    internal static Action StageRock(Map map, IntVec3 pos)
+    {
         TerrainGrid tg = map.terrainGrid;
         var area = CellRect.CenteredOn(pos, 1).Cells.ToList();
         var was = area.Select(y => (y, t: tg.TerrainAt(y), roof: map.roofGrid.RoofAt(y), fog: map.fogGrid.IsFogged(y))).ToList();
@@ -3104,52 +3138,8 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         Thing rock = GenSpawn.Spawn(ThingDefOf.Granite, pos, map);
         map.roofGrid.SetRoof(pos, RoofDefOf.RoofRockThick);
         map.roofCollapseBuffer.Clear();
-        Type[] readers = { typeof(SectionLayer_ABBelowLighting), typeof(SectionLayer_ABRockRootFill), typeof(SectionLayer_ABMountainCap),
-            typeof(SectionLayer_ABCapSnow), typeof(SectionLayer_ABCapSand) };
-        FieldInfo lightMesh = AccessTools.Field(typeof(SectionLayer_ABBelowLighting), "mesh");
-        string Digest(SectionLayer l, CellRect r)
+        return () =>
         {
-            if (l is SectionLayer_ABBelowLighting)
-            {
-                var m = lightMesh?.GetValue(l) as LayerSubMesh;
-                return m?.mesh == null ? "none" : string.Join(",", m.mesh.colors32.Select(x => x.a));
-            }
-            return LayerDigest(l, r);
-        }
-        var sections = new[] { map.mapDrawer.SectionAt(pos), map.mapDrawer.SectionAt(rim) }.Distinct().ToList();
-        var steps = new List<object>();
-        bool allGood = true;
-        try
-        {
-            Flush(map);
-            foreach (Section s in sections)
-                s.RegenerateAllLayers();
-            foreach (string name in new[] { "off from the other map", "on from the other map" })
-            {
-                Current.Game.CurrentMap = other;
-                try { toggle.Invoke(null, null); }
-                finally { Current.Game.CurrentMap = map; }
-                UpdateAndDraw(map, new[] { pos, rim });
-                var stale = new List<string>();
-                foreach (Section s in sections)
-                    foreach (Type t in readers)
-                    {
-                        SectionLayer l = s.GetLayer(t);
-                        if (l == null)
-                            continue;
-                        string seen = Digest(l, s.CellRect);
-                        l.Regenerate();
-                        if (Digest(l, s.CellRect) != seen)
-                            stale.Add(t.Name + "@" + s.CellRect);
-                    }
-                allGood &= stale.Count == 0;
-                steps.Add(new { name, stale });
-            }
-        }
-        finally
-        {
-            Current.Game.CurrentMap = map;
-            AccessTools.Field(typeof(SectionLayer_ABRockRootFill), "Enabled").SetValue(null, true);
             if (rock.Spawned)
                 rock.Destroy(DestroyMode.Vanish);
             foreach (var (y, t, roof, fog) in was)
@@ -3161,10 +3151,68 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             }
             map.roofCollapseBuffer.Clear();
             map.mapDrawer.RegenerateEverythingNow();
+        };
+    }
+
+    /// <summary>An exposed granite rock under a thick roof on +1, and a rim cell where the root fill draws: the root
+    /// fill is switched off and on from the other map, and after each switch this map updates and draws as in play.
+    /// In the two sections holding the rock and the rim cell, each root fill reader must then match a fresh rebuild.
+    /// The rock's lighting must also be a real mesh whose alphas change with the root fill off and come back with it
+    /// on, so a LitAsOpenEdge that never lights anything, or two missing meshes, can't pass.</summary>
+    static void RootFillToggleRebuildsReaders(Context c, Map map, ABBandMap bands)
+    {
+        Map other = Find.Maps.FirstOrDefault(m => m != map);
+        MethodInfo toggle = typeof(ABMod).Assembly.GetTypes().Select(t => AccessTools.Method(t, "V2ToggleRockRootFill")).FirstOrDefault(m => m != null);
+        var rims = RimCells(map, bands, true);
+        IntVec3 rim = rims.Where(x => RootDrawsAt(map, x) && !CapFieldAt(map, x)).DefaultIfEmpty(IntVec3.Invalid).First();
+        IntVec3 pos = RockSpot(map, bands);
+        if (other == null || toggle == null || !rim.IsValid || !pos.IsValid)
+        {
+            Check(c, "a second map, the root fill toggle, a rim cell and room for a rock on +1 exist", false,
+                new { other = other != null, toggle = toggle != null, rim = rim.ToString(), pos = pos.ToString() });
+            return;
         }
-        c.Event("root-fill-readers", new { rock = pos.ToString(), rim = rim.ToString(), sections = sections.Select(x => x.CellRect.ToString()).ToArray(), steps });
-        Check(c, "after the root fill is switched from another map and this map updates as in play, every layer that reads the root fill matches a fresh rebuild",
+        Action undo = StageRock(map, pos);
+        Section rockSec = map.mapDrawer.SectionAt(pos);
+        var sections = new[] { rockSec, map.mapDrawer.SectionAt(rim) }.Distinct().ToList();
+        var steps = new List<object>();
+        bool allGood = true;
+        string baseline = null, off = null, on = null;
+        try
+        {
+            Flush(map);
+            foreach (Section s in sections)
+                s.RegenerateAllLayers();
+            baseline = LightAlphas(rockSec);
+            foreach (string name in new[] { "off from the other map", "on from the other map" })
+            {
+                Current.Game.CurrentMap = other;
+                try { toggle.Invoke(null, null); }
+                finally { Current.Game.CurrentMap = map; }
+                UpdateAndDraw(map, new[] { pos, rim });
+                if (off == null)
+                    off = LightAlphas(rockSec);
+                else
+                    on = LightAlphas(rockSec);
+                var stale = StaleReaders(sections);
+                allGood &= stale.Count == 0;
+                steps.Add(new { name, stale });
+            }
+        }
+        finally
+        {
+            Current.Game.CurrentMap = map;
+            AccessTools.Field(typeof(SectionLayer_ABRockRootFill), "Enabled").SetValue(null, true);
+            AccessTools.Method(typeof(SectionLayer_ABRockRootFill), "RootFillChanged").Invoke(null, new object[] { null });
+            undo();
+        }
+        bool lit = baseline != null && off != null && off != baseline && on == baseline;
+        c.Event("root-fill-readers", new { rock = pos.ToString(), rim = rim.ToString(), sections = sections.Select(x => x.CellRect.ToString()).ToArray(), steps,
+            lightVerts = baseline?.Count(ch => ch == ',') + 1, offChanged = off != baseline, onBack = on == baseline });
+        Check(c, "after the root fill is switched from another map and this map updates as in play, every root fill reader in the rock's and the rim cell's sections matches a fresh rebuild",
             allGood, steps);
+        Check(c, "the staged rock's lower lighting is a real mesh that changes with the root fill off and comes back with it on",
+            lit, new { hasMesh = baseline != null, offChanged = off != baseline, onBack = on == baseline });
     }
 
     /// <summary>True when one of the submesh's triangles holds the point (x, z).</summary>
@@ -5645,11 +5693,12 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
             .DefaultIfEmpty(IntVec3.Invalid).First();
         var rimSections = new HashSet<Section>(rims.Select(x => map.mapDrawer.SectionAt(x)));
         Section quiet = ((Section[,])sectionsF.GetValue(map.mapDrawer)).Cast<Section>().FirstOrDefault(x => !rimSections.Contains(x));
-        c.Event("root-fill-break-setup", new { hook = hook != null, rims = rims.Count, cell = cell.ToString(), other = other?.uniqueID, quiet = quiet?.CellRect.ToString() });
-        if (hook == null || !cell.IsValid || other == null || quiet == null)
+        IntVec3 pos = cell.IsValid ? FloorAboveScenario.RockSpot(map, bands, x => map.mapDrawer.SectionAt(x) == map.mapDrawer.SectionAt(cell)) : IntVec3.Invalid;
+        c.Event("root-fill-break-setup", new { hook = hook != null, rims = rims.Count, cell = cell.ToString(), rock = pos.ToString(), other = other?.uniqueID, quiet = quiet?.CellRect.ToString() });
+        if (hook == null || !cell.IsValid || !pos.IsValid || other == null || quiet == null)
         {
-            Check(c, "the root fill has a test fault hook, and a rim cell, a second map and a section with no rim cell exist", false,
-                new { hook = hook != null, cell = cell.ToString(), other = other != null, quiet = quiet != null });
+            Check(c, "the root fill has a test fault hook, and a rim cell, room for a rock on +1, a second map and a section with no rim cell exist", false,
+                new { hook = hook != null, cell = cell.ToString(), rock = pos.ToString(), other = other != null, quiet = quiet != null });
             return;
         }
         bool Original(string e) => e.Contains("Rock root fill failed") && e.Contains("test fault in the rock root fill");
@@ -5680,16 +5729,32 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
         Application.logMessageReceivedThreaded += OnLog;
         try
         {
-            // 1. The rim cell's section, while it updates.
-            Section sec = map.mapDrawer.SectionAt(cell);
-            bool capDirtyBefore = sec.GetLayer(typeof(SectionLayer_ABMountainCap)).Dirty;
-            forced++;
-            FailIn(sec, sec.CellRect);
-            sec.DrawSection();
-            bool field1 = FloorAboveScenario.CapFieldAt(map, cell);
-            results.Add(new { step = "update", broken = (bool)broken.GetValue(null), capDirtyBefore, field = field1 });
-            Check(c, "a root fill failure while only its own layer updates gives that section's cap its field",
-                (bool)broken.GetValue(null) && !capDirtyBefore && field1, new { capDirtyBefore, field = field1 });
+            // 1. A section while it updates, holding an exposed rock the lower lighting lights as an open edge, and
+            // the rim cell when there is room for the rock there. Only the root fill is dirty, so the section's lighting
+            // and cap don't run in this update; they must still match a fresh rebuild after the next one.
+            Action undo = FloorAboveScenario.StageRock(map, pos);
+            Section sec = map.mapDrawer.SectionAt(pos);
+            try
+            {
+                FloorAboveScenario.Flush(map);
+                sec.RegenerateAllLayers();
+                string litBefore = FloorAboveScenario.LightAlphas(sec);
+                bool capDirtyBefore = sec.GetLayer(typeof(SectionLayer_ABMountainCap)).Dirty;
+                bool lightDirtyBefore = sec.GetLayer(typeof(SectionLayer_ABBelowLighting)).Dirty;
+                forced++;
+                FailIn(sec, sec.CellRect);
+                sec.DrawSection();
+                FloorAboveScenario.UpdateAndDraw(map, new[] { pos, cell });
+                var stale1 = FloorAboveScenario.StaleReaders(new[] { sec });
+                var gaps1 = Gaps();
+                bool field1 = FloorAboveScenario.CapFieldAt(map, cell);
+                results.Add(new { step = "update", section = sec.CellRect.ToString(), rock = pos.ToString(), hasRim = sec == map.mapDrawer.SectionAt(cell),
+                    broken = (bool)broken.GetValue(null), capDirtyBefore, lightDirtyBefore, lit = litBefore != null, stale = stale1, gaps = gaps1.Count, field = field1 });
+                Check(c, "a root fill failure while only its own layer updates leaves that section's lighting and cap matching a fresh rebuild after the next update, and every rim cell with the cap's field",
+                    (bool)broken.GetValue(null) && !capDirtyBefore && !lightDirtyBefore && litBefore != null && stale1.Count == 0 && gaps1.Count == 0 && field1,
+                    new { capDirtyBefore, lightDirtyBefore, lit = litBefore != null, stale = stale1, gaps = gaps1.Count, field = field1 });
+            }
+            finally { undo(); }
             Restore();
 
             // 2. The map's sections built from scratch, as on a map's first draw.
