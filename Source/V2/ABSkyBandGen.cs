@@ -26,8 +26,8 @@ namespace AsAboveSoBelow
     /// THE LEDGE RING. A plateau cell needs edgeDist >= 2 and a wall cell needs edgeDist
     /// greater than TerraceWidth(), which is at least 1. So when Classify returns, at least
     /// one ledge cell lies between every plateau or wall cell and any non-mass cell inside
-    /// the band rect. Ledge cells are AB_MountainTop, and the cap renderer draws the rim lip
-    /// and cliff face on them.
+    /// the band rect. Ledge cells are AB_MountainTop, which the cap renderer draws as rock,
+    /// with the rock's edge tile where the cell meets a drop.
     ///
     /// Only Classify guarantees this; nothing later enforces it:
     ///   - edgeDist is measured inside the band rect, so a plateau or wall cell can sit on

@@ -327,16 +327,19 @@ namespace AsAboveSoBelow
             }
 
             CellTerrain cellTerrain = CellTerrainAt(map, terrainGrid, below);
+            Material flatRock = null;
             if (SectionLayer_ABMountainCap.IsCapMassTerrain(terrainDef))
             {
-                TerrainDef terrainDef2 = HostRockTerrain(map, below, slot);
-                if (terrainDef2 != null)
+                ThingDef hostRock = HostRock(map, below, slot);
+                if (hostRock != null)
                 {
-                    cellTerrain.def = terrainDef2;
+                    cellTerrain.def = hostRock.building.naturalTerrain;
+                    // The cap draws mountain top as flat rock; so does the view from above.
+                    flatRock = SectionLayer_ABMountainCap.FlatRockField(hostRock, MaterialFor(map, cellTerrain), DrawsPolluted(cellTerrain));
                 }
             }
 
-            Material material = DepthQueue(MaterialFor(map, cellTerrain), depth, levels);
+            Material material = DepthQueue(flatRock ?? MaterialFor(map, cellTerrain), depth, levels);
             // Water uses source XZ for surface effects and translated clip position to
             // sample the depth pass, which still writes at the viewing band's cells.
             int drop = above.z - below.z;
@@ -346,9 +349,9 @@ namespace AsAboveSoBelow
                 return false;
             }
 
-            bool flag = SectionLayer_ABMountainCap.IsCapMassTerrain(terrainDef);
-            bool flag2 = slot > 0 && drop > slot && ABMinedRockLookup.TryGetMinedRockDef(terrainDef, out var _);
-            bool flag3 = flag | flag2;
+            // Mass the cap decorates (its edge tile goes over this fill). Mined floors are not
+            // mass: they keep vanilla's look from every level.
+            bool flag3 = SectionLayer_ABMountainCap.IsCapMassTerrain(terrainDef);
             bool flag4 = false;
             if (mayErode && SectionLayer_ABMountainCap.MassFieldFadeEnabled && SectionLayer_ABMountainCap.TryMassFillCoverage(map, below, flag3, fanCovered))
             {
@@ -657,10 +660,9 @@ namespace AsAboveSoBelow
             edgeSet.Clear();
         }
 
-        /// <summary>The rough terrain of the stone a mass cell stands on, found by walking
-        /// down the column - the mass was projected from that rock at generation. Ore is
-        /// excluded because ore defs carry no naturalTerrain at all.</summary>
-        private static TerrainDef HostRockTerrain(Map map, IntVec3 massCell, int slot)
+        /// <summary>The stone a mass cell stands on, found by walking down the column. Ore is
+        /// skipped: ore defs carry no naturalTerrain.</summary>
+        private static ThingDef HostRock(Map map, IntVec3 massCell, int slot)
         {
             IntVec3 probe = massCell;
             for (int step = 0; step < 4; step++)
@@ -672,7 +674,7 @@ namespace AsAboveSoBelow
                         && !ed.def.building.isResourceRock
                         && ed.def.building.naturalTerrain != null)
                     {
-                        return ed.def.building.naturalTerrain;
+                        return ed.def;
                     }
                 }
                 probe = new IntVec3(probe.x, probe.y, probe.z - slot);
@@ -698,10 +700,16 @@ namespace AsAboveSoBelow
             {
                 return null;
             }
-            bool polluted = ct.polluted && ct.snowCoverage < 0.4f && ct.sandCoverage < 0.4f
-                && ct.def.graphicPolluted != BaseContent.BadGraphic
-                && !WorldComponent_GravshipController.DisableDrawingPollution;
+            bool polluted = DrawsPolluted(ct) && ct.def.graphicPolluted != BaseContent.BadGraphic;
             return map.terrainGrid.GetMaterial(ct.def, polluted, ct.color);
+        }
+
+        /// <summary>Vanilla's pollution gate (SectionLayer_Terrain), less the terrain's own
+        /// polluted graphic.</summary>
+        private static bool DrawsPolluted(CellTerrain ct)
+        {
+            return ct.polluted && ct.snowCoverage < 0.4f && ct.sandCoverage < 0.4f
+                && !WorldComponent_GravshipController.DisableDrawingPollution;
         }
 
         /// <summary>Multi-cell things print exactly once, from the first occupied cell

@@ -84,7 +84,7 @@ namespace AsAboveSoBelow
                     // the upper-floor mountain mass and the others a roof below, and painting
                     // them removes the rim (#88).
                     if (cur.categoryType == TerrainDef.TerrainCategoryType.Stone || cur.IsWater
-                        || cur == ABDefOf.AB_MountainTop || ABBands.IsRooftop(cur))
+                        || ABBands.IsMountainTopOrRooftop(cur))
                     {
                         continue;
                     }

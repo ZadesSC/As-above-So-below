@@ -19,20 +19,24 @@ namespace AsAboveSoBelow
     ///
     ///  - Natural rock edifices and fogged cells emit nothing: vanilla wall sprites and fog
     ///    draw them.
-    ///  - Mass cells (mountain top, the thin rock rooftop, mined floors) draw the rock's own
-    ///    rough terrain as a field, so they read as rough stone like a vanilla mountain floor.
-    ///  - At a drop, mass, plateau ground and floors laid on either draw the rock's linked
-    ///    atlas edge tile (lip and black outline, with vanilla's corner fillers), and the
-    ///    cell's own surface is drawn back over the tile's flat interior, fading out just
-    ///    inside the lip. The built rooftop gets no rock lip.
-    ///  - Plateau ground fades over the mass beside it (vanilla's terrain fade fans).
+    ///  - Mass cells (mountain top and the thin rock rooftop) draw a flat field in the colour
+    ///    of the rock's atlas interior, like the top of a vanilla rock wall. Mined floors are
+    ///    left to vanilla and treated as plateau ground.
+    ///  - At a drop, mass and plateau ground (mined floors included) draw the rock's linked atlas edge tile (lip and
+    ///    black outline, with vanilla's corner fillers). A rim cell is rock whatever its
+    ///    surface. The built rooftop gets no rock lip.
+    ///  - Laid floors are left to vanilla; at a drop they show as a full square, a balcony.
+    ///  - One cell in from a rim, the rim's rock fades onto mass and plateau ground with
+    ///    vanilla's rough stone edge fade. Plateau ground also fades over the mass beside it
+    ///    (vanilla's terrain fade fans).
     ///  - Per-cell rock type comes from the floor below (the standing rock, or a mined
     ///    floor's rock), else the map's rock. Rock with per-cell variant sprites (Better
-    ///    Mountains) has no atlas: mass cells draw the variant sprite and plateau ground or
-    ///    laid floors at a drop get no lip.
-    ///  - Everything draws at the Floor altitude, under conduits, floor coverings and spots,
-    ///    and takes the cell's paint colour and pollution like vanilla terrain.
-    /// Kill switch: Rendering; regenerates on terrain and building changes.
+    ///    Mountains) has no atlas: mass cells draw its rough terrain, with the variant sprite
+    ///    at a drop, and plateau ground at a drop gets no lip.
+    ///  - Everything draws at the Floor altitude, under conduits, floor coverings and spots.
+    ///    The flat rock takes vanilla's stone pollution overlay but no paint; the rough field
+    ///    of variant rock takes both.
+    /// Kill switch: Rendering; regenerates on terrain, building and fog changes.
     /// </summary>
     [StaticConstructorOnStartup]
     public class SectionLayer_ABMountainCap : SectionLayer
@@ -68,8 +72,10 @@ namespace AsAboveSoBelow
             }
             int cutout = ShaderDatabase.Cutout != null ? ShaderDatabase.Cutout.renderQueue : terrain + 450;
             // Above every land terrain, and far enough below the cutout family that the field
-            // (lowQueue), tiles (+1), insets (+2) and meadow fades (+3 + up to 40) all fit
-            // under it in that order. Edge shadows (above cutout) draw over all of them.
+            // (lowQueue), the depth shade's rim quad and the pollution fade (+1), tiles (+2), pollution
+            // on rim tiles (+3), meadow fades (+4 + up to 38),
+            // the rim's rock fade (+43) and the cap snow (+44) all fit under it in that order.
+            // Edge shadows (above cutout) draw over all of them.
             lowQueue = Mathf.Min(terrain + 1, cutout - 50);
             queueReady = true;
         }
@@ -291,9 +297,9 @@ namespace AsAboveSoBelow
             {
                 queueClones.Clear();
             }
-            // Edge tiles sit one step above the field (lowQueue) and under the insets and
-            // fades, all below the cutout family (see EnsureQueue).
-            clone = new Material(source) { renderQueue = lowQueue + 1 };
+            // Edge tiles sit over the field (lowQueue) and the depth shade's rim quad
+            // (lowQueue + 1), under the fades, all below the cutout family (see EnsureQueue).
+            clone = new Material(source) { renderQueue = lowQueue + 2 };
             queueClones[source] = clone;
             return clone;
         }
@@ -341,11 +347,8 @@ namespace AsAboveSoBelow
         /// whole fix.</summary>
         internal static bool MassDepthCutEnabled = true;
 
-        /// <summary>Field clones: the rock's ROUGH TERRAIN material (world-position
-        /// sampled - genuinely textured at any scale, where the atlas' fully-linked
-        /// mask-15 tile is near-flat; the run-25 lesson relearned the hard way via the
-        /// cover regression) re-queued to draw over the cap terrain, under everything
-        /// else.</summary>
+        /// <summary>Field clones for rock without an atlas: its rough terrain material,
+        /// re-queued to draw over the cap terrain, under everything else.</summary>
         private static readonly Dictionary<Material, Material> fieldClones = new Dictionary<Material, Material>();
 
         private static Material FieldClone(Material source)
@@ -423,15 +426,27 @@ namespace AsAboveSoBelow
         /// An all-linked cell yields a fully covered fan, which is geometrically the same
         /// square the quad drew - so mass interiors are unchanged.
         /// </summary>
-        internal static bool EmitFieldAt(MapDrawLayer layer, Map map, IntVec3 at, float y,
+        internal static bool EmitFieldAt(MapDrawLayer layer, Map map, IntVec3 at, float y, ThingDef rock,
             TerrainDef rough, bool n, bool s, bool e, bool w, bool sw, bool nw, bool ne, bool se, int drop = 0)
         {
-            if (layer == null || map == null || rough == null)
+            if (layer == null || map == null)
             {
                 return false;
             }
-            Material source = TerrainMaterialAt(map, rough, at);
-            Material mat = MassFieldFadeEnabled ? FieldFadeClone(source) : FieldClone(source);
+            // Linked rock is flat, like the top of a vanilla rock wall; rock without an atlas
+            // (Better Mountains variants) keeps its rough terrain.
+            bool polluted = DrawsPolluted(map, at);
+            bool flatRock = TryFlatRock(rock, out FlatRock flat);
+            Material mat = flatRock ? (polluted && flat.fieldPolluted != null ? flat.fieldPolluted : flat.field) : null;
+            if (mat == null)
+            {
+                if (rough == null)
+                {
+                    return false;
+                }
+                Material source = TerrainMaterialAt(map, rough, at);
+                mat = MassFieldFadeEnabled ? FieldFadeClone(source) : FieldClone(source);
+            }
             LayerSubMesh sub = ABProjectedSectionLayer.TerrainSubMesh(layer, mat, drop);
             if (sub == null)
             {
@@ -445,6 +460,10 @@ namespace AsAboveSoBelow
             bool[] covered = fieldCovered ?? (fieldCovered = new bool[9]);
             ABNineFan.CoverInterior(covered, n, s, e, w, sw, nw, ne, se);
             ABNineFan.AddFan(sub, at.x, at.z, y, covered, White, ClearWhite);
+            if (flatRock && !polluted)
+            {
+                EmitPollutionFade(layer, map, at, y, flat, drop, covered);
+            }
             return true;
         }
 
@@ -466,7 +485,7 @@ namespace AsAboveSoBelow
         /// A ROCK EDIFICE brings its own outline (the Mineable's sprite, printed by the thing
         /// loop because reaching this code path already proves the cell is unfogged), and
         /// vanilla rock links with rock and the MAP EDGE - never with soil. So it retracts on
-        /// the MASS rule. Sky mass and deep mined floors are decorated by our own atlas tile,
+        /// the MASS rule. Sky mass is decorated by our own atlas tile,
         /// which uses the CAP's rule, where any solid cell of the floor counts as linked and
         /// no lip is drawn against it. Matching each fill to its own outline's rule is the whole point;
         /// using one rule for both would either square off the outcrops or eat the fill at
@@ -563,12 +582,12 @@ namespace AsAboveSoBelow
 
         public SectionLayer_ABMountainCap(Section section) : base(section)
         {
-            // Buildings flag: mining a wall changes both fill eligibility and the
-            // link masks of its neighbours.
-            // FogOfWar: fogged ore becoming visible ore (and vice versa) changes
-            // whether this layer decorates the cell.
+            // Buildings and FogOfWar: a natural rock edifice or fog leaves a cell to vanilla.
+            // AB_DepthShade: terrain changing in the next section, which can reach a rock
+            // fade here (it reads cells two away).
             relevantChangeTypes = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings
-                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowThings;
+                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowThings
+                | (ulong)ABDefOf.AB_DepthShade;
         }
 
         public override bool Visible => ABGuard.On(ABGuard.Rendering);
@@ -595,7 +614,7 @@ namespace AsAboveSoBelow
                 ThingDef fallbackRock = FallbackRock(map);
                 // Over terrain, terrain edges and the rock root fill (TerrainScatter), and
                 // under conduits, floor coverings and spots, which can stand on a rim cell.
-                // The fillers, insets and fades add at most 0.05, far below the next layer.
+                // The fillers and fades add at most 0.05, far below the next layer.
                 float y = AltitudeLayer.Floor.AltitudeFor();
                 bool emitted = false;
                 foreach (IntVec3 cell in section.CellRect)
@@ -612,7 +631,8 @@ namespace AsAboveSoBelow
                     }
 
                     RimSurface surface = SurfaceOf(grid, cell, top);
-                    if (surface == RimSurface.None || IsNaturalRock(cell.GetEdifice(map)) || map.fogGrid.IsFogged(cell))
+                    if (surface == RimSurface.None || surface == RimSurface.Floor
+                        || IsNaturalRock(cell.GetEdifice(map)) || map.fogGrid.IsFogged(cell))
                     {
                         continue;
                     }
@@ -629,7 +649,10 @@ namespace AsAboveSoBelow
                     ABNineFan.CoverInterior(rimKeep, n, s, e, w, sw, nw, ne, se);
                     if (surface != RimSurface.Mass && mask == 15)
                     {
-                        continue; // ground or a floor away from any drop: vanilla draws it
+                        // Ground away from any drop: vanilla draws it; the rim's rock fades onto it.
+                        emitted |= EmitRimRockFade(this, map, bands, cell, 0, y, fanCovered,
+                            GroundRockAt(map, cell + toGround) ?? fallbackRock);
+                        continue;
                     }
 
                     ThingDef rock = GroundRockAt(map, cell + toGround) ?? fallbackRock;
@@ -639,16 +662,20 @@ namespace AsAboveSoBelow
 
                     if (surface == RimSurface.Mass)
                     {
-                        // The rock field: the rock's rough terrain, textured at any scale. It retracts
+                        // The rock field: flat rock for atlas rock, rough terrain otherwise. It retracts
                         // from open sides; an edge cell's rounded atlas corners show the ground the
                         // rock root fill picks there instead, when it picks one.
                         bool rootFillUnder = mask != 15 && atlas != null && SectionLayer_ABRockRootFill.Enabled
                             && SectionLayer_ABRockRootFill.TryPickLedgeGround(map, bands, grid, ABDefOf.AB_MountainTop, cell, out _, out _, out _);
                         if (!rootFillUnder)
                         {
-                            emitted |= EmitFieldAt(this, map, cell, y, rough, n, s, e, w, sw, nw, ne, se);
+                            emitted |= EmitFieldAt(this, map, cell, y, rock, rough, n, s, e, w, sw, nw, ne, se);
                         }
-                        emitted |= EmitMeadowFade(map, grid, cell, y, rimKeep);
+                        if (mask == 15)
+                        {
+                            emitted |= EmitMeadowFade(map, grid, cell, y, rimKeep);
+                            emitted |= EmitRimRockFade(this, map, bands, cell, 0, y, fanCovered, rock);
+                        }
                     }
                     if (mask == 15)
                     {
@@ -665,7 +692,8 @@ namespace AsAboveSoBelow
                         continue;
                     }
 
-                    // The lip and outline: the atlas edge tile for this cell's open sides.
+                    // Every rim cell is rock: the atlas edge tile for this cell's open sides, its
+                    // flat interior the rim colour, whatever the cell's surface.
                     Material tile = QueueClone(MaterialAtlasPool.SubMaterialFromAtlas(atlas, (LinkDirections)mask));
                     if (tile == null)
                     {
@@ -674,20 +702,8 @@ namespace AsAboveSoBelow
                     LayerSubMesh tileMesh = GetSubMesh(tile);
                     AddQuad(tileMesh, cell.x, cell.z, cell.x + 1, cell.z + 1, y, White, White);
                     emitted = true;
-
-                    // The cell's own surface over the tile's flat interior, fading out just
-                    // inside the lip, so the edge reads as rough stone, soil or floor ending in a
-                    // rock lip rather than a band of flat colour.
-                    TerrainDef inner = surface == RimSurface.Mass ? rough : top;
-                    bool insetDrawn = EmitLipInset(this, map, cell, 0, y + LipInsetAltBias, inner, n, e, s, w, nw, ne, sw, se);
-                    if (!insetDrawn)
-                    {
-                        AddCornerFillers(tileMesh, map, cell, y, n, e, s, w, nw, ne, sw, se);
-                    }
-                    if (surface != RimSurface.Mass)
-                    {
-                        emitted |= EmitGroundFadesAt(this, map, cell, 0, y, fanCovered, meadowAdj, rimKeep);
-                    }
+                    AddCornerFillers(tileMesh, map, cell, y, n, e, s, w, nw, ne, sw, se);
+                    emitted |= EmitRimPollution(this, map, cell, 0, y, rock, n, e, s, w, nw, ne, sw, se);
                 }
 
                 if (emitted)
@@ -721,9 +737,10 @@ namespace AsAboveSoBelow
 
         /// <summary>
         /// True on the cells <see cref="Regenerate"/> draws on: an unfogged, solid upper-floor
-        /// cell with a rim surface and no natural rock edifice, that is mass, or ground or a
-        /// laid floor at a drop whose rock has an atlas. Keep in step with Regenerate; the cap
-        /// snow layer and vanilla's snow patch read it.
+        /// cell with no natural rock edifice that is mass, or natural ground at a drop whose
+        /// rock has an atlas. Laid floors are left to vanilla. Keep in step with Regenerate.
+        /// The depth shade and the rock root fill read it; the cap snow and sand read it
+        /// through <see cref="CapCovers"/>.
         /// </summary>
         internal static bool CapDrawsOn(Map map, ABBandMap bands, IntVec3 cell)
         {
@@ -738,7 +755,8 @@ namespace AsAboveSoBelow
                 return false;
             }
             RimSurface surface = SurfaceOf(grid, cell, top);
-            if (surface == RimSurface.None || IsNaturalRock(cell.GetEdifice(map)) || map.fogGrid.IsFogged(cell))
+            if (surface == RimSurface.None || surface == RimSurface.Floor
+                || IsNaturalRock(cell.GetEdifice(map)) || map.fogGrid.IsFogged(cell))
             {
                 return false;
             }
@@ -751,8 +769,48 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
+            return HasAtlasRock(map, bands, cell);
+        }
+
+        /// <summary>True when the rock the cap draws on <paramref name="cell"/> (the rock of the
+        /// floor below, else the map's) has a linked atlas, so a rim there is an atlas edge tile.
+        /// False for variant rock (Better Mountains).</summary>
+        internal static bool HasAtlasRock(Map map, ABBandMap bands, IntVec3 cell)
+        {
             ThingDef rock = GroundRockAt(map, cell + new IntVec3(0, 0, -bands.Slot)) ?? FallbackRock(map);
             return LiveGraphicFor(rock) is Graphic_Linked && AtlasBaseFor(rock) != null;
+        }
+
+        /// <summary>
+        /// <see cref="CapDrawsOn"/>, plus interior plateau ground beside a rim tile, where the cap
+        /// draws the rim's rock fade. The cap's snow and sand cover these cells in place of
+        /// vanilla's, which draw under the fade.
+        /// </summary>
+        internal static bool CapCovers(Map map, ABBandMap bands, IntVec3 cell)
+        {
+            if (CapDrawsOn(map, bands, cell))
+            {
+                return true;
+            }
+            if (!cell.InBounds(map) || bands.BandOf(cell) <= bands.surfaceBand || bands.InGutter(cell))
+            {
+                return false;
+            }
+            TerrainGrid grid = map.terrainGrid;
+            TerrainDef top = grid.TerrainAt(cell);
+            if (ABBands.ShowsBelow(top) || SurfaceOf(grid, cell, top) != RimSurface.Ground
+                || IsNaturalRock(cell.GetEdifice(map)) || map.fogGrid.IsFogged(cell) || !IsInterior(map, cell))
+            {
+                return false;
+            }
+            for (int k = 0; k < 8; k++)
+            {
+                if (IsRimTileCell(map, bands, cell + MeadowOffsets[k]))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>What the cap draws on a solid upper-floor cell.</summary>
@@ -760,12 +818,14 @@ namespace AsAboveSoBelow
         {
             /// <summary>Not drawn: a built rooftop, or a floor on one.</summary>
             None,
-            /// <summary>Mountain top, thin rock rooftop or a mined floor: the rock field
-            /// everywhere, and a rock lip at a drop.</summary>
+            /// <summary>Mountain top or the thin rock rooftop: the rock field everywhere, and a
+            /// rock lip at a drop.</summary>
             Mass,
-            /// <summary>Natural plateau ground: a rock lip at a drop.</summary>
+            /// <summary>Natural plateau ground or a mined floor: drawn by vanilla, with a rock lip
+            /// at a drop.</summary>
             Ground,
-            /// <summary>A floor laid on mass or natural ground: a rock lip at a drop.</summary>
+            /// <summary>A floor laid on mass or natural ground. The cap leaves it to vanilla: at a
+            /// drop it shows as a full square, a balcony. It still links the rock beside it.</summary>
             Floor,
         }
 
@@ -778,16 +838,23 @@ namespace AsAboveSoBelow
             TerrainDef under = grid.UnderTerrainAt(c);
             if (under != null)
             {
-                return IsMassTerrain(under) || IsNaturalGround(under) ? RimSurface.Floor : RimSurface.None;
+                return IsMassTerrain(under) || IsNaturalGround(under) || IsMinedFloor(under) ? RimSurface.Floor : RimSurface.None;
             }
-            return IsNaturalGround(top) ? RimSurface.Ground : RimSurface.None;
+            return IsNaturalGround(top) || IsMinedFloor(top) ? RimSurface.Ground : RimSurface.None;
         }
 
-        /// <summary>Terrain the cap draws as rock: mountain top, the thin rock rooftop (it
-        /// looks like mountain top, #68) and mined floors.</summary>
+        /// <summary>Terrain the cap draws as rock: mountain top and the thin rock rooftop (it
+        /// looks like mountain top, #68). Mined floors keep vanilla's look.</summary>
         internal static bool IsMassTerrain(TerrainDef t)
         {
-            return IsCapMassTerrain(t) || (t != null && ABMinedRockLookup.TryGetMinedRockDef(t, out _));
+            return IsCapMassTerrain(t);
+        }
+
+        /// <summary>A rock's mining leave-terrain (rough-hewn stone): vanilla draws it, and the
+        /// cap treats it as ground, with a rock lip at a drop.</summary>
+        internal static bool IsMinedFloor(TerrainDef t)
+        {
+            return t != null && ABMinedRockLookup.TryGetMinedRockDef(t, out _);
         }
 
         /// <summary>Sky-band terrain that is mountain mass with no edifice: mountain top and the
@@ -807,7 +874,7 @@ namespace AsAboveSoBelow
             {
                 return grid.GetMaterial(def, false, null);
             }
-            bool polluted = sample.IsPolluted(map) && def.graphicPolluted != BaseContent.BadGraphic;
+            bool polluted = DrawsPolluted(map, sample) && def.graphicPolluted != BaseContent.BadGraphic;
             ColorDef color = grid.TerrainAt(sample) == def ? grid.ColorAt(sample) : null;
             return grid.GetMaterial(def, polluted, color);
         }
@@ -827,11 +894,16 @@ namespace AsAboveSoBelow
         /// plateau ground and laid floors all count.</summary>
         internal static bool IsSolidCell(Map map, IntVec3 c)
         {
+            return c.InBounds(map) && IsSolidCell(map, ABBands.CompOf(map), c);
+        }
+
+        /// <summary><see cref="IsSolidCell(Map, IntVec3)"/> with the band map in hand.</summary>
+        internal static bool IsSolidCell(Map map, ABBandMap bands, IntVec3 c)
+        {
             if (!c.InBounds(map))
             {
                 return false;
             }
-            ABBandMap bands = ABBands.CompOf(map);
             if (bands != null && bands.InGutter(c))
             {
                 return false;
@@ -868,109 +940,6 @@ namespace AsAboveSoBelow
             return true;
         }
 
-        /// <summary>The inset sits above its edge tile, which depth-writes (cutout), and under
-        /// the fade fans (+0.05).</summary>
-        private const float LipInsetAltBias = 0.045f;
-
-        /// <summary>How far into the cell the inset reaches full strength from an open side:
-        /// about the width of the atlas lip, so the outline and the lip stay visible.</summary>
-        internal static float LipInset = 0.3f;
-
-        /// <summary>The open south side shows the lip's face, which is taller in the atlas.</summary>
-        internal static float SouthLipInset = 0.45f;
-
-        private static readonly Dictionary<Material, Material> insetClones = new Dictionary<Material, Material>();
-
-        private static Material InsetClone(Material source)
-        {
-            if (source == null)
-            {
-                return null;
-            }
-            if (insetClones.TryGetValue(source, out Material clone))
-            {
-                return clone;
-            }
-            if (insetClones.Count > 512)
-            {
-                insetClones.Clear();
-            }
-            clone = new Material(source);
-            // A Hard-edged source (a laid floor) ignores vertex alpha; FadeRough honours it.
-            if (clone.shader == ShaderDatabase.TerrainHard && ShaderDatabase.TerrainFadeRough != null)
-            {
-                clone.shader = ShaderDatabase.TerrainFadeRough;
-                clone.SetTexture(ShaderPropertyIDs.AlphaAddTex, TexGame.AlphaAddTex);
-            }
-            clone.renderQueue = lowQueue + 2; // over the tiles, under the meadow fades (lowQueue + 3 and up)
-            insetClones[source] = clone;
-            return clone;
-        }
-
-        [ThreadStatic]
-        private static float[] insetXs;
-
-        [ThreadStatic]
-        private static float[] insetZs;
-
-        /// <summary>
-        /// The cell's surface over its edge tile, as a 4x4 vertex grid: opaque inside, fading
-        /// to clear on each open side over <see cref="LipInset"/> (the south side over
-        /// <see cref="SouthLipInset"/>), so the tile shows only as the lip and outline. Linked
-        /// sides stay opaque to the cell boundary. The terrain shader samples world position,
-        /// so the texture runs on from the neighbours with no seam.
-        /// </summary>
-        internal static bool EmitLipInset(MapDrawLayer layer, Map map, IntVec3 c, int zOffset, float y, TerrainDef surface,
-            bool n, bool e, bool s, bool w, bool nw, bool ne, bool sw, bool se)
-        {
-            if (surface == null || surface.dontRender || surface.IsWater)
-            {
-                return false;
-            }
-            Material mat = InsetClone(TerrainMaterialAt(map, surface, c));
-            LayerSubMesh sub = mat != null ? ABProjectedSectionLayer.TerrainSubMesh(layer, mat, zOffset) : null;
-            if (sub == null)
-            {
-                return false;
-            }
-            float[] xs = insetXs ?? (insetXs = new float[4]);
-            float[] zs = insetZs ?? (insetZs = new float[4]);
-            xs[0] = 0f;
-            xs[1] = LipInset;
-            xs[2] = 1f - LipInset;
-            xs[3] = 1f;
-            zs[0] = 0f;
-            zs[1] = SouthLipInset;
-            zs[2] = 1f - LipInset;
-            zs[3] = 1f;
-            int first = sub.verts.Count;
-            for (int row = 0; row < 4; row++)
-            {
-                for (int col = 0; col < 4; col++)
-                {
-                    bool clear = (row == 0 && !s) || (row == 3 && !n) || (col == 0 && !w) || (col == 3 && !e)
-                        || (row == 0 && col == 0 && !sw) || (row == 0 && col == 3 && !se)
-                        || (row == 3 && col == 0 && !nw) || (row == 3 && col == 3 && !ne);
-                    sub.verts.Add(new Vector3(c.x + xs[col], y, c.z + zs[row]));
-                    sub.colors.Add(clear ? ClearWhite : White);
-                }
-            }
-            for (int row = 0; row < 3; row++)
-            {
-                for (int col = 0; col < 3; col++)
-                {
-                    int a = first + row * 4 + col;
-                    sub.tris.Add(a);
-                    sub.tris.Add(a + 4);
-                    sub.tris.Add(a + 5);
-                    sub.tris.Add(a);
-                    sub.tris.Add(a + 5);
-                    sub.tris.Add(a + 1);
-                }
-            }
-            return true;
-        }
-
         /// <summary>Linked, for the atlas mask and the field's retraction: off the map
         /// (vanilla's MapEdge link) or any solid cell of the floor - mass, rooftops, plateau
         /// ground and laid floors (#19: a floor on mountain top used to count as a pit, so its
@@ -988,8 +957,8 @@ namespace AsAboveSoBelow
         /// FadeRough). Literal def-matching missed the rough patches, so the fill drew
         /// its wall lip with no fade against them - a hard "wall" seam INSIDE what
         /// should read as one seamless level. Mined-floor leave-terrains (RoughHewn)
-        /// are natural=false and stay MASS cells, so the two classifications never
-        /// overlap. Built floors are Hard-edged and deliberately excluded (a hard line
+        /// are natural=false and not meadow; the cap leaves them to vanilla
+        /// (<see cref="IsMinedFloor"/>). Built floors are Hard-edged and deliberately excluded (a hard line
         /// against laid flooring is the vanilla look), and water is excluded outright -
         /// water materials must never be cloned into foreign render queues.</summary>
         internal static bool IsMeadowGround(TerrainDef t)
@@ -1042,9 +1011,10 @@ namespace AsAboveSoBelow
             {
                 fadeClones.Clear();
             }
-            int spread = Mathf.Clamp((source.renderQueue - 2000) / 25, 0, 40);
+            int spread = Mathf.Clamp((source.renderQueue - 2000) / 25, 0, 38);
             int cutout = ShaderDatabase.Cutout != null ? ShaderDatabase.Cutout.renderQueue : lowQueue + 449;
-            int queue = Mathf.Min(lowQueue + 3 + spread, cutout - 1); // over the lip insets (lowQueue + 2)
+            // Over the tiles (+2) and their pollution (+3), under the rim's rock fade (+43).
+            int queue = Mathf.Min(lowQueue + 4 + spread, cutout - 1);
             clone = new Material(source);
             // Hard-edged sources (the rooftop tile) carry a TerrainHard shader that
             // ignores vertex alpha - the fan would render as a full opaque square.
@@ -1061,8 +1031,8 @@ namespace AsAboveSoBelow
             return clone;
         }
 
-        /// <summary>Fade fans sit this far above the tile quads and the lip insets (+0.045): the
-        /// atlas family depth-writes, so the fan must win the depth test outright.</summary>
+        /// <summary>Fade fans sit this far above the tile quads: the atlas family depth-writes,
+        /// so a fan must win the depth test outright.</summary>
         private const float MeadowFadeAltBias = 0.05f;
 
         private readonly bool[] fanCovered = new bool[9];
@@ -1071,9 +1041,10 @@ namespace AsAboveSoBelow
 
         /// <summary>
         /// THE vanilla fade mechanic at the plateau boundary: each distinct meadow
-        /// terrain among the eight neighbours gets its own 9-vertex edge fan emitted
-        /// OVER this mass cell - the exact geometry SectionLayer_Terrain gives soil
-        /// fading onto rough stone at a vanilla mountain foot, with the meadow's own
+        /// terrain among the eight neighbours gets its own 9-vertex fan emitted OVER this
+        /// mass cell - SectionLayer_Terrain's edge coverage for soil fading onto rough
+        /// stone at a vanilla mountain foot, on fog of war's triangulation
+        /// (<see cref="ABNineFan.AddFan(LayerSubMesh, int, int, float, bool[], Color32, Color32)"/>), with the meadow's own
         /// world-position-sampled material so the texture continues seamlessly out of
         /// the meadow cell. Replaces the run-44 flat-tone skirt strips, which read as a
         /// painted gradient rather than grass creeping onto rock.
@@ -1113,14 +1084,15 @@ namespace AsAboveSoBelow
             return new FadeKey
             {
                 def = def,
-                polluted = n.IsPolluted(map) && def.graphicPolluted != BaseContent.BadGraphic,
+                polluted = DrawsPolluted(map, n) && def.graphicPolluted != BaseContent.BadGraphic,
                 color = grid.TerrainAt(n) == def ? grid.ColorAt(n) : null,
             };
         }
 
-        /// <summary>One vanilla edge fan over <paramref name="c"/> per distinct key among the
-        /// neighbours with a non-null <paramref name="adj"/> slot, above the cap's tile and
-        /// inset. Each fan covers the sides its key's neighbours are on. <paramref name="keep"/>,
+        /// <summary>One fan (vanilla's edge coverage, fog of war's triangulation) over
+        /// <paramref name="c"/> per distinct key among the
+        /// neighbours with a non-null <paramref name="adj"/> slot, above the cap's tile. Each fan
+        /// covers the sides its key's neighbours are on. <paramref name="keep"/>,
         /// when given, clears the points on the cell's drop sides (CoverInterior of its links),
         /// so a fade never paints over the lip and outline.</summary>
         private static bool EmitFadeFans(MapDrawLayer layer, Map map, IntVec3 c, int zOffset, float y, bool[] fanCovered,
@@ -1163,54 +1135,513 @@ namespace AsAboveSoBelow
             return result;
         }
 
-        /// <summary>
-        /// The fades vanilla's SectionLayer_Terrain draws onto a ground or floor cell, redrawn
-        /// over the cap's inset on a rim cell (the inset repaints the cell's own terrain and
-        /// would hide them). Same rule as vanilla: a neighbour that differs in terrain,
-        /// pollution or paint, is not Hard-edged, has no foundation on either side and has
-        /// renderPrecedence at or above the cell's. A coversFloor edifice counts as Underwall.
-        /// Drops are skipped: there is no terrain there to fade in.
-        /// </summary>
-        internal static bool EmitGroundFadesAt(MapDrawLayer layer, Map map, IntVec3 c, int zOffset, float y, bool[] fanCovered, TerrainDef[] adj, bool[] keep)
+        /// <summary>A cell the cap draws an edge tile on.</summary>
+        private static bool IsRimTileCell(Map map, ABBandMap bands, IntVec3 c)
         {
-            TerrainGrid grid = map.terrainGrid;
-            TerrainDef top = grid.TerrainAt(c);
-            if (top == null || grid.FoundationAt(c) != null)
+            return CapDrawsOn(map, bands, c) && !IsInterior(map, c);
+        }
+
+        /// <summary>Per rock: the atlas the colour was read from, the solid texture, the flat
+        /// field material and the rim fade material.</summary>
+        private struct FlatRock
+        {
+            public Material atlas;
+            public Texture2D tex;
+            public Material field;
+            public Material fieldPolluted;
+            public Material pollutedFade;
+            public Material fade;
+            public Material fadePolluted;
+            public Material rimPolluted;
+        }
+
+        private static readonly Dictionary<ThingDef, FlatRock> flatRocks = new Dictionary<ThingDef, FlatRock>();
+
+        /// <summary>The flat rock look of a linked (atlas) rock: a solid texture in the colour of
+        /// the atlas's fully linked tile, the flat top of a vanilla rock wall, on vanilla's
+        /// TerrainFade shader, which blends by vertex alpha. False for rock without an atlas
+        /// (Better Mountains variants), which keep their rough terrain field.</summary>
+        private static bool TryFlatRock(ThingDef rock, out FlatRock flat)
+        {
+            flat = default;
+            EnsureQueue();
+            if (rock == null || !(LiveGraphicFor(rock) is Graphic_Linked) || ShaderDatabase.TerrainFade == null)
             {
                 return false;
             }
-            FadeKey own = KeyAt(map, top, c);
-            FadeKey[] keys = fadeKeys ?? (fadeKeys = new FadeKey[8]);
-            bool any = false;
-            for (int i = 0; i < 8; i++)
+            Material atlas = AtlasBaseFor(rock);
+            if (atlas == null)
             {
-                adj[i] = null;
-                IntVec3 n = c + MeadowOffsets[i];
-                if (!IsSolidCell(map, n))
-                {
-                    continue;
-                }
-                TerrainDef t = grid.TerrainAt(n);
-                Building ed = map.edificeGrid[n];
-                if (ed != null && ed.def.coversFloor)
-                {
-                    t = TerrainDefOf.Underwall;
-                }
-                if (t == null || t.dontRender || t.edgeType == TerrainDef.TerrainEdgeType.Hard
-                    || t.renderPrecedence < top.renderPrecedence || grid.FoundationAt(n) != null)
-                {
-                    continue;
-                }
-                FadeKey key = KeyAt(map, t, n);
-                if (key.Same(own))
-                {
-                    continue;
-                }
-                adj[i] = t;
-                keys[i] = key;
-                any = true;
+                return false;
             }
-            return any && EmitFadeFans(layer, map, c, zOffset, y, fanCovered, adj, keys, keep);
+            if (flatRocks.TryGetValue(rock, out flat) && flat.atlas == atlas)
+            {
+                return true;
+            }
+            // New, or the rock's graphic was swapped (Better Mountains settings). The old set is
+            // left alive: meshes not yet regenerated still draw with it. Swaps are rare.
+            Color top = AtlasTopColor(atlas);
+            Texture2D tex = new Texture2D(4, 4, TextureFormat.RGBA32, false) { name = "AB_FlatRock_" + rock.defName };
+            Color[] px = new Color[16];
+            for (int i = 0; i < px.Length; i++)
+            {
+                px[i] = top;
+            }
+            tex.SetPixels(px);
+            tex.Apply(false, true);
+            flat = new FlatRock
+            {
+                atlas = atlas,
+                tex = tex,
+                field = new Material(ShaderDatabase.TerrainFade) { name = "AB_FlatRockField_" + rock.defName, mainTexture = tex },
+                fade = new Material(ShaderDatabase.TerrainFadeRough ?? ShaderDatabase.TerrainFade) { name = "AB_FlatRockFade_" + rock.defName, mainTexture = tex },
+            };
+            // Vanilla's rough stone fade: its alpha-add noise texture makes the edge ragged.
+            flat.fade.SetTexture(ShaderPropertyIDs.AlphaAddTex, TexGame.AlphaAddTex);
+            flat.field.renderQueue = lowQueue; // the field's queue, under the tiles
+            flat.fieldPolluted = PollutedFlatRock(rock, tex);
+            if (flat.fieldPolluted != null)
+            {
+                // Pollution fading onto a clean neighbour, as vanilla's terrain edge fans do: the
+                // same material with vanilla's rough alpha-add noise, over the field (+0) and under
+                // the edge tile (+2).
+                flat.pollutedFade = new Material(flat.fieldPolluted) { name = "AB_FlatRockPollutedFade_" + rock.defName, renderQueue = lowQueue + 1 };
+                flat.pollutedFade.SetTexture(ShaderPropertyIDs.AlphaAddTex, TexGame.AlphaAddTex);
+                // Over a polluted rim tile's flat interior (+3, over the tile at +2).
+                flat.rimPolluted = new Material(flat.pollutedFade) { name = "AB_FlatRockRimPolluted_" + rock.defName, renderQueue = lowQueue + 3 };
+                // The rim's rock fade onto a polluted cell, at the fade's queue.
+                flat.fadePolluted = new Material(flat.pollutedFade) { name = "AB_FlatRockFadePolluted_" + rock.defName, renderQueue = lowQueue + 43 };
+            }
+            flat.fade.renderQueue = lowQueue + 43; // over the meadow fades, under the cap snow (+44)
+            flatRocks[rock] = flat;
+            return true;
+        }
+
+        /// <summary>The flat rock with vanilla's stone pollution overlay, built as vanilla builds a
+        /// rough stone floor's polluted material (TerrainDef.PostLoad with the settings of
+        /// TerrainDefGenerator_Stone): TerrainFadeRoughLinearAdd with the rough stone pollution
+        /// overlay, on the flat colour in place of the polluted rough texture. Null without
+        /// Biotech. The alpha-add noise is left black so the field's retraction under the edge
+        /// tile stays exact.</summary>
+        private static Material PollutedFlatRock(ThingDef rock, Texture2D tex)
+        {
+            Shader shader = ModsConfig.BiotechActive ? ShaderTypeDefOf.TerrainFadeRoughLinearAdd?.Shader : null;
+            if (shader == null)
+            {
+                return null;
+            }
+            Material m = new Material(shader) { name = "AB_FlatRockPolluted_" + rock.defName, mainTexture = tex, renderQueue = lowQueue };
+            Texture2D overlay = ContentFinder<Texture2D>.Get("Terrain/Surfaces/RoughStonePollutionOverlay", false);
+            if (overlay != null)
+            {
+                m.SetTexture(ShaderPropertyIDs.BurnTex, overlay);
+            }
+            m.SetColor(ShaderPropertyIDs.BurnColor, Color.white);
+            m.SetVector(ShaderPropertyIDs.BurnScale, Vector2.one);
+            m.SetVector(ShaderPropertyIDs.ScrollSpeed, Vector2.zero);
+            m.SetColor(ShaderPropertyIDs.PollutionTintColor, Color.white);
+            m.SetTexture(ShaderPropertyIDs.AlphaAddTex, Texture2D.blackTexture);
+            m.SetFloat(ShaderPropertyIDs.IsPolluted, 1f);
+            return m;
+        }
+
+        /// <summary>Vanilla's rule for drawing a cell's terrain polluted (SectionLayer_Terrain):
+        /// polluted, under 0.4 snow and sand, and not hidden by the gravship controller.</summary>
+        internal static bool DrawsPolluted(Map map, IntVec3 c)
+        {
+            return ModsConfig.BiotechActive && c.InBounds(map) && c.IsPolluted(map)
+                && map.snowGrid.GetDepth(c) < 0.4f && c.GetSandDepth(map) < 0.4f
+                && !WorldComponent_GravshipController.DisableDrawingPollution;
+        }
+
+        [ThreadStatic]
+        private static bool[] pollutionCovered;
+
+        /// <summary>On a clean mass cell, the polluted flat rock of mass neighbours fading in with
+        /// vanilla's edge coverage on fog of war's triangulation, as vanilla fades polluted
+        /// terrain onto clean terrain. Polluted rim tiles count only on a rim tile: on an interior
+        /// cell the rim's rock fade already brings their pollution in.
+        /// A neighbour under a floor-covering edifice or fog does not fade, as vanilla counts
+        /// one under such an edifice as Underwall.</summary>
+        private static void EmitPollutionFade(MapDrawLayer layer, Map map, IntVec3 at, float y, FlatRock flat, int drop, bool[] field)
+        {
+            if (flat.pollutedFade == null)
+            {
+                return;
+            }
+            ABBandMap bands = ABBands.CompOf(map);
+            bool atRim = bands != null && IsRimTileCell(map, bands, at);
+            bool At(IntVec3 n) => PollutesNeighbours(map, bands, n) && (atRim || bands == null || !IsRimTileCell(map, bands, n));
+            bool[] covered = pollutionCovered ?? (pollutionCovered = new bool[9]);
+            ABNineFan.Cover(covered, At(at + IntVec3.North), At(at + IntVec3.South), At(at + IntVec3.East), At(at + IntVec3.West),
+                At(at + IntVec3.South + IntVec3.West), At(at + IntVec3.North + IntVec3.West),
+                At(at + IntVec3.North + IntVec3.East), At(at + IntVec3.South + IntVec3.East));
+            for (int i = 0; i < 9; i++)
+            {
+                covered[i] &= field[i]; // never past the field, which stops at the rock outline
+            }
+            if (!ABNineFan.Any(covered))
+            {
+                return;
+            }
+            ABNineFan.AddFan(ABProjectedSectionLayer.TerrainSubMesh(layer, flat.pollutedFade, drop), at.x, at.z, y, covered, White, ClearWhite);
+        }
+
+        /// <summary>The flat rock field material for <paramref name="rock"/>, polluted when asked
+        /// and available, or null when the rock has no atlas.</summary>
+        internal static Material FlatRockField(ThingDef rock, bool polluted = false)
+        {
+            if (!TryFlatRock(rock, out FlatRock flat))
+            {
+                return null;
+            }
+            return polluted && flat.fieldPolluted != null ? flat.fieldPolluted : flat.field;
+        }
+
+        private static readonly Dictionary<(ThingDef, int, bool), Material> flatRockQueued = new Dictionary<(ThingDef, int, bool), Material>();
+
+        /// <summary>The flat rock field at <paramref name="queueOf"/>'s render queue, for a view
+        /// that orders it as the terrain it replaces. Null when the rock has no atlas.</summary>
+        internal static Material FlatRockField(ThingDef rock, Material queueOf, bool polluted)
+        {
+            Material field = FlatRockField(rock, polluted);
+            if (field == null || queueOf == null)
+            {
+                return field;
+            }
+            var key = (rock, queueOf.renderQueue, polluted);
+            if (!flatRockQueued.TryGetValue(key, out Material m) || m == null || m.mainTexture != field.mainTexture)
+            {
+                // A stale clone (after an atlas swap) is left alive like the flat rock it came from.
+                m = new Material(field) { renderQueue = queueOf.renderQueue };
+                flatRockQueued[key] = m;
+            }
+            return m;
+        }
+
+        /// <summary>The tinted colour at the middle of the atlas's fully linked tile (LinkDirections
+        /// 15, the top right of its 4 by 4 tiles), read back through a render texture since atlas
+        /// textures are not CPU readable.</summary>
+        private static Color AtlasTopColor(Material atlas)
+        {
+            Color tint = atlas.color;
+            Texture source = atlas.mainTexture;
+            if (source == null)
+            {
+                return new Color(tint.r, tint.g, tint.b, 1f);
+            }
+            const int Size = 64;
+            RenderTexture rt = RenderTexture.GetTemporary(Size, Size, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+            RenderTexture previous = RenderTexture.active;
+            Texture2D read = new Texture2D(4, 4, TextureFormat.RGBA32, false);
+            try
+            {
+                // uv 0.84375 .. 0.90625 around the middle of tile 15 (0.875), scaled to fill the
+                // target; the centre 4 by 4 pixels are averaged.
+                Graphics.Blit(source, rt, new Vector2(0.0625f, 0.0625f), new Vector2(0.84375f, 0.84375f));
+                RenderTexture.active = rt;
+                read.ReadPixels(new Rect(Size / 2 - 2, Size / 2 - 2, 4, 4), 0, 0, false);
+                read.Apply(false);
+                Color sum = Color.clear;
+                foreach (Color c in read.GetPixels())
+                {
+                    sum += c;
+                }
+                sum /= 16f;
+                return new Color(sum.r * tint.r, sum.g * tint.g, sum.b * tint.b, 1f);
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                RenderTexture.ReleaseTemporary(rt);
+                UnityEngine.Object.Destroy(read);
+            }
+        }
+
+        [ThreadStatic]
+        private static bool[] rimNeighbours, rimNeighboursPolluted;
+
+        /// <summary>
+        /// The inner edge of the rim: on an interior mass or ground cell beside a rim tile, the
+        /// rim's flat rock fades in on vanilla's terrain edge fan, as rough stone fades onto
+        /// soil at a vanilla mountain foot. The material is vanilla's TerrainFadeRough, whose
+        /// noise texture makes the edge ragged. The rim tiles themselves stay flat rock.
+        /// </summary>
+        internal static bool EmitRimRockFade(MapDrawLayer layer, Map map, ABBandMap bands, IntVec3 c, int zOffset, float y,
+            bool[] fanCovered, ThingDef rock)
+        {
+            if (rock == null)
+            {
+                return false;
+            }
+            bool[] rim = rimNeighbours ?? (rimNeighbours = new bool[8]);
+            bool[] polluted = rimNeighboursPolluted ?? (rimNeighboursPolluted = new bool[8]);
+            bool anyClean = false, anyPolluted = false;
+            for (int k = 0; k < 8; k++)
+            {
+                IntVec3 n = c + MeadowOffsets[k];
+                rim[k] = IsRimTileCell(map, bands, n);
+                polluted[k] = rim[k] && DrawsPolluted(map, n);
+                anyPolluted |= polluted[k];
+                anyClean |= rim[k] && !polluted[k];
+            }
+            if (!anyClean && !anyPolluted)
+            {
+                return false;
+            }
+            if (!TryFlatRock(rock, out FlatRock flat))
+            {
+                return false;
+            }
+            if (anyPolluted && flat.fadePolluted == null)
+            {
+                // No polluted variant: every rim tile fades in clean.
+                for (int k = 0; k < 8; k++)
+                {
+                    polluted[k] = false;
+                }
+                anyPolluted = false;
+                anyClean = true;
+            }
+            // Each rim tile fades in as it draws, as vanilla fades a neighbour in its own polluted
+            // or clean material: a polluted rim carries its pollution onto a clean cell, and a
+            // clean rim fades clean rock onto a polluted one.
+            if (anyClean)
+            {
+                for (int k = 0; k < 8; k++)
+                {
+                    rim[k] &= !polluted[k];
+                }
+                ABNineFan.Cover(fanCovered, rim[0], rim[1], rim[2], rim[3], rim[4], rim[5], rim[6], rim[7]);
+                ABNineFan.AddPie(ABProjectedSectionLayer.TerrainSubMesh(layer, flat.fade, zOffset),
+                    c.x, c.z, y + MeadowFadeAltBias, fanCovered, White, ClearWhite);
+            }
+            if (anyPolluted)
+            {
+                ABNineFan.Cover(fanCovered, polluted[0], polluted[1], polluted[2], polluted[3], polluted[4], polluted[5], polluted[6], polluted[7]);
+                ABNineFan.AddPie(ABProjectedSectionLayer.TerrainSubMesh(layer, flat.fadePolluted, zOffset),
+                    c.x, c.z, y + MeadowFadeAltBias, fanCovered, White, ClearWhite);
+            }
+            return true;
+        }
+
+        // How far the rock's atlas art (outline, and the lip on the south) reaches in from an open
+        // side, in cells, and the width of the fade inside it.
+        private const float RimArtInset = 0.25f;
+        private const float RimArtInsetSouth = 0.55f;
+        private const float RimPollutionFade = 0.15f;
+
+        [ThreadStatic]
+        private static List<float> rimLinesX, rimLinesZ;
+
+        [ThreadStatic]
+        private static bool[] rimPollutionFrom;
+
+        // Vanilla's terrain edge fan in SectionLayer_Terrain's order: S mid, SW, W mid, NW, N mid,
+        // NE, E mid, SE, as cell fractions. The centre (0.5, 0.5) is always clear.
+        private static readonly Vector2[] PiePoints =
+        {
+            new Vector2(0.5f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0.5f), new Vector2(0f, 1f),
+            new Vector2(0.5f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0.5f), new Vector2(1f, 0f),
+        };
+
+        /// <summary>
+        /// Vanilla's stone pollution over a rim tile's flat interior, in the polluted flat rock
+        /// (<see cref="FlatRock.rimPolluted"/>), drawn at <paramref name="c"/> shifted by
+        /// <paramref name="zOffset"/> (the view from a floor above passes its drop).
+        ///
+        /// On a polluted cell it covers the whole interior. On a clean one, polluted neighbours
+        /// fade onto it as vanilla fades polluted terrain onto clean terrain: SectionLayer_Terrain's
+        /// coverage on its edge fan, opaque at the polluted side, clear at the centre.
+        ///
+        /// Either way it is masked to the tile's flat interior: it stops short of each open
+        /// side's outline and lip, and of a corner's rounded notch where both sides link but the
+        /// diagonal does not (no corner filler), fading out over <see cref="RimPollutionFade"/>.
+        /// The mask is sampled on a grid through every inset line and the cell's midlines, and
+        /// each grid square is a four-triangle fan around its centre, so every corner fades the
+        /// same way.
+        /// </summary>
+        internal static bool EmitRimPollution(MapDrawLayer layer, Map map, IntVec3 c, int zOffset, float y, ThingDef rock,
+            bool n, bool e, bool s, bool w, bool nw, bool ne, bool sw, bool se)
+        {
+            if (!ModsConfig.BiotechActive || !TryFlatRock(rock, out FlatRock flat) || flat.rimPolluted == null)
+            {
+                return false;
+            }
+            bool polluted = DrawsPolluted(map, c);
+            bool[] from = rimPollutionFrom ?? (rimPollutionFrom = new bool[8]);
+            if (!polluted)
+            {
+                ABBandMap bands = ABBands.CompOf(map);
+                bool any = false;
+                for (int k = 0; k < 8; k++)
+                {
+                    from[k] = false;
+                }
+                for (int k = 0; k < 8; k++)
+                {
+                    if (!PollutesNeighbours(map, bands, c + GenAdj.AdjacentCellsAroundBottom[k]))
+                    {
+                        continue;
+                    }
+                    any = true;
+                    from[k] = true;
+                    if (k % 2 == 0)
+                    {
+                        from[(k + 7) % 8] = true;
+                        from[(k + 1) % 8] = true;
+                    }
+                }
+                if (!any)
+                {
+                    return false;
+                }
+            }
+            bool notchSW = s && w && !sw, notchNW = n && w && !nw, notchNE = n && e && !ne, notchSE = s && e && !se;
+
+            List<float> xs = rimLinesX ?? (rimLinesX = new List<float>(8));
+            List<float> zs = rimLinesZ ?? (rimLinesZ = new List<float>(8));
+            xs.Clear();
+            zs.Clear();
+            xs.Add(0f); xs.Add(0.5f); xs.Add(1f);
+            zs.Add(0f); zs.Add(0.5f); zs.Add(1f);
+            void Near(List<float> lines, float inset)
+            {
+                lines.Add(inset);
+                lines.Add(inset + RimPollutionFade);
+            }
+            void Far(List<float> lines, float inset)
+            {
+                lines.Add(1f - inset);
+                lines.Add(1f - inset - RimPollutionFade);
+            }
+            if (!w || notchSW || notchNW) Near(xs, RimArtInset);
+            if (!e || notchNE || notchSE) Far(xs, RimArtInset);
+            if (!s) Near(zs, RimArtInsetSouth);
+            if (notchSW || notchSE) Near(zs, RimArtInset);
+            if (!n || notchNW || notchNE) Far(zs, RimArtInset);
+            SortLines(xs);
+            SortLines(zs);
+
+            float Ramp(float d, float inset) => Mathf.Clamp01((d - inset) / RimPollutionFade);
+            float Alpha(float u, float v)
+            {
+                float m = 1f;
+                if (!w) m = Mathf.Min(m, Ramp(u, RimArtInset));
+                if (!e) m = Mathf.Min(m, Ramp(1f - u, RimArtInset));
+                if (!s) m = Mathf.Min(m, Ramp(v, RimArtInsetSouth));
+                if (!n) m = Mathf.Min(m, Ramp(1f - v, RimArtInset));
+                if (notchSW) m = Mathf.Min(m, Ramp(Mathf.Max(u, v), RimArtInset));
+                if (notchNW) m = Mathf.Min(m, Ramp(Mathf.Max(u, 1f - v), RimArtInset));
+                if (notchNE) m = Mathf.Min(m, Ramp(Mathf.Max(1f - u, 1f - v), RimArtInset));
+                if (notchSE) m = Mathf.Min(m, Ramp(Mathf.Max(1f - u, v), RimArtInset));
+                return m <= 0f || polluted ? m : m * PieAlpha(from, u, v);
+            }
+
+            LayerSubMesh sub = ABProjectedSectionLayer.TerrainSubMesh(layer, flat.rimPolluted, zOffset);
+            // Lifted like the fades: the tile under it writes depth at y.
+            float vy = y + MeadowFadeAltBias;
+            int cols = xs.Count, rows = zs.Count;
+            int v0 = sub.verts.Count;
+            for (int i = 0; i < cols; i++)
+            {
+                for (int j = 0; j < rows; j++)
+                {
+                    sub.verts.Add(new Vector3(c.x + xs[i], vy, c.z + zs[j]));
+                    sub.colors.Add(AlphaColor(Alpha(xs[i], zs[j])));
+                }
+            }
+            bool drew = false;
+            for (int i = 0; i + 1 < cols; i++)
+            {
+                for (int j = 0; j + 1 < rows; j++)
+                {
+                    int a = v0 + i * rows + j, b = a + 1, d = a + rows, f = d + 1;
+                    if (sub.colors[a].a == 0 && sub.colors[b].a == 0 && sub.colors[d].a == 0 && sub.colors[f].a == 0)
+                    {
+                        float cu = (xs[i] + xs[i + 1]) * 0.5f, cv = (zs[j] + zs[j + 1]) * 0.5f;
+                        if (Alpha(cu, cv) <= 0f)
+                        {
+                            continue;
+                        }
+                    }
+                    float mu = (xs[i] + xs[i + 1]) * 0.5f, mv = (zs[j] + zs[j + 1]) * 0.5f;
+                    int m = sub.verts.Count;
+                    sub.verts.Add(new Vector3(c.x + mu, vy, c.z + mv));
+                    sub.colors.Add(AlphaColor(Alpha(mu, mv)));
+                    // A fan around the square's centre: SW, NW, NE, SE.
+                    sub.tris.Add(a); sub.tris.Add(b); sub.tris.Add(m);
+                    sub.tris.Add(b); sub.tris.Add(f); sub.tris.Add(m);
+                    sub.tris.Add(f); sub.tris.Add(d); sub.tris.Add(m);
+                    sub.tris.Add(d); sub.tris.Add(a); sub.tris.Add(m);
+                    drew = true;
+                }
+            }
+            return drew;
+        }
+
+        private static Color32 AlphaColor(float a) => new Color32(255, 255, 255, (byte)Mathf.RoundToInt(Mathf.Clamp01(a) * 255f));
+
+        /// <summary>Clamps to the cell, sorts, and drops near-duplicates. Inset lines from
+        /// opposite sides that cross (a one-cell ridge) simply interleave; the mask, not the
+        /// line order, decides the alpha, so nothing inverts.</summary>
+        private static void SortLines(List<float> lines)
+        {
+            for (int i = 0; i < lines.Count; i++)
+            {
+                lines[i] = Mathf.Clamp01(lines[i]);
+            }
+            lines.Sort();
+            for (int i = lines.Count - 1; i > 0; i--)
+            {
+                if (lines[i] - lines[i - 1] < 0.001f)
+                {
+                    lines.RemoveAt(i);
+                }
+            }
+        }
+
+        /// <summary>Alpha at (u, v) of vanilla's terrain edge fan with the given perimeter
+        /// coverage (SectionLayer_Terrain's order), linear across each of its eight triangles,
+        /// which all meet the clear centre.</summary>
+        private static float PieAlpha(bool[] covered, float u, float v)
+        {
+            Vector2 p = new Vector2(u, v), centre = new Vector2(0.5f, 0.5f);
+            for (int k = 0; k < 8; k++)
+            {
+                Vector2 a = PiePoints[k], b = PiePoints[(k + 1) % 8];
+                float den = (b.y - centre.y) * (a.x - centre.x) + (centre.x - b.x) * (a.y - centre.y);
+                float la = ((b.y - centre.y) * (p.x - centre.x) + (centre.x - b.x) * (p.y - centre.y)) / den;
+                float lb = ((centre.y - a.y) * (p.x - centre.x) + (a.x - centre.x) * (p.y - centre.y)) / den;
+                if (la >= -0.0001f && lb >= -0.0001f && la + lb <= 1.0001f)
+                {
+                    return (covered[k] ? la : 0f) + (covered[(k + 1) % 8] ? lb : 0f);
+                }
+            }
+            return 0f;
+        }
+
+        /// <summary>A neighbour whose pollution fades onto a clean rim tile: drawn polluted, mass or
+        /// a rim tile, and not fogged or under a floor-covering edifice (vanilla's Underwall).</summary>
+        private static bool PollutesNeighbours(Map map, ABBandMap bands, IntVec3 n)
+        {
+            if (!DrawsPolluted(map, n) || map.fogGrid.IsFogged(n))
+            {
+                return false;
+            }
+            Building edifice = n.GetEdifice(map);
+            if (edifice != null && edifice.def.coversFloor)
+            {
+                return false;
+            }
+            return IsCapMassTerrain(map.terrainGrid.TerrainAt(n)) || (bands != null && IsRimTileCell(map, bands, n));
+        }
+
+        /// <summary>A solid cell whose four sides are all linked: the cap draws no rim there.</summary>
+        private static bool IsInterior(Map map, IntVec3 c)
+        {
+            return Linked(map, c + IntVec3.North) && Linked(map, c + IntVec3.East)
+                && Linked(map, c + IntVec3.South) && Linked(map, c + IntVec3.West);
         }
 
         /// <summary>Static form, so the see-below view can emit the same fans one or more
@@ -1249,7 +1680,7 @@ namespace AsAboveSoBelow
             for (int j = 0; j < 8; j++)
             {
                 IntVec3 n = c + GenAdj.AdjacentCells[j];
-                if (!IsSolidCell(map, n) || IsMassCell(map, grid, n))
+                if (!IsSolidCell(map, n) || IsMassCell(map, grid, n) || IsMinedFloor(grid.TerrainAt(n)))
                 {
                     continue;
                 }
@@ -1332,8 +1763,8 @@ namespace AsAboveSoBelow
         /// layer report: the submeshes showed substituted rough stone and no edge material at
         /// all, so nothing was failing to print - the decoration simply lived elsewhere.
         ///
-        /// Interior cells (mask 15) return false: their atlas tile is the near-flat one and
-        /// the substituted rough terrain already reads better. Cells holding natural rock
+        /// Interior cells (mask 15) draw no tile: the field under them already reads as rock.
+        /// They get only the meadow and rim rock fades. Cells holding natural rock
         /// return false too - their own wall sprite carries the edge, and the below view
         /// prints that itself.
         /// </summary>
@@ -1366,12 +1797,6 @@ namespace AsAboveSoBelow
                 return false;
             }
 
-            bool emitted = false;
-            if (fanScratch != null && adjScratch != null)
-            {
-                emitted = EmitMeadowFadeAt(layer, map, grid, source, zOffset, altitude, fanScratch, adjScratch);
-            }
-
             bool n = Linked(map, source + IntVec3.North);
             bool e = Linked(map, source + IntVec3.East);
             bool s = Linked(map, source + IntVec3.South);
@@ -1379,7 +1804,13 @@ namespace AsAboveSoBelow
             int mask = (n ? 1 : 0) | (e ? 2 : 0) | (s ? 4 : 0) | (w ? 8 : 0);
             if (mask == 15)
             {
-                return emitted; // interior: the rough terrain below already reads as rock
+                // Interior: the field below already reads as rock; only the fades go on top.
+                if (fanScratch == null || adjScratch == null)
+                {
+                    return false;
+                }
+                bool faded = EmitMeadowFadeAt(layer, map, grid, source, zOffset, altitude, fanScratch, adjScratch);
+                return EmitRimRockFade(layer, map, bands, source, zOffset, altitude, fanScratch, rock) | faded;
             }
             Material tile = QueueClone(MaterialAtlasPool.SubMaterialFromAtlas(atlas, (LinkDirections)mask));
             LayerSubMesh tileMesh = tile != null ? layer.GetSubMesh(tile) : null;
@@ -1394,19 +1825,14 @@ namespace AsAboveSoBelow
             bool ne = Linked(map, source + IntVec3.North + IntVec3.East);
             bool sw = Linked(map, source + IntVec3.South + IntVec3.West);
             bool se = Linked(map, source + IntVec3.South + IntVec3.East);
-            TerrainDef top = grid.TerrainAt(source);
-            TerrainDef inner = ABMinedRockLookup.TryGetMinedRockDef(top, out _) ? top : rock?.building?.naturalTerrain;
-            if (!EmitLipInset(layer, map, source, zOffset, altitude + LipInsetAltBias, inner, n, e, s, w, nw, ne, sw, se))
-            {
-                AddCornerFillers(tileMesh, map, at, altitude, n, e, s, w, nw, ne, sw, se);
-            }
+            AddCornerFillers(tileMesh, map, at, altitude, n, e, s, w, nw, ne, sw, se);
+            // In source coordinates on the projected mesh, like the fades.
+            EmitRimPollution(layer, map, source, zOffset, altitude, rock, n, e, s, w, nw, ne, sw, se);
             return true;
         }
 
-        /// <summary>Vanilla's corner fillers for an edge tile with no inset over it. With an
-        /// inset they are skipped: every filler sits at a corner whose sides and diagonal are
-        /// linked, where the inset is opaque, so only their overhang past the cell (vanilla's
-        /// ShiftUp north, the south stretch) would show, as a line on the next cell.</summary>
+        /// <summary>Vanilla's corner fillers for an edge tile: one at each corner whose sides
+        /// and diagonal are linked, filling the atlas tile's rounded-away corner.</summary>
         private static void AddCornerFillers(LayerSubMesh tileMesh, Map map, IntVec3 at, float y,
             bool n, bool e, bool s, bool w, bool nw, bool ne, bool sw, bool se)
         {
@@ -1433,7 +1859,7 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>A cell continues the mass when it holds natural rock (wall) or is
-        /// itself an open mass cell (mountain top, thin rock rooftop or mined floor).</summary>
+        /// itself an open mass cell (mountain top or thin rock rooftop).</summary>
         internal static bool IsMassCell(Map map, TerrainGrid grid, IntVec3 c)
         {
             Building ed = map.edificeGrid[c];
@@ -1579,7 +2005,18 @@ namespace AsAboveSoBelow
                 num5 -= 0.09f;
             }
 
-            AddCornerQuad(sub, num - num3 * 0.5f, num5, num + num3 * 0.5f, num2 + num4 * 0.5f, y + 0.03f, color);
+            float x0 = num - num3 * 0.5f, x1 = num + num3 * 0.5f, z1 = num2 + num4 * 0.5f;
+            if (c2.InBounds(map))
+            {
+                // Inside the map, keep the filler in its cell: vanilla's north shift and south
+                // stretch would lay a strip of flat rock on the neighbour, which here can be an
+                // interior cell that is not rock-tiled.
+                x0 = Mathf.Max(x0, c.x);
+                x1 = Mathf.Min(x1, c.x + 1);
+                num5 = Mathf.Max(num5, c.z);
+                z1 = Mathf.Min(z1, c.z + 1);
+            }
+            AddCornerQuad(sub, x0, num5, x1, z1, y + 0.03f, color);
         }
 
         /// <summary>Vanilla CornerFillUVs: all four verts sample the tile's solid
@@ -1663,8 +2100,8 @@ namespace AsAboveSoBelow
             bool se = MassLinked(map, source + IntVec3.South + IntVec3.East);
             int mask = (n0 ? 1 : 0) | (e0 ? 2 : 0) | (s0 ? 4 : 0) | (w0 ? 8 : 0);
 
-            // The field: the rock's own rough terrain, world-position sampled, exactly what
-            // the cap lays down in its own band.
+            // The field: the same one the cap lays down in its own band (flat for atlas rock,
+            // the rock's rough terrain otherwise), from the host stone for ore.
             //
             // ⚠ AN ORE DEF HAS NO naturalTerrain (TerrainDefGenerator_Stone only builds the
             // _Rough terrains for isNaturalRock && !isResourceRock), and MassRockAt hands
@@ -1675,7 +2112,8 @@ namespace AsAboveSoBelow
             TerrainDef rough = rock.building?.naturalTerrain
                 ?? GroundRockAt(map, source)?.building?.naturalTerrain
                 ?? FallbackRock(map)?.building?.naturalTerrain;
-            bool fieldDrawn = EmitFieldAt(layer, map, source, altitude, rough,
+            ThingDef flatRock = rock.building?.naturalTerrain != null ? rock : GroundRockAt(map, source) ?? FallbackRock(map);
+            bool fieldDrawn = EmitFieldAt(layer, map, source, altitude, flatRock, rough,
                 n0, s0, e0, w0, sw, nw, ne, se, zOffset);
             emitted |= fieldDrawn;
 
@@ -1722,9 +2160,8 @@ namespace AsAboveSoBelow
             }
             if (mask == 15 && fieldDrawn)
             {
-                // Interior, same rule the cap applies in its own band: the fully-linked tile
-                // is near-flat, adds nothing but a tone seam, and carries the corner rounding
-                // that produced the holes. The rough-stone field alone is the interior.
+                // Interior, same rule the cap applies in its own band: no tile, the field alone
+                // (flat rock, or rough terrain for variant rock) is the interior.
                 return emitted;
             }
             Material tile = QueueClone(
@@ -1885,9 +2322,8 @@ namespace AsAboveSoBelow
 
         internal static bool StoneBorderRule = true;
 
-        /// <summary>Dev switch "AB2: toggle ledge rock tile". It now only gates the rock root
-        /// fill's ground under ledge corners: the cap no longer draws the flat interior tile
-        /// on open mass cells, it draws the rough field.</summary>
+        /// <summary>Dev switch "AB2: toggle ledge rock tile". It only gates the rock root fill's
+        /// ground under ledge corners; the cap's own drawing ignores it.</summary>
         internal static bool LedgeRockTile = true;
 
     }

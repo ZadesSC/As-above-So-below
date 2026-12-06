@@ -798,7 +798,10 @@ namespace AsAboveSoBelow
                     string value2;
                     if (flag6)
                     {
-                        string text = sample2.IsValid ? " from " + sample2.ToString() : " (rock's own rough stone)";
+                        bool ledge = sample2.IsValid && SectionLayer_ABMountainCap.IsCapMassTerrain(terrainGrid.TerrainAt(sample2));
+                        string text = !sample2.IsValid ? " (rock's own rough stone)"
+                            : ledge ? " (rock's own rough stone, open ledge " + sample2.ToString() + ")"
+                            : " from " + sample2.ToString();
                         value2 = def2.defName + text + (dropBelowRoot > 0 ? " (drop tone)" : "");
                     }
                     else

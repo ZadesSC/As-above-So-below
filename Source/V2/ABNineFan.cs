@@ -4,15 +4,14 @@ using Verse;
 namespace AsAboveSoBelow
 {
     /// <summary>
-    /// Vanilla's 9-vertex cell fan - the exact geometry SectionLayerGeometryMaker_Solid
-    /// bakes for fog of war and SectionLayer_Terrain hand-rolls for edge fades: four
-    /// corners, four edge midpoints and a center, eight triangles, per-vertex color
-    /// carrying the "how far does the border reach into this cell" information.
+    /// Vanilla's 9-vertex cell: four corners, four edge midpoints and a center, eight
+    /// triangles, per-vertex color carrying how far a border reaches into the cell.
+    /// <see cref="AddFan(LayerSubMesh, int, int, float, Color32[])"/> is fog of war's
+    /// triangulation (SectionLayerGeometryMaker_Solid); <see cref="AddPie"/> is
+    /// SectionLayer_Terrain's edge fade, where every triangle meets the center.
     ///
-    /// Shared by the see-below fog port (soft fog boundary instead of hard per-cell
-    /// squares), the mountain-cap meadow fade (the real terrain fade mechanic at the
-    /// plateau boundary) and the drop-off shadow ring (EdgeShadow contact line where the
-    /// mass meets open air). One geometry, three materials.
+    /// Shared by the see-below layers (fog, terrain fades, mass fill, snow), the mountain
+    /// cap's field and meadow fades, and the depth shade.
     ///
     /// Vertex index space is vanilla FogOfWar's: 0=SW corner, 1=W mid, 2=NW, 3=N mid,
     /// 4=NE, 5=E mid, 6=SE, 7=S mid, 8=center. The coverage rule is also vanilla's: a
@@ -131,8 +130,8 @@ namespace AsAboveSoBelow
             return false;
         }
 
-        /// <summary>One cell's fan at (x..x+1, z..z+1): 9 verts, 8 tris (vanilla's exact
-        /// triangulation), covered verts get coveredColor, the rest clearColor.</summary>
+        /// <summary>One cell's fan at (x..x+1, z..z+1): 9 verts, 8 tris in fog of war's
+        /// triangulation; covered verts get coveredColor, the rest clearColor.</summary>
         internal static void AddFan(LayerSubMesh sub, int x, int z, float y, bool[] covered,
             Color32 coveredColor, Color32 clearColor)
         {
@@ -142,6 +141,37 @@ namespace AsAboveSoBelow
                 c[i] = covered[i] ? coveredColor : clearColor;
             }
             AddFan(sub, x, z, y, c);
+        }
+
+        /// <summary>One cell's terrain edge fade at (x..x+1, z..z+1), as SectionLayer_Terrain
+        /// draws it: 9 verts, 8 tris that all meet the center. Covered perimeter verts get
+        /// coveredColor; the rest, and the center, get clearColor.</summary>
+        internal static void AddPie(LayerSubMesh sub, int x, int z, float y, bool[] covered,
+            Color32 coveredColor, Color32 clearColor)
+        {
+            int n = sub.verts.Count;
+            // Vanilla's order: S mid, SW, W mid, NW, N mid, NE, E mid, SE, center.
+            sub.verts.Add(new Vector3(x + 0.5f, y, z));
+            sub.verts.Add(new Vector3(x, y, z));
+            sub.verts.Add(new Vector3(x, y, z + 0.5f));
+            sub.verts.Add(new Vector3(x, y, z + 1));
+            sub.verts.Add(new Vector3(x + 0.5f, y, z + 1));
+            sub.verts.Add(new Vector3(x + 1, y, z + 1));
+            sub.verts.Add(new Vector3(x + 1, y, z + 0.5f));
+            sub.verts.Add(new Vector3(x + 1, y, z));
+            sub.verts.Add(new Vector3(x + 0.5f, y, z + 0.5f));
+            for (int j = 0; j < 8; j++)
+            {
+                // Vanilla vert j is this class's index (j + 7) % 8.
+                sub.colors.Add(covered[(j + 7) % 8] ? coveredColor : clearColor);
+            }
+            sub.colors.Add(clearColor);
+            for (int m = 0; m < 8; m++)
+            {
+                sub.tris.Add(n + m);
+                sub.tris.Add(n + (m + 1) % 8);
+                sub.tris.Add(n + 8);
+            }
         }
 
         /// <summary>Scratch for the two-tone overload. [ThreadStatic] on principle: map

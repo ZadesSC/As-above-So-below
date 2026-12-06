@@ -40,20 +40,37 @@ namespace AsAboveSoBelow
 
         private const int Side = 17 + 2 * Apron;
 
-        private readonly bool[] casts = new bool[Side * Side];
+        /// <summary>Regeneration scratch, shared by every section on a thread instead of held by
+        /// each section's layer.</summary>
+        private sealed class Scratch
+        {
+            public readonly bool[] casts = new bool[Side * Side];
+            public readonly bool[] castsOnWallTop = new bool[Side * Side];
+            public readonly Color32[] fanColors = new Color32[9];
+            public readonly float[] vertexShade = new float[(2 * 17 + 1) * (2 * 17 + 1)];
+            public readonly float[] vertexShadeWallTop = new float[(2 * 17 + 1) * (2 * 17 + 1)];
+            public readonly int[] castSums = new int[(Side + 1) * (Side + 1)];
+        }
 
-        private readonly bool[] castsOnWallTop = new bool[Side * Side];
+        [ThreadStatic]
+        private static Scratch scratch;
 
-        private readonly Color32[] fanColors = new Color32[9];
+        private static Scratch S => scratch ?? (scratch = new Scratch());
+
+        private static bool[] casts => S.casts;
+
+        private static bool[] castsOnWallTop => S.castsOnWallTop;
+
+        private static Color32[] fanColors => S.fanColors;
 
         /// <summary>Drop shadow per fan vertex, on a half-cell grid over the section, so a
         /// vertex shared by neighbouring cells is computed once. NaN = not yet computed.</summary>
-        private readonly float[] vertexShade = new float[(2 * 17 + 1) * (2 * 17 + 1)];
+        private static float[] vertexShade => S.vertexShade;
 
-        private readonly float[] vertexShadeWallTop = new float[(2 * 17 + 1) * (2 * 17 + 1)];
+        private static float[] vertexShadeWallTop => S.vertexShadeWallTop;
 
         /// <summary>Summed-area table of <see cref="casts"/>, to skip cells with no caster in reach.</summary>
-        private readonly int[] castSums = new int[(Side + 1) * (Side + 1)];
+        private static int[] castSums => S.castSums;
 
         private static readonly Vector2[] FanPoints =
         {
@@ -67,9 +84,11 @@ namespace AsAboveSoBelow
             // Terrain for which cells are solid or see-through; AB_BelowThings, the mirror
             // of a lower floor's changes, for how many levels a cell looks down (a floor laid
             // under it changes that); AB_DepthShade for solids changing up to Reach cells
-            // away in a neighbouring section.
+            // away in a neighbouring section. Buildings and FogOfWar for the rim shade, which
+            // follows the cap's cells (a mined rock wall or lifted fog adds one).
             relevantChangeTypes = (ulong)MapMeshFlagDefOf.Terrain | (ulong)ABDefOf.AB_BelowThings
-                | (ulong)ABDefOf.AB_DepthShade;
+                | (ulong)ABDefOf.AB_DepthShade | (ulong)MapMeshFlagDefOf.Buildings
+                | (ulong)MapMeshFlagDefOf.FogOfWar;
         }
 
         public override bool Visible => ABGuard.On(ABGuard.Rendering);
@@ -136,7 +155,7 @@ namespace AsAboveSoBelow
                         IntVec3 c = new IntVec3(originX + dx, 0, originZ + dz);
                         int i = dx * Side + dz;
                         bool solid = c.InBounds(map) && bands.BandOf(c) > bands.surfaceBand
-                            && SectionLayer_ABMountainCap.IsSolidCell(map, c);
+                            && SectionLayer_ABMountainCap.IsSolidCell(map, bands, c);
                         casts[i] = solid;
                         castsOnWallTop[i] = solid && SectionLayer_ABMountainCap.CastsOntoWallTop(map, grid, c);
                         castSums[(dx + 1) * (Side + 1) + dz + 1] = (solid ? 1 : 0)
@@ -157,7 +176,9 @@ namespace AsAboveSoBelow
                 }
 
                 LayerSubMesh sub = GetSubMesh(MatBases.EdgeShadow);
+                LayerSubMesh rimSub = null;
                 float y = Altitude;
+                float rimY = AltitudeLayer.Floor.AltitudeFor() - RimDepthBias;
                 int slot = bands.Slot;
                 foreach (IntVec3 cell in rect)
                 {
@@ -168,6 +189,14 @@ namespace AsAboveSoBelow
                     TerrainDef top = grid.TerrainAt(cell);
                     if (!ABBands.ShowsBelow(top))
                     {
+                        // A rim cell: shade what shows past its rock outline as the drop beside
+                        // it is shaded there. Drawn before the cap's tile, so the tile's flat rock
+                        // covers it and only the tile's transparent edge takes it.
+                        if (TryRimShade(map, bands, cell, slot, out byte rb))
+                        {
+                            rimSub = rimSub ?? GetSubMesh(RimShadeMat);
+                            AddFlatQuad(rimSub, cell, rimY, rb);
+                        }
                         continue;
                     }
                     bool wallTop = top == ABDefOf.AB_WallTop;
@@ -213,7 +242,7 @@ namespace AsAboveSoBelow
                         ABNineFan.AddFan(sub, cell.x, cell.z, y, fanColors);
                     }
                 }
-                if (sub.verts.Count > 0)
+                if (sub.verts.Count > 0 || rimSub != null)
                 {
                     FinalizeMesh(MeshParts.All);
                 }
@@ -222,6 +251,61 @@ namespace AsAboveSoBelow
             {
                 ABGuard.Disable(ABGuard.Rendering, e, "depth shade layer");
             }
+        }
+
+        /// <summary>The rim shade sits this far under the cap's tile (Floor altitude) and over
+        /// the rock root fill (TerrainScatter).</summary>
+        private const float RimDepthBias = 0.01f;
+
+        private static Material rimShadeMat;
+
+        /// <summary>EdgeShadow between the cap's field and its tile (lowQueue + 1), so it darkens
+        /// only what shows past the rock outline.</summary>
+        private static Material RimShadeMat
+        {
+            get
+            {
+                if (rimShadeMat == null)
+                {
+                    rimShadeMat = new Material(MatBases.EdgeShadow)
+                    {
+                        name = "AB_RimShade",
+                        renderQueue = SectionLayer_ABMountainCap.LowQueue + 1,
+                    };
+                }
+                return rimShadeMat;
+            }
+        }
+
+        /// <summary>The shade at the foot of a rim cell (one with a see-through side, where the cap
+        /// draws an atlas edge tile): the drop shadow at distance 0 times the dimming of that
+        /// side's view. None for variant rock (Better Mountains), whose sprite is not a tile.</summary>
+        private static bool TryRimShade(Map map, ABBandMap bands, IntVec3 cell, int slot, out byte b)
+        {
+            b = 255;
+            if (!SectionLayer_ABMountainCap.CapDrawsOn(map, bands, cell))
+            {
+                return false;
+            }
+            foreach (IntVec3 d in GenAdj.CardinalDirections)
+            {
+                IntVec3 n = cell + d;
+                if (!n.InBounds(map) || bands.InGutter(n) || !ABBands.ShowsBelow(map.terrainGrid.TerrainAt(n))
+                    || map.terrainGrid.TerrainAt(n) == ABDefOf.AB_WallTop)
+                {
+                    continue;
+                }
+                // Checked last: it is the costliest test, and most cells have no drop beside them.
+                if (!SectionLayer_ABMountainCap.HasAtlasRock(map, bands, cell))
+                {
+                    return false;
+                }
+                int levels = ABBands.TryResolveVisibleBelow(map, bands, n, out IntVec3 _, out int drop) && slot > 0
+                    ? Mathf.Max(1, drop / slot) : 1;
+                b = (byte)Mathf.RoundToInt(255f * DimFor(levels) * ShadowAt(0f));
+                return true;
+            }
+            return false;
         }
 
         private static void AddFlatQuad(LayerSubMesh sub, IntVec3 c, float y, byte b)
@@ -281,8 +365,9 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>A terrain change up to <see cref="SectionLayer_ABDepthShade.Reach"/> cells
-    /// from a section's edge changes that section's drop shadow; vanilla only dirties the
-    /// sections of the cell and its 8 neighbours.</summary>
+    /// from a section's edge changes that section's drop shadow, and its cap rim, rock fade
+    /// and cap snow and sand (they read cells two away); vanilla only dirties the sections of
+    /// the cell and its 8 neighbours. Every layer listing AB_DepthShade is refreshed.</summary>
     [HarmonyPatch(typeof(MapDrawer), nameof(MapDrawer.MapMeshDirty),
         new Type[] { typeof(IntVec3), typeof(ulong), typeof(bool), typeof(bool) })]
     public static class Patch_MapDrawer_ABDepthShadeReach

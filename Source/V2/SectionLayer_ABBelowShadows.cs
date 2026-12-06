@@ -133,6 +133,7 @@ namespace AsAboveSoBelow
     /// the shadow along the sun vector, so it can still reach this floor's solid cells; the
     /// shadow mask stops it there (see <see cref="MaskQueue"/>).
     /// </summary>
+    [StaticConstructorOnStartup]
     public class SectionLayer_ABBelowShadows : SectionLayer_Dynamic
     {
         private static readonly Color32 LowVertexColor = new Color32(0, 0, 0, 0);
@@ -525,7 +526,7 @@ namespace AsAboveSoBelow
             bool near = false;
             foreach (IntVec3 c in rect.ExpandedBy(MaskReach).ClipInsideMap(map))
             {
-                if (bands.BandOf(c) > 0 && !bands.InGutter(c) && ABBands.ShowsBelow(grid.TerrainAt(c)))
+                if (bands.BandOf(c) > bands.surfaceBand && !bands.InGutter(c) && ABBands.ShowsBelow(grid.TerrainAt(c)))
                 {
                     near = true;
                     break;
@@ -543,7 +544,7 @@ namespace AsAboveSoBelow
                 for (int z = rect.minZ; z <= rect.maxZ; z++)
                 {
                     IntVec3 c = new IntVec3(x, 0, z);
-                    if (bands.BandOf(c) <= 0 || bands.InGutter(c))
+                    if (bands.BandOf(c) <= bands.surfaceBand || bands.InGutter(c))
                     {
                         continue;
                     }
