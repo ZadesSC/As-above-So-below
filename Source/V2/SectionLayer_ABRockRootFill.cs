@@ -268,15 +268,14 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
             ClearSubMeshes(MeshParts.All);
             shadeSub = null;
             Log.Error("[As above, So below] Rock root fill failed and is off for this session (rock corners fall back to vanilla). Details: " + ex);
-            Break(section);
+            Break();
         }
     }
 
-    /// <summary>Turns the root fill off for the session and rebuilds the caps that left their
-    /// rock field out for it. <paramref name="current"/> is the section whose root fill failed:
-    /// Section.TryUpdate clears that section's dirty flags when it finishes, so its cap is
-    /// regenerated here instead.</summary>
-    internal static void Break(Section current)
+    /// <summary>Turns the root fill off for the session and rebuilds everything that reads it.
+    /// The failing section is usually mid-update, so <see cref="ABSectionUpdate"/> sets its flags
+    /// once that update returns.</summary>
+    internal static void Break()
     {
         if (broken)
         {
@@ -284,24 +283,12 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
         }
         broken = true;
         RootFillChanged(null);
-        SectionLayer cap = current?.GetLayer(typeof(SectionLayer_ABMountainCap));
-        if (cap != null && cap.Visible)
-        {
-            try
-            {
-                cap.Regenerate();
-            }
-            catch (Exception e)
-            {
-                Log.Error("[As above, So below] Could not rebuild the mountain cap after the rock root fill failed: " + e);
-            }
-        }
     }
 
     /// <summary>The cap leaves its rock field out where the root fill draws the ground past the
     /// rim (TryLedgeGroundUnder), so when the root fill is switched on or off, or breaks, the
-    /// root fill and the cap rebuild together on every loaded banded map as their sections next
-    /// update. <paramref name="except"/> is a map the caller rebuilds itself.
+    /// root fill, the cap and the lower lighting rebuild on every loaded banded map as their
+    /// sections next update. <paramref name="except"/> is a map the caller rebuilds itself.
     ///
     /// Flags are set section by section, skipping sections not built yet: this can run while
     /// RegenerateEverythingNow is still building a map's sections, where WholeMapChanged would
@@ -328,7 +315,7 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
                 {
                     if (s != null)
                     {
-                        s.dirtyFlags |= flags;
+                        ABSectionUpdate.Dirty(s, flags);
                     }
                 }
             }
