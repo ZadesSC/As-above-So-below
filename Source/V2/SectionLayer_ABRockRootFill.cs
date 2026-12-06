@@ -256,11 +256,55 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
         }
         catch (Exception ex)
         {
-            broken = true;
             ClearProjectedMeshes();
             ClearSubMeshes(MeshParts.All);
             shadeSub = null;
+            Break(section);
             Log.Error("[As above, So below] Rock root fill failed and is off for this session (rock corners fall back to vanilla). Details: " + ex);
+        }
+    }
+
+    /// <summary>Turns the root fill off for the session and rebuilds the caps that left their
+    /// rock field out for it. <paramref name="current"/> is the section whose root fill failed:
+    /// Section.TryUpdate clears that section's dirty flags when it finishes, so its cap is
+    /// regenerated here instead.</summary>
+    internal static void Break(Section current)
+    {
+        if (broken)
+        {
+            return;
+        }
+        broken = true;
+        RootFillChanged(null);
+        SectionLayer cap = current?.GetLayer(typeof(SectionLayer_ABMountainCap));
+        if (cap != null && cap.Visible)
+        {
+            try
+            {
+                cap.Regenerate();
+            }
+            catch (Exception e)
+            {
+                Log.Error("[As above, So below] Could not rebuild the mountain cap after the rock root fill failed: " + e);
+            }
+        }
+    }
+
+    /// <summary>The cap leaves its rock field out where the root fill draws the ground past the
+    /// rim (TryLedgeGroundUnder), so when the root fill is switched on or off, or breaks, every
+    /// loaded banded map's caps rebuild as their sections next update. <paramref name="except"/>
+    /// is a map the caller rebuilds itself.</summary>
+    internal static void RootFillChanged(Map except)
+    {
+        ABCapMemo.Bump();
+        foreach (Map m in Find.Maps)
+        {
+            ABBandMap bands = m != except ? ABBands.CompOf(m) : null;
+            if (bands != null && bands.Banded && m.mapDrawer != null && Patch_MapDrawer_ABMirrorDirtyUp.HasSections(m.mapDrawer))
+            {
+                // Listed by the cap and its snow and sand (and the depth shade).
+                m.mapDrawer.WholeMapChanged((ulong)ABDefOf.AB_DepthShade);
+            }
         }
     }
 

@@ -64,6 +64,7 @@ namespace AsAboveSoBelow
             }
 
             Messages.Message("AB2: rock root fill " + text, MessageTypeDefOf.TaskCompletion, historical: false);
+            SectionLayer_ABRockRootFill.RootFillChanged(Find.CurrentMap);
             Find.CurrentMap?.mapDrawer?.RegenerateEverythingNow();
             Log.Warning("[As above, So below] AB2 bisect: " + ABV2Debug.StateSummary());
         }
