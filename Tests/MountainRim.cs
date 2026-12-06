@@ -2844,8 +2844,67 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             over != null && !still && moved, new { hook = over != null, still, moved });
     }
 
+    /// <summary>A wall on the ground under open air on +1 casts a lower sun shadow from a +1 section. With the view
+    /// east of that section and the sun vector carrying its shadows into the view, the wall is removed and the section
+    /// updates and draws as in play: the drawn shadows must match a fresh rebuild. Only this layer is rebuilt, once,
+    /// and nothing is dirtied.</summary>
+    static void ShadowOfRemovedOffScreenCaster(Context c, Map map, ABBandMap bands)
+    {
+        int up = bands.surfaceBand + 1;
+        CellRect ground = bands.RectOfBand(bands.surfaceBand);
+        IntVec3 cell = ground.ContractedBy(12).Cells.Where(x => CellRect.CenteredOn(x, 1).Cells.All(y => y.GetEdifice(map) == null
+                && !map.fogGrid.IsFogged(y) && !y.GetTerrain(map).IsWater && bands.Translate(y, up).GetTerrain(map) == ABDefOf.AB_OpenAir)
+            && map.mapDrawer.SectionAt(bands.Translate(x, up)).CellRect.maxX + 9 < map.Size.x)
+            .DefaultIfEmpty(IntVec3.Invalid).First();
+        if (!cell.IsValid)
+        {
+            Check(c, "a ground cell under open air on +1, with room for a view east of its +1 section, exists", false);
+            return;
+        }
+        IntVec3 above = bands.Translate(cell, up);
+        Section sec = map.mapDrawer.SectionAt(above);
+        var layer = (SectionLayer_Dynamic)sec.GetLayer(typeof(SectionLayer_ABBelowShadows));
+        CellRect view = CellRect.FromLimits(sec.CellRect.maxX + 4, above.z - 2, sec.CellRect.maxX + 9, above.z + 2);
+        FieldInfo over = AccessTools.Field(typeof(SectionLayer_ABBelowShadows), "ShadowVectorOverride");
+        string Digest() => LayerDigest(layer, sec.CellRect);
+        Thing wall = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), cell, map);
+        try
+        {
+            Flush(map);
+            string before = Digest();
+            over.SetValue(null, (Vector2?)new Vector2(8f, 0f));
+            wall.Destroy(DestroyMode.Vanish);
+            bool flagged = (sec.dirtyFlags & layer.relevantChangeTypes) != 0;
+            sec.TryUpdate(view);
+            bool offscreen = !sec.Bounds.Overlaps(view);
+            var othersDirty = LayersOf(sec).Where(l => l != layer && l.Dirty).ToList();
+            sec.DrawDynamicSections(view);
+            string drawn = Digest();
+            bool clean = !layer.Dirty;
+            bool othersStill = othersDirty.All(l => l.Dirty);
+            ulong flagsAfter = sec.dirtyFlags;
+            layer.Regenerate();
+            string fresh = Digest();
+            c.Event("offscreen-caster-removed", new { cell = cell.ToString(), section = sec.CellRect.ToString(), view = view.ToString(), flagged, offscreen,
+                changed = before != fresh, matches = drawn == fresh, clean, othersDirty = othersDirty.Select(l => l.GetType().Name).ToArray(), othersStill, flagsAfter });
+            Check(c, "an off-screen section whose shadows reach the view draws them without a wall removed there, rebuilding only its shadow layer",
+                flagged && offscreen && before != fresh && drawn == fresh && clean && othersStill && flagsAfter == 0,
+                new { flagged, offscreen, changed = before != fresh, matches = drawn == fresh, clean, othersStill, flagsAfter });
+        }
+        finally
+        {
+            over.SetValue(null, null);
+            if (wall.Spawned)
+                wall.Destroy(DestroyMode.Vanish);
+            sec.RegenerateAllLayers();
+            foreach (SectionLayer l in LayersOf(sec))
+                l.Dirty = false;
+            Flush(map);
+        }
+    }
+
     /// <summary>A rock's graphic swapped to another rock's and back gives the same flat rock materials as before the
-    /// swap, not a new set each time.</summary>
+    /// swap, not a new set each time. The queued material differs while swapped, so one cached entry can't pass.</summary>
     static void FlatRockSwapBack(Context c)
     {
         ThingDef rock = ThingDefOf.Granite;
@@ -2856,13 +2915,14 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         MethodInfo queued = AccessTools.Method(typeof(SectionLayer_ABMountainCap), "FlatRockField", new[] { typeof(ThingDef), typeof(Material), typeof(bool) });
         Material Field(ThingDef r) => (Material)plain.Invoke(null, new object[] { r, false });
         Material Queued(ThingDef r) => (Material)queued.Invoke(null, new object[] { r, queue, false });
-        Material a1, b1, a2, qa1, qa2;
+        Material a1, b1, a2, qa1, qb1, qa2;
         try
         {
             a1 = Field(rock);
             qa1 = Queued(rock);
             rock.graphicData = donor.graphicData;
             b1 = Field(rock);
+            qb1 = Queued(rock);
             rock.graphicData = a;
             a2 = Field(rock);
             qa2 = Queued(rock);
@@ -2872,9 +2932,10 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             rock.graphicData = a;
         }
         c.Event("flat-rock-swap", new { rock = rock.defName, donor = donor?.defName, a1 = a1?.GetInstanceID(), b1 = b1?.GetInstanceID(), a2 = a2?.GetInstanceID(),
-            qa1 = qa1?.GetInstanceID(), qa2 = qa2?.GetInstanceID() });
-        Check(c, "a rock graphic swapped away and back reuses its flat rock materials", a1 != null && b1 != null && a1 != b1 && a1 == a2 && qa1 == qa2,
-            new { same = a1 == a2, sameQueued = qa1 == qa2, swapped = a1 != b1 });
+            qa1 = qa1?.GetInstanceID(), qb1 = qb1?.GetInstanceID(), qa2 = qa2?.GetInstanceID() });
+        Check(c, "a rock graphic swapped away and back reuses its flat rock materials", a1 != null && b1 != null && a1 != b1 && a1 == a2
+            && qa1 != null && qb1 != null && qa1 != qb1 && qa1 == qa2,
+            new { same = a1 == a2, sameQueued = qa1 == qa2, swapped = a1 != b1, swappedQueued = qa1 != qb1 });
     }
 
     /// <summary>A +1 mass rim cell where the rock root fill draws the ground past the rim: the cap leaves its flat
@@ -2930,28 +2991,81 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             return;
         }
         FieldInfo broken = AccessTools.Field(rootT, "broken");
+        FieldInfo enabled = AccessTools.Field(rootT, "Enabled");
         FieldInfo ledge = AccessTools.Field(typeof(SectionLayer_ABMountainCap), "LedgeRockTile");
-        SectionLayer cap = map.mapDrawer.SectionAt(cell).GetLayer(typeof(SectionLayer_ABMountainCap));
-        bool withBroken, withLedgeOff;
+        Section sec = map.mapDrawer.SectionAt(cell);
+        SectionLayer cap = sec.GetLayer(typeof(SectionLayer_ABMountainCap));
+        bool withLedgeOff;
         try
         {
-            broken.SetValue(null, true);
-            cap.Regenerate();
-            withBroken = Field(cell);
-            broken.SetValue(null, false);
             ledge.SetValue(null, false);
             cap.Regenerate();
             withLedgeOff = Field(cell);
         }
         finally
         {
-            broken.SetValue(null, false);
             ledge.SetValue(null, true);
             cap.Regenerate();
         }
-        c.Event("cap-field-root-fill", new { cell = cell.ToString(), withBroken, withLedgeOff });
-        Check(c, "the cap draws its rock field on a rim cell when the root fill is broken or its ledge tile is off",
-            withBroken && withLedgeOff, new { withBroken, withLedgeOff });
+        c.Event("cap-field-ledge-off", new { cell = cell.ToString(), withLedgeOff });
+        Check(c, "the cap draws its rock field on a rim cell when its ledge tile is off", withLedgeOff, new { withLedgeOff });
+
+        // The root fill switched off with the dev action, back on, and broken, each with another map current. This map
+        // then updates and draws as in play, with no forced rebuild.
+        Map other = Find.Maps.FirstOrDefault(m => m != map);
+        if (other == null)
+        {
+            Check(c, "a second map exists for the root fill check", false);
+            return;
+        }
+        MethodInfo toggle = typeof(ABMod).Assembly.GetTypes().Select(t => AccessTools.Method(t, "V2ToggleRockRootFill")).FirstOrDefault(m => m != null);
+        // The handler the root fill runs when it throws; without it, all the old handler did was set the flag.
+        MethodInfo breakIt = AccessTools.Method(rootT, "Break");
+        MethodInfo changed = AccessTools.Method(rootT, "RootFillChanged");
+        bool Update()
+        {
+            Flush(map);
+            sec.DrawSection();
+            return Field(cell);
+        }
+        void OnOther(Action a)
+        {
+            Current.Game.CurrentMap = other;
+            try { a(); }
+            finally { Current.Game.CurrentMap = map; }
+        }
+        bool off = false, on = true, whenBroken = false;
+        try
+        {
+            OnOther(() => toggle.Invoke(null, null));
+            off = Update();
+            OnOther(() => toggle.Invoke(null, null));
+            on = Update();
+            OnOther(() =>
+            {
+                if (breakIt != null)
+                    breakIt.Invoke(null, new object[] { null });
+                else
+                    broken.SetValue(null, true);
+            });
+            whenBroken = Update();
+        }
+        finally
+        {
+            Current.Game.CurrentMap = map;
+            broken.SetValue(null, false);
+            enabled.SetValue(null, true);
+            if (changed != null)
+                changed.Invoke(null, new object[] { null });
+            else
+                foreach (Map m in Find.Maps)
+                    m.mapDrawer.WholeMapChanged(Flag("AB_DepthShade"));
+            Flush(map);
+            Flush(other);
+        }
+        c.Event("cap-field-root-fill", new { cell = cell.ToString(), other = other.uniqueID, toggle = toggle != null, breakHandler = breakIt != null, off, on, whenBroken });
+        Check(c, "with the root fill switched off or broken on another map, this map's cap draws its rock field on a rim cell after a normal update, and drops it when the root fill is back on",
+            toggle != null && off && !on && whenBroken, new { off, on, whenBroken });
     }
 
     /// <summary>True when one of the submesh's triangles holds the point (x, z).</summary>
@@ -3694,6 +3808,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         MaskOnEverySolid(c, map, bands, tg);
         NoShadowsOnGround(c, map, bands, tg);
         ShadowsDrawnFromOffScreen(c, map, corner);
+        ShadowOfRemovedOffScreenCaster(c, map, bands);
         DimOnOtherMap(c, map, bands, corner);
         FlatRockSwapBack(c);
         CapFieldWithoutRootFill(c, map, bands);
