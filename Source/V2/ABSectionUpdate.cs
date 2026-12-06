@@ -11,7 +11,8 @@ namespace AsAboveSoBelow;
 ///
 /// Updates can nest (a layer of one section updating another). Every section with an update
 /// running is tracked, and a held flag waits for the outermost update of its section to return,
-/// by exception too. With no update running, Dirty sets the flags at once.</summary>
+/// by exception too, and once only, even if Harmony runs the finalizer twice. With no update
+/// running, Dirty sets the flags at once.</summary>
 [HarmonyPatch(typeof(Section), nameof(Section.TryUpdate))]
 public static class ABSectionUpdate
 {
@@ -39,7 +40,10 @@ public static class ABSectionUpdate
         s.dirtyFlags |= flags;
     }
 
-    public static void Prefix(Section __instance, out bool __state)
+    // __state is this call's frame number (index + 1), or 0 once popped. The finalizer takes it by
+    // ref and clears it first, so it pops once even if Harmony runs it again after a later
+    // finalizer throws.
+    public static void Prefix(Section __instance, out int __state)
     {
         if (depth == active.Length)
         {
@@ -49,24 +53,30 @@ public static class ABSectionUpdate
         active[depth] = __instance;
         held[depth] = 0;
         depth++;
-        __state = true;
+        __state = depth;
     }
 
-    public static Exception Finalizer(Exception __exception, bool __state)
+    public static Exception Finalizer(Exception __exception, Section __instance, ref int __state)
     {
-        if (!__state || depth == 0)
+        int frame = __state;
+        __state = 0;
+        if (frame <= 0 || frame > depth || active[frame - 1] != __instance)
         {
             return __exception;
         }
-        depth--;
-        Section s = active[depth];
-        ulong flags = held[depth];
-        active[depth] = null;
-        held[depth] = 0;
-        if (flags != 0)
+        // Frames above this one belong to updates whose finalizer never ran; they end here too.
+        while (depth >= frame)
         {
-            // Held for an outer update of the same section, if there is one; Dirty finds it.
-            Dirty(s, flags);
+            depth--;
+            Section s = active[depth];
+            ulong flags = held[depth];
+            active[depth] = null;
+            held[depth] = 0;
+            if (flags != 0)
+            {
+                // Held for an outer update of the same section, if there is one; Dirty finds it.
+                Dirty(s, flags);
+            }
         }
         return __exception;
     }
