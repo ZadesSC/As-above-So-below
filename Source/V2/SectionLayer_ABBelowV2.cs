@@ -993,6 +993,12 @@ namespace AsAboveSoBelow
                     {
                         steps += DirtyCapRockViews(map, bands, loc, fromBand, upFlags);
                     }
+                    // Lower sun-shadow skirts read the edifices beside their caster, and a solid caster
+                    // borrows its drop from a see-through cell within one of it, so a building change
+                    // matters to the shadows wherever a cell within two of the column is see-through.
+                    bool buildings = (dirtyFlags & (ulong)MapMeshFlagDefOf.Buildings) != 0;
+                    ulong shadowFlag = (ulong)ABDefOf.AB_ShadowMask;
+                    bool shadowOnly = false;
                     for (int b = fromBand + 1; b < bands.bandCount; b++)
                     {
                         IntVec3 above = bands.Translate(loc, b);
@@ -1000,30 +1006,55 @@ namespace AsAboveSoBelow
                         {
                             break; // nothing above a gutter column can look down it
                         }
-                        // A structural change also reaches the cells beside the column when a cell
-                        // within two of it is see-through. The view's edge fades, the root fill and
-                        // the depth shade's rim read the floor below one cell sideways of what they
-                        // look through, and a solid cell's lower sun shadow borrows its drop from a
-                        // see-through neighbour and reads the rocks beside the cell under it; any of
-                        // those cells may be in another section. (The two-argument overload only does
-                        // this for Buildings, Fog and Roofs, never for our flags.)
                         bool openAround = AnyOpenAround(map, bands, above);
-                        bool beside = structural && (openAround || AnyOpenWithin(map, bands, above, 2));
-                        map.mapDrawer.MapMeshDirty(above, upFlags, regenAdjacentCells: beside, regenAdjacentSections: false);
+                        bool openNear = buildings && !openAround && AnyOpenWithin(map, bands, above, 2);
+                        bool edge = AtSectionEdge(above);
+                        if (shadowOnly)
+                        {
+                            // Reached only through see-through cells two from the column on the
+                            // floors below: only the shadows here can see the change.
+                            if (!openAround && !openNear)
+                            {
+                                break;
+                            }
+                            map.mapDrawer.MapMeshDirty(above, shadowFlag, regenAdjacentCells: false, regenAdjacentSections: false);
+                            if (edge)
+                            {
+                                DirtyBeside(map, above, shadowFlag);
+                            }
+                            steps++;
+                            continue;
+                        }
+                        // A structural change also reaches the cells beside the column when a cell
+                        // within one of it is see-through: the view's edge fades, the root fill and
+                        // the depth shade's rim read the floor below one cell sideways of what they
+                        // look through, and any of those cells may be in another section. (The
+                        // two-argument overload only does this for Buildings, Fog and Roofs, never
+                        // for our flags.)
+                        map.mapDrawer.MapMeshDirty(above, upFlags, regenAdjacentCells: structural && openAround && edge,
+                            regenAdjacentSections: false);
+                        if (openNear && edge)
+                        {
+                            DirtyBeside(map, above, shadowFlag);
+                        }
                         steps++;
-                        // The climb stops at the first floor with nothing see-through around the
-                        // column: no floor above can see down to the change through it. The first
-                        // step is always taken, as the mountain cap derives from the floor exactly
-                        // one below whether or not it is see-through. One exception: the view draws
-                        // through mass (BuildDepthStack) and shows the floor under it wherever the
-                        // mass fill is eroded, which needs nothing see-through on this floor. So a
-                        // structural change under mass also climbs to the next floor when there
-                        // is something open there to look down from, or more mass to look through.
-                        if (!openAround && !(structural && MassAround(map, above) && b + 1 < bands.bandCount
+                        // The climb goes on while a floor above can see down to the change through
+                        // this one. The first step is always taken, as the mountain cap derives from
+                        // the floor exactly one below whether or not it is see-through. The view
+                        // draws through mass (BuildDepthStack) and shows the floor under it wherever
+                        // the mass fill is eroded, so a structural change under mass also climbs when
+                        // the next floor has something open to look down from, or more mass. A
+                        // see-through cell two from the column carries only the shadows up.
+                        if (openAround || (structural && MassAround(map, above) && b + 1 < bands.bandCount
                             && MayLookDown(map, bands, bands.Translate(loc, b + 1))))
+                        {
+                            continue;
+                        }
+                        if (!openNear)
                         {
                             break;
                         }
+                        shadowOnly = true;
                     }
                 }
                 finally
@@ -1150,7 +1181,7 @@ namespace AsAboveSoBelow
         /// Can ANY column in this cell's 3x3 neighbourhood still see downward?
         ///
         /// Nine cells, not one, and for exactly the reason
-        /// SectionLayer_ABBelowShadows.TryResolveDropAround already takes nine: the mirrored
+        /// SectionLayer_ABBelowShadows.TryResolveDropsAround already takes nine: the mirrored
         /// passes are NEIGHBOUR-SAMPLING. Terrain edge fades read the eight adjacent
         /// terrains, the fog fan reads eight neighbours' fog, the snow layer averages a
         /// nine-cell kernel, and the sun-shadow caster mask is defined on neighbours
@@ -1162,6 +1193,46 @@ namespace AsAboveSoBelow
         /// Nine terrain reads per band is array indexing plus two reference compares. It buys
         /// back whole section regenerations, so the trade is not close.
         /// </summary>
+        private static bool AnyOpenAround(Map map, ABBandMap bands, IntVec3 c)
+        {
+            TerrainGrid terrain = map.terrainGrid;
+            for (int i = 0; i < 9; i++)
+            {
+                IntVec3 n = i == 8 ? c : c + GenAdj.AdjacentCells[i];
+                if (!n.InBounds(map) || bands.InGutter(n))
+                {
+                    continue;
+                }
+                if (ABBands.ShowsBelow(terrain.TerrainAt(n)))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Is <paramref name="c"/> on its section's outer ring, so a neighbour may be in
+        /// another section?</summary>
+        private static bool AtSectionEdge(IntVec3 c)
+        {
+            int lx = c.x % Section.Size, lz = c.z % Section.Size;
+            return lx == 0 || lz == 0 || lx == Section.Size - 1 || lz == Section.Size - 1;
+        }
+
+        /// <summary>Dirties <paramref name="flag"/> in the sections of <paramref name="c"/>'s eight
+        /// neighbours.</summary>
+        private static void DirtyBeside(Map map, IntVec3 c, ulong flag)
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                IntVec3 n = c + GenAdj.AdjacentCells[i];
+                if (n.InBounds(map))
+                {
+                    map.mapDrawer.MapMeshDirty(n, flag, regenAdjacentCells: false, regenAdjacentSections: false);
+                }
+            }
+        }
+
         /// <summary>Does a cell within one of <paramref name="c"/> carry mass, which the view
         /// draws through?</summary>
         private static bool MassAround(Map map, IntVec3 c)
@@ -1181,24 +1252,6 @@ namespace AsAboveSoBelow
         private static bool MayLookDown(Map map, ABBandMap bands, IntVec3 c)
         {
             return c.InBounds(map) && !bands.InGutter(c) && (AnyOpenAround(map, bands, c) || MassAround(map, c));
-        }
-
-        private static bool AnyOpenAround(Map map, ABBandMap bands, IntVec3 c)
-        {
-            TerrainGrid terrain = map.terrainGrid;
-            for (int i = 0; i < 9; i++)
-            {
-                IntVec3 n = i == 8 ? c : c + GenAdj.AdjacentCells[i];
-                if (!n.InBounds(map) || bands.InGutter(n))
-                {
-                    continue;
-                }
-                if (ABBands.ShowsBelow(terrain.TerrainAt(n)))
-                {
-                    return true;
-                }
-            }
-            return false;
         }
     }
 }
