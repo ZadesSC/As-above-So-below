@@ -1257,9 +1257,10 @@ namespace AsAboveSoBelow
         [ThreadStatic]
         private static bool[] pollutionCovered;
 
-        /// <summary>On a clean mass cell, the polluted flat rock of mass and rim tile neighbours fading in with
+        /// <summary>On a clean mass cell, the polluted flat rock of mass neighbours fading in with
         /// vanilla's edge coverage on fog of war's triangulation, as vanilla fades polluted
-        /// terrain onto clean terrain.
+        /// terrain onto clean terrain. Polluted rim tiles count only on a rim tile: on an interior
+        /// cell the rim's rock fade already brings their pollution in.
         /// A neighbour under a floor-covering edifice or fog does not fade, as vanilla counts
         /// one under such an edifice as Underwall.</summary>
         private static void EmitPollutionFade(MapDrawLayer layer, Map map, IntVec3 at, float y, FlatRock flat, int drop, bool[] field)
@@ -1269,7 +1270,8 @@ namespace AsAboveSoBelow
                 return;
             }
             ABBandMap bands = ABBands.CompOf(map);
-            bool At(IntVec3 n) => PollutesNeighbours(map, bands, n);
+            bool atRim = bands != null && IsRimTileCell(map, bands, at);
+            bool At(IntVec3 n) => PollutesNeighbours(map, bands, n) && (atRim || bands == null || !IsRimTileCell(map, bands, n));
             bool[] covered = pollutionCovered ?? (pollutionCovered = new bool[9]);
             ABNineFan.Cover(covered, At(at + IntVec3.North), At(at + IntVec3.South), At(at + IntVec3.East), At(at + IntVec3.West),
                 At(at + IntVec3.South + IntVec3.West), At(at + IntVec3.North + IntVec3.West),
@@ -1391,10 +1393,19 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
+            if (anyPolluted && flat.fadePolluted == null)
+            {
+                // No polluted variant: every rim tile fades in clean.
+                for (int k = 0; k < 8; k++)
+                {
+                    polluted[k] = false;
+                }
+                anyPolluted = false;
+                anyClean = true;
+            }
             // Each rim tile fades in as it draws, as vanilla fades a neighbour in its own polluted
             // or clean material: a polluted rim carries its pollution onto a clean cell, and a
             // clean rim fades clean rock onto a polluted one.
-            Material pollutedFade = flat.fadePolluted ?? flat.fade;
             if (anyClean)
             {
                 for (int k = 0; k < 8; k++)
@@ -1408,7 +1419,7 @@ namespace AsAboveSoBelow
             if (anyPolluted)
             {
                 ABNineFan.Cover(fanCovered, polluted[0], polluted[1], polluted[2], polluted[3], polluted[4], polluted[5], polluted[6], polluted[7]);
-                ABNineFan.AddPie(ABProjectedSectionLayer.TerrainSubMesh(layer, pollutedFade, zOffset),
+                ABNineFan.AddPie(ABProjectedSectionLayer.TerrainSubMesh(layer, flat.fadePolluted, zOffset),
                     c.x, c.z, y + MeadowFadeAltBias, fanCovered, White, ClearWhite);
             }
             return true;

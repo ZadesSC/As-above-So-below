@@ -1338,7 +1338,8 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
     /// <summary>Pollution ending between a rim tile and the interior cell beside it fades both ways, as vanilla: the
     /// rim's rock fade onto the cell takes the rim tile's pollution, not the cell's. For each cardinal rim tile beside
     /// <paramref name="inner"/>: with only the rim polluted, the fade's shared edge is polluted and not clean; with only
-    /// the cell polluted, it is clean and not polluted. Pollution around the cell is restored after.</summary>
+    /// the cell polluted, it is clean and not polluted. The rim's pollution comes in once, not also by the mass pollution
+    /// fade. Fails when the cell has no cardinal rim tile. Pollution around the cell is restored after.</summary>
     static void RimInnerBoundaryChecks(Context c, Map map, IntVec3 inner, string kind)
     {
         var rimTileM = AccessTools.Method(typeof(SectionLayer_ABMountainCap), "IsRimTileCell");
@@ -1346,11 +1347,10 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         var area = CellRect.CenteredOn(inner, 2).ClipInsideMap(map).Cells.ToList();
         var was = area.ToDictionary(x => x, x => x.IsPolluted(map));
         var dirs = GenAdj.CardinalDirections.Where(d => RimTile(inner + d)).ToList();
+        c.Check("the fixture has a cardinal rim tile beside the interior " + kind + " cell " + inner,
+            dirs.Count > 0 && !RimTile(inner), new { kind, inner = inner.ToString(), dirs = dirs.Count, innerIsRim = RimTile(inner) });
         if (dirs.Count == 0 || RimTile(inner))
-        {
-            c.Event("rim-inner-boundary-skipped", new { kind, inner = inner.ToString(), reason = "no cardinal rim tile beside an interior cell" });
             return;
-        }
         // The highest alpha of a material's fade vertices at the midpoint of the edge shared with the rim tile.
         int EdgeAlpha(IntVec3 d, string prefix)
         {
@@ -1363,15 +1363,18 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         {
             var rimPolluted = new List<object>();
             var innerPolluted = new List<object>();
-            bool rimOk = true, innerOk = true;
+            bool rimOk = true, innerOk = true, onceOk = true;
             foreach (IntVec3 d in dirs)
             {
                 foreach (IntVec3 x in area)
                     map.pollutionGrid.SetPolluted(x, false);
                 map.pollutionGrid.SetPolluted(inner + d, true);
                 int p1 = EdgeAlpha(d, "AB_FlatRockFadePolluted_"), c1 = EdgeAlpha(d, "AB_FlatRockFade_");
+                // Pollution comes in once: the rim's polluted rock fade, not also the mass pollution fade under it.
+                int under = EdgeAlpha(d, "AB_FlatRockPollutedFade_");
                 rimOk &= p1 == 255 && c1 == 0;
-                rimPolluted.Add(new { dir = d.ToString(), polluted = p1, clean = c1 });
+                onceOk &= under == 0;
+                rimPolluted.Add(new { dir = d.ToString(), polluted = p1, clean = c1, pollutionFade = under });
                 map.pollutionGrid.SetPolluted(inner + d, false);
                 map.pollutionGrid.SetPolluted(inner, true);
                 int p2 = EdgeAlpha(d, "AB_FlatRockFadePolluted_"), c2 = EdgeAlpha(d, "AB_FlatRockFade_");
@@ -1382,6 +1385,8 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
                 rimOk, new { inner = inner.ToString(), sides = rimPolluted });
             c.Check("a clean rim tile's rock fade onto the polluted " + kind + " cell beside it is clean, as vanilla fades clean onto polluted",
                 innerOk, new { inner = inner.ToString(), sides = innerPolluted });
+            c.Check("a polluted rim tile's pollution is drawn onto the clean " + kind + " cell beside it by exactly one fade",
+                onceOk, new { inner = inner.ToString(), sides = rimPolluted });
         }
         finally
         {
