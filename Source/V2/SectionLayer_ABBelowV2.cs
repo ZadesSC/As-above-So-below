@@ -1022,15 +1022,17 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// A rock, or a mined floor, changing at <paramref name="loc"/> changes the rock the
+        /// A rock, or a mined floor, changing at <paramref name="loc"/> can change the rock the
         /// cap resolves for the cells one floor up within one cell of it
         /// (SectionLayer_ABMountainCap.CapRockAt reads the cell below and its neighbours),
         /// and so their field, edge tiles and the rim fades within one more cell. When one of
-        /// those cells reads the ground rock (mass, or a ground rim tile), the cells within two
-        /// of loc's column are dirtied on that floor for the cap and its snow and sand, then on
-        /// each floor above while that floor has an opening within three cells, even where the
-        /// floor between has none near loc, which is where the ascent rule stops. Returns the
-        /// number of floors dirtied.
+        /// those cells reads the ground rock (mass, or a ground rim tile) and its rock is now
+        /// different, the cells within two of loc's column are dirtied on that floor for the
+        /// cap and its snow and sand, then on each floor above while that floor has an opening
+        /// within three cells, even where the floor between has none near loc, which is where
+        /// the ascent rule stops. Mining one rock of a mountain usually leaves every one of
+        /// those cells on the same rock, and dirties nothing. Returns the number of floors
+        /// dirtied.
         /// </summary>
         private static int DirtyCapRockViews(Map map, ABBandMap bands, IntVec3 loc, int fromBand, ulong flag)
         {
@@ -1040,7 +1042,7 @@ namespace AsAboveSoBelow
                 return 0;
             }
             IntVec3 cap = bands.Translate(loc, capBand);
-            if (!cap.InBounds(map) || bands.InGutter(cap) || !ReadsGroundRockNear(map, bands, cap))
+            if (!cap.InBounds(map) || bands.InGutter(cap) || !CapRockChangedNear(map, bands, cap))
             {
                 return 0;
             }
@@ -1061,19 +1063,34 @@ namespace AsAboveSoBelow
             return floors;
         }
 
+        /// <summary>Dev switch: off dirties whenever a cell near takes its rock from below,
+        /// whether or not that rock changed.</summary>
+        internal static bool OnlyOnCapRockChange = true;
+
         /// <summary>Does a cell within one of <paramref name="c"/> take its rock from the floor
-        /// below: mass, or a ground rim tile?</summary>
-        private static bool ReadsGroundRockNear(Map map, ABBandMap bands, IntVec3 c)
+        /// below (mass, or a ground rim tile) and resolve a different rock from the last one
+        /// worked out for it (<see cref="ABCapMemo.RockChanged"/>)? Records each cell's rock.</summary>
+        private static bool CapRockChangedNear(Map map, ABBandMap bands, IntVec3 c)
         {
+            ABCapMemo memo = OnlyOnCapRockChange ? ABCapMemo.For(map, bands) : null;
+            bool changed = false;
             for (int i = 0; i < 9; i++)
             {
                 IntVec3 n = i == 8 ? c : c + GenAdj.AdjacentCells[i];
-                if (n.InBounds(map) && SectionLayer_ABMountainCap.ReadsGroundRock(map, bands, n))
+                if (!n.InBounds(map))
                 {
-                    return true;
+                    continue;
                 }
+                bool reads = SectionLayer_ABMountainCap.ReadsGroundRock(map, bands, n);
+                if (memo == null)
+                {
+                    changed |= reads;
+                    continue;
+                }
+                bool rockChanged = memo.RockChanged(n, SectionLayer_ABMountainCap.CapRockAtLive(map, n, bands.Slot));
+                changed |= reads && rockChanged;
             }
-            return false;
+            return changed;
         }
 
         /// <summary>Is any cell within <paramref name="radius"/> of <paramref name="c"/>
