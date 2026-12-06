@@ -2532,8 +2532,11 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             var lowNeighbours = new[] { IntVec3.West, IntVec3.South, IntVec3.West + IntVec3.South }
                 .Select(d => Flags(cell + new IntVec3(d.x * Section.Size, 0, d.z * Section.Size))).ToArray();
             c.Event("reach-flag-mirror", new { cell = cell.ToString(), above = above.ToString(), own, upNeighbours = dirty, lowNeighbours });
-            Check(c, "a terrain change on +1 near a section corner dirties only its own section on +2, not the +2 sections its private reach flags reach on +1",
-                own != 0 && dirty.All(f => f == 0) && lowNeighbours.All(f => f != 0), new { own, upNeighbours = dirty, lowNeighbours });
+            // The +2 neighbours may take the mirror's own flags (a multi-cell thing's footprint, the cells beside the
+            // column); only the reach flags must stay on +1.
+            ulong reach = (ulong)ABDefOf.AB_DepthShade | (ulong)ABDefOf.AB_ShadowMask;
+            Check(c, "a terrain change on +1 near a section corner sends none of its private reach flags to the +2 sections they reach on +1",
+                own != 0 && dirty.All(f => (f & reach) == 0) && lowNeighbours.All(f => f != 0), new { own, upNeighbours = dirty, lowNeighbours });
         }
         finally
         {
@@ -2691,7 +2694,12 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             }
             if (cover != null)
                 Flush(map);
+            bool probed = CapRockBoxProbe.Patch();
+            CapRockBoxProbe.boxes = 0;
             spawned = GenSpawn.Spawn(rock, g, map, WipeMode.Vanish);
+            int boxes = CapRockBoxProbe.boxes;
+            string oneAfter = tg.TerrainAt(one)?.defName;
+            CapRockBoxProbe.Unpatch();
             map.roofCollapseBuffer.Clear();
             ulong below = (ulong)ABDefOf.AB_BelowThings, shade = (ulong)ABDefOf.AB_DepthShade;
             var floors = new List<object>();
@@ -2701,12 +2709,12 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 var secs = SectionsOf(map, Lift(one, k), 2);
                 var flags = secs.Select(x => map.mapDrawer.SectionAt(x).dirtyFlags).ToList();
                 bool all = k == 0 ? flags.All(f => (f & below) != 0 && (f & shade) != 0) : flags.All(f => (f & below) != 0);
-                // The column's own section above can be dirtied by the floor +1 change itself.
-                Section own = map.mapDrawer.SectionAt(Lift(one, k));
-                bool none = secs.Where(x => map.mapDrawer.SectionAt(x) != own).All(x => map.mapDrawer.SectionAt(x).dirtyFlags == 0);
-                ok &= mass ? all : k == 0 || none;
+                ok &= !mass || all;
                 floors.Add(new { floor = k + 1, sections = flags.Count, flags });
             }
+            // Under a rooftop the cap reads no rock from below, so no cap-rock box is sent. The mirror's own dirty may
+            // still reach the sections beside the column where the cell above it shows the floor below.
+            ok &= probed && (mass ? boxes > 0 : boxes == 0);
             Flush(map);
             ThingDef after = CapRock(probe);
             var views = new List<object>();
@@ -2739,11 +2747,11 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 + "/" + (x.GetEdifice(map)?.def.defName ?? "-")).ToArray();
             c.Event("cap-rock-edit-ground", new { name, probeGround = pg.ToString(), around, band = bands.BandOf(pg), gBand = bands.BandOf(g) });
             c.Event("cap-rock-edit", new { name, cover, one = one.ToString(), probe = probe.ToString(), patch = patch.defName, rock = rock.defName,
-                before = before?.defName, after = after?.defName, floors, views });
+                before = before?.defName, after = after?.defName, floors, views, boxes, oneAfter });
             string under = cover == "fog" ? "fogged mountain top " : cover == "rock" ? "mountain top holding natural rock " : "closed mountain top ";
             Check(c, mass ? "a ground rock edit under " + under + name + " dirties every section in reach on +1 and above"
                     + (cover == "fog" ? "" : ", and the views take the new rock")
-                : "a ground rock edit under a built rooftop " + name + " dirties nothing above +1 beyond the column's own section", ok, new { floors, views });
+                : "a ground rock edit under a built rooftop " + name + " sends no cap-rock box above", ok, new { floors, views, boxes });
         }
         finally
         {
@@ -3215,6 +3223,96 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         RimRockTurnsVariant(c, map, bands, tg, corner, ABDefOf.AB_MountainTop);
         RimShadeInSolidSection(c, map, bands, tg, corner);
         CapAcrossSectionEdge(c, map, tg, corner);
+        GroundBelowAcrossEdge(c, map, bands, tg, corner);
+    }
+
+    /// <summary>A mountain-top ledge on floor +1 ends on the west side of a section edge, and the drop beside it is in
+    /// the next section. Pollution, a floor and paint on the ground seen through that drop change the root fill under
+    /// the ledge; with two upper floors the same ledge on +2 gets its rim shade from how far down the drop looks, so a
+    /// floor laid on +1 under it changes that. After each change, what the update drew must match a fresh
+    /// regeneration. Restores everything after.</summary>
+    static void GroundBelowAcrossEdge(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
+    {
+        TerrainDef air = ABDefOf.AB_OpenAir, top = ABDefOf.AB_MountainTop;
+        int slot = bands.Slot, upper = bands.bandCount - 1 - bands.surfaceBand;
+        int bx = corner.x, z0 = corner.z + 3;
+        IntVec3 ledge = new IntVec3(bx - 1, 0, z0), drop = new IntVec3(bx, 0, z0), ground = new IntVec3(bx, 0, z0 - slot);
+        IntVec3 Lift(IntVec3 x, int k) => new IntVec3(x.x, 0, x.z + k * slot);
+        var terrain = new List<(IntVec3 at, TerrainDef def)>();
+        void Set(IntVec3 x, TerrainDef def)
+        {
+            terrain.Add((x, tg.TerrainAt(x)));
+            tg.SetTerrain(x, def);
+            map.fogGrid.Unfog(x);
+        }
+        Type rootType = ModType("SectionLayer_ABRockRootFill"), shadeType = ModType("SectionLayer_ABDepthShade");
+        string Drawn(Type t, IntVec3 at)
+        {
+            SectionLayer layer = map.mapDrawer.SectionAt(at).GetLayer(t);
+            return layer == null ? "-" : LayerDigest(layer, map.mapDrawer.SectionAt(at).CellRect) + "|" + string.Join(",", layer.subMeshes
+                .Where(q => q != null && !q.disabled && q.verts.Count > 0 && q.material != null).Select(q => q.material.GetInstanceID()).OrderBy(i => i));
+        }
+        Building rock = ground.GetEdifice(map);
+        ThingDef rockDef = rock?.def;
+        bool groundPolluted = ModsConfig.BiotechActive && map.pollutionGrid.IsPolluted(ground);
+        var steps = new List<object>();
+        bool ok = true;
+        SetDim(0.12f);
+        try
+        {
+            rock?.DeSpawn();
+            for (int k = 1; k <= Math.Min(upper, 2); k++)
+            {
+                foreach (IntVec3 x in CellRect.FromLimits(bx - 4, z0 - 3, bx - 1, z0 + 3))
+                    Set(Lift(x, k - 1), top);
+                foreach (IntVec3 x in CellRect.FromLimits(bx, z0 - 3, bx + 2, z0 + 3))
+                    Set(Lift(x, k - 1), air);
+            }
+            Set(ground, TerrainDefOf.Soil);
+            if (ModsConfig.BiotechActive)
+                map.pollutionGrid.SetPolluted(ground, false);
+            Flush(map);
+            void Step(string name, Action change, Type layer, IntVec3 at)
+            {
+                string before = Drawn(layer, at);
+                change();
+                Flush(map);
+                string updated = Drawn(layer, at);
+                map.mapDrawer.SectionAt(at).GetLayer(layer)?.Regenerate();
+                string fresh = Drawn(layer, at);
+                bool stepOk = updated == fresh && fresh != before;
+                ok &= stepOk;
+                steps.Add(new { name, layer = layer?.Name, at = at.ToString(), changed = fresh != before, matches = updated == fresh });
+            }
+            if (ModsConfig.BiotechActive)
+                Step("ground polluted", () => map.pollutionGrid.SetPolluted(ground, true), rootType, ledge);
+            Step("floor laid on the ground", () => tg.SetTerrain(ground, TerrainDefOf.WoodPlankFloor), rootType, ledge);
+            ColorDef paint = DefDatabase<ColorDef>.AllDefsListForReading.FirstOrDefault(d => d.colorType == ColorType.Structure)
+                ?? DefDatabase<ColorDef>.AllDefsListForReading.FirstOrDefault();
+            Step("floor painted", () => tg.SetTerrainColor(ground, paint), rootType, ledge);
+            if (upper >= 2)
+            {
+                // The +2 ledge's rim shade dims by how many floors its drop looks down; a floor on +1 under the +2 drop
+                // makes it one floor instead of two.
+                Step("floor laid on +1 under the +2 drop", () => tg.SetTerrain(drop, TerrainDefOf.WoodPlankFloor), shadeType, Lift(ledge, 1));
+            }
+            c.Event("ground-below-across-edge", new { ledge = ledge.ToString(), drop = drop.ToString(), ground = ground.ToString(), steps });
+            Check(c, "pollution, a floor or paint seen through a drop across a section edge redraws the root fill under the ledge"
+                + (upper >= 2 ? ", and a floor under a +2 drop redraws the +2 rim shade" : "") + ", as a fresh regeneration draws them", ok, steps);
+        }
+        finally
+        {
+            tg.SetTerrainColor(ground, null);
+            if (ModsConfig.BiotechActive)
+                map.pollutionGrid.SetPolluted(ground, groundPolluted);
+            for (int i = terrain.Count - 1; i >= 0; i--)
+                tg.SetTerrain(terrain[i].at, terrain[i].def);
+            if (rockDef != null && ground.GetEdifice(map) == null)
+                GenSpawn.Spawn(rockDef, ground, map, WipeMode.Vanish);
+            map.roofCollapseBuffer.Clear();
+            SetDim(0f);
+            Flush(map);
+        }
     }
 
     static bool RimShadeOver(Map map, IntVec3 cell)
@@ -3433,6 +3531,37 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
     {
         MapMeshFlagDef d = DefDatabase<MapMeshFlagDef>.GetNamedSilentFail(defName);
         return d == null ? 0UL : (ulong)d;
+    }
+
+    /// <summary>Counts the mirror's cap-rock boxes (DirtyCapRockViews calls that dirtied a floor).</summary>
+    public static class CapRockBoxProbe
+    {
+        public static int boxes;
+        static Harmony harmony;
+
+        public static void Count(int __result)
+        {
+            if (__result > 0)
+                boxes++;
+        }
+
+        public static bool Patch()
+        {
+            if (harmony != null)
+                return true;
+            MethodInfo m = AccessTools.Method(ModType("Patch_MapDrawer_ABMirrorDirtyUp"), "DirtyCapRockViews");
+            if (m == null)
+                return false;
+            harmony = new Harmony("aasb.test.cap-rock-box");
+            harmony.Patch(m, postfix: new HarmonyMethod(typeof(CapRockBoxProbe), nameof(Count)));
+            return true;
+        }
+
+        public static void Unpatch()
+        {
+            harmony?.UnpatchAll("aasb.test.cap-rock-box");
+            harmony = null;
+        }
     }
 
     public static class PerfProbe
@@ -3991,6 +4120,34 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 break;
             }
         }
+        // A map with no such rock (an unpinned DLC world) gets one built: a 3x3 of granite on open ground under a 3x3
+        // of mass on +1, near a section edge. Removed after.
+        var builtRocks = new List<Thing>();
+        var builtTerrain = new List<(IntVec3 at, TerrainDef def)>();
+        if (!rockAt.IsValid)
+        {
+            foreach (IntVec3 x in groundBand.ContractedBy(3))
+            {
+                IntVec3 up = Up(map, x);
+                int lx = up.x % Section.Size, lz = up.z % Section.Size;
+                if (!(lx <= 1 || lx >= Section.Size - 2 || lz <= 1 || lz >= Section.Size - 2) || !up.InBounds(map)
+                    || CellRect.CenteredOn(up, 1).Cells.Any(y => !y.InBounds(map) || bands.InGutter(y) || y.GetEdifice(map) != null)
+                    || CellRect.CenteredOn(x, 1).Cells.Any(y => y.GetEdifice(map) != null || map.fogGrid.IsFogged(y)))
+                    continue;
+                foreach (IntVec3 y in CellRect.CenteredOn(up, 1))
+                {
+                    builtTerrain.Add((y, tg.TerrainAt(y)));
+                    tg.SetTerrain(y, ABDefOf.AB_MountainTop);
+                    map.fogGrid.Unfog(y);
+                }
+                foreach (IntVec3 y in CellRect.CenteredOn(x, 1))
+                    builtRocks.Add(GenSpawn.Spawn(ThingDefOf.Granite, y, map, WipeMode.Vanish));
+                map.roofCollapseBuffer.Clear();
+                Flush(map);
+                rockAt = x;
+                break;
+            }
+        }
         if (rockAt.IsValid)
         {
             Building rock = rockAt.GetEdifice(map);
@@ -4005,7 +4162,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 var upSecs = SectionsOf(map, up, 2).Select(x => map.mapDrawer.SectionAt(x)).Distinct().ToList();
                 ulong shadeFlags = upSecs.Aggregate(0UL, (a, s) => a | (s.dirtyFlags & depthShade));
                 ThingDef after = (ThingDef)capRock.Invoke(null, new object[] { map, up, bands.Slot });
-                c.Event("perf-mining", new { rock = rockAt.ToString(), def = def.defName, up = up.ToString(), before = before?.defName,
+                c.Event("perf-mining", new { rock = rockAt.ToString(), built = builtRocks.Count > 0, def = def.defName, up = up.ToString(), before = before?.defName,
                     after = after?.defName, upSections = upSecs.Count, shadeFlags });
                 Check(c, "mining a rock that leaves the cap's rock the same dirties no cap-rock box on the floor above",
                     before == after && shadeFlags == 0, new { before = before?.defName, after = after?.defName, shadeFlags });
@@ -4015,6 +4172,20 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 if (!rock.Spawned)
                     GenSpawn.Spawn(def, rockAt, map, WipeMode.Vanish);
                 tg.SetTerrain(rockAt, groundWas);
+                if (builtRocks.Count > 0)
+                {
+                    foreach (IntVec3 y in CellRect.CenteredOn(rockAt, 1))
+                    {
+                        Building b = y.GetEdifice(map);
+                        if (b != null && b.def == ThingDefOf.Granite)
+                        {
+                            b.canChangeTerrainOnDestroyed = false;
+                            b.Destroy(DestroyMode.Vanish);
+                        }
+                    }
+                    foreach (var (at, was) in builtTerrain)
+                        tg.SetTerrain(at, was);
+                }
                 map.roofCollapseBuffer.Clear();
                 Flush(map);
             }
