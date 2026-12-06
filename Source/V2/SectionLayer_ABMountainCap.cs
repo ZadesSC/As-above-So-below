@@ -455,7 +455,6 @@ namespace AsAboveSoBelow
                     return;
                 }
                 TerrainGrid grid = map.terrainGrid;
-                IntVec3 toGround = new IntVec3(0, 0, -bands.Slot);
                 ThingDef fallbackRock = FallbackRock(map);
                 // Over terrain, terrain edges and the rock root fill (TerrainScatter), and
                 // under conduits, floor coverings and spots, which can stand on a rim cell.
@@ -499,7 +498,7 @@ namespace AsAboveSoBelow
                         continue;
                     }
 
-                    ThingDef rock = GroundRockAt(map, cell + toGround) ?? fallbackRock;
+                    ThingDef rock = CapRockAt(map, cell, bands.Slot);
                     TerrainDef rough = rock?.building?.naturalTerrain ?? fallbackRock?.building?.naturalTerrain;
                     Graphic graphic = LiveGraphicFor(rock);
                     Material atlas = graphic is Graphic_Linked ? AtlasBaseFor(rock) : null;
@@ -588,6 +587,19 @@ namespace AsAboveSoBelow
         /// </summary>
         internal static bool CapDrawsOn(Map map, ABBandMap bands, IntVec3 cell)
         {
+            ABCapMemo memo = cell.InBounds(map) ? ABCapMemo.For(map, bands) : null;
+            if (memo == null)
+            {
+                return CapDrawsOnLive(map, bands, cell);
+            }
+            int i = memo.Index(cell);
+            return memo.TryGet(i, ABCapMemo.DrawsKnown, ABCapMemo.Draws, out bool draws)
+                ? draws
+                : memo.Set(i, ABCapMemo.DrawsKnown, ABCapMemo.Draws, CapDrawsOnLive(map, bands, cell));
+        }
+
+        private static bool CapDrawsOnLive(Map map, ABBandMap bands, IntVec3 cell)
+        {
             return CapSurfaceAt(map, bands, cell, out RimSurface surface)
                 && (surface == RimSurface.Mass || HasAtlasRock(map, bands, cell));
         }
@@ -627,7 +639,7 @@ namespace AsAboveSoBelow
         /// False for variant rock (Better Mountains).</summary>
         internal static bool HasAtlasRock(Map map, ABBandMap bands, IntVec3 cell)
         {
-            ThingDef rock = GroundRockAt(map, cell + new IntVec3(0, 0, -bands.Slot)) ?? FallbackRock(map);
+            ThingDef rock = CapRockAt(map, cell, bands.Slot);
             return LiveGraphicFor(rock) is Graphic_Linked && AtlasBaseFor(rock) != null;
         }
 
@@ -637,6 +649,19 @@ namespace AsAboveSoBelow
         /// vanilla's, which draw under the fade.
         /// </summary>
         internal static bool CapCovers(Map map, ABBandMap bands, IntVec3 cell)
+        {
+            ABCapMemo memo = cell.InBounds(map) ? ABCapMemo.For(map, bands) : null;
+            if (memo == null)
+            {
+                return CapCoversLive(map, bands, cell);
+            }
+            int i = memo.Index(cell);
+            return memo.TryGet(i, ABCapMemo.CoversKnown, ABCapMemo.Covers, out bool covers)
+                ? covers
+                : memo.Set(i, ABCapMemo.CoversKnown, ABCapMemo.Covers, CapCoversLive(map, bands, cell));
+        }
+
+        private static bool CapCoversLive(Map map, ABBandMap bands, IntVec3 cell)
         {
             if (CapDrawsOn(map, bands, cell))
             {
@@ -991,7 +1016,15 @@ namespace AsAboveSoBelow
         /// <summary>A cell the cap draws an edge tile on.</summary>
         private static bool IsRimTileCell(Map map, ABBandMap bands, IntVec3 c)
         {
-            return CapDrawsOn(map, bands, c) && !IsInterior(map, c);
+            ABCapMemo memo = c.InBounds(map) ? ABCapMemo.For(map, bands) : null;
+            if (memo == null)
+            {
+                return CapDrawsOn(map, bands, c) && !IsInterior(map, c);
+            }
+            int i = memo.Index(c);
+            return memo.TryGet(i, ABCapMemo.RimKnown, ABCapMemo.Rim, out bool rim)
+                ? rim
+                : memo.Set(i, ABCapMemo.RimKnown, ABCapMemo.Rim, CapDrawsOn(map, bands, c) && !IsInterior(map, c));
         }
 
         /// <summary>Per rock: the atlas the colour was read from, the solid texture, the flat
@@ -1680,7 +1713,7 @@ namespace AsAboveSoBelow
                 return true;
             }
 
-            ThingDef rock = GroundRockAt(map, source + new IntVec3(0, 0, -bands.Slot)) ?? FallbackRock(map);
+            ThingDef rock = CapRockAt(map, source, bands.Slot);
             if (!(LiveGraphicFor(rock) is Graphic_Linked))
             {
                 return false;
@@ -1807,6 +1840,19 @@ namespace AsAboveSoBelow
         /// <summary>The rock the cap draws a sky cell's mass in: the ground rock one slot below,
         /// else the map's first rock.</summary>
         internal static ThingDef CapRockAt(Map map, IntVec3 skyCell, int slot)
+        {
+            ABBandMap bands = skyCell.InBounds(map) ? ABBands.CompOf(map) : null;
+            ABCapMemo memo = bands != null && slot == bands.Slot ? ABCapMemo.For(map, bands) : null;
+            if (memo == null)
+            {
+                return CapRockAtLive(map, skyCell, slot);
+            }
+            int i = memo.Index(skyCell);
+            return memo.GetRock(i) ?? memo.SetRock(i, CapRockAtLive(map, skyCell, slot));
+        }
+
+        /// <summary><see cref="CapRockAt"/> worked out from the grids, never from the memo.</summary>
+        internal static ThingDef CapRockAtLive(Map map, IntVec3 skyCell, int slot)
         {
             return GroundRockAt(map, skyCell + new IntVec3(0, 0, -slot)) ?? FallbackRock(map);
         }
