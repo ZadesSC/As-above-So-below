@@ -3072,6 +3072,101 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             allGood, steps);
     }
 
+    /// <summary>Every layer that reads the root fill's state, by the audit in PR #135 round 4: the root fill and the
+    /// cap (TryLedgeGroundUnder), the cap's snow and sand (they follow the cap), and the lower lighting
+    /// (LitAsOpenEdge). An exposed granite rock under a thick roof on +1, and a rim cell where the root fill draws: the
+    /// root fill is switched off and on from the other map, and after each switch this map updates and draws as in
+    /// play. Each of those layers in both sections must then match a fresh rebuild.</summary>
+    static void RootFillToggleRebuildsReaders(Context c, Map map, ABBandMap bands)
+    {
+        Map other = Find.Maps.FirstOrDefault(m => m != map);
+        MethodInfo toggle = typeof(ABMod).Assembly.GetTypes().Select(t => AccessTools.Method(t, "V2ToggleRockRootFill")).FirstOrDefault(m => m != null);
+        var rims = RimCells(map, bands, true);
+        IntVec3 rim = rims.Where(x => RootDrawsAt(map, x) && !CapFieldAt(map, x)).DefaultIfEmpty(IntVec3.Invalid).First();
+        IntVec3 pos = bands.RectOfBand(bands.surfaceBand + 1).ContractedBy(8).Cells
+            .Where(x => CellRect.CenteredOn(x, 1).Cells.All(y => y.GetEdifice(map) == null && y.GetTerrain(map) == ABDefOf.AB_OpenAir))
+            .DefaultIfEmpty(IntVec3.Invalid).First();
+        if (other == null || toggle == null || !rim.IsValid || !pos.IsValid)
+        {
+            Check(c, "a second map, the root fill toggle, a rim cell and room for a rock on +1 exist", false,
+                new { other = other != null, toggle = toggle != null, rim = rim.ToString(), pos = pos.ToString() });
+            return;
+        }
+        TerrainGrid tg = map.terrainGrid;
+        var area = CellRect.CenteredOn(pos, 1).Cells.ToList();
+        var was = area.Select(y => (y, t: tg.TerrainAt(y), roof: map.roofGrid.RoofAt(y), fog: map.fogGrid.IsFogged(y))).ToList();
+        foreach (IntVec3 y in area)
+        {
+            tg.SetTerrain(y, ABDefOf.AB_MountainTop);
+            map.fogGrid.Unfog(y);
+            map.roofGrid.SetRoof(y, null);
+        }
+        Thing rock = GenSpawn.Spawn(ThingDefOf.Granite, pos, map);
+        map.roofGrid.SetRoof(pos, RoofDefOf.RoofRockThick);
+        map.roofCollapseBuffer.Clear();
+        Type[] readers = { typeof(SectionLayer_ABBelowLighting), typeof(SectionLayer_ABRockRootFill), typeof(SectionLayer_ABMountainCap),
+            typeof(SectionLayer_ABCapSnow), typeof(SectionLayer_ABCapSand) };
+        FieldInfo lightMesh = AccessTools.Field(typeof(SectionLayer_ABBelowLighting), "mesh");
+        string Digest(SectionLayer l, CellRect r)
+        {
+            if (l is SectionLayer_ABBelowLighting)
+            {
+                var m = lightMesh?.GetValue(l) as LayerSubMesh;
+                return m?.mesh == null ? "none" : string.Join(",", m.mesh.colors32.Select(x => x.a));
+            }
+            return LayerDigest(l, r);
+        }
+        var sections = new[] { map.mapDrawer.SectionAt(pos), map.mapDrawer.SectionAt(rim) }.Distinct().ToList();
+        var steps = new List<object>();
+        bool allGood = true;
+        try
+        {
+            Flush(map);
+            foreach (Section s in sections)
+                s.RegenerateAllLayers();
+            foreach (string name in new[] { "off from the other map", "on from the other map" })
+            {
+                Current.Game.CurrentMap = other;
+                try { toggle.Invoke(null, null); }
+                finally { Current.Game.CurrentMap = map; }
+                UpdateAndDraw(map, new[] { pos, rim });
+                var stale = new List<string>();
+                foreach (Section s in sections)
+                    foreach (Type t in readers)
+                    {
+                        SectionLayer l = s.GetLayer(t);
+                        if (l == null)
+                            continue;
+                        string seen = Digest(l, s.CellRect);
+                        l.Regenerate();
+                        if (Digest(l, s.CellRect) != seen)
+                            stale.Add(t.Name + "@" + s.CellRect);
+                    }
+                allGood &= stale.Count == 0;
+                steps.Add(new { name, stale });
+            }
+        }
+        finally
+        {
+            Current.Game.CurrentMap = map;
+            AccessTools.Field(typeof(SectionLayer_ABRockRootFill), "Enabled").SetValue(null, true);
+            if (rock.Spawned)
+                rock.Destroy(DestroyMode.Vanish);
+            foreach (var (y, t, roof, fog) in was)
+            {
+                tg.SetTerrain(y, t);
+                map.roofGrid.SetRoof(y, roof);
+                if (fog)
+                    map.fogGrid.Refog(CellRect.SingleCell(y));
+            }
+            map.roofCollapseBuffer.Clear();
+            map.mapDrawer.RegenerateEverythingNow();
+        }
+        c.Event("root-fill-readers", new { rock = pos.ToString(), rim = rim.ToString(), sections = sections.Select(x => x.CellRect.ToString()).ToArray(), steps });
+        Check(c, "after the root fill is switched from another map and this map updates as in play, every layer that reads the root fill matches a fresh rebuild",
+            allGood, steps);
+    }
+
     /// <summary>True when one of the submesh's triangles holds the point (x, z).</summary>
     static bool HoldsPoint(LayerSubMesh s, float px, float pz)
     {
@@ -3816,6 +3911,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         DimOnOtherMap(c, map, bands, corner);
         FlatRockSwapBack(c);
         CapFieldWithoutRootFill(c, map, bands);
+        RootFillToggleRebuildsReaders(c, map, bands);
         ThinRooftopLabel(c);
         if (bands.bandCount - 1 - bands.surfaceBand >= 2)
             NoMirrorOfReachFlags(c, map, bands, tg, corner);
@@ -5491,15 +5587,19 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
     public override void Teardown(Context c) => RimShots.Stop();
 }
 
-// Round 3 of the #131 review: the rock root fill failing for real. Uses MountainRimFixture (same host config and
-// contract).
+// Rounds 3 and 4 of the #131 review: the rock root fill failing for real. Uses MountainRimFixture (same host config
+// and contract).
 //
-//   aasb.root-fill-break  A test hook makes the root fill's next regeneration throw, first while a section updates as
-//                         in play, then while the map's sections are built from scratch. Each time the original
-//                         error must be logged once with no second error, and the cap must draw its rock field on a
-//                         rim cell after a normal update. The run logs those errors on purpose, and rwtf counts every
-//                         error, so the run reports them as unexpected: the scenario records the errors it saw in its
-//                         own events.
+//   aasb.root-fill-break  A test hook makes the root fill's next regeneration throw:
+//                         1. while the rim cell's section updates as in play, with only the root fill layer dirty
+//                            (no flag the cap lists), so only Break's own cap rebuild can give that section its field;
+//                         2. while the map's sections are built from scratch;
+//                         3. on the other map;
+//                         4. in a section of this map that holds no rim cell.
+//                         After each, this map updates and draws as in play and every rim cell must have the cap's rock
+//                         field (for 1, the rim cell's section). Errors are captured across the whole case: exactly
+//                         one per forced failure, each the original error with its details. rwtf counts every error,
+//                         so it reports these as unexpected.
 public sealed class RootFillBreakScenario : Rwtf.Scenario
 {
     public override string Id => "aasb.root-fill-break";
@@ -5527,19 +5627,7 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
                 errors.Add(text ?? "");
     }
 
-    /// <summary>Runs <paramref name="act"/> and returns the errors logged during it.</summary>
-    static List<string> ErrorsDuring(Action act, out Exception thrown)
-    {
-        thrown = null;
-        lock (errors)
-            errors.Clear();
-        Application.logMessageReceivedThreaded += OnLog;
-        try { act(); }
-        catch (Exception e) { thrown = e; }
-        finally { Application.logMessageReceivedThreaded -= OnLog; }
-        lock (errors)
-            return errors.ToList();
-    }
+    static string Short(string e) => e.Length > 300 ? e.Substring(0, 300) : e;
 
     public override void Assert(Context c)
     {
@@ -5550,14 +5638,18 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
         FieldInfo hook = AccessTools.Field(rootT, "FailForTest");
         FieldInfo broken = AccessTools.Field(rootT, "broken");
         FieldInfo sectionsF = AccessTools.Field(typeof(MapDrawer), "sections");
+        Map other = Find.Maps.FirstOrDefault(m => m != map);
         FloorAboveScenario.Flush(map);
         var rims = FloorAboveScenario.RimCells(map, bands, true);
         IntVec3 cell = rims.Where(x => FloorAboveScenario.RootDrawsAt(map, x) && !FloorAboveScenario.CapFieldAt(map, x))
             .DefaultIfEmpty(IntVec3.Invalid).First();
-        c.Event("root-fill-break-setup", new { hook = hook != null, rims = rims.Count, cell = cell.ToString() });
-        if (hook == null || !cell.IsValid)
+        var rimSections = new HashSet<Section>(rims.Select(x => map.mapDrawer.SectionAt(x)));
+        Section quiet = ((Section[,])sectionsF.GetValue(map.mapDrawer)).Cast<Section>().FirstOrDefault(x => !rimSections.Contains(x));
+        c.Event("root-fill-break-setup", new { hook = hook != null, rims = rims.Count, cell = cell.ToString(), other = other?.uniqueID, quiet = quiet?.CellRect.ToString() });
+        if (hook == null || !cell.IsValid || other == null || quiet == null)
         {
-            Check(c, "the root fill has a test fault hook and a rim cell where it draws exists", false, new { hook = hook != null, cell = cell.ToString() });
+            Check(c, "the root fill has a test fault hook, and a rim cell, a second map and a section with no rim cell exist", false,
+                new { hook = hook != null, cell = cell.ToString(), other = other != null, quiet = quiet != null });
             return;
         }
         bool Original(string e) => e.Contains("Rock root fill failed") && e.Contains("test fault in the rock root fill");
@@ -5565,50 +5657,100 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
         {
             hook.SetValue(null, 0);
             broken.SetValue(null, false);
+            AccessTools.Method(rootT, "RootFillChanged")?.Invoke(null, new object[] { null });
             map.mapDrawer.RegenerateEverythingNow();
             FloorAboveScenario.Flush(map);
+            if (sectionsF.GetValue(other.mapDrawer) != null)
+                FloorAboveScenario.Flush(other);
         }
+        // Dirties only the root fill layer of a section, with a flag only the lower sun shadows also list, and updates it.
+        void FailIn(Section s, CellRect view)
+        {
+            hook.SetValue(null, 1);
+            s.GetLayer(rootT).Dirty = true;
+            // TryUpdate returns at once on no flags. Only the lower shadows list AB_ShadowMask, so the cap stays clean.
+            s.dirtyFlags |= (ulong)ABDefOf.AB_ShadowMask;
+            s.TryUpdate(view);
+        }
+        List<string> Gaps() => rims.Where(x => !FloorAboveScenario.CapFieldAt(map, x)).Select(x => x.ToString()).ToList();
+        int forced = 0;
+        var results = new List<object>();
+        lock (errors)
+            errors.Clear();
+        Application.logMessageReceivedThreaded += OnLog;
         try
         {
-            // 1. While the cell's section updates as in play.
+            // 1. The rim cell's section, while it updates.
             Section sec = map.mapDrawer.SectionAt(cell);
-            var updateErrors = ErrorsDuring(() =>
-            {
-                hook.SetValue(null, 1);
-                sec.dirtyFlags |= (ulong)ABDefOf.AB_BelowStructure;
-                sec.TryUpdate(sec.CellRect);
-                sec.DrawSection();
-            }, out Exception updateThrown);
-            bool updateBroken = (bool)broken.GetValue(null), updateField = FloorAboveScenario.CapFieldAt(map, cell);
-            c.Event("root-fill-break-update", new { errors = updateErrors.Select(e => e.Length > 300 ? e.Substring(0, 300) : e).ToArray(),
-                thrown = updateThrown?.Message, broken = updateBroken, field = updateField });
-            Check(c, "a root fill failure while its section updates logs the original error once, and that section's cap draws its field",
-                updateThrown == null && updateBroken && updateErrors.Count == 1 && Original(updateErrors[0]) && updateField,
-                new { errors = updateErrors.Count, original = updateErrors.Count > 0 && Original(updateErrors[0]), broken = updateBroken, field = updateField });
+            bool capDirtyBefore = sec.GetLayer(typeof(SectionLayer_ABMountainCap)).Dirty;
+            forced++;
+            FailIn(sec, sec.CellRect);
+            sec.DrawSection();
+            bool field1 = FloorAboveScenario.CapFieldAt(map, cell);
+            results.Add(new { step = "update", broken = (bool)broken.GetValue(null), capDirtyBefore, field = field1 });
+            Check(c, "a root fill failure while only its own layer updates gives that section's cap its field",
+                (bool)broken.GetValue(null) && !capDirtyBefore && field1, new { capDirtyBefore, field = field1 });
             Restore();
-            bool restored = FloorAboveScenario.RootDrawsAt(map, cell) && !FloorAboveScenario.CapFieldAt(map, cell);
 
-            // 2. While the map's sections are built from scratch, as on a map's first draw.
+            // 2. The map's sections built from scratch, as on a map's first draw.
             foreach (Section s in (Section[,])sectionsF.GetValue(map.mapDrawer))
                 s?.Dispose();
             sectionsF.SetValue(map.mapDrawer, null);
-            var buildErrors = ErrorsDuring(() =>
-            {
-                hook.SetValue(null, 1);
-                map.mapDrawer.RegenerateEverythingNow();
-            }, out Exception buildThrown);
-            bool buildBroken = (bool)broken.GetValue(null);
+            forced++;
+            hook.SetValue(null, 1);
+            Exception thrown = null;
+            try { map.mapDrawer.RegenerateEverythingNow(); }
+            catch (Exception e) { thrown = e; }
             FloorAboveScenario.UpdateAndDraw(map, rims);
-            var gaps = rims.Where(x => !FloorAboveScenario.CapFieldAt(map, x)).Select(x => x.ToString()).ToList();
-            c.Event("root-fill-break-build", new { restored, errors = buildErrors.Select(e => e.Length > 300 ? e.Substring(0, 300) : e).ToArray(),
-                thrown = buildThrown?.Message, broken = buildBroken, rims = rims.Count, gaps = gaps.Count, firstGaps = gaps.Take(10).ToArray() });
-            Check(c, "a root fill failure while the map's sections are first built logs the original error once and no second error, and every rim cell gets the cap's field",
-                restored && buildThrown == null && buildBroken && buildErrors.Count == 1 && Original(buildErrors[0]) && gaps.Count == 0,
-                new { restored, errors = buildErrors.Count, original = buildErrors.Count > 0 && Original(buildErrors[0]), thrown = buildThrown?.Message, broken = buildBroken, gaps = gaps.Count });
+            var gaps2 = Gaps();
+            results.Add(new { step = "first build", thrown = thrown?.Message, gaps = gaps2.Count, firstGaps = gaps2.Take(10).ToArray() });
+            Check(c, "a root fill failure while the map's sections are first built throws nothing out and every rim cell gets the cap's field",
+                thrown == null && (bool)broken.GetValue(null) && gaps2.Count == 0, new { thrown = thrown?.Message, gaps = gaps2.Count });
+            Restore();
+
+            // 3. The other map. This map's rims were built before it; only the all-map notice can reach them.
+            forced++;
+            Current.Game.CurrentMap = other;
+            try
+            {
+                Section[,] os = (Section[,])sectionsF.GetValue(other.mapDrawer);
+                if (os == null)
+                {
+                    hook.SetValue(null, 1);
+                    other.mapDrawer.RegenerateEverythingNow();
+                }
+                else
+                    FailIn(os[0, 0], CellRect.WholeMap(other));
+            }
+            finally { Current.Game.CurrentMap = map; }
+            FloorAboveScenario.UpdateAndDraw(map, rims);
+            var gaps3 = Gaps();
+            results.Add(new { step = "other map", broken = (bool)broken.GetValue(null), gaps = gaps3.Count, firstGaps = gaps3.Take(10).ToArray() });
+            Check(c, "a root fill failure on another map leaves every rim cell on this map with the cap's field after a normal update",
+                (bool)broken.GetValue(null) && gaps3.Count == 0, new { gaps = gaps3.Count });
+            Restore();
+
+            // 4. A section of this map with no rim cell: the rims are in its other, already built sections. Looked
+            // up again, as step 2 replaced the sections.
+            quiet = ((Section[,])sectionsF.GetValue(map.mapDrawer)).Cast<Section>().First(x => !rims.Any(r => map.mapDrawer.SectionAt(r) == x));
+            forced++;
+            FailIn(quiet, CellRect.WholeMap(map));
+            FloorAboveScenario.UpdateAndDraw(map, rims);
+            var gaps4 = Gaps();
+            results.Add(new { step = "other section", section = quiet.CellRect.ToString(), broken = (bool)broken.GetValue(null), gaps = gaps4.Count, firstGaps = gaps4.Take(10).ToArray() });
+            Check(c, "a root fill failure in a section with no rim cell leaves every rim cell in the map's other sections with the cap's field",
+                (bool)broken.GetValue(null) && gaps4.Count == 0, new { gaps = gaps4.Count });
         }
         finally
         {
             Restore();
+            Application.logMessageReceivedThreaded -= OnLog;
         }
+        List<string> seen;
+        lock (errors)
+            seen = errors.ToList();
+        c.Event("root-fill-break", new { steps = results, forced, errors = seen.Select(Short).ToArray() });
+        Check(c, "across the whole case, each forced root fill failure logs exactly one error, the original with its details, and nothing else is logged",
+            seen.Count == forced && seen.All(Original), new { forced, errors = seen.Count, original = seen.Count(Original) });
     }
 }
