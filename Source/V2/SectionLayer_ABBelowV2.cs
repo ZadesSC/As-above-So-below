@@ -330,12 +330,13 @@ namespace AsAboveSoBelow
             Material flatRock = null;
             if (SectionLayer_ABMountainCap.IsCapMassTerrain(terrainDef))
             {
-                ThingDef hostRock = HostRock(map, below, slot);
-                if (hostRock != null)
+                // The cap draws mountain top as flat rock in the rock it resolves; so does the
+                // view from above, with the same rock.
+                ThingDef capRock = SectionLayer_ABMountainCap.CapRockAt(map, below, slot);
+                if (capRock?.building?.naturalTerrain != null)
                 {
-                    cellTerrain.def = hostRock.building.naturalTerrain;
-                    // The cap draws mountain top as flat rock; so does the view from above.
-                    flatRock = SectionLayer_ABMountainCap.FlatRockField(hostRock, MaterialFor(map, cellTerrain), DrawsPolluted(cellTerrain));
+                    cellTerrain.def = capRock.building.naturalTerrain;
+                    flatRock = SectionLayer_ABMountainCap.FlatRockField(capRock, MaterialFor(map, cellTerrain), DrawsPolluted(cellTerrain));
                 }
             }
 
@@ -658,32 +659,6 @@ namespace AsAboveSoBelow
                 }
             }
             edgeSet.Clear();
-        }
-
-        /// <summary>The stone a mass cell stands on, found by walking down the column. Ore is
-        /// skipped: ore defs carry no naturalTerrain.</summary>
-        private static ThingDef HostRock(Map map, IntVec3 massCell, int slot)
-        {
-            IntVec3 probe = massCell;
-            for (int step = 0; step < 4; step++)
-            {
-                if (probe.InBounds(map))
-                {
-                    Building ed = probe.GetEdifice(map);
-                    if (ed != null && ed.def.mineable && ed.def.building != null
-                        && !ed.def.building.isResourceRock
-                        && ed.def.building.naturalTerrain != null)
-                    {
-                        return ed.def;
-                    }
-                }
-                probe = new IntVec3(probe.x, probe.y, probe.z - slot);
-                if (probe.z < 0)
-                {
-                    break;
-                }
-            }
-            return null;
         }
 
         private static CellTerrain CellTerrainAt(Map map, TerrainGrid terrainGrid, IntVec3 c)

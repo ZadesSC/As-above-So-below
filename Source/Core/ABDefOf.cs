@@ -47,6 +47,10 @@ namespace AsAboveSoBelow
         /// when terrain changes within the drop shadow's reach of its edge.</summary>
         public static MapMeshFlagDef AB_DepthShade;
 
+        /// <summary>Dirty flag for SectionLayer_ABBelowShadows, sent to the sections within its
+        /// mask reach when terrain changes on an upper floor.</summary>
+        public static MapMeshFlagDef AB_ShadowMask;
+
         static ABDefOf()
         {
             DefOfHelper.EnsureInitializedInCtor(typeof(ABDefOf));

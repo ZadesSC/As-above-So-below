@@ -15,4 +15,10 @@
     <defName>AB_DepthShade</defName>
   </MapMeshFlagDef>
 
+  <!-- Dirty flag for SectionLayer_ABBelowShadows: a terrain change on an upper floor
+       changes whether sections up to 8 cells away need a shadow mask. -->
+  <MapMeshFlagDef>
+    <defName>AB_ShadowMask</defName>
+  </MapMeshFlagDef>
+
 </Defs>

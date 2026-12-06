@@ -49,6 +49,8 @@ namespace AsAboveSoBelow
             public readonly Color32[] fanColors = new Color32[9];
             public readonly float[] vertexShade = new float[(2 * 17 + 1) * (2 * 17 + 1)];
             public readonly float[] vertexShadeWallTop = new float[(2 * 17 + 1) * (2 * 17 + 1)];
+            public readonly int[] vertexBand = new int[(2 * 17 + 1) * (2 * 17 + 1)];
+            public readonly int[] vertexBandWallTop = new int[(2 * 17 + 1) * (2 * 17 + 1)];
             public readonly int[] castSums = new int[(Side + 1) * (Side + 1)];
         }
 
@@ -64,10 +66,15 @@ namespace AsAboveSoBelow
         private static Color32[] fanColors => S.fanColors;
 
         /// <summary>Drop shadow per fan vertex, on a half-cell grid over the section, so a
-        /// vertex shared by neighbouring cells is computed once. NaN = not yet computed.</summary>
+        /// vertex shared by neighbouring cells is computed once. NaN = not yet computed. The
+        /// shade depends on the cell's band, kept beside it in <see cref="vertexBand"/>.</summary>
         private static float[] vertexShade => S.vertexShade;
 
         private static float[] vertexShadeWallTop => S.vertexShadeWallTop;
+
+        private static int[] vertexBand => S.vertexBand;
+
+        private static int[] vertexBandWallTop => S.vertexBandWallTop;
 
         /// <summary>Summed-area table of <see cref="casts"/>, to skip cells with no caster in reach.</summary>
         private static int[] castSums => S.castSums;
@@ -209,6 +216,7 @@ namespace AsAboveSoBelow
                     }
                     bool[] grid2 = wallTop ? castsOnWallTop : casts;
                     float[] shades = wallTop ? vertexShadeWallTop : vertexShade;
+                    int[] shadeBands = wallTop ? vertexBandWallTop : vertexBand;
                     bool nearCaster = CastersAround(cell.x - originX, cell.z - originZ) > 0;
                     if (!nearCaster)
                     {
@@ -227,11 +235,12 @@ namespace AsAboveSoBelow
                         int hz = 2 * (cell.z - rect.minZ) + (int)(FanPoints[v].y * 2f);
                         int hi = hx * (2 * 17 + 1) + hz;
                         float shade = shades[hi];
-                        if (float.IsNaN(shade))
+                        if (float.IsNaN(shade) || shadeBands[hi] != band)
                         {
                             shade = ShadowAt(NearestCaster(map, bands, grid2, originX, originZ, cell, band,
                                 cell.x + FanPoints[v].x, cell.z + FanPoints[v].y));
                             shades[hi] = shade;
+                            shadeBands[hi] = band;
                         }
                         byte b = (byte)Mathf.RoundToInt(255f * dim * shade);
                         any |= b < 255;
@@ -364,10 +373,11 @@ namespace AsAboveSoBelow
         }
     }
 
-    /// <summary>A terrain change up to <see cref="SectionLayer_ABDepthShade.Reach"/> cells
-    /// from a section's edge changes that section's drop shadow, and its cap rim, rock fade
-    /// and cap snow and sand (they read cells two away); vanilla only dirties the sections of
-    /// the cell and its 8 neighbours. Every layer listing AB_DepthShade is refreshed.</summary>
+    /// <summary>A terrain change up to <see cref="Reach"/> cells from a section's edge changes
+    /// that section's drop shadow, and its cap rim, rock fade and cap snow and sand (they read
+    /// cells two away); one up to <see cref="SectionLayer_ABBelowShadows.MaskReach"/> cells away
+    /// can change whether it needs a shadow mask. Vanilla only dirties the sections of the cell
+    /// and its 8 neighbours. Every layer listing AB_DepthShade or AB_ShadowMask is refreshed.</summary>
     [HarmonyPatch(typeof(MapDrawer), nameof(MapDrawer.MapMeshDirty),
         new Type[] { typeof(IntVec3), typeof(ulong), typeof(bool), typeof(bool) })]
     public static class Patch_MapDrawer_ABDepthShadeReach
@@ -392,34 +402,41 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
-                int sx = loc.x % Section.Size;
-                int sz = loc.z % Section.Size;
-                bool west = sx < Reach, east = sx >= Section.Size - Reach;
-                bool south = sz < Reach, north = sz >= Section.Size - Reach;
-                if (!(west | east | south | north))
-                {
-                    return;
-                }
-                ulong flag = (ulong)ABDefOf.AB_DepthShade;
-                for (int dx = west ? -1 : 0; dx <= (east ? 1 : 0); dx++)
-                {
-                    for (int dz = south ? -1 : 0; dz <= (north ? 1 : 0); dz++)
-                    {
-                        if (dx == 0 && dz == 0)
-                        {
-                            continue;
-                        }
-                        IntVec3 c = new IntVec3(loc.x + dx * Reach, 0, loc.z + dz * Reach);
-                        if (c.InBounds(map))
-                        {
-                            map.mapDrawer.MapMeshDirty(c, flag, regenAdjacentCells: false, regenAdjacentSections: false);
-                        }
-                    }
-                }
+                DirtyAcrossEdges(map, loc, Reach, (ulong)ABDefOf.AB_DepthShade);
+                DirtyAcrossEdges(map, loc, SectionLayer_ABBelowShadows.MaskReach, (ulong)ABDefOf.AB_ShadowMask);
             }
             catch (Exception e)
             {
                 Log.ErrorOnce(ABLog.Tag + " V2: depth shade dirty reach threw: " + e, 762195880);
+            }
+        }
+
+        /// <summary>Dirties <paramref name="flag"/> in each section other than loc's that has a
+        /// cell within <paramref name="reach"/> (under a section's size) of it.</summary>
+        private static void DirtyAcrossEdges(Map map, IntVec3 loc, int reach, ulong flag)
+        {
+            int sx = loc.x % Section.Size;
+            int sz = loc.z % Section.Size;
+            bool west = sx < reach, east = sx >= Section.Size - reach;
+            bool south = sz < reach, north = sz >= Section.Size - reach;
+            if (!(west | east | south | north))
+            {
+                return;
+            }
+            for (int dx = west ? -1 : 0; dx <= (east ? 1 : 0); dx++)
+            {
+                for (int dz = south ? -1 : 0; dz <= (north ? 1 : 0); dz++)
+                {
+                    if (dx == 0 && dz == 0)
+                    {
+                        continue;
+                    }
+                    IntVec3 c = new IntVec3(loc.x + dx * reach, 0, loc.z + dz * reach);
+                    if (c.InBounds(map))
+                    {
+                        map.mapDrawer.MapMeshDirty(c, flag, regenAdjacentCells: false, regenAdjacentSections: false);
+                    }
+                }
             }
         }
     }
