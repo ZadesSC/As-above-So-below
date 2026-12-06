@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "f034d5767c9bcdb036a6c742acfa30c8feef764a565fb83395b6bd93968261ce",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "d2a583a9e5602bff8d02e72d13385bdab82264d62c594f7408f14e32af2004a9",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -237,7 +237,7 @@
     "Source/V2/SectionLayer_ABBelowV2.cs": "ed9bc78fd258633f5d61a8e66b375fb55701e9ecfdf14fadd74c7d3cdbd5257a",
     "Source/V2/SectionLayer_ABCapSnow.cs": "e5be1a3dd9141dad06ca1060f8bd3c1f2a437e983810c313e02cee6bc99c6187",
     "Source/V2/SectionLayer_ABDepthShade.cs": "82440fbbaa9e08e5560be4ed8d9f8e09264cb1a35bbeb7ba61e027a655a07963",
-    "Source/V2/SectionLayer_ABMountainCap.cs": "6b3925a05db9a35a6b4a049d1a3faac4ac2a3ee377ededd2f22199653a590139",
+    "Source/V2/SectionLayer_ABMountainCap.cs": "3f8f6aef8c60168bf2beb99cc84b52edb312102f6aa6cfc485a1f2663ef5f1e8",
     "Source/V2/SectionLayer_ABRockRootFill.cs": "18c5da821491efb49b2cd7203c2fa2a595bf5c3fb65f357ceaf8104183b26550",
     "Source/V2/Showcase.cs": "f22b1218c962cfc97aa1eb6f776db0dea96b249217a3ca6a55e1244a98e2fdab",
     "Source/V2/ShowcaseUnloadWatcher.cs": "75c57490e684feba43439313f59a34ccebeabcfb1eb8b54f2e7f544347768043",
