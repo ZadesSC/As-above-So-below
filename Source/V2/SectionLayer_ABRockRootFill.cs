@@ -583,9 +583,11 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
         return false;
     }
 
+    /// <summary>Is this rock lit as an open edge, because the root fill draws ground under its
+    /// corners? Not while the root fill is off or broken.</summary>
     internal static bool LitAsOpenEdge(Map map, ABBandMap bands, int idx)
     {
-        if (!Enabled || bands == null || !bands.Banded)
+        if (!Enabled || broken || bands == null || !bands.Banded)
         {
             return false;
         }
