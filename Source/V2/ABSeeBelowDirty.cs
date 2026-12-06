@@ -88,6 +88,13 @@ namespace AsAboveSoBelow
         {
             ABBands.CompOf(___map)?.DirtySeeBelowCache();
             ABPollutionCount.Invalidate(___map);
+            ABCapMemo.Bump();
+            ABBandMap bands = ABBands.CompOf(___map);
+            if (bands != null)
+            {
+                // Written without a MapMeshDirty: the reach keys can no longer be trusted.
+                bands.reachKeys = null;
+            }
         }
     }
 }

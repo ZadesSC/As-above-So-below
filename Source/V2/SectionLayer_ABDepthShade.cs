@@ -377,7 +377,11 @@ namespace AsAboveSoBelow
     /// that section's drop shadow, and its cap rim, rock fade and cap snow and sand (they read
     /// cells two away); one up to <see cref="SectionLayer_ABBelowShadows.MaskReach"/> cells away
     /// can change whether it needs a shadow mask. Vanilla only dirties the sections of the cell
-    /// and its 8 neighbours. Every layer listing AB_DepthShade or AB_ShadowMask is refreshed.</summary>
+    /// and its 8 neighbours. Every layer listing AB_DepthShade or AB_ShadowMask is refreshed.
+    ///
+    /// At two or more cells those layers read only what <see cref="ReachKey"/> keeps of a
+    /// cell. Most Terrain dirties (pollution, the snow and sand depth thresholds, paint, a
+    /// floor laid on a floor, a floor-covering building) leave it alone, and send nothing.</summary>
     [HarmonyPatch(typeof(MapDrawer), nameof(MapDrawer.MapMeshDirty),
         new Type[] { typeof(IntVec3), typeof(ulong), typeof(bool), typeof(bool) })]
     public static class Patch_MapDrawer_ABDepthShadeReach
@@ -398,7 +402,8 @@ namespace AsAboveSoBelow
             {
                 Map map = MapRef(__instance);
                 ABBandMap bands = ABBands.CompOf(map);
-                if (bands == null || !bands.Banded || bands.BandOf(loc) <= bands.surfaceBand)
+                if (bands == null || !bands.Banded || bands.BandOf(loc) <= bands.surfaceBand
+                    || !ReachKeyChanged(map, bands, loc))
                 {
                     return;
                 }
@@ -409,6 +414,67 @@ namespace AsAboveSoBelow
             {
                 Log.ErrorOnce(ABLog.Tag + " V2: depth shade dirty reach threw: " + e, 762195880);
             }
+        }
+
+        /// <summary>Dev switch: off sends the reach flags on every upper-floor Terrain dirty.</summary>
+        internal static bool OnlyOnReachChange = true;
+
+        /// <summary>What the reach layers read of a cell two or more cells away: whether it is
+        /// see-through or a wall top (the depth shade's casters, the shadow mask, the cap's
+        /// links), and whether it is mass and which surface it is (casting onto a wall top).
+        /// Never 0.</summary>
+        internal static byte ReachKey(Map map, IntVec3 c)
+        {
+            TerrainGrid grid = map.terrainGrid;
+            TerrainDef t = grid.TerrainAt(c);
+            int key = 1;
+            if (ABBands.ShowsBelow(t))
+            {
+                key |= 2;
+            }
+            if (t == ABDefOf.AB_WallTop)
+            {
+                key |= 4;
+            }
+            if (SectionLayer_ABMountainCap.IsCapMassTerrain(t))
+            {
+                key |= 8;
+            }
+            key |= (int)SectionLayer_ABMountainCap.SurfaceOf(grid, c, t) << 4;
+            return (byte)key;
+        }
+
+        /// <summary>True when the cell's <see cref="ReachKey"/> differs from the one last seen
+        /// for it, and records the new one. The keys are first read for the whole floor on the
+        /// first call, when this cell's earlier key is unknown, so it counts as changed.</summary>
+        private static bool ReachKeyChanged(Map map, ABBandMap bands, IntVec3 loc)
+        {
+            if (!OnlyOnReachChange)
+            {
+                return true;
+            }
+            byte[] keys = bands.reachKeys;
+            int i = map.cellIndices.CellToIndex(loc);
+            byte now = ReachKey(map, loc);
+            if (keys == null || keys.Length != map.cellIndices.NumGridCells)
+            {
+                keys = new byte[map.cellIndices.NumGridCells];
+                foreach (IntVec3 c in map.AllCells)
+                {
+                    if (bands.BandOf(c) > bands.surfaceBand)
+                    {
+                        keys[map.cellIndices.CellToIndex(c)] = ReachKey(map, c);
+                    }
+                }
+                keys[i] = 0;
+                bands.reachKeys = keys;
+            }
+            if (keys[i] == now)
+            {
+                return false;
+            }
+            keys[i] = now;
+            return true;
         }
 
         /// <summary>Dirties <paramref name="flag"/> in each section other than loc's that has a
