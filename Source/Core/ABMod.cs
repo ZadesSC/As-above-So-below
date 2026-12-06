@@ -5,9 +5,6 @@ namespace AsAboveSoBelow
 {
     public class ABMod : Mod
     {
-        private static readonly HarmonyLib.AccessTools.FieldRef<MapDrawer, Section[,]> DrawerSections =
-            HarmonyLib.AccessTools.FieldRefAccess<MapDrawer, Section[,]>("sections");
-
         public static ABSettings Settings { get; private set; }
 
         /// <summary>The mod's content pack, exposed so dev tools can resolve
@@ -66,7 +63,7 @@ namespace AsAboveSoBelow
                 foreach (Map other in Find.Maps)
                 {
                     ABBandMap bands = other != map ? ABBands.CompOf(other) : null;
-                    if (bands != null && bands.Banded && other.mapDrawer != null && DrawerSections(other.mapDrawer) != null)
+                    if (bands != null && bands.Banded && other.mapDrawer != null && Patch_MapDrawer_ABMirrorDirtyUp.HasSections(other.mapDrawer))
                     {
                         other.mapDrawer.WholeMapChanged(flags);
                     }
