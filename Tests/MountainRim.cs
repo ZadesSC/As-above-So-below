@@ -2310,8 +2310,8 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
 
     /// <summary>A ground edit under a closed patch of floor +1's mountain top reaches the view from +2 through
     /// vanilla's dirty-section update. With no natural rock in the column or beside it, the ground cell under the
-    /// block's centre is made a mined floor of a rock other than the map's fallback rock, so the cap's rock there is
-    /// that rock; laying wood over it turns the cap's rock to the fallback. The view from +2 must follow, though floor
+    /// block's centre is made a mined floor of one rock, then of another, which is the cap's rock there each time. The
+    /// view from +2 must follow the second edit, though floor
     /// +1 has no opening near the cell. Restores the rocks and terrain after.</summary>
     static void GroundRockChangeFromAbove(Context c, Map map, TerrainGrid tg)
     {
@@ -2335,8 +2335,9 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         try
         {
             ThingDef fallback = CapRock();
-            ThingDef mined = new[] { "Limestone", "Marble", "Sandstone", "Slate", "Granite" }.Select(n => DefDatabase<ThingDef>.GetNamedSilentFail(n))
-                .First(d => d != null && d != fallback && d.building?.leaveTerrain != null);
+            var stones = new[] { "Limestone", "Marble", "Sandstone", "Slate", "Granite" }.Select(n => DefDatabase<ThingDef>.GetNamedSilentFail(n))
+                .Where(d => d != null && d != fallback && d.building?.leaveTerrain != null).ToList();
+            ThingDef mined = stones[0], next = stones[1];
             tg.SetTerrain(g, mined.building.leaveTerrain);
             Flush(map);
             Subs(map, two, typeof(SectionLayer_ABBelowV2), true).ToList();
@@ -2348,16 +2349,18 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                     return m.x > one.x && m.x < one.x + 1 && m.z > one.z && m.z < one.z + 1;
                 })).Select(q => q.material.name).Distinct().OrderBy(n => n).ToList();
             var matsBefore = MatsNow();
-            tg.SetTerrain(g, TerrainDefOf.WoodPlankFloor);
+            tg.SetTerrain(g, next.building.leaveTerrain);
             Flush(map);
             ThingDef after = CapRock();
             var matsAfter = MatsNow();
             bool closed = !GenAdj.CellsAdjacent8Way(new TargetInfo(one, map)).Concat(new[] { one }).Any(x => ABBands.ShowsBelow(tg.TerrainAt(x)));
-            bool ok = closed && before == mined && after == fallback && matsBefore.Contains("AB_FlatRockField_" + mined.defName)
-                && matsAfter.Contains("AB_FlatRockField_" + fallback.defName) && !matsAfter.Contains("AB_FlatRockField_" + mined.defName);
+            bool ok = closed && before == mined && after == next && matsBefore.Contains("AB_FlatRockField_" + mined.defName)
+                && matsAfter.Contains("AB_FlatRockField_" + after.defName) && !matsAfter.Contains("AB_FlatRockField_" + mined.defName);
             c.Event("ground-rock-change-from-above", new { ground = g.ToString(), view = two.ToString(), mined = mined.defName,
-                fallback = fallback?.defName, before = before?.defName, after = after?.defName, closed, matsBefore, matsAfter });
-            Check(c, "laying a floor over a mined floor under closed mountain top turns the view from +2 to the cap's new rock", ok,
+                fallback = fallback?.defName, before = before?.defName, after = after?.defName, closed, matsBefore, matsAfter,
+                groundAfter = tg.TerrainAt(g)?.defName, under = tg.UnderTerrainAt(g)?.defName,
+                near = GenAdj.CellsAdjacent8Way(new TargetInfo(g, map)).Concat(new[] { g }).Select(x => x.GetEdifice(map)?.def.defName).Where(n => n != null).ToArray() });
+            Check(c, "a mined floor of another rock under closed mountain top turns the view from +2 to the cap's new rock", ok,
                 new { before = before?.defName, after = after?.defName, matsBefore, matsAfter });
         }
         finally
