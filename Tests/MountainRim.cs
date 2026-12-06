@@ -2717,14 +2717,21 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 for (int k = 1; k < upper && cover != "fog"; k++)
                 {
                     IntVec3 view = Lift(probe, k);
-                    var mats = Subs(map, view, typeof(SectionLayer_ABBelowV2), false).Where(q => q.material != null
+                    List<string> Mats() => Subs(map, view, typeof(SectionLayer_ABBelowV2), false).Where(q => q.material != null
                         && Enumerable.Range(0, q.tris.Count / 3).Any(i =>
                         {
                             Vector3 m = (q.verts[q.tris[3 * i]] + q.verts[q.tris[3 * i + 1]] + q.verts[q.tris[3 * i + 2]]) / 3f;
                             return m.x > probe.x && m.x < probe.x + 1 && m.z > probe.z && m.z < probe.z + 1;
-                        })).Select(q => q.material.name).Distinct().ToList();
-                    ok &= mats.Contains("AB_FlatRockField_" + after?.defName) && !mats.Contains("AB_FlatRockField_" + before?.defName);
-                    views.Add(new { floor = k + 1, mats });
+                        })).Select(q => q.material.name).Distinct().OrderBy(n => n).ToList();
+                    var mats = Mats();
+                    // The old rock can still fade in from a neighbouring mass cell that keeps it, so the dirty's mesh is
+                    // held to a fresh regeneration of the section rather than to the old rock's absence.
+                    map.mapDrawer.SectionAt(view).GetLayer(typeof(SectionLayer_ABBelowV2)).Regenerate();
+                    var fresh = Mats();
+                    ok &= mats.Contains("AB_FlatRockField_" + after?.defName) && mats.SequenceEqual(fresh);
+                    var massNear = GenAdj.AdjacentCells.Select(d => probe + d).Where(x => x.InBounds(map)
+                        && (bool)AccessTools.Method(typeof(SectionLayer_ABMountainCap), "IsCapMassTerrain").Invoke(null, new object[] { tg.TerrainAt(x) })).Select(x => x.x + ":" + x.z + "=" + CapRock(x)?.defName).ToArray();
+                    views.Add(new { floor = k + 1, mats, fresh, massNear });
                 }
             }
             IntVec3 pg = Lift(probe, -1);
