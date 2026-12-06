@@ -3230,6 +3230,8 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         ReachKeyForgottenBeforeKeys(c, map, bands, tg, corner);
         DerivedLayerUnderFloor(c, map, bands, tg, corner);
         SkirtAcrossEdge(c, map, bands, tg, corner);
+        if (bands.bandCount - 1 - bands.surfaceBand >= 3)
+            CapRockThroughMass(c, map, bands, tg, corner);
     }
 
     /// <summary>What a layer draws in a section, with its materials' identities (a painted or polluted material is a
@@ -3410,6 +3412,106 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         }
     }
 
+    /// <summary>Upper=3 and more. Mountain top on +1, soil on +2 with a sandstone rock (mass) two columns east of the
+    /// ground rock, open air on +3. The +1 rim between them takes its rock from that ground rock. Mining it with
+    /// vanilla's Mineable.DestroyMined turns the rim's rock to the fallback, so the rim fade drawn into the cell beside
+    /// it changes. The +3 view over the +2 rock draws that cell through the mass, so it must match a fresh
+    /// regeneration. Restores everything after.</summary>
+    static void CapRockThroughMass(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
+    {
+        int slot = bands.Slot;
+        IntVec3 rise = new IntVec3(0, 0, slot);
+        IntVec3 cap = new IntVec3(corner.x + 5, 0, corner.z + 3), cut = cap + IntVec3.West * 2, ground = cut - rise, rim = cap + IntVec3.West;
+        IntVec3 view = cap + rise * 2;
+        var terrain = new List<(IntVec3 at, TerrainDef def)>();
+        void Set(IntVec3 x, TerrainDef def)
+        {
+            terrain.Add((x, tg.TerrainAt(x)));
+            tg.SetTerrain(x, def);
+            map.fogGrid.Unfog(x);
+        }
+        var area = CellRect.CenteredOn(cap, 6).Cells.SelectMany(w => new[] { w - rise, w, w + rise, w + rise * 2 }).Where(x => x.InBounds(map)).ToList();
+        var lifted = area.Select(x => x.GetEdifice(map)).Where(b => b != null).Distinct()
+            .Select(b => (at: b.Position, def: b.def, stuff: b.Stuff, rot: b.Rotation, thing: (Thing)b)).ToList();
+        var roofs = new[] { cap, ground }.Select(x => (at: x, roof: map.roofGrid.RoofAt(x))).ToList();
+        var spawned = new List<Thing>();
+        Type layer = typeof(SectionLayer_ABBelowV2);
+        Section sec = map.mapDrawer.SectionAt(view);
+        string before = null, updated = null, fresh = null, rockBefore = null, rockAfter = null;
+        ulong flags = 0;
+        var capMethod = AccessTools.Method(typeof(SectionLayer_ABMountainCap), "CapRockAt");
+        ThingDef RimRock() => (ThingDef)capMethod.Invoke(null, new object[] { map, rim, slot });
+        // The view's triangles inside the +1 cell beside the rim, by material.
+        string Drawn() => string.Join(",", sec.GetLayer(layer).subMeshes.Where(q => !q.disabled && q.material != null)
+            .Select(q => new { q.material.name, n = Enumerable.Range(0, q.tris.Count / 3).Count(i =>
+            {
+                Vector3 m = (q.verts[q.tris[i * 3]] + q.verts[q.tris[i * 3 + 1]] + q.verts[q.tris[i * 3 + 2]]) / 3f;
+                return m.x > cap.x && m.x < cap.x + 1 && m.z > cap.z && m.z < cap.z + 1;
+            }) }).Where(a => a.n > 0).Select(a => a.name + "=" + a.n).OrderBy(a => a));
+        try
+        {
+            foreach (var l in lifted)
+                l.thing.DeSpawn();
+            foreach (IntVec3 w in CellRect.CenteredOn(cap, 6))
+            {
+                Set(w - rise, w == cap ? ThingDefOf.Sandstone.building.leaveTerrain : TerrainDefOf.Soil);
+                Set(w, ABDefOf.AB_MountainTop);
+                Set(w + rise, TerrainDefOf.Soil);
+                Set(w + rise * 2, ABDefOf.AB_OpenAir);
+            }
+            // A thin rock roof over the source makes the +2 cell carry mass without changing the +1 terrain.
+            map.roofGrid.SetRoof(cap, RoofDefOf.RoofRockThin);
+            foreach (IntVec3 x in new[] { cap, cap + IntVec3.East })
+            {
+                Set(x + rise, ABDefOf.AB_ThinRockRooftop);
+                spawned.Add(GenSpawn.Spawn(ThingDefOf.Sandstone, x + rise, map, WipeMode.Vanish));
+            }
+            Set(rim + IntVec3.North, ABDefOf.AB_OpenAir);
+            map.roofGrid.SetRoof(ground, RoofDefOf.RoofConstructed);
+            Set(cut, ABDefOf.AB_RoofSurface);
+            ThingDef fallback = RimRock();
+            ThingDef editRock = fallback == ThingDefOf.Granite ? DefDatabase<ThingDef>.GetNamed("Marble") : ThingDefOf.Granite;
+            var toMine = (Mineable)GenSpawn.Spawn(editRock, ground, map, WipeMode.Vanish);
+            spawned.Add(toMine);
+            map.roofCollapseBuffer.Clear();
+            Flush(map);
+            sec.GetLayer(layer).Regenerate();
+            before = Drawn();
+            rockBefore = RimRock()?.defName;
+            toMine.DestroyMined(null);
+            rockAfter = RimRock()?.defName;
+            flags = sec.dirtyFlags;
+            Flush(map);
+            updated = Drawn();
+            sec.GetLayer(layer).Regenerate();
+            fresh = Drawn();
+        }
+        finally
+        {
+            foreach (Thing t in spawned)
+                if (t.Spawned)
+                {
+                    ((Building)t).canChangeTerrainOnDestroyed = false;
+                    t.Destroy(DestroyMode.Vanish);
+                }
+            foreach (Thing t in ground.GetThingList(map).Where(t => t.def.category == ThingCategory.Item).ToList())
+                t.Destroy(DestroyMode.Vanish);
+            for (int i = terrain.Count - 1; i >= 0; i--)
+                tg.SetTerrain(terrain[i].at, terrain[i].def);
+            foreach (var r in roofs)
+                map.roofGrid.SetRoof(r.at, r.roof);
+            foreach (var l in lifted)
+                if (l.at.GetEdifice(map) == null)
+                    GenSpawn.Spawn(ThingMaker.MakeThing(l.def, l.stuff), l.at, map, l.rot, WipeMode.Vanish);
+            map.roofCollapseBuffer.Clear();
+            Flush(map);
+        }
+        c.Event("cap-rock-through-mass", new { cap = cap.ToString(), ground = ground.ToString(), view = view.ToString(), rockBefore, rockAfter,
+            flags, before, updated, fresh });
+        Check(c, "mining a ground rock that turns a +1 rim's rock redraws the +3 view of it through +2 mass",
+            rockBefore != rockAfter && before != fresh && updated == fresh, new { rockBefore, rockAfter, before, updated, fresh });
+    }
+
     /// <summary>The depth shade's reach keys stay true while their dev switch is off: a floor laid with the switch off
     /// and removed with it on still clears its shade in the neighbouring section.</summary>
     static void ReachKeysWithSwitchOff(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
@@ -3473,7 +3575,8 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         IntVec3 far = new IntVec3(corner.x + 2, 0, corner.z + 6);
         TerrainDef was = tg.TerrainAt(cell);
         ulong shade = (ulong)ABDefOf.AB_DepthShade;
-        ulong flags = 0, atWrite = 0;
+        ulong flags = 0, atWrite = 0, heldFlags = 0;
+        bool heldBuilt = false;
         int keyBefore = -1, keyAfter = -1;
         string under = null;
         try
@@ -3493,6 +3596,18 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 ?? DefDatabase<ColorDef>.AllDefsListForReading.FirstOrDefault();
             tg.SetTerrainColor(cell, paint);
             flags = map.mapDrawer.SectionAt(across).dirtyFlags;
+            Flush(map);
+            tg.SetTerrainColor(cell, null);
+            Flush(map);
+
+            // The held path: a cell forgotten while the keys are missing counts as changed on its next dirty.
+            keysField.SetValue(bands, null);
+            AccessTools.Method(ModType("Patch_MapDrawer_ABDepthShadeReach"), "ForgetReachKey")?.Invoke(null, new object[] { map, cell });
+            map.mapDrawer.MapMeshDirty(far, (ulong)MapMeshFlagDefOf.Terrain);
+            Flush(map);
+            heldBuilt = keysField.GetValue(bands) != null;
+            tg.SetTerrainColor(cell, paint);
+            heldFlags = map.mapDrawer.SectionAt(across).dirtyFlags;
         }
         finally
         {
@@ -3507,6 +3622,9 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             farUpper && keyBefore > 0 && keyAfter > 0 && keyBefore != keyAfter, new { far = far.ToString(), keyBefore, keyAfter });
         Check(c, "an under-layer write before the reach keys exist sends the reach flags to the next section, at the write or on the cell's next dirty",
             ((atWrite | flags) & shade) != 0, new { under, atWrite, flags });
+        c.Event("reach-forgotten-held", new { heldBuilt, heldFlags });
+        Check(c, "a cell forgotten before the reach keys exist is held, and its next dirty sends the reach flags to the next section",
+            heldBuilt && (heldFlags & shade) != 0, new { heldBuilt, heldFlags });
     }
 
     /// <summary>A floor laid over a thin rock roof held up by a steel wall, and across the section edge two cells
@@ -3576,20 +3694,17 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             derivedAfter = tg.UnderTerrainAt(top)?.defName;
             Flush(map);
             shadeUpdated = ShadeAt(map, receiver, px, pz, false);
-            shadeFresh = ShadeAt(map, receiver, px, pz, true);
-            foreach (IntVec3 d in GenAdj.AdjacentCellsAndInside)
+            // Every digest is taken before the first forced regeneration.
+            var around = GenAdj.AdjacentCellsAndInside.Select(d => top + new IntVec3(d.x * Section.Size, 0, d.z * Section.Size))
+                .Where(at => at.InBounds(map)).ToList();
+            var updated = around.SelectMany(at => layers.Select(t => (at, t, drawn: DrawnIn(map, t, at)))).ToList();
+            foreach (var u in updated)
             {
-                IntVec3 at = top + new IntVec3(d.x * Section.Size, 0, d.z * Section.Size);
-                if (!at.InBounds(map))
-                    continue;
-                foreach (Type t in layers)
-                {
-                    string updated = DrawnIn(map, t, at);
-                    map.mapDrawer.SectionAt(at).GetLayer(t)?.Regenerate();
-                    if (DrawnIn(map, t, at) != updated)
-                        stale.Add(t.Name + "@" + map.mapDrawer.SectionAt(at).CellRect);
-                }
+                map.mapDrawer.SectionAt(u.at).GetLayer(u.t)?.Regenerate();
+                if (DrawnIn(map, u.t, u.at) != u.drawn)
+                    stale.Add(u.t.Name + "@" + map.mapDrawer.SectionAt(u.at).CellRect);
             }
+            shadeFresh = ShadeAt(map, receiver, px, pz, false);
         }
         finally
         {
