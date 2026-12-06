@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "3ed1d052e7702f393f15a1e77a026f772ca312e56a13aabadd41895f62d55fc4",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "33113ba36dc37761d0d886a3bad4690aa764bd0902f2e5cd55928ef4b3f97918",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -118,7 +118,7 @@
     "Source/V2/ABBelowShrink.cs": "c0b9e9e65bdfc29dfaf02a060c8d4498c63c0dd615a1b5f2f0722a3c4e1b85ec",
     "Source/V2/ABBlueprintLook.cs": "0691bb2acdef07bd2b00c79e19e9b430232770ac5491d99c357e04bf5ad0d7b9",
     "Source/V2/ABCameraBounds.cs": "644d45e5800c518cab431a114b9c59dc3f086ab26ae7020bf64348214b7df38c",
-    "Source/V2/ABCapMemo.cs": "9bd56bdf7cd9df5cc23c560384289ebb8c0b784b635632243d1aefaf729180bb",
+    "Source/V2/ABCapMemo.cs": "e3ac79d82d7f7432a920bfff6631fd0ad6081154018ea365aec454ee170a1a77",
     "Source/V2/ABCavernFormations.cs": "d991dfed9186d41e51c763d5fd28cb83e6e898a527f980d803ef8314041e5b8b",
     "Source/V2/ABCavernGen.cs": "c04d40a62306153a9d49a2205fb39b85c052e489b23cebbacb5da3d8cbbe4108",
     "Source/V2/ABColumnLink.cs": "0df46527562af9e21df1008b4a3dec4814359585cb92f10a2fc4936163748dcf",
@@ -183,7 +183,7 @@
     "Source/V2/ABRangeOverlay.cs": "956d1c6ae31cbea301549d71cd5233e85dff4402966788eb15c80fa215183c3c",
     "Source/V2/ABRockOreGen.cs": "f7861dd948d6c5b5ee478063290bd06edd1854ff34dcd194b3ba1bc3b906a0a7",
     "Source/V2/ABRoofRemoval.cs": "8e55d4263f996f8223ac882eb3e0e3192bd4b9ce25b763ba111ede8dee7436da",
-    "Source/V2/ABSeeBelowDirty.cs": "7211c423efa62c91a04787cef5574b54a4e6ff8f1c7fd7c7d5d25710a69534ad",
+    "Source/V2/ABSeeBelowDirty.cs": "2bf81c24c792a5af90c0ee7b2ff13dae34ea4b2a7d37a14f8000f456a57998ad",
     "Source/V2/ABShaft.cs": "e164209a9308f09c03ba9372ab1dfca38303d477105a8257c9f7fee75638f5b5",
     "Source/V2/ABShamblerCrossLevel.cs": "e5700958b0c7e4cc5ea4f74956e51859cdb0e82a9e4e574c90217afa82efd1c4",
     "Source/V2/ABSkyBandGen.cs": "f8b62bb84e2ec7db06782b6c5dd4137d135dc01262553dd288fbaf04c23ddf0e",
@@ -235,9 +235,9 @@
     "Source/V2/SectionLayer_ABBelowLighting.cs": "bfab07c9c777692386983036cfd5d6c49d1f9d71678b3949d758bfa32fb11c31",
     "Source/V2/SectionLayer_ABBelowShadows.cs": "97a657a59108933d3b3c4f60906fb226dd2156c2261c0661d1a71f74d4f16ace",
     "Source/V2/SectionLayer_ABBelowSnow.cs": "6294ea12e776c04ae865fd6a64cda6c55688dcaad936731d425667c18b6561e2",
-    "Source/V2/SectionLayer_ABBelowV2.cs": "cfcbb02a0ab480594f1a54babbc359001a21ff68f37d7618bc1c6ef0d2e8eed1",
+    "Source/V2/SectionLayer_ABBelowV2.cs": "aca5af2a029962415f52d17375504293b6563d94adde0096b4232eaabfe5bf0c",
     "Source/V2/SectionLayer_ABCapSnow.cs": "0a7561bc895652e39895a29bec8d62b496718c7ac21e5b7ced64a549a2678eb7",
-    "Source/V2/SectionLayer_ABDepthShade.cs": "a0a6df7b0a3ec65b53e4884f615273deb76d1250baeeba676a07be6d708e7c5d",
+    "Source/V2/SectionLayer_ABDepthShade.cs": "3c942bf64404dc572246fdb1991bc36c67b1c446db61ecea52062824cb5f3f2f",
     "Source/V2/SectionLayer_ABMountainCap.cs": "e8e496003dd0f025b64bf50243d9b438ffc0d01adcebac0c4d9200ced3116e3b",
     "Source/V2/SectionLayer_ABRockRootFill.cs": "467fad60b5b7cddfe3a336f4b31d176598daa77d4223bffae1df98129e71e5d3",
     "Source/V2/Showcase.cs": "f22b1218c962cfc97aa1eb6f776db0dea96b249217a3ca6a55e1244a98e2fdab",
