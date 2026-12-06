@@ -72,7 +72,8 @@ namespace AsAboveSoBelow
             }
             int cutout = ShaderDatabase.Cutout != null ? ShaderDatabase.Cutout.renderQueue : terrain + 450;
             // Above every land terrain, and far enough below the cutout family that the field
-            // (lowQueue), the depth shade's rim quad and the pollution fade (+1), tiles (+2), meadow fades (+3 + up to 39),
+            // (lowQueue), the depth shade's rim quad and the pollution fade (+1), tiles (+2), pollution
+            // on rim tiles (+3), meadow fades (+4 + up to 38),
             // the rim's rock fade (+43) and the cap snow (+44) all fit under it in that order.
             // Edge shadows (above cutout) draw over all of them.
             lowQueue = Mathf.Min(terrain + 1, cutout - 50);
@@ -702,6 +703,7 @@ namespace AsAboveSoBelow
                     AddQuad(tileMesh, cell.x, cell.z, cell.x + 1, cell.z + 1, y, White, White);
                     emitted = true;
                     AddCornerFillers(tileMesh, map, cell, y, n, e, s, w, nw, ne, sw, se);
+                    EmitRimPollution(this, map, cell, y, rock, n, e, s, w);
                 }
 
                 if (emitted)
@@ -1009,9 +1011,10 @@ namespace AsAboveSoBelow
             {
                 fadeClones.Clear();
             }
-            int spread = Mathf.Clamp((source.renderQueue - 2000) / 25, 0, 39);
+            int spread = Mathf.Clamp((source.renderQueue - 2000) / 25, 0, 38);
             int cutout = ShaderDatabase.Cutout != null ? ShaderDatabase.Cutout.renderQueue : lowQueue + 449;
-            int queue = Mathf.Min(lowQueue + 3 + spread, cutout - 1); // over the tiles (lowQueue + 2), under the rim's rock fade (+43)
+            // Over the tiles (+2) and their pollution (+3), under the rim's rock fade (+43).
+            int queue = Mathf.Min(lowQueue + 4 + spread, cutout - 1);
             clone = new Material(source);
             // Hard-edged sources (the rooftop tile) carry a TerrainHard shader that
             // ignores vertex alpha - the fan would render as a full opaque square.
@@ -1148,6 +1151,8 @@ namespace AsAboveSoBelow
             public Material fieldPolluted;
             public Material pollutedFade;
             public Material fade;
+            public Material fadePolluted;
+            public Material rimPolluted;
         }
 
         private static readonly Dictionary<ThingDef, FlatRock> flatRocks = new Dictionary<ThingDef, FlatRock>();
@@ -1202,6 +1207,10 @@ namespace AsAboveSoBelow
                 // the edge tile (+2).
                 flat.pollutedFade = new Material(flat.fieldPolluted) { name = "AB_FlatRockPollutedFade_" + rock.defName, renderQueue = lowQueue + 1 };
                 flat.pollutedFade.SetTexture(ShaderPropertyIDs.AlphaAddTex, TexGame.AlphaAddTex);
+                // Over a polluted rim tile's flat interior (+3, over the tile at +2).
+                flat.rimPolluted = new Material(flat.pollutedFade) { name = "AB_FlatRockRimPolluted_" + rock.defName, renderQueue = lowQueue + 3 };
+                // The rim's rock fade onto a polluted cell, at the fade's queue.
+                flat.fadePolluted = new Material(flat.pollutedFade) { name = "AB_FlatRockFadePolluted_" + rock.defName, renderQueue = lowQueue + 43 };
             }
             flat.fade.renderQueue = lowQueue + 43; // over the meadow fades, under the cap snow (+44)
             flatRocks[rock] = flat;
@@ -1315,11 +1324,6 @@ namespace AsAboveSoBelow
             return m;
         }
 
-        private static Material RockFadeMat(ThingDef rock)
-        {
-            return TryFlatRock(rock, out FlatRock flat) ? flat.fade : null;
-        }
-
         /// <summary>The tinted colour at the middle of the atlas's fully linked tile (LinkDirections
         /// 15, the top right of its 4 by 4 tiles), read back through a render texture since atlas
         /// textures are not CPU readable.</summary>
@@ -1386,15 +1390,79 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            Material material = RockFadeMat(rock);
-            if (material == null)
+            if (!TryFlatRock(rock, out FlatRock flat))
             {
                 return false;
             }
+            // Onto a polluted cell the rim's rock carries the pollution, so a polluted plateau has
+            // no clean band along its drops.
+            Material material = DrawsPolluted(map, c) && flat.fadePolluted != null ? flat.fadePolluted : flat.fade;
             ABNineFan.Cover(fanCovered, rim[0], rim[1], rim[2], rim[3], rim[4], rim[5], rim[6], rim[7]);
             ABNineFan.AddPie(ABProjectedSectionLayer.TerrainSubMesh(layer, material, zOffset),
                 c.x, c.z, y + MeadowFadeAltBias, fanCovered, White, ClearWhite);
             return true;
+        }
+
+        // How far the rock's atlas art (outline, and the lip on the south) reaches in from an open
+        // side, in cells, and the width of the fade inside it.
+        private const float RimArtInset = 0.25f;
+        private const float RimArtInsetSouth = 0.55f;
+        private const float RimPollutionFade = 0.15f;
+
+        [ThreadStatic]
+        private static float[] rimGridX, rimGridZ;
+
+        /// <summary>
+        /// Vanilla's stone pollution over a polluted rim tile's flat interior: the polluted flat
+        /// rock, drawn over the tile on a 4x4 vertex grid that stops short of each open side's
+        /// outline and lip and fades out over <see cref="RimPollutionFade"/> before it, with
+        /// vanilla's rough alpha-add noise. Linked sides run to the cell edge, so pollution is
+        /// continuous with the field and the next tile.
+        /// </summary>
+        private static void EmitRimPollution(MapDrawLayer layer, Map map, IntVec3 cell, float y, ThingDef rock,
+            bool n, bool e, bool s, bool w)
+        {
+            if (!DrawsPolluted(map, cell) || !TryFlatRock(rock, out FlatRock flat) || flat.rimPolluted == null)
+            {
+                return;
+            }
+            float[] xs = rimGridX ?? (rimGridX = new float[4]);
+            float[] zs = rimGridZ ?? (rimGridZ = new float[4]);
+            float west = w ? 0f : RimArtInset, east = e ? 0f : RimArtInset;
+            float south = s ? 0f : RimArtInsetSouth, north = n ? 0f : RimArtInset;
+            xs[0] = cell.x + west;
+            xs[1] = xs[0] + (w ? 0f : RimPollutionFade);
+            xs[3] = cell.x + 1 - east;
+            xs[2] = xs[3] - (e ? 0f : RimPollutionFade);
+            zs[0] = cell.z + south;
+            zs[1] = zs[0] + (s ? 0f : RimPollutionFade);
+            zs[3] = cell.z + 1 - north;
+            zs[2] = zs[3] - (n ? 0f : RimPollutionFade);
+            LayerSubMesh sub = ABProjectedSectionLayer.TerrainSubMesh(layer, flat.rimPolluted, 0);
+            int v0 = sub.verts.Count;
+            for (int i = 0; i < 4; i++)
+            {
+                for (int j = 0; j < 4; j++)
+                {
+                    // Lifted like the fades: the tile under it writes depth at y.
+                    sub.verts.Add(new Vector3(xs[i], y + MeadowFadeAltBias, zs[j]));
+                    bool edge = (i == 0 && !w) || (i == 3 && !e) || (j == 0 && !s) || (j == 3 && !n);
+                    sub.colors.Add(edge ? ClearWhite : White);
+                }
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                for (int j = 0; j < 3; j++)
+                {
+                    int a = v0 + i * 4 + j;
+                    sub.tris.Add(a);
+                    sub.tris.Add(a + 1);
+                    sub.tris.Add(a + 5);
+                    sub.tris.Add(a);
+                    sub.tris.Add(a + 5);
+                    sub.tris.Add(a + 4);
+                }
+            }
         }
 
         /// <summary>A solid cell whose four sides are all linked: the cap draws no rim there.</summary>

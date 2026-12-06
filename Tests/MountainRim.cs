@@ -595,7 +595,8 @@ public sealed class RooftopKindsScenario : Rwtf.Scenario
 //                   - with Biotech, a polluted mountain top cell draws the flat rock with vanilla's stone pollution
 //                     overlay, fading onto the clean cell beside it, and not under snow or sand (Odyssey) of 0.4 or
 //                     more or while the gravship controller hides pollution; polluted soil beside mass fades on in its
-//                     polluted material, and in its clean one under snow;
+//                     polluted material, and in its clean one under snow; on a polluted plateau the rim tile and the
+//                     rim's rock fade one row in draw the pollution too, and neither does under snow;
 //                   - a mined floor gets no flat rock field; at a drop it gets the rock's edge tile and the root fill,
 //                     and one row in the rim's rock fade;
 //                   - a rock wall on mountain top shows flat rock under its rounded corners, polluted (Biotech) on a
@@ -1081,7 +1082,8 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
     /// <summary>Pollution on an interior mountain top cell, as vanilla draws it on stone floors: the flat rock
     /// with the rough stone pollution overlay (TerrainFadeRoughLinearAdd), not drawn under snow or sand of 0.4 or
     /// more or while the gravship controller hides pollution. Polluted soil beside it fades on in its polluted
-    /// material, and in its clean one under snow. Needs Biotech; the sand check needs Odyssey.</summary>
+    /// material, and in its clean one under snow. On a polluted plateau the rim tile and the rim's rock fade one row in
+    /// draw the pollution too. Needs Biotech; the sand check needs Odyssey.</summary>
     static void Pollution(Context c, Map map)
     {
         if (!ModsConfig.BiotechActive)
@@ -1095,6 +1097,9 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         PropertyInfo hide = AccessTools.Property(typeof(WorldComponent_GravshipController), "DisableDrawingPollution");
         bool hideWas = WorldComponent_GravshipController.DisableDrawingPollution;
         IntVec3 soilCell = cell + IntVec3.East;
+        IntVec3 plateauRim = Up(map, new IntVec3(Soil.minX - 2, 0, Soil.minZ + 3)), plateauIn = Up(map, new IntVec3(Soil.minX - 1, 0, Soil.minZ + 5));
+        var plateau = GenAdj.CellsAdjacent8Way(new TargetInfo(plateauRim, map)).Concat(GenAdj.CellsAdjacent8Way(new TargetInfo(plateauIn, map)))
+            .Concat(new[] { plateauRim, plateauIn }).Where(x => x.InBounds(map)).Distinct().ToList();
         List<Material> clean = CapMaterialsIn(map, cell);
         try
         {
@@ -1159,6 +1164,35 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
                 new { hidden = hidden.Select(m => m.name).ToArray() });
             c.Check("pollution fades onto the clean mountain top beside it", besideFade,
                 new { beside = beside.ToString(), materials = besideMats.Select(m => m.name).ToArray() });
+            map.pollutionGrid.SetPolluted(cell, false);
+
+            // A polluted plateau shows its pollution to the drop: the rim tile's flat interior and the rim's rock fade one
+            // row in both draw vanilla's stone pollution.
+            foreach (IntVec3 x in plateau)
+                map.pollutionGrid.SetPolluted(x, true);
+            // By triangle centroid: an overlay whose linked sides run to the cell edge can have no vertex strictly inside.
+            List<Material> rimMats = LayerMaterialsIn(map, typeof(SectionLayer_ABMountainCap), plateauRim), innerMats = CapMaterialsIn(map, plateauIn);
+            Material rimOverlay = rimMats.FirstOrDefault(m => m.name.StartsWith("AB_FlatRockRimPolluted_"));
+            Texture rimBurn = rimOverlay != null && rimOverlay.HasProperty(ShaderPropertyIDs.BurnTex) ? rimOverlay.GetTexture(ShaderPropertyIDs.BurnTex) : null;
+            map.snowGrid.SetDepth(plateauRim, 0.5f);
+            map.snowGrid.SetDepth(plateauIn, 0.5f);
+            List<Material> rimSnowy = LayerMaterialsIn(map, typeof(SectionLayer_ABMountainCap), plateauRim), inSnowy = CapMaterialsIn(map, plateauIn);
+            map.snowGrid.SetDepth(plateauRim, 0f);
+            map.snowGrid.SetDepth(plateauIn, 0f);
+            c.Event("rim-pollution-plateau", new { rim = plateauRim.ToString(), inner = plateauIn.ToString(),
+                rimMats = rimMats.Select(m => m.name).ToArray(), innerMats = innerMats.Select(m => m.name).ToArray(),
+                rimSnowy = rimSnowy.Select(m => m.name).ToArray(), inSnowy = inSnowy.Select(m => m.name).ToArray() });
+            c.Check("a polluted rim cell draws vanilla's stone pollution over its edge tile",
+                rimMats.Any(IsAtlasTile) && rimOverlay != null && rimOverlay.shader == ShaderTypeDefOf.TerrainFadeRoughLinearAdd.Shader
+                && rimBurn != null && rimBurn.name == "RoughStonePollutionOverlay" && rimOverlay.renderQueue > rimMats.Where(IsAtlasTile).Max(m => m.renderQueue),
+                new { rimMats = rimMats.Select(m => m.name + " q" + m.renderQueue).ToArray(), burn = rimBurn?.name });
+            c.Check("the rim's rock fade onto a polluted cell one row in carries the pollution, with no clean fade",
+                innerMats.Any(m => m.name.StartsWith("AB_FlatRockFadePolluted_")) && !innerMats.Any(m => m.name.StartsWith("AB_FlatRockFade_")),
+                new { innerMats = innerMats.Select(m => m.name).ToArray() });
+            c.Check("under snow of 0.4 or more the polluted rim tile and rock fade are drawn clean, as vanilla",
+                !rimSnowy.Any(m => m.name.StartsWith("AB_FlatRockRimPolluted_")) && inSnowy.Any(m => m.name.StartsWith("AB_FlatRockFade_"))
+                && !inSnowy.Any(m => m.name.StartsWith("AB_FlatRockFadePolluted_")),
+                new { rimSnowy = rimSnowy.Select(m => m.name).ToArray(), inSnowy = inSnowy.Select(m => m.name).ToArray() });
         }
         finally
         {
@@ -1168,6 +1202,10 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             map.pollutionGrid.SetPolluted(cell, false);
             map.pollutionGrid.SetPolluted(soilCell, false);
             map.snowGrid.SetDepth(soilCell, 0f);
+            foreach (IntVec3 x in plateau)
+                map.pollutionGrid.SetPolluted(x, false);
+            map.snowGrid.SetDepth(plateauRim, 0f);
+            map.snowGrid.SetDepth(plateauIn, 0f);
             hide.SetValue(null, hideWas);
         }
     }
@@ -1274,7 +1312,9 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         foreach (LayerSubMesh sub in layer.subMeshes)
             if (TriangleIn(sub, 0, cell) && !mats.Contains(sub.material))
                 mats.Add(sub.material);
-        var projected = AccessTools.Field(typeof(ABProjectedSectionLayer), "projectedInOrder")?.GetValue(layer) as List<(LayerSubMesh mesh, int drop)>;
+        var projected = layer is ABProjectedSectionLayer
+            ? AccessTools.Field(typeof(ABProjectedSectionLayer), "projectedInOrder")?.GetValue(layer) as List<(LayerSubMesh mesh, int drop)>
+            : null;
         if (projected != null)
             foreach (var (mesh, drop) in projected)
                 if (TriangleIn(mesh, drop, cell) && !mats.Contains(mesh.material))
