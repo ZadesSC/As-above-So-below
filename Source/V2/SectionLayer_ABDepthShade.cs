@@ -524,22 +524,78 @@ namespace AsAboveSoBelow
         /// <summary>Marks the cell's reach key unknown, so its next dirty counts as a change.</summary>
         internal static void ForgetReachKey(Map map, IntVec3 c)
         {
-            byte[] keys = map != null ? ABBands.CompOf(map)?.reachKeys : null;
-            if (keys != null && c.InBounds(map))
+            ABBandMap bands = map != null ? ABBands.CompOf(map) : null;
+            if (!HasReachKey(map, bands, c))
             {
-                keys[map.cellIndices.CellToIndex(c)] = 0;
+                return;
             }
+            int i = map.cellIndices.CellToIndex(c);
+            if (bands.reachKeys != null)
+            {
+                bands.reachKeys[i] = 0;
+            }
+            else
+            {
+                // The keys are not built yet; building them would record this cell's new key
+                // as if nothing had changed, so the cell is held until then.
+                (bands.reachForgotten ?? (bands.reachForgotten = new System.Collections.Generic.HashSet<int>())).Add(i);
+            }
+        }
+
+        /// <summary>Only upper-floor cells of a banded map have reach keys.</summary>
+        private static bool HasReachKey(Map map, ABBandMap bands, IntVec3 c)
+        {
+            return bands != null && bands.Banded && c.InBounds(map) && bands.BandOf(c) > bands.surfaceBand;
+        }
+
+        /// <summary>The cell's reach key before an under-terrain write, or 0 when it has none.</summary>
+        internal static byte ReachKeyBeforeUnderWrite(Map map, IntVec3 c)
+        {
+            ABBandMap bands = map != null ? ABBands.CompOf(map) : null;
+            return HasReachKey(map, bands, c) ? ReachKey(map, c) : (byte)0;
+        }
+
+        /// <summary>An under-terrain write makes no MapMeshDirty (ABSkySync.WriteDerived swaps the
+        /// layer under a floor when the roof below changes). When it changes the cell's reach key,
+        /// the reach layers in the cell's section and the sections within reach are dirtied now.
+        /// These flags reach no other patch, so nothing recurses. Outside play, or with no key
+        /// before, the key is forgotten instead.</summary>
+        internal static void UnderTerrainWritten(Map map, IntVec3 c, byte before)
+        {
+            ABBandMap bands = map != null ? ABBands.CompOf(map) : null;
+            if (!HasReachKey(map, bands, c))
+            {
+                return;
+            }
+            if (before == 0 || Current.ProgramState != ProgramState.Playing)
+            {
+                ForgetReachKey(map, c);
+                return;
+            }
+            byte now = ReachKey(map, c);
+            if (now == before)
+            {
+                return;
+            }
+            byte[] keys = bands.reachKeys;
+            if (keys != null && keys.Length == map.cellIndices.NumGridCells)
+            {
+                int i = map.cellIndices.CellToIndex(c);
+                // A key that was already out of date is forgotten, so the next dirty still counts.
+                keys[i] = keys[i] == before ? now : (byte)0;
+            }
+            ulong flags = (ulong)ABDefOf.AB_DepthShade | (ulong)ABDefOf.AB_ShadowMask;
+            map.mapDrawer.MapMeshDirty(c, flags, regenAdjacentCells: false, regenAdjacentSections: false);
+            DirtyAcrossEdges(map, c, Reach, (ulong)ABDefOf.AB_DepthShade);
+            DirtyAcrossEdges(map, c, SectionLayer_ABBelowShadows.MaskReach, (ulong)ABDefOf.AB_ShadowMask);
         }
 
         /// <summary>True when the cell's <see cref="ReachKey"/> differs from the one last seen
         /// for it, and records the new one. The keys are first read for the whole floor on the
-        /// first call, when this cell's earlier key is unknown, so it counts as changed.</summary>
+        /// first call, when this cell's earlier key is unknown, so it counts as changed, as does
+        /// a cell forgotten before then. The key is recorded even with the dev switch off.</summary>
         private static bool ReachKeyChanged(Map map, ABBandMap bands, IntVec3 loc)
         {
-            if (!OnlyOnReachChange)
-            {
-                return true;
-            }
             byte[] keys = bands.reachKeys;
             int i = map.cellIndices.CellToIndex(loc);
             byte now = ReachKey(map, loc);
@@ -554,14 +610,19 @@ namespace AsAboveSoBelow
                     }
                 }
                 keys[i] = 0;
+                if (bands.reachForgotten != null)
+                {
+                    foreach (int f in bands.reachForgotten)
+                    {
+                        keys[f] = 0;
+                    }
+                    bands.reachForgotten = null;
+                }
                 bands.reachKeys = keys;
             }
-            if (keys[i] == now)
-            {
-                return false;
-            }
+            bool changed = keys[i] != now;
             keys[i] = now;
-            return true;
+            return changed || !OnlyOnReachChange;
         }
 
         /// <summary>Dirties <paramref name="flag"/> in each section other than loc's that has a

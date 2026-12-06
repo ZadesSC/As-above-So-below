@@ -1,3 +1,4 @@
+using System;
 using HarmonyLib;
 using Verse;
 
@@ -96,14 +97,34 @@ namespace AsAboveSoBelow
 
     /// <summary>Under-terrain writes make no MapMeshDirty (ABSkySync.WriteDerived, the wall-top
     /// under-layer preserve after SetTerrain's dirty), so the cap memo's answers are dropped
-    /// and the cell's reach key is forgotten, so its next dirty counts as a change.</summary>
+    /// and a change to the cell's reach key dirties the reach layers.</summary>
     [HarmonyPatch(typeof(TerrainGrid), nameof(TerrainGrid.SetUnderTerrain))]
     public static class Patch_TerrainGrid_ABReachKeyUnder
     {
-        private static void Postfix(Map ___map, IntVec3 c)
+        private static void Prefix(Map ___map, IntVec3 c, out byte __state)
+        {
+            __state = 0;
+            try
+            {
+                __state = Patch_MapDrawer_ABDepthShadeReach.ReachKeyBeforeUnderWrite(___map, c);
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " V2: under-terrain reach key threw: " + e, 762195996);
+            }
+        }
+
+        private static void Postfix(Map ___map, IntVec3 c, byte __state)
         {
             ABCapMemo.Bump();
-            Patch_MapDrawer_ABDepthShadeReach.ForgetReachKey(___map, c);
+            try
+            {
+                Patch_MapDrawer_ABDepthShadeReach.UnderTerrainWritten(___map, c, __state);
+            }
+            catch (Exception e)
+            {
+                Log.ErrorOnce(ABLog.Tag + " V2: under-terrain reach key threw: " + e, 762195996);
+            }
         }
     }
 }
