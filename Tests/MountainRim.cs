@@ -3704,6 +3704,35 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             SetDim(0.12f);
             Flush(map);
             c.Event("perf-regen-ms", new { upper, sections = AllSections(map).Length, noSnow, snow, depthShadeNoDim = shadeNoDim });
+            if (hasSwitches)
+            {
+                // The same timing in this run with the cap memo off, and with every shortcut off, interleaved with
+                // all on, so run-to-run noise does not enter the comparison. Medians of three rounds.
+                FieldInfo memoOn = AccessTools.Field(ModType("ABCapMemo"), "Enabled");
+                var ab = new Dictionary<string, List<Dictionary<string, double>>>();
+                foreach (string snowMode in new[] { "noSnow", "snow" })
+                {
+                    SetSnow(snowMode == "snow" ? 0.5f : 0f);
+                    Flush(map);
+                    for (int round = 0; round < 3; round++)
+                        foreach (string mode in new[] { "on", "memoOff", "allOff" })
+                        {
+                            SetPerfSwitches(mode != "allOff");
+                            if (mode == "memoOff")
+                                memoOn?.SetValue(null, false);
+                            Flush(map);
+                            string key = snowMode + "/" + mode;
+                            if (!ab.TryGetValue(key, out var list))
+                                ab[key] = list = new List<Dictionary<string, double>>();
+                            list.Add(TimeLayers(map));
+                        }
+                }
+                SetPerfSwitches(true);
+                SetSnow(0f);
+                Flush(map);
+                c.Event("perf-regen-ms-ab", ab.ToDictionary(kv => kv.Key, kv => kv.Value[0].Keys.ToDictionary(l => l,
+                    l => kv.Value.Select(d => d[l]).OrderBy(v => v).ElementAt(kv.Value.Count / 2))));
+            }
 
             // The dimming overlay's vertices per open section: every cell an upper-floor see-through cell with no
             // solid within the drop shadow's reach, so every cell draws a flat dimming quad.
