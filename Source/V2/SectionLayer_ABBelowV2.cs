@@ -1101,7 +1101,9 @@ namespace AsAboveSoBelow
         /// worked out for it (<see cref="ABCapMemo.RockChanged"/>)? Records each cell's rock.</summary>
         private static bool CapRockChangedNear(Map map, ABBandMap bands, IntVec3 c)
         {
-            ABCapMemo memo = OnlyOnCapRockChange ? ABCapMemo.For(map, bands) : null;
+            // Every cell's rock is recorded, whatever the switches, so the record never misses a
+            // change and goes stale.
+            ABCapMemo memo = ABCapMemo.Store(map, bands);
             bool changed = false;
             for (int i = 0; i < 9; i++)
             {
@@ -1111,13 +1113,8 @@ namespace AsAboveSoBelow
                     continue;
                 }
                 bool reads = SectionLayer_ABMountainCap.ReadsGroundRock(map, bands, n);
-                if (memo == null)
-                {
-                    changed |= reads;
-                    continue;
-                }
-                bool rockChanged = memo.RockChanged(n, SectionLayer_ABMountainCap.CapRockAtLive(map, n, bands.Slot));
-                changed |= reads && rockChanged;
+                bool rockChanged = memo == null || memo.RockChanged(n, SectionLayer_ABMountainCap.CapRockAtLive(map, n, bands.Slot));
+                changed |= reads && (rockChanged || !OnlyOnCapRockChange);
             }
             return changed;
         }

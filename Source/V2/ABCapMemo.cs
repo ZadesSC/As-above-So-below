@@ -67,7 +67,15 @@ namespace AsAboveSoBelow
         /// thread, when switched off, or for a band map of another map.</summary>
         internal static ABCapMemo For(Map map, ABBandMap bands)
         {
-            if (!Enabled || map == null || bands == null || !bands.Banded || bands.map != map || !UnityData.IsInMainThread)
+            return Enabled ? Store(map, bands) : null;
+        }
+
+        /// <summary>The map's memo whether or not <see cref="Enabled"/> is on, for the last-rock
+        /// record (<see cref="RockChanged"/>), which must see every change to stay true; null off
+        /// the main thread or for a band map of another map.</summary>
+        internal static ABCapMemo Store(Map map, ABBandMap bands)
+        {
+            if (map == null || bands == null || !bands.Banded || bands.map != map || !UnityData.IsInMainThread)
             {
                 return null;
             }
