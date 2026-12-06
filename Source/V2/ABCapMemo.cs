@@ -158,9 +158,12 @@ namespace AsAboveSoBelow
         new Type[] { typeof(IntVec3), typeof(ulong), typeof(bool), typeof(bool) })]
     public static class Patch_MapDrawer_ABCapMemoVersion
     {
-        private static void Prefix()
+        private static void Prefix(MapDrawer __instance)
         {
-            ABCapMemo.Bump();
+            if (Patch_MapDrawer_ABMirrorDirtyUp.HasSections(__instance))
+            {
+                ABCapMemo.Bump();
+            }
         }
     }
 }

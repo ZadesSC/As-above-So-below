@@ -471,7 +471,8 @@ namespace AsAboveSoBelow
         private static void Postfix(MapDrawer __instance, IntVec3 loc, ulong dirtyFlags)
         {
             if (Current.ProgramState != ProgramState.Playing
-                || (dirtyFlags & (ulong)MapMeshFlagDefOf.Terrain) == 0)
+                || (dirtyFlags & (ulong)MapMeshFlagDefOf.Terrain) == 0
+                || !Patch_MapDrawer_ABMirrorDirtyUp.HasSections(__instance))
             {
                 return;
             }

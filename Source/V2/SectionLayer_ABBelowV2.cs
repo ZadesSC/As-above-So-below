@@ -864,6 +864,15 @@ namespace AsAboveSoBelow
         private static readonly AccessTools.FieldRef<MapDrawer, Map> MapRef =
             AccessTools.FieldRefAccess<MapDrawer, Map>("map");
 
+        private static readonly AccessTools.FieldRef<MapDrawer, Section[,]> SectionsRef =
+            AccessTools.FieldRefAccess<MapDrawer, Section[,]>("sections");
+
+        /// <summary>False for a map generating during play: vanilla drops its dirties.</summary>
+        internal static bool HasSections(MapDrawer drawer)
+        {
+            return SectionsRef(drawer) != null;
+        }
+
         private static bool mirroring;
 
         /// <summary>For each thing bigger than one cell at <paramref name="loc"/> or under it
@@ -920,8 +929,9 @@ namespace AsAboveSoBelow
 
         private static void Postfix(MapDrawer __instance, IntVec3 loc, ulong dirtyFlags)
         {
-            // The depth shade's and shadow mask's reach flags are for their own sections only.
-            if (mirroring || (dirtyFlags & ~((ulong)ABDefOf.AB_DepthShade | (ulong)ABDefOf.AB_ShadowMask)) == 0)
+            // Our own section-only flags are never mirrored.
+            if (mirroring || (dirtyFlags & ~((ulong)ABDefOf.AB_DepthShade | (ulong)ABDefOf.AB_ShadowMask
+                | (ulong)ABDefOf.AB_BelowCover)) == 0)
             {
                 return;
             }
@@ -933,7 +943,7 @@ namespace AsAboveSoBelow
             // into a method whose first line is a return. On a seven-band map that is on the
             // order of 1.3 million dead dispatches per carve, paid entirely inside the
             // generation window this mod has spent three profiling runs shortening.
-            if (Current.ProgramState != ProgramState.Playing)
+            if (Current.ProgramState != ProgramState.Playing || !HasSections(__instance))
             {
                 return;
             }
@@ -976,6 +986,9 @@ namespace AsAboveSoBelow
                 ulong structureFlags = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings
                     | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)MapMeshFlagDefOf.Roofs;
                 bool structural = (dirtyFlags & structureFlags) != 0;
+                // The projected snow and sand average each cell's eight neighbours, as vanilla's
+                // do, so a cover change reaches the sections beside the column.
+                bool cover = (dirtyFlags & ((ulong)MapMeshFlagDefOf.Snow | (ulong)MapMeshFlagDefOf.Sand)) != 0;
                 ulong upFlags = structural ? mirrorFlag | (ulong)ABDefOf.AB_BelowStructure : mirrorFlag;
                 mirroring = true;
                 try
@@ -1029,6 +1042,11 @@ namespace AsAboveSoBelow
                         // for our flags.)
                         map.mapDrawer.MapMeshDirty(above, upFlags, regenAdjacentCells: structural && openAround && edge,
                             regenAdjacentSections: false);
+                        if (cover && openAround && edge)
+                        {
+                            map.mapDrawer.MapMeshDirty(above, (ulong)ABDefOf.AB_BelowCover, regenAdjacentCells: true,
+                                regenAdjacentSections: false);
+                        }
                         if (openNear && edge)
                         {
                             // Vanilla marks the neighbours' sections; the shadow mask flag alone
