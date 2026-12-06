@@ -2575,7 +2575,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             c.Event("fallback-rock-own-map", new { biomes = biomes.Select(b => b.defName).ToArray(), own = own.Select(d => d.defName).ToArray(), foreign = foreign?.defName,
                 first = first?.defName, mineFirst = mineFirst?.defName, second = second?.defName });
             Check(c, "the cap's fallback rock is this map's own, whatever palette another map of the same biome left in the carve cache",
-                foreign != null && first != foreign && second != foreign && first == mineFirst && second == mineFirst,
+                foreign != null && own.Count > 0 && first == own[0] && mineFirst == own[0] && second == own[0],
                 new { foreign = foreign?.defName, first = first?.defName, mineFirst = mineFirst?.defName, second = second?.defName });
         }
         finally
@@ -2733,6 +2733,112 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         CapRockEdit(c, map, bands, tg, "at a section corner", corner, corner + IntVec3.West, ABDefOf.AB_RoofSurface);
     }
 
+    /// <summary>
+    /// A ground edit that turns a +1 soil rim's rock from linked to variant, at a section boundary. Core has no
+    /// variant natural rock, so a rock not on this map has its graphic swapped for a non-linked one (a tree's) for the
+    /// test. On +1, just below the section boundary at <paramref name="corner"/>.z: a soil rim cell R with a drop to the
+    /// south, laid floor on either side, and soil to the north, so R is the only cell within one of its column that
+    /// takes its rock from below. R's ground is a mined granite floor (linked), so R is a rim tile and its rock fades
+    /// onto N, the soil cell north of it across the boundary; snow lies on the patch. Making the ground a mined floor of
+    /// the variant rock ends R's rim: through vanilla's update, the fade on N must go, and the cap snow on R with it.
+    /// Restores everything after.
+    /// </summary>
+    static void RimRockTurnsVariant(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
+    {
+        int slot = bands.Slot;
+        int cx = corner.x, cz = corner.z;
+        IntVec3 r = new IntVec3(cx + 2, 0, cz - 1), n = new IntVec3(cx + 2, 0, cz), g = new IntVec3(r.x, 0, r.z - slot);
+        var allRocks = (List<ThingDef>)AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABBandRocks"), "AllRocksOnMap").Invoke(null, new object[] { map });
+        ThingDef variant = new[] { "Sandstone", "Marble", "Limestone", "Slate", "Granite" }.Select(x => DefDatabase<ThingDef>.GetNamedSilentFail(x))
+            .FirstOrDefault(d => d != null && !allRocks.Contains(d) && d.building?.leaveTerrain != null);
+        ThingDef linked = ThingDefOf.Granite;
+        if (variant == null || variant == linked)
+        {
+            Check(c, "a rock not on this map exists for the variant rock test", false, new { rocks = allRocks.Select(d => d.defName).ToArray() });
+            return;
+        }
+        FieldInfo cachedGraphic = AccessTools.Field(typeof(GraphicData), "cachedGraphic");
+        object oldGraphic = cachedGraphic.GetValue(variant.graphicData);
+        var terrain = new List<(IntVec3 at, TerrainDef def)>();
+        var snow = new List<(IntVec3 at, float depth)>();
+        CellRect patch = CellRect.FromLimits(cx - 2, cz - 2, cx + 6, cz + 3);
+        foreach (IntVec3 x in patch)
+        {
+            terrain.Add((x, tg.TerrainAt(x)));
+            snow.Add((x, map.snowGrid.GetDepth(x)));
+        }
+        foreach (IntVec3 x in CellRect.CenteredOn(g, 2).ClipInsideMap(map))
+            terrain.Add((x, tg.TerrainAt(x)));
+        var removed = new List<(IntVec3 at, ThingDef def)>();
+        foreach (IntVec3 col in CellRect.CenteredOn(g, 2).ClipInsideMap(map))
+            for (IntVec3 x = col; x.z >= 0; x = new IntVec3(x.x, 0, x.z - slot))
+            {
+                Building rock = x.InBounds(map) ? x.GetEdifice(map) : null;
+                if (rock != null && rock.def.building != null && rock.def.building.isNaturalRock)
+                {
+                    removed.Add((x, rock.def));
+                    rock.DeSpawn();
+                }
+            }
+        map.roofCollapseBuffer.Clear();
+        try
+        {
+            foreach (IntVec3 x in CellRect.CenteredOn(g, 2).ClipInsideMap(map))
+                if (tg.TerrainAt(x).defName.EndsWith("_RoughHewn"))
+                    tg.SetTerrain(x, TerrainDefOf.Soil);
+            tg.SetTerrain(g, linked.building.leaveTerrain);
+            foreach (IntVec3 x in patch)
+                tg.SetTerrain(x, ABDefOf.AB_OpenAir);
+            foreach (IntVec3 x in CellRect.FromLimits(cx - 1, cz, cx + 5, cz + 2))
+                tg.SetTerrain(x, TerrainDefOf.Soil);
+            tg.SetTerrain(r, TerrainDefOf.Soil);
+            foreach (IntVec3 x in new[] { r + IntVec3.West, r + IntVec3.East })
+            {
+                tg.SetTerrain(x, TerrainDefOf.Soil);
+                tg.SetTerrain(x, TerrainDefOf.WoodPlankFloor);
+            }
+            foreach (IntVec3 x in patch)
+            {
+                map.fogGrid.Unfog(x);
+                map.snowGrid.SetDepth(x, 0.8f);
+            }
+            cachedGraphic.SetValue(variant.graphicData, ThingDefOf.Plant_TreeOak.graphic);
+            Flush(map);
+            var drawsOn = AccessTools.Method(typeof(SectionLayer_ABMountainCap), "CapDrawsOn");
+            bool Rim() => (bool)drawsOn.Invoke(null, new object[] { map, bands, r });
+            Type capSnow = ModType("SectionLayer_ABCapSnow");
+            bool IsRockFade(Material m) => m?.name != null && m.name.StartsWith("AB_FlatRockFade_");
+            int[] Read() => new[] { TrisIn(map, typeof(SectionLayer_ABMountainCap), n, IsRockFade), TrisIn(map, capSnow, r, m => m != null) };
+            bool rimBefore = Rim();
+            int[] before = Read();
+            tg.SetTerrain(g, variant.building.leaveTerrain);
+            ulong shade = (ulong)ABDefOf.AB_DepthShade;
+            var flags = SectionsOf(map, r, 2).Select(x => map.mapDrawer.SectionAt(x).dirtyFlags).ToList();
+            Flush(map);
+            bool rimAfter = Rim();
+            int[] after = Read();
+            bool linkedGraphic = variant.graphicData.Graphic is Graphic_Linked;
+            c.Event("rim-rock-turns-variant", new { r = r.ToString(), n = n.ToString(), g = g.ToString(), variant = variant.defName, linkedGraphic,
+                rimBefore, rimAfter, fadeOnN = new[] { before[0], after[0] }, capSnowOnR = new[] { before[1], after[1] }, flags });
+            Check(c, "a ground edit that turns a soil rim's rock to a variant rock removes its fade across the section boundary and its cap snow",
+                !linkedGraphic && rimBefore && !rimAfter && before[0] > 0 && after[0] == 0 && before[1] > 0 && after[1] == 0
+                    && flags.All(f => (f & shade) != 0),
+                new { rimBefore, rimAfter, fadeOnN = new[] { before[0], after[0] }, capSnowOnR = new[] { before[1], after[1] }, flags });
+        }
+        finally
+        {
+            cachedGraphic.SetValue(variant.graphicData, oldGraphic);
+            foreach (var s in snow)
+                map.snowGrid.SetDepth(s.at, s.depth);
+            foreach (var r2 in removed)
+                GenSpawn.Spawn(r2.def, r2.at, map);
+            foreach (var t in Enumerable.Reverse(terrain))
+                tg.SetTerrain(t.at, t.def);
+            map.roofCollapseBuffer.Clear();
+            Flush(map);
+        }
+    }
+
     /// <summary>Regenerates every dirty section through vanilla's own update.</summary>
     static void Flush(Map map)
     {
@@ -2795,6 +2901,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         if (bands.bandCount - 1 - bands.surfaceBand >= 2)
             CapRockEdits(c, map, bands, tg, corner);
         FallbackRockOwnMap(c, map);
+        RimRockTurnsVariant(c, map, bands, tg, corner);
         RimShadeInSolidSection(c, map, bands, tg, corner);
         CapAcrossSectionEdge(c, map, tg, corner);
     }

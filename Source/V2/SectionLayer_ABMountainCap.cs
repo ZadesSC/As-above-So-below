@@ -588,6 +588,16 @@ namespace AsAboveSoBelow
         /// </summary>
         internal static bool CapDrawsOn(Map map, ABBandMap bands, IntVec3 cell)
         {
+            return CapSurfaceAt(map, bands, cell, out RimSurface surface)
+                && (surface == RimSurface.Mass || HasAtlasRock(map, bands, cell));
+        }
+
+        /// <summary><see cref="CapDrawsOn"/> by terrain and drops alone, whatever the rock: mass,
+        /// or natural ground or a mined floor at a drop. The rock's atlas, the rest of the test,
+        /// comes from the floor below and changes with it.</summary>
+        internal static bool CapSurfaceAt(Map map, ABBandMap bands, IntVec3 cell, out RimSurface surface)
+        {
+            surface = RimSurface.None;
             if (!cell.InBounds(map) || bands.BandOf(cell) <= bands.surfaceBand || bands.InGutter(cell))
             {
                 return false;
@@ -598,7 +608,7 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            RimSurface surface = SurfaceOf(grid, cell, top);
+            surface = SurfaceOf(grid, cell, top);
             if (surface == RimSurface.None || surface == RimSurface.Floor
                 || IsNaturalRock(cell.GetEdifice(map)) || map.fogGrid.IsFogged(cell))
             {
@@ -608,12 +618,8 @@ namespace AsAboveSoBelow
             {
                 return true;
             }
-            if (Linked(map, cell + IntVec3.North) && Linked(map, cell + IntVec3.East)
-                && Linked(map, cell + IntVec3.South) && Linked(map, cell + IntVec3.West))
-            {
-                return false;
-            }
-            return HasAtlasRock(map, bands, cell);
+            return !(Linked(map, cell + IntVec3.North) && Linked(map, cell + IntVec3.East)
+                && Linked(map, cell + IntVec3.South) && Linked(map, cell + IntVec3.West));
         }
 
         /// <summary>True when the rock the cap draws on <paramref name="cell"/> (the rock of the
@@ -973,10 +979,11 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>A cell whose drawing takes its rock from the floor below (<see cref="CapRockAt"/>):
-        /// mass, or a ground rim tile. Not a built rooftop or a laid floor.</summary>
+        /// mass, or ground at a drop, whether or not that rock has an atlas, since a change below
+        /// can switch it. Not a built rooftop or a laid floor.</summary>
         internal static bool ReadsGroundRock(Map map, ABBandMap bands, IntVec3 c)
         {
-            return IsCapMassTerrain(map.terrainGrid.TerrainAt(c)) || IsRimTileCell(map, bands, c);
+            return CapSurfaceAt(map, bands, c, out _);
         }
 
         /// <summary>A cell the cap draws an edge tile on.</summary>
