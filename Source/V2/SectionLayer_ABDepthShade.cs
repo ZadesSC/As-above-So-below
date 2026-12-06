@@ -52,6 +52,7 @@ namespace AsAboveSoBelow
             public readonly int[] vertexBand = new int[(2 * 17 + 1) * (2 * 17 + 1)];
             public readonly int[] vertexBandWallTop = new int[(2 * 17 + 1) * (2 * 17 + 1)];
             public readonly int[] castSums = new int[(Side + 1) * (Side + 1)];
+            public readonly int[] flatDim = new int[17 * 17];
         }
 
         [ThreadStatic]
@@ -78,6 +79,13 @@ namespace AsAboveSoBelow
 
         /// <summary>Summed-area table of <see cref="casts"/>, to skip cells with no caster in reach.</summary>
         private static int[] castSums => S.castSums;
+
+        /// <summary>Per section cell: the brightness of its flat dimming quad, or -1 for none.</summary>
+        private static int[] flatDim => S.flatDim;
+
+        /// <summary>Dev switch: off draws one flat dimming quad per cell instead of merged
+        /// rectangles. The look is the same either way.</summary>
+        internal static bool MergeFlatQuads = true;
 
         private static readonly Vector2[] FanPoints =
         {
@@ -185,6 +193,12 @@ namespace AsAboveSoBelow
 
                 LayerSubMesh sub = GetSubMesh(MatBases.EdgeShadow);
                 LayerSubMesh rimSub = null;
+                int[] flat = flatDim;
+                bool anyFlat = false;
+                for (int i = 0; i < flat.Length; i++)
+                {
+                    flat[i] = -1;
+                }
                 float y = Altitude;
                 float rimY = AltitudeLayer.Floor.AltitudeFor() - RimDepthBias;
                 int slot = bands.Slot;
@@ -221,10 +235,11 @@ namespace AsAboveSoBelow
                     bool nearCaster = CastersAround(cell.x - originX, cell.z - originZ) > 0;
                     if (!nearCaster)
                     {
-                        // Dimming only: one flat quad.
+                        // Dimming only: a flat quad, merged with its neighbours below.
                         if (dim < 1f)
                         {
-                            AddFlatQuad(sub, cell, y, (byte)Mathf.RoundToInt(255f * dim));
+                            flat[(cell.z - rect.minZ) * 17 + cell.x - rect.minX] = Mathf.RoundToInt(255f * dim);
+                            anyFlat = true;
                         }
                         continue;
                     }
@@ -251,6 +266,10 @@ namespace AsAboveSoBelow
                     {
                         ABNineFan.AddFan(sub, cell.x, cell.z, y, fanColors);
                     }
+                }
+                if (anyFlat)
+                {
+                    EmitFlatQuads(sub, rect, y, flat);
                 }
                 if (sub.verts.Count > 0 || rimSub != null)
                 {
@@ -318,14 +337,71 @@ namespace AsAboveSoBelow
             return false;
         }
 
+        /// <summary>The flat dimming quads in <paramref name="flat"/> (brightness per section
+        /// cell, -1 for none), merged greedily into rectangles of one brightness: the same
+        /// cells in the same colour, in far fewer vertices.</summary>
+        private static void EmitFlatQuads(LayerSubMesh sub, CellRect rect, float y, int[] flat)
+        {
+            int w = rect.Width, h = rect.Height;
+            for (int z = 0; z < h; z++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int b = flat[z * 17 + x];
+                    if (b < 0)
+                    {
+                        continue;
+                    }
+                    int x1 = x + 1;
+                    int z1 = z + 1;
+                    if (MergeFlatQuads)
+                    {
+                        while (x1 < w && flat[z * 17 + x1] == b)
+                        {
+                            x1++;
+                        }
+                        while (z1 < h && RowIs(flat, z1, x, x1, b))
+                        {
+                            z1++;
+                        }
+                    }
+                    for (int zz = z; zz < z1; zz++)
+                    {
+                        for (int xx = x; xx < x1; xx++)
+                        {
+                            flat[zz * 17 + xx] = -1;
+                        }
+                    }
+                    AddFlatQuad(sub, rect.minX + x, rect.minZ + z, rect.minX + x1, rect.minZ + z1, y, (byte)b);
+                }
+            }
+        }
+
+        private static bool RowIs(int[] flat, int z, int x0, int x1, int b)
+        {
+            for (int x = x0; x < x1; x++)
+            {
+                if (flat[z * 17 + x] != b)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         private static void AddFlatQuad(LayerSubMesh sub, IntVec3 c, float y, byte b)
+        {
+            AddFlatQuad(sub, c.x, c.z, c.x + 1, c.z + 1, y, b);
+        }
+
+        private static void AddFlatQuad(LayerSubMesh sub, int x0, int z0, int x1, int z1, float y, byte b)
         {
             Color32 col = new Color32(b, b, b, byte.MaxValue);
             int n = sub.verts.Count;
-            sub.verts.Add(new Vector3(c.x, y, c.z));
-            sub.verts.Add(new Vector3(c.x, y, c.z + 1));
-            sub.verts.Add(new Vector3(c.x + 1, y, c.z + 1));
-            sub.verts.Add(new Vector3(c.x + 1, y, c.z));
+            sub.verts.Add(new Vector3(x0, y, z0));
+            sub.verts.Add(new Vector3(x0, y, z1));
+            sub.verts.Add(new Vector3(x1, y, z1));
+            sub.verts.Add(new Vector3(x1, y, z0));
             for (int i = 0; i < 4; i++)
             {
                 sub.colors.Add(col);
