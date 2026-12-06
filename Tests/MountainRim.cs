@@ -2982,11 +2982,10 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             && t.description != null && t.description.StartsWith("The bare stone top of a thin rock roof"), new { t.label, t.description });
     }
 
-    /// <summary>A terrain change on floor +1 one cell in from a section's south-west corner dirties the shadow mask and
-    /// depth shade of the sections west, south and south-west of it on +1. Those private flags must not be mirrored up:
-    /// the matching sections on +2 stay clean, while the cell's own section on +2 is dirtied as usual. With a slot of
-    /// 128 (9 more than a multiple of 17), a south or north reach dirty within 8 rows of a +1 section edge mirrors into
-    /// the cell's own +2 section, so only the west probe can tell the two builds apart.</summary>
+    /// <summary>A terrain change on floor +1 one cell in from a section's west edge dirties the depth shade of the
+    /// section west of it on +1 (its dirty reach is 3 cells, and the cell is in the section's fourth row, so the
+    /// sections south of it are out of reach). That private flag must not be mirrored up: the matching sections on +2 stay clean, while the
+    /// cell's own section on +2 is dirtied as usual.</summary>
     static void NoMirrorOfReachFlags(Context c, Map map, ABBandMap bands, TerrainGrid tg, IntVec3 corner)
     {
         IntVec3 cell = new IntVec3(corner.x + 1, 0, corner.z + 3);
@@ -3013,7 +3012,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             // column); only the reach flags must stay on +1.
             ulong reach = (ulong)ABDefOf.AB_DepthShade | (ulong)ABDefOf.AB_ShadowMask;
             Check(c, "a terrain change on +1 near a section corner sends none of its private reach flags to the +2 sections they reach on +1",
-                own != 0 && dirty.All(f => (f & reach) == 0) && lowNeighbours.All(f => f != 0), new { own, upNeighbours = dirty, lowNeighbours });
+                own != 0 && dirty.All(f => (f & reach) == 0) && (lowNeighbours[0] & reach) != 0, new { own, upNeighbours = dirty, lowNeighbours });
         }
         finally
         {
