@@ -11,10 +11,10 @@ namespace AsAboveSoBelow
     /// snow and sand clears, the depth shade and the rock root fill ask the same cells
     /// several times per regeneration; this answers repeats from an array.
     ///
-    /// An answer holds until any MapMeshDirty call (on any map) or the next frame. Every
-    /// input of those tests (terrain, edifices, fog, the floor below) changes together with
-    /// a MapMeshDirty call, so a held answer is the live one. Main thread only; other
-    /// threads get null and compute live.
+    /// An answer holds until any MapMeshDirty call (on any map), a write that makes none
+    /// (gravship terrain removal, under-terrain writes; see ABSeeBelowDirty.cs), or the next
+    /// frame. An input changed by some other path without a dirty would be missed until the
+    /// next frame. Main thread only; other threads get null and compute live.
     /// </summary>
     internal sealed class ABCapMemo
     {
