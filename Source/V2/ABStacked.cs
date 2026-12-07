@@ -31,7 +31,9 @@ namespace AsAboveSoBelow
             && ABGuard.On(ABGuard.Rendering);
 
         /// <summary>0: enabled cameras with a target texture, rendered by the engine each frame.
-        /// 1: Camera.Render() called right after each floor's draw calls.</summary>
+        /// 1: Camera.Render() called right after each floor's draw calls.
+        /// 2: the mod's own Waylith render feature, recorded into the main frame's command
+        /// buffer. 3: the mod's own recording on the main thread, one submit, no wait.</summary>
         public static int Mechanism = 0;
 
         /// <summary>Render texture size as a fraction of the screen, for the floor right below
@@ -59,6 +61,14 @@ namespace AsAboveSoBelow
         /// <summary>Dev bisect: 1 skips the lower floors' draw calls, 2 leaves their cameras
         /// off, 3 leaves out the image quads.</summary>
         public static int Bisect;
+
+        /// <summary>0: every floor with a see-through cell in view above it, drawn whole.
+        /// 1: only floors the view really reaches (ABStackedReach). 2: also draw only the
+        /// reached rectangle of each.</summary>
+        public static int Crop = 2;
+
+        /// <summary>With Crop 2, draw only the reached part of each image quad.</summary>
+        public static bool CropQuad = false;
 
         /// <summary>World sky overlay draws since the last reset (probe counter).</summary>
         public static int WeatherDraws;
@@ -90,6 +100,10 @@ namespace AsAboveSoBelow
             public Vector3 centre;
             public float halfW, halfH;
             public int lastFrame = -100;
+            // The part of the image in use (0..1 from the left and from the bottom), and its mesh.
+            public float u0, v0, u1 = 1f, v1 = 1f;
+            public Mesh quad;
+            public float qu0 = -1f, qv0, qu1, qv1;
         }
 
         private static readonly List<Floor> floors = new List<Floor>();
@@ -241,6 +255,7 @@ namespace AsAboveSoBelow
         {
             LastFloors = 0;
             LastPassTicks = 0;
+            ABStackedWaylith.Requests.Clear();
             if (!On || InBandPass || map == null || map != Find.CurrentMap || !WorldRendererUtility.DrawingMap)
             {
                 DisableCameras(0);
@@ -256,7 +271,11 @@ namespace AsAboveSoBelow
             }
             int viewBand = ABBandView.RenderBand(map);
             CellRect view = driver.CurrentViewRect;
-            int lowest = viewBand > 0 && bands.AnyUnfoggedBelow(viewBand) ? LowestSeen(map, bands, viewBand, view) : viewBand;
+            int lowest = viewBand;
+            if (viewBand > 0 && bands.AnyUnfoggedBelow(viewBand))
+            {
+                lowest = Crop >= 1 ? ABStackedReach.Compute(map, bands, viewBand, view) : LowestSeen(map, bands, viewBand, view);
+            }
             if (lowest >= viewBand)
             {
                 DisableCameras(0);
@@ -290,6 +309,20 @@ namespace AsAboveSoBelow
                         }
                         CellRect r = new CellRect(view.minX, view.minZ + dz, view.Width, view.Height);
                         r.ClipInsideRect(bands.RectOfBand(b));
+                        f.u0 = 0f; f.v0 = 0f; f.u1 = 1f; f.v1 = 1f;
+                        if (Crop >= 2)
+                        {
+                            // The reached cells and one more, for edge fades. Things are drawn
+                            // from further out, so large sprites don't pop at the crop's edge.
+                            CellRect reach = ABStackedReach.Rect[b].ExpandedBy(1);
+                            f.u0 = Mathf.Clamp01((reach.minX - (camPos.x - halfW)) / (2f * halfW));
+                            f.u1 = Mathf.Clamp01((reach.maxX + 1 - (camPos.x - halfW)) / (2f * halfW));
+                            f.v0 = Mathf.Clamp01((reach.minZ - (camPos.z + dz - halfH)) / (2f * halfH));
+                            f.v1 = Mathf.Clamp01((reach.maxZ + 1 - (camPos.z + dz - halfH)) / (2f * halfH));
+                            CellRect wide = reach.ExpandedBy(4);
+                            wide.ClipInsideRect(r);
+                            r = wide;
+                        }
                         PassRect = r;
                         InBandPass = true;
                         try
@@ -316,7 +349,18 @@ namespace AsAboveSoBelow
                         f.cam.depth = -100 + b;
                         f.cam.cullingMask = ~((1 << WeatherLayer) | SkyLayers);
                         f.go.transform.position = new Vector3(camPos.x, TopY, camPos.z + dz);
-                        if (Mechanism == 1)
+                        if (Mechanism >= 2 && ABStackedWaylith.Ensure())
+                        {
+                            f.cam.enabled = false;
+                            ABStackedWaylith.Requests.Add(new ABStackedWaylith.Request
+                            {
+                                cam = f.cam, rt = f.rt, clear = sky,
+                                minX = r.minX - 2f, maxX = r.maxX + 3f, minZ = r.minZ - 2f, maxZ = r.maxZ + 3f,
+                                u0 = f.u0, v0 = f.v0, u1 = f.u1, v1 = f.v1,
+                            });
+                            ABStackedWaylith.RequestFrame = Time.frameCount;
+                        }
+                        else if (Mechanism == 1)
                         {
                             f.cam.enabled = false;
                             f.cam.Render();
@@ -413,6 +457,29 @@ namespace AsAboveSoBelow
                 return;
             }
             f.mat.color = new Color(dim, dim, dim, 1f);
+            if (Crop >= 2 && CropQuad && (f.u0 > 0f || f.v0 > 0f || f.u1 < 1f || f.v1 < 1f))
+            {
+                if (f.u1 <= f.u0 || f.v1 <= f.v0)
+                {
+                    return;
+                }
+                if (f.quad == null)
+                {
+                    f.quad = MakeQuad(false);
+                }
+                if (f.qu0 != f.u0 || f.qv0 != f.v0 || f.qu1 != f.u1 || f.qv1 != f.v1)
+                {
+                    f.quad.uv = new[] { new Vector2(f.u0, f.v0), new Vector2(f.u0, f.v1), new Vector2(f.u1, f.v1), new Vector2(f.u1, f.v0) };
+                    f.qu0 = f.u0; f.qv0 = f.v0; f.qu1 = f.u1; f.qv1 = f.v1;
+                }
+                float w = f.halfW * 2f, h = f.halfH * 2f;
+                float x0 = f.centre.x - f.halfW + f.u0 * w, x1 = f.centre.x - f.halfW + f.u1 * w;
+                float z0 = f.centre.z - f.halfH + f.v0 * h, z1 = f.centre.z - f.halfH + f.v1 * h;
+                Matrix4x4 part = Matrix4x4.TRS(new Vector3((x0 + x1) * 0.5f, QuadY, (z0 + z1) * 0.5f + slot), Quaternion.identity,
+                    new Vector3(x1 - x0, 1f, z1 - z0));
+                Graphics.DrawMesh(f.quad, part, f.mat, 0);
+                return;
+            }
             Matrix4x4 m = Matrix4x4.TRS(new Vector3(f.centre.x, QuadY, f.centre.z + slot), Quaternion.identity,
                 new Vector3(f.halfW * 2f, 1f, f.halfH * 2f));
             Graphics.DrawMesh(Quad(FlipV), m, f.mat, 0);

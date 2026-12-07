@@ -33,6 +33,31 @@
       <HintPath>$(RimWorldManagedDir)/Waylith.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <!-- The Waylith host and its Vulkan bindings, for the stacked rendering feature. -->
+    <Reference Include="RimWorld">
+      <HintPath>$(RimWorldManagedDir)/RimWorld.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Brutal.Vulkan">
+      <HintPath>$(RimWorldManagedDir)/Brutal.Vulkan.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Brutal.Vulkan.Abstractions">
+      <HintPath>$(RimWorldManagedDir)/Brutal.Vulkan.Abstractions.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Brutal.Core.Common">
+      <HintPath>$(RimWorldManagedDir)/Brutal.Core.Common.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Brutal.Core.Memory">
+      <HintPath>$(RimWorldManagedDir)/Brutal.Core.Memory.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Brutal.Core.Numerics">
+      <HintPath>$(RimWorldManagedDir)/Brutal.Core.Numerics.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="0Harmony">
       <HintPath>$(WorkshopDir)/2009463077/1.7/Assemblies/0Harmony.dll</HintPath>
       <Private>false</Private>
