@@ -44,6 +44,16 @@ using Verse.AI.Group;
 //   life      Images are released with no opening in view, in planet view, on another map and when stacked is
 //             switched off; a resize replaces them.
 //   interact  Click-through, selection, overlays, lift-target highlight, fleck mirror up and not down.
+//   brackets  The selection bracket and the targeting highlight of a thing below an opening draw over it (pixels).
+//   glow      Sun lamps and campfires below an opening are as bright through it as directly, day and night.
+//   modesave  Switching modes through the settings save while another map is current leaves this map as a
+//             fresh rebuild would, both ways.
+//   rim       A +2 ledge's fill follows a ground change seen through +1's open air, and every section within
+//             reach on every floor that can see a change gets the rim signal.
+//   outer     Another caller's capture during the frame keeps its draws and the frame's lower passes.
+//   water     Deep, shallow and moving water and a shore below an opening, against the direct view (reported).
+//   shadowfar Sun shadows from casters in sections only the lower pass's own shadow rect selects. Parameter
+//             nosunpatch=1 removes the rect fix to show the check failing without it.
 //   media     Screenshots for review (no checks).
 //   perf      Main-thread cost per frame, stacked against copies, at normal and full zoom-out from +1/+2/+3.
 public sealed class StackedFixture : FixtureProvider
@@ -241,6 +251,23 @@ public static class StackedPixels
         return n;
     }
 
+    /// <summary>Mean luminance in an area, 0..255.</summary>
+    public static double LumaMean(Image a, RectInt area)
+    {
+        if (a == null)
+            return -1;
+        float sx = a.w / (float)Screen.width, sy = a.h / (float)Screen.height;
+        int x0 = (int)(area.xMin * sx), x1 = (int)(area.xMax * sx), y0 = (int)(area.yMin * sy), y1 = (int)(area.yMax * sy);
+        double s = 0; int n = 0;
+        for (int y = Math.Max(0, y0); y < Math.Min(a.h, y1); y++)
+            for (int x = Math.Max(0, x0); x < Math.Min(a.w, x1); x++)
+            {
+                Color32 p = a.px[y * a.w + x];
+                s += 0.299 * p.r + 0.587 * p.g + 0.114 * p.b; n++;
+            }
+        return n == 0 ? -1 : s / n;
+    }
+
     /// <summary>Standard deviation of luminance in an area, 0..255.</summary>
     public static double LumaStd(Image a, RectInt area)
     {
@@ -383,7 +410,20 @@ public sealed class StackedRender : Rwtf.Scenario
     void Check(string label, bool pass, object data = null) { checks.Add((label, pass, data)); c.Event("stacked-check", new { label, pass, data }); }
     string Shot(string name) => Path.Combine(c.Output, name + ".png");
     void Add(StackedStep s) { steps.Add(s); }
-    void Mode(bool stacked) => ABStacked.Set(stacked);
+    // Through the settings save, as the checkbox does. Reflection keeps the adapter runnable on builds
+    // from before SetStackedRender, where the checkbox set the field and the baked-visual flag.
+    void Mode(bool stacked)
+    {
+        ABSettings s = ABMod.Settings;
+        MethodInfo set = AccessTools.Method(typeof(ABSettings), "SetStackedRender");
+        if (set != null) set.Invoke(s, new object[] { stacked });
+        else if (s.stackedRender != stacked)
+        {
+            s.stackedRender = stacked;
+            AccessTools.Field(typeof(ABSettings), "bakedVisualDirty").SetValue(null, true);
+        }
+        LoadedModManager.GetMod<ABMod>().WriteSettings();
+    }
     void Hour(int hour)
     {
         Find.TickManager.gameStartAbsTick = 10 * GenDate.TicksPerDay + hour * GenDate.TicksPerHour - Find.TickManager.TicksGame;
@@ -520,12 +560,12 @@ public sealed class StackedRender : Rwtf.Scenario
     void ZeroFlags() { foreach (Section sec in SectionsOf(m)) sec.TryUpdate(CellRect.Empty); }
 
     /// <summary>Sections per band above <paramref name="band"/> with dirty flags: any flag, and flags other
-    /// than AB_BelowThings.</summary>
+    /// than the rim-art signal (AB_StackedRim).</summary>
     object UpperDirty(int band, out int other, out int beyond)
     {
         other = 0; beyond = 0;
         var per = new List<object>();
-        ulong signal = ABDefOf.AB_BelowThings;
+        ulong signal = RimFlag;
         foreach (Section sec in SectionsOf(m))
         {
             int sb = b.BandOf(sec.botLeft + new IntVec3(8, 0, 8));
@@ -547,6 +587,13 @@ public sealed class StackedRender : Rwtf.Scenario
         string set = c.Parameter("set", "check");
         if (c.Parameter("shade", "1") == "0") ABStacked.DropShadow = false;
         if (c.Parameter("holes", "1") == "0") ABStacked.LightingHoles = false;
+        if (c.Parameter("nosunpatch", "0") == "1")
+        {
+            // Shows the shadow-rect checks fail without the fix.
+            MethodInfo rect = AccessTools.Method(AccessTools.TypeByName("Verse.SectionLayer_SunShadows"), "GetSunShadowsViewRect");
+            new Harmony("aasb.stacked-render.nosunpatch").Unpatch(rect, HarmonyPatchType.Prefix, "astryl.asabovesobelow");
+            c.Event("nosunpatch", new { left = Harmony.GetPatchInfo(rect)?.Prefixes.Select(x => x.owner).ToArray() });
+        }
         if (set.Contains("check")) AddCheck();
         if (set.Contains("hidden")) AddHidden();
         if (set.Contains("bugs")) AddBugs();
@@ -557,6 +604,13 @@ public sealed class StackedRender : Rwtf.Scenario
         if (set.Contains("switch")) AddSwitch();
         if (set.Contains("life")) AddLife();
         if (set.Contains("interact")) AddInteract();
+        if (set.Contains("glow")) AddGlow();
+        if (set.Contains("modesave")) AddModeSave();
+        if (set.Contains("rim")) AddRim();
+        if (set.Contains("outer")) AddOuter();
+        if (set.Contains("shadowfar")) AddShadowFar();
+        if (set.Contains("brackets")) AddBrackets();
+        if (set.Contains("water")) AddWater();
         if (set.Contains("media")) AddMedia();
         if (set.Contains("perf")) AddPerf();
         c.Event("steps", steps.Select(s => s.name).ToArray());
@@ -931,7 +985,7 @@ public sealed class StackedRender : Rwtf.Scenario
                     CellRect spot = CellRect.FromLimits(x.x, x.z, x.x + 1, x.z).MovedBy(step.ToIntVec2 * kk);
                     int n = StackedPixels.Diff(before, img, StackedPixels.Cells(spot), 2, out int total, out _);
                     Check("edit-up" + kk + ": a change below an opening shows on the second frame", n > total / 4 && total > 0, new { changed = n, total });
-                    Check("edit-up" + kk + ": nothing above is dirtied but the one-band rim signal", other == 0 && beyond == 0, new { other, beyond, dirty });
+                    Check("edit-up" + kk + ": nothing above is dirtied but the rim-art signal", other == 0, new { other, beyond, dirty });
                 },
             });
         }
@@ -1289,6 +1343,456 @@ public sealed class StackedRender : Rwtf.Scenario
                 Check("interact: a fleck above an open ceiling is mirrored into the view", up > 0, up);
             },
         });
+    }
+
+    // ---- fix round 1 (#146) ------------------------------------------------------------------------------
+
+    /// <summary>The rim-art dirty flag, or the older one on a build without it.</summary>
+    static ulong RimFlag => (ulong)(DefDatabase<MapMeshFlagDef>.GetNamedSilentFail("AB_StackedRim") ?? ABDefOf.AB_BelowThings);
+
+    /// <summary>The ground truth for staleness checks: every section of every map rebuilt, hidden lighting
+    /// overlays included.</summary>
+    static void FullRebuild()
+    {
+        foreach (Map map in Find.Maps)
+        {
+            map.mapDrawer.RegenerateEverythingNow();
+            foreach (Section sec in SectionsOf(map))
+                sec?.GetLayer(typeof(SectionLayer_LightingOverlay))?.Regenerate();
+        }
+    }
+
+    void DimOff(bool off)
+    {
+        if (off) { ABMod.Settings.depthFalloff = false; ABStacked.DropShadow = false; }
+        else { ABMod.Settings.depthFalloff = true; ABStacked.DropShadow = true; }
+    }
+
+    // glow: sun lamps and campfires below an opening are as bright through it as in the direct view.
+    void AddGlow()
+    {
+        IntVec3 g = Up(bug, -1);
+        foreach (string scene in new[] { "fires", "sunlamp" })
+            foreach (int hour in new[] { 12, 23 })
+            {
+                string sc = scene; int h = hour;
+                double direct = -1;
+                foreach (int k in new[] { 0, 1, 3 })
+                {
+                    int kk = k;
+                    if (kk > ups) continue;
+                    bool first = kk == 0 && h == 12;
+                    Add(new StackedStep
+                    {
+                        name = "glow-" + sc + "-h" + h + "-k" + k, band = s0 + kk, centre = Up(bug, kk - 1), size = 11f, settle = first ? 400 : 40,
+                        pre = () =>
+                        {
+                            DimOff(true);
+                            if (first)
+                            {
+                                Lay((o, lvl) => lvl == 0 ? TerrainDefOf.Concrete : ABDefOf.AB_OpenAir);
+                                if (sc == "fires")
+                                {
+                                    foreach (IntVec3 q in CellRect.CenteredOn(g, 2))
+                                    { IntVec3 o = q - g; if ((o.x + 10) % 2 == 0 && (o.z + 10) % 2 == 0) Spawn(m, "Campfire", q); }
+                                }
+                                else
+                                {
+                                    Thing bat = Spawn(m, "Battery", g + new IntVec3(-3, 0, 0));
+                                    bat?.TryGetComp<CompPowerBattery>()?.SetStoredEnergyPct(1f);
+                                    Spawn(m, "PowerConduit", g + new IntVec3(-2, 0, 0)); Spawn(m, "PowerConduit", g + new IntVec3(-1, 0, 0));
+                                    Spawn(m, "SunLamp", g); Spawn(m, "SunLamp", g + new IntVec3(2, 0, 2)); Spawn(m, "SunLamp", g + new IntVec3(2, 0, -2));
+                                }
+                                m.mapDrawer.RegenerateEverythingNow();
+                            }
+                            Hour(h);
+                        },
+                        check = img =>
+                        {
+                            RectInt area = StackedPixels.Cells(CellRect.CenteredOn(Up(bug, kk - 1), 3), 0.2f);
+                            double mean = StackedPixels.LumaMean(img, area);
+                            if (kk == 0) { direct = mean; c.Event("glow", new { scene = sc, hour = h, up = 0, mean }); return; }
+                            c.Event("glow", new { scene = sc, hour = h, up = kk, mean, direct });
+                            Check("glow-" + sc + "-h" + h + "-up" + kk + ": as bright through the opening as in the direct view",
+                                direct > 0 && Math.Abs(mean - direct) <= 3 + 0.04 * direct, new { mean, direct });
+                        },
+                        post = () => DimOff(false),
+                    });
+                }
+            }
+    }
+
+    // modesave: switching modes from the settings while another map is current leaves this map as a
+    // fresh rebuild would.
+    void AddModeSave()
+    {
+        IntVec3 g = Up(bug, -1);
+        RectInt area = default;
+        StackedPixels.Image seen = null;
+        void Away(bool to) => Add(new StackedStep
+        {
+            name = "modesave-away-" + (to ? "stacked" : "copies"), band = -1, settle = 20, shot = false,
+            pre = () =>
+            {
+                if (StackedFixture.Other == null) return;
+                c.ReleaseForNativeTransition();
+                Current.Game.CurrentMap = StackedFixture.Other;
+                Mode(to);
+            },
+            post = () =>
+            {
+                Current.Game.CurrentMap = m;
+                c.AcquireNativeMap();
+                c.ConfigureEnvironment(new EnvironmentPolicy { Weather = "Clear", Storyteller = false, RandomDiseases = false, RandomMentalStates = false, SuppressWildlife = true });
+            },
+        });
+        void Pair(string label)
+        {
+            Add(new StackedStep
+            {
+                name = "modesave-" + label, band = s0 + 1, centre = bug, size = 11f, settle = 30,
+                pre = () => DimOff(true),
+                check = img => { seen = img; area = StackedPixels.Cells(CellRect.CenteredOn(bug, 4), 0.2f); },
+            });
+            Add(new StackedStep
+            {
+                name = "modesave-" + label + "-fresh", band = s0 + 1, centre = bug, size = 11f, settle = 30,
+                pre = FullRebuild,
+                check = img =>
+                {
+                    int n = StackedPixels.Diff(seen, img, area, 4, out int total, out int exact);
+                    c.Event("modesave", new { label, changed = n, exact, total, stacked = ABStacked.On });
+                    Check("modesave-" + label + ": this map looks as a fresh rebuild does", total > 0 && n <= total / 200, new { changed = n, exact, total });
+                },
+                post = () => DimOff(false),
+            });
+        }
+        Add(new StackedStep
+        {
+            name = "modesave-build", band = s0 + 1, centre = bug, size = 11f, settle = 20, shot = false,
+            pre = () =>
+            {
+                Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : lvl == 1 ? (o.x <= 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir);
+                Spawn(m, "Stool", g + new IntVec3(2, 0, 0));
+                Spawn(m, "TorchLamp", g + new IntVec3(3, 0, 2));
+                Hour(21);
+                Mode(true);
+                FullRebuild();
+            },
+        });
+        Away(false);
+        Pair("copies");
+        Away(true);
+        Pair("stacked");
+        Add(new StackedStep { name = "modesave-end", band = s0 + 1, centre = bug, settle = 2, shot = false, pre = () => Hour(12) });
+    }
+
+    // rim: a ground change seen by a +2 ledge through open air on +1 repaints the ledge's fill, and every
+    // section of every floor that can see it gets the rim signal.
+    void AddRim()
+    {
+        IntVec3 rim = Up(bug, 1), ground = Up(bug, -1) + IntVec3.South;
+        IntVec3 centre = Up(rim, 1);
+        StackedPixels.Image changed = null;
+        RectInt area = default;
+        Add(new StackedStep
+        {
+            name = "rim-base", band = s0 + 3, centre = centre, size = 11f, settle = 24,
+            pre = () =>
+            {
+                DimOff(true);
+                Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : (lvl == 2 && o == IntVec3.Zero ? ABDefOf.AB_MountainTop : ABDefOf.AB_OpenAir));
+                FullRebuild();
+            },
+        });
+        Add(new StackedStep
+        {
+            name = "rim-changed", band = s0 + 3, centre = centre, size = 11f, settle = 24,
+            pre = () => m.terrainGrid.SetTerrain(ground, TerrainDefOf.Concrete),
+            check = img => { changed = img; area = StackedPixels.Cells(CellRect.CenteredOn(centre, 2), 0f); },
+        });
+        Add(new StackedStep
+        {
+            name = "rim-fresh", band = s0 + 3, centre = centre, size = 11f, settle = 24,
+            pre = FullRebuild,
+            check = img =>
+            {
+                int n = StackedPixels.Diff(changed, img, area, 4, out int total, out int exact);
+                c.Event("rim", new { changed = n, exact, total });
+                Check("rim: a +2 ledge's fill follows a ground change seen through +1's open air", total > 0 && n == 0, new { changed = n, exact, total });
+            },
+        });
+        Add(new StackedStep
+        {
+            name = "rim-signal", band = s0 + 3, centre = centre, size = 11f, settle = 2, shot = false,
+            pre = () =>
+            {
+                // A cell whose reach crosses a section line where there is one nearby.
+                IntVec3 g2 = CellRect.CenteredOn(Up(bug, -1), 3).Cells.OrderBy(q => Math.Min(q.x % 17, 16 - q.x % 17) + Math.Min(q.z % 17, 16 - q.z % 17)).First();
+                ZeroFlags();
+                m.terrainGrid.SetTerrain(g2, m.terrainGrid.TerrainAt(g2) == TerrainDefOf.Concrete ? TerrainDefOf.WoodPlankFloor : TerrainDefOf.Concrete);
+                var missing = new List<string>();
+                int sectionsChecked = 0;
+                for (int k = 1; k <= ups; k++)
+                {
+                    CellRect r = CellRect.CenteredOn(Up(g2, k), 2).ClipInsideMap(m);
+                    var seen = new HashSet<Section>();
+                    foreach (IntVec3 q in r)
+                    {
+                        Section sec = m.mapDrawer.SectionAt(q);
+                        if (!seen.Add(sec)) continue;
+                        sectionsChecked++;
+                        if ((sec.dirtyFlags & RimFlag) == 0) missing.Add("+" + k + " " + sec.botLeft);
+                    }
+                }
+                c.Event("rim-signal", new { cell = g2.ToString(), sectionsChecked, missing });
+                Check("rim: every section within reach on every floor that can see the change gets the rim signal", missing.Count == 0, new { cell = g2.ToString(), sectionsChecked, missing });
+            },
+            post = () => DimOff(false),
+        });
+    }
+
+    // outer: another caller's capture during the frame keeps its own target and the frame's lower passes.
+    void AddOuter()
+    {
+        IntVec3 g = Up(bug, -1);
+        Material mark = new Material(MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, Color.magenta, 3490));
+        float y = AltitudeLayer.MoteOverhead.AltitudeFor();
+        Vector3 at0 = new Vector3(g.x + 1.5f, y, g.z + 0.5f);
+        bool Magenta(Color32 p) => p.r > 70 && p.b > 70 && p.g < 40 && Math.Abs(p.r - p.b) < 40;
+        StackedDraws.Install();
+        // Drawn only in the ground floor's own pass.
+        // The marker moves one cell east while the other caller captures: a lower pass that did not run
+        // leaves it in the old place.
+        Vector3 offset = Vector3.zero;
+        Action marker = () =>
+        {
+            if (ABStacked.InPassNow && ABStacked.PassRectNow.Contains(g))
+                Graphics.DrawMesh(MeshPool.plane10, Matrix4x4.TRS(at0 + offset, Quaternion.identity, Vector3.one * 0.8f), mark, 0);
+        };
+        int baseCount = -1, minKept = int.MaxValue, outerItems = 0, frames = 0;
+        Action secondary = () =>
+        {
+            int before = ABStackedWaylith.Requests.Count;
+            var list = new List<Waylith.Rendering.MeshDrawCommand>();
+            using (Waylith.Rendering.MeshDrawSubmission.BeginCapture(list))
+            {
+                m.dynamicDrawManager.DrawDynamicThings();
+                // Issued after the drawing: the capture must still be the caller's own.
+                Graphics.DrawMesh(MeshPool.plane10, Matrix4x4.TRS(at0 + new Vector3(0, 0, 3), Quaternion.identity, Vector3.one), mark, 0);
+            }
+            int after = ABStackedWaylith.Requests.Count;
+            if (before > 0) minKept = Math.Min(minKept, after - before);
+            outerItems = Math.Max(outerItems, list.Count);
+            frames++;
+        };
+        RectInt Spot() { Vector3 p = at0 + offset + new Vector3(0, 0, ups * b.Slot); return StackedPixels.ScreenRect(p.x - 0.3f, p.z - 0.3f, p.x + 0.3f, p.z + 0.3f); }
+        Add(new StackedStep
+        {
+            name = "outer-normal", band = s0 + ups, centre = Up(bug, ups - 1), size = 11f, settle = 14,
+            pre = () => { Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir); StackedDraws.inDynamic = marker; },
+            check = img => { baseCount = StackedPixels.Count(img, Spot(), Magenta); c.Event("outer", new { phase = "normal", count = baseCount }); },
+        });
+        Add(new StackedStep
+        {
+            name = "outer-capture", band = s0 + ups, centre = Up(bug, ups - 1), size = 11f, settle = 14,
+            pre = () => { StackedDraws.afterMap = secondary; offset = new Vector3(1, 0, 0); },
+            check = img =>
+            {
+                int n = StackedPixels.Count(img, Spot(), Magenta);
+                c.Event("outer", new { phase = "capture", count = n, baseCount, minKept, outerItems, frames });
+                Check("outer: the frame's lower passes survive another caller's capture", baseCount > 20 && n >= baseCount * 0.9, new { count = n, baseCount });
+                Check("outer: the frame's requests are kept", frames > 0 && minKept == 0, new { minKept, frames });
+                Check("outer: the other caller's capture still receives its own draw after the frame's drawing", outerItems > 0, outerItems);
+            },
+            post = () => StackedDraws.afterMap = null,
+        });
+        Add(new StackedStep
+        {
+            name = "outer-resume", band = s0 + ups, centre = Up(bug, ups - 1), size = 11f, settle = 14,
+            check = img =>
+            {
+                int n = StackedPixels.Count(img, Spot(), Magenta);
+                Check("outer: lower passes after the capture stops", n >= baseCount * 0.9 && baseCount > 20, new { count = n, baseCount });
+            },
+            post = () => StackedDraws.inDynamic = null,
+        });
+    }
+
+    // shadowfar: casters in a section that only the lower pass's own sun-shadow rect selects, and the rect
+    // itself. Walls cast at most about 7.5 cells, so their shade only just reaches the opening; the rect
+    // check is the one that fails without the fix.
+    void AddShadowFar()
+    {
+        IntVec3 hole = new IntVec3(at.x + 26, 0, at.z + 45);
+        if (!b.RectOfBand(s0).ContractedBy(14).Contains(hole)) hole = new IntVec3(at.x - 26, 0, at.z + 45);
+        // A one-cell opening six cells short of a section's east edge: the pass draws whole sections out
+        // to six cells from it, so the walls seven cells east are in a section only its sun-shadow rect selects.
+        hole = new IntVec3(hole.x - ((hole.x % 17) - 10), 0, hole.z);
+        int top = ups, low = ups - 1;
+        Action build = () =>
+        {
+            foreach (int k in new[] { low, top })
+                foreach (IntVec3 q in CellRect.CenteredOn(Up(hole, k), 13).ClipInsideMap(m))
+                {
+                    foreach (Thing t in q.GetThingList(m).ToList()) if (!t.Destroyed && (t.def.destroyable || t is Pawn)) t.Destroy(DestroyMode.Vanish);
+                    IntVec3 gq = q - step * k;
+                    TerrainDef want = k == top && gq == hole ? ABDefOf.AB_OpenAir : TerrainDefOf.WoodPlankFloor;
+                    if (m.terrainGrid.TerrainAt(q) != want) m.terrainGrid.SetTerrain(q, want);
+                    m.roofGrid.SetRoof(q, null);
+                    m.fogGrid.Unfog(q);
+                }
+            IntVec3 l = Up(hole, low);
+            for (int dz = -4; dz <= 4; dz++)
+                foreach (int dx in new[] { 7, 8 })
+                    Spawn(m, "Wall", new IntVec3(l.x + dx, 0, l.z + dz), ThingDefOf.Steel);
+            m.mapDrawer.RegenerateEverythingNow();
+        };
+        RectInt Area(int k) => StackedPixels.Cells(CellRect.SingleCell(Up(hole, k)), 0.15f);
+        bool reaches = false;
+        MethodInfo sunRect = AccessTools.Method(AccessTools.TypeByName("Verse.SectionLayer_SunShadows"), "GetSunShadowsViewRect");
+        int rectQueries = 0, rectWrong = 0; string lastWrong = null;
+        foreach (int hour in new[] { 12, 5, 6, 18, 19 })
+        {
+            int h = hour;
+            StackedPixels.Image direct = null;
+            Add(new StackedStep
+            {
+                name = "shadowfar-h" + h + "-direct", band = s0 + low, centre = Up(hole, low), size = 11f, settle = 16,
+                pre = () => { if (h == 12) { StackedDraws.Install(); build(); } DimOff(true); Hour(h); },
+                check = img =>
+                {
+                    direct = img;
+                    // Shade in the opening: darker than the same floor 8 cells north, out of the walls' reach.
+                    double inHole = StackedPixels.LumaMean(img, Area(low));
+                    double clear = StackedPixels.LumaMean(img, StackedPixels.Cells(CellRect.SingleCell(Up(hole, low) + new IntVec3(0, 0, 8)), 0.15f));
+                    if (inHole < clear - 5) reaches = true;
+                    c.Event("shadowfar-direct", new { hour = h, inHole, clear, hole = hole.ToString(), vector = GenCelestial.GetLightSourceInfo(m, GenCelestial.LightType.Shadow).vector.ToString() });
+                },
+            });
+            Add(new StackedStep
+            {
+                name = "shadowfar-h" + h + "-up", band = s0 + top, centre = Up(hole, top), size = 11f, settle = 16,
+                check = img =>
+                {
+                    int n = StackedPixels.Diff(direct, img, Area(top), 8, out int total, out int exact);
+                    c.Event("shadowfar", new { hour = h, changed = n, exact, total, pass = ABStacked.PassRectNow.ToString() });
+                    Check("shadowfar-h" + h + ": the opening shows the floor below as its direct view does", total > 0 && n <= total / 50, new { changed = n, exact, total });
+                },
+                pre = () =>
+                {
+                    StackedDraws.inDynamic = () =>
+                    {
+                        if (!ABStacked.InPassNow) return;
+                        // The query DrawSections makes for the sections outside the pass's area.
+                        CellRect asked = ABStacked.PassRectNow.ExpandedBy(1).ClipInsideMap(m);
+                        CellRect got = (CellRect)sunRect.Invoke(null, new object[] { m, asked });
+                        rectQueries++;
+                        if (!got.Contains(asked.CenterCell)) { rectWrong++; lastWrong = asked + " -> " + got; }
+                    };
+                },
+                post = () =>
+                {
+                    StackedDraws.inDynamic = null;
+                    DimOff(false);
+                    if (h == 19)
+                    {
+                        Hour(12);
+                        c.Event("shadowfar-rect", new { rectQueries, rectWrong, lastWrong, reaches });
+                        Check("shadowfar: inside a lower pass the sun-shadow view rect is the pass's own, not the frame's first",
+                            rectQueries > 0 && rectWrong == 0, new { rectQueries, rectWrong, lastWrong });
+                    }
+                },
+            });
+        }
+    }
+
+    // brackets: the selection bracket and the targeting highlight of a thing below an opening draw over it.
+    void AddBrackets()
+    {
+        IntVec3 g = Up(bug, -1), spot = g + new IntVec3(2, 0, 0);
+        Thing item = null;
+        StackedPixels.Image none = null;
+        RectInt Near(float pad) { IntVec3 v = Up(spot, 1); return StackedPixels.ScreenRect(v.x - pad, v.z - pad, v.x + 1 + pad, v.z + 1 + pad); }
+        Add(new StackedStep
+        {
+            name = "bracket-none", band = s0 + 1, centre = bug, size = 11f, settle = 20, ui = true,
+            pre = () =>
+            {
+                Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : lvl == 1 ? (o.x <= 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir);
+                item = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Steel), spot, m);
+                Find.Selector.ClearSelection();
+            },
+            check = img => none = img,
+        });
+        foreach (string what in new[] { "selected", "highlight" })
+        {
+            string w = what;
+            Add(new StackedStep
+            {
+                name = "bracket-" + w, band = s0 + 1, centre = bug, size = 11f, settle = 20, ui = true,
+                pre = () => { if (w == "selected") Find.Selector.Select(item, false, false); },
+                each = () =>
+                {
+                    if (w != "highlight" || item == null) return;
+                    MethodInfo hl = AccessTools.Method(typeof(GenDraw), "DrawTargetingHighlight_Thing");
+                    hl?.Invoke(null, new object[] { item });
+                },
+                check = img =>
+                {
+                    int near = StackedPixels.Diff(none, img, Near(0.6f), 16, out int tNear, out _);
+                    int ring = StackedPixels.Diff(none, img, Near(3f), 16, out int tRing, out _) - near;
+                    c.Event("bracket", new { what = w, near, tNear, ring, tRing });
+                    Check("bracket-" + w + ": drawn over the thing through the opening", near > 20 && ring <= near / 4, new { near, ring });
+                },
+                post = () => Find.Selector.ClearSelection(),
+            });
+        }
+    }
+
+    // water: deep, shallow and moving water and a shore below an opening against the direct view (the
+    // owner's check of the missing WaterDepth pass; reported, not asserted).
+    void AddWater()
+    {
+        IntVec3 g = Up(bug, -1);
+        TerrainDef moving = DefDatabase<TerrainDef>.GetNamedSilentFail("WaterMovingShallow") ?? TerrainDefOf.WaterShallow;
+        TerrainDef Band(IntVec3 o) => o.x <= -3 ? TerrainDefOf.WaterDeep : o.x <= -1 ? TerrainDefOf.WaterShallow : o.x <= 1 ? moving : TerrainDefOf.Soil;
+        var regions = new (string name, CellRect r)[]
+        {
+            ("deep", CellRect.FromLimits(g.x - 4, g.z - 3, g.x - 3, g.z + 3)),
+            ("shallow", CellRect.FromLimits(g.x - 2, g.z - 3, g.x - 1, g.z + 3)),
+            ("moving", CellRect.FromLimits(g.x, g.z - 3, g.x + 1, g.z + 3)),
+            ("shore", CellRect.FromLimits(g.x + 1, g.z - 3, g.x + 2, g.z + 3)),
+        };
+        foreach (int hour in new[] { 12, 22 })
+        {
+            int h = hour;
+            var direct = new Dictionary<string, double>();
+            foreach (int k in new[] { 0, 1, 3 })
+            {
+                int kk = k;
+                if (kk > ups) continue;
+                Add(new StackedStep
+                {
+                    name = "water-h" + h + "-k" + k, band = s0 + kk, centre = Up(bug, kk - 1), size = 11f, settle = kk == 0 && h == 12 ? 60 : 30,
+                    pre = () =>
+                    {
+                        DimOff(true);
+                        if (kk == 0 && h == 12) { Lay((o, lvl) => lvl == 0 ? Band(o) : ABDefOf.AB_OpenAir); m.mapDrawer.RegenerateEverythingNow(); }
+                        Hour(h);
+                    },
+                    check = img =>
+                    {
+                        var means = new Dictionary<string, double>();
+                        foreach (var (name, r) in regions)
+                            means[name] = Math.Round(StackedPixels.LumaMean(img, StackedPixels.Cells(r.MovedBy(step.ToIntVec2 * kk), 0.2f)), 2);
+                        if (kk == 0) foreach (var kv in means) direct[kv.Key] = kv.Value;
+                        c.Event("water", new { hour = h, up = kk, means, direct = kk == 0 ? null : direct });
+                    },
+                    post = () => DimOff(false),
+                });
+            }
+        }
     }
 
     // ---- media -------------------------------------------------------------------------------------------
