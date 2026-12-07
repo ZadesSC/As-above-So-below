@@ -14,11 +14,10 @@ namespace AsAboveSoBelow
     /// SPIKE: stacked rendering of the floors below the viewed one.
     ///
     /// Each lower floor that can be seen is drawn by vanilla itself (its section meshes and its
-    /// per-frame drawing) at its own place on the map, and a camera aimed at the area under the
-    /// current view renders it into a render texture. The texture is then drawn as one quad
+    /// per-frame drawing) at its own place on the map, into a render texture, by the mod's own
+    /// render pass (<see cref="ABStackedWaylith"/>). The texture is then drawn as one quad
     /// under the terrain of the floor above it, so it shows through that floor's open-air
-    /// cells. Floors nest: the image of floor L-1 is drawn under floor L before floor L's own
-    /// camera renders, deepest first.
+    /// cells. Floors nest: the image of floor L-1 is drawn into floor L's pass, deepest first.
     ///
     /// While this is on, the copy layers and the below-things pass are off (see the
     /// <see cref="On"/> checks in those files).
@@ -33,15 +32,15 @@ namespace AsAboveSoBelow
         /// <summary>0: enabled cameras with a target texture, rendered by the engine each frame.
         /// 1: Camera.Render() called right after each floor's draw calls.
         /// 2: the mod's own Waylith render feature, recorded into the main frame's command
-        /// buffer. 3: the mod's own recording on the main thread, one submit, no wait.</summary>
-        public static int Mechanism = 0;
+        /// buffer. With 2, a game build the feature can't run on leaves the floors blank.</summary>
+        public static int Mechanism = 2;
 
         /// <summary>Render texture size as a fraction of the screen, for the floor right below
         /// the view and for deeper floors.</summary>
         public static float Scale = 1f;
         public static float DeepScale = 1f;
 
-        /// <summary>Deeper floors (two or more below the view) redraw every this many frames.</summary>
+        /// <summary>Unused since part 3: every floor redraws every frame.</summary>
         public static int DeepEvery = 1;
 
         /// <summary>Dimming as a tint on each floor's image. Off leaves the image untinted.</summary>
@@ -81,6 +80,10 @@ namespace AsAboveSoBelow
         /// returns <see cref="PassRect"/> meanwhile.</summary>
         internal static bool InBandPass;
         internal static CellRect PassRect;
+
+        // For the probe.
+        public static bool InPassNow => InBandPass;
+        public static CellRect PassRectNow => PassRect;
 
         // Timing of the last frame's lower-floor passes, in ticks, for the perf probe.
         public static long LastPassTicks;
@@ -150,9 +153,9 @@ namespace AsAboveSoBelow
             }
             if (f.rt != null)
             {
+                // Frames in flight may still draw into it.
                 f.cam.targetTexture = null;
-                f.rt.Release();
-                UnityEngine.Object.Destroy(f.rt);
+                retiredTextures.Add((Time.frameCount, f.rt));
             }
             f.rt = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32);
             f.rt.name = "ABStacked" + floors.IndexOf(f);
@@ -165,6 +168,21 @@ namespace AsAboveSoBelow
                 f.mat.mainTexture = f.rt;
             }
             f.lastFrame = -100;
+        }
+
+        private static readonly List<(int frame, RenderTexture rt)> retiredTextures = new List<(int, RenderTexture)>();
+
+        private static void RetireTextures()
+        {
+            for (int i = retiredTextures.Count - 1; i >= 0; i--)
+            {
+                if (Time.frameCount - retiredTextures[i].frame > 4)
+                {
+                    retiredTextures[i].rt.Release();
+                    UnityEngine.Object.Destroy(retiredTextures[i].rt);
+                    retiredTextures.RemoveAt(i);
+                }
+            }
         }
 
         private static void EnsureMaterial(Floor f)
@@ -249,6 +267,21 @@ namespace AsAboveSoBelow
             return lowest;
         }
 
+        // Probe counters (ticks): our passes' section drawing, thing drawing and image quads,
+        // and the viewed floor's own section and thing drawing.
+        public static long SectionTicks, DynamicTicks, ImageTicks, ViewSectionTicks, ViewDynamicTicks;
+        public static int ThingsScanned, ThingsDrawn;
+        internal static long viewDynamicStart, viewSectionStart;
+
+        /// <summary>One walk of the map's drawn things for all lower floors, instead of one
+        /// vanilla DrawDynamicThings (a whole-map cull) per floor.</summary>
+        public static bool OneDynamic = false;
+
+        private static readonly CellRect[] passRects = new CellRect[ABStackedWaylith.MaxFloors];
+        private static readonly List<Thing>[] passThings = new List<Thing>[ABStackedWaylith.MaxFloors];
+        private static readonly AccessTools.FieldRef<DynamicDrawManager, List<Thing>> DrawThingsOf =
+            AccessTools.FieldRefAccess<DynamicDrawManager, List<Thing>>("drawThings");
+
         /// <summary>Issues the lower floors' draw calls and places their cameras and image
         /// quads. Called once a frame after the viewed floor's own drawing.</summary>
         internal static void DrawLowerFloors(Map map)
@@ -267,6 +300,13 @@ namespace AsAboveSoBelow
             if (bands == null || !bands.Banded || main == null || driver == null)
             {
                 DisableCameras(0);
+                return;
+            }
+            if (Mechanism == 2 && !ABStackedWaylith.Ensure())
+            {
+                // No other way to draw them is tried: the floors below stay blank.
+                DisableCameras(0);
+                ABStackedWaylith.TellPlayer();
                 return;
             }
             int viewBand = ABBandView.RenderBand(map);
@@ -289,8 +329,15 @@ namespace AsAboveSoBelow
             Color sky = map.skyManager.CurSky.colors.sky * new Color(0.13f, 0.13f, 0.13f, 1f);
             sky.a = 1f;
             float dim = TintImage ? SectionLayer_ABDepthShade.DimFor(1) : 1f;
+            bool own = Mechanism == 2;
+            bool once = OneDynamic && own;
             try
             {
+                RetireTextures();
+                if (own)
+                {
+                    ABStackedWaylith.BeginFrame();
+                }
                 for (int b = lowest; b < viewBand; b++)
                 {
                     int dz = (b - viewBand) * slot;
@@ -298,91 +345,110 @@ namespace AsAboveSoBelow
                     bool deep = b < viewBand - 1;
                     EnsureTexture(f, deep ? DeepScale : Scale);
                     EnsureMaterial(f);
-                    bool refresh = !deep || DeepEvery <= 1 || Time.frameCount - f.lastFrame >= DeepEvery;
-                    if (refresh)
+                    CellRect r = new CellRect(view.minX, view.minZ + dz, view.Width, view.Height);
+                    r.ClipInsideRect(bands.RectOfBand(b));
+                    f.u0 = 0f; f.v0 = 0f; f.u1 = 1f; f.v1 = 1f;
+                    if (Crop >= 2)
                     {
-                        // The floor under this one first, so this floor's camera sees it
+                        // The reached cells and one more, for edge fades. Things are drawn
+                        // from further out, so large sprites don't pop at the crop's edge.
+                        CellRect reach = ABStackedReach.Rect[b].ExpandedBy(1);
+                        f.u0 = Mathf.Clamp01((reach.minX - (camPos.x - halfW)) / (2f * halfW));
+                        f.u1 = Mathf.Clamp01((reach.maxX + 1 - (camPos.x - halfW)) / (2f * halfW));
+                        f.v0 = Mathf.Clamp01((reach.minZ - (camPos.z + dz - halfH)) / (2f * halfH));
+                        f.v1 = Mathf.Clamp01((reach.maxZ + 1 - (camPos.z + dz - halfH)) / (2f * halfH));
+                        CellRect wide = reach.ExpandedBy(4);
+                        wide.ClipInsideRect(r);
+                        r = wide;
+                    }
+                    passRects[b] = r;
+                    PassRect = r;
+                    InBandPass = true;
+                    if (own)
+                    {
+                        ABStackedWaylith.BeginFloor(b);
+                    }
+                    try
+                    {
+                        long t0 = Stopwatch.GetTimestamp();
+                        // The floor under this one first, so this floor's pass shows it
                         // through this floor's open-air cells.
                         if (b > lowest)
                         {
                             DrawImage(floors[b - 1], dim, slot);
                         }
-                        CellRect r = new CellRect(view.minX, view.minZ + dz, view.Width, view.Height);
-                        r.ClipInsideRect(bands.RectOfBand(b));
-                        f.u0 = 0f; f.v0 = 0f; f.u1 = 1f; f.v1 = 1f;
-                        if (Crop >= 2)
+                        long t1 = Stopwatch.GetTimestamp();
+                        ImageTicks += t1 - t0;
+                        if (Bisect != 1)
                         {
-                            // The reached cells and one more, for edge fades. Things are drawn
-                            // from further out, so large sprites don't pop at the crop's edge.
-                            CellRect reach = ABStackedReach.Rect[b].ExpandedBy(1);
-                            f.u0 = Mathf.Clamp01((reach.minX - (camPos.x - halfW)) / (2f * halfW));
-                            f.u1 = Mathf.Clamp01((reach.maxX + 1 - (camPos.x - halfW)) / (2f * halfW));
-                            f.v0 = Mathf.Clamp01((reach.minZ - (camPos.z + dz - halfH)) / (2f * halfH));
-                            f.v1 = Mathf.Clamp01((reach.maxZ + 1 - (camPos.z + dz - halfH)) / (2f * halfH));
-                            CellRect wide = reach.ExpandedBy(4);
-                            wide.ClipInsideRect(r);
-                            r = wide;
-                        }
-                        PassRect = r;
-                        InBandPass = true;
-                        try
-                        {
-                            if (Bisect != 1)
+                            DrawSections(map, r, own ? b : -1);
+                            long t2 = Stopwatch.GetTimestamp();
+                            SectionTicks += t2 - t1;
+                            if (!once)
                             {
-                                DrawSections(map, r);
                                 map.dynamicDrawManager.DrawDynamicThings();
+                                DynamicTicks += Stopwatch.GetTimestamp() - t2;
                             }
                         }
-                        finally
+                    }
+                    finally
+                    {
+                        InBandPass = false;
+                        if (own)
                         {
-                            InBandPass = false;
+                            ABStackedWaylith.EndFloor();
                         }
-                        f.centre = new Vector3(camPos.x, 0f, camPos.z + dz);
-                        f.halfW = halfW;
-                        f.halfH = halfH;
-                        f.lastFrame = Time.frameCount;
-                        f.cam.orthographicSize = halfH;
-                        f.cam.aspect = halfW / halfH;
-                        f.cam.nearClipPlane = 0.01f;
-                        f.cam.farClipPlane = TopY + 1f;
-                        f.cam.backgroundColor = sky;
-                        f.cam.depth = -100 + b;
-                        f.cam.cullingMask = ~((1 << WeatherLayer) | SkyLayers);
-                        f.go.transform.position = new Vector3(camPos.x, TopY, camPos.z + dz);
-                        if (Mechanism >= 2 && ABStackedWaylith.Ensure())
+                    }
+                    f.centre = new Vector3(camPos.x, 0f, camPos.z + dz);
+                    f.halfW = halfW;
+                    f.halfH = halfH;
+                    f.lastFrame = Time.frameCount;
+                    f.cam.orthographicSize = halfH;
+                    f.cam.aspect = halfW / halfH;
+                    f.cam.nearClipPlane = 0.01f;
+                    f.cam.farClipPlane = TopY + 1f;
+                    f.cam.backgroundColor = sky;
+                    f.cam.depth = -100 + b;
+                    f.cam.cullingMask = ~((1 << WeatherLayer) | SkyLayers);
+                    f.go.transform.position = new Vector3(camPos.x, TopY, camPos.z + dz);
+                    if (own)
+                    {
+                        f.cam.enabled = false;
+                        ABStackedWaylith.Requests.Add(new ABStackedWaylith.Request
                         {
-                            f.cam.enabled = false;
-                            ABStackedWaylith.Requests.Add(new ABStackedWaylith.Request
-                            {
-                                cam = f.cam, rt = f.rt, clear = sky,
-                                minX = r.minX - 2f, maxX = r.maxX + 3f, minZ = r.minZ - 2f, maxZ = r.maxZ + 3f,
-                                u0 = f.u0, v0 = f.v0, u1 = f.u1, v1 = f.v1,
-                            });
-                            ABStackedWaylith.RequestFrame = Time.frameCount;
-                        }
-                        else if (Mechanism == 1)
-                        {
-                            f.cam.enabled = false;
-                            f.cam.Render();
-                        }
-                        else
-                        {
-                            f.cam.enabled = Bisect != 2;
-                        }
+                            cam = f.cam, rt = f.rt, clear = sky, floor = b,
+                            minX = r.minX - 2f, maxX = r.maxX + 3f, minZ = r.minZ - 2f, maxZ = r.maxZ + 3f,
+                            u0 = f.u0, v0 = f.v0, u1 = f.u1, v1 = f.v1,
+                        });
+                        ABStackedWaylith.RequestFrame = Time.frameCount;
+                    }
+                    else if (Mechanism == 1)
+                    {
+                        f.cam.enabled = false;
+                        f.cam.Render();
                     }
                     else
                     {
-                        f.cam.enabled = false;
+                        f.cam.enabled = Bisect != 2;
                     }
                     LastFloors++;
                 }
+                if (once && Bisect != 1)
+                {
+                    long t3 = Stopwatch.GetTimestamp();
+                    DrawThingsOnce(map, lowest, viewBand);
+                    DynamicTicks += Stopwatch.GetTimestamp() - t3;
+                }
                 // The floor right below the view, under the viewed floor's terrain.
+                long t4 = Stopwatch.GetTimestamp();
                 DrawImage(floors[viewBand - 1], dim, slot);
+                ImageTicks += Stopwatch.GetTimestamp() - t4;
                 DisableCameras(viewBand, lowest);
             }
             catch (Exception e)
             {
                 InBandPass = false;
+                ABStackedWaylith.EndFloor();
                 ABGuard.Disable(ABGuard.Rendering, e, "stacked rendering");
             }
             LastPassTicks = Stopwatch.GetTimestamp() - start;
@@ -390,9 +456,120 @@ namespace AsAboveSoBelow
             PassFrames++;
         }
 
+        /// <summary>Draws the lower floors' things from one walk of the map's drawn things.
+        /// Follows vanilla's cull (fog, snow depth, draw bounds against the view grown by one
+        /// cell) but tests each thing only against the floors it could be on.</summary>
+        private static void DrawThingsOnce(Map map, int lowest, int viewBand)
+        {
+            List<Thing> things = DrawThingsOf(map.dynamicDrawManager);
+            int minZ = int.MaxValue, maxZ = int.MinValue;
+            for (int b = lowest; b < viewBand; b++)
+            {
+                if (passThings[b] == null)
+                {
+                    passThings[b] = new List<Thing>(256);
+                }
+                passThings[b].Clear();
+                CellRect r = passRects[b];
+                if (r.minZ < minZ) minZ = r.minZ;
+                if (r.maxZ > maxZ) maxZ = r.maxZ;
+            }
+            // Draw bounds reach at most this far from a thing's cell before the exact test.
+            const int Margin = 12;
+            minZ -= Margin;
+            maxZ += Margin;
+            FogGrid fog = map.fogGrid;
+            SnowGrid snow = map.snowGrid;
+            int count = things.Count;
+            ThingsScanned += count;
+            for (int i = 0; i < count; i++)
+            {
+                Thing t = things[i];
+                IntVec3 c = t.Position;
+                if (c.z < minZ || c.z > maxZ)
+                {
+                    continue;
+                }
+                for (int b = lowest; b < viewBand; b++)
+                {
+                    CellRect r = passRects[b];
+                    if (c.z < r.minZ - Margin || c.z > r.maxZ + Margin || c.x < r.minX - Margin || c.x > r.maxX + Margin)
+                    {
+                        continue;
+                    }
+                    ThingDef def = t.def;
+                    IntVec3 at = t is Pawn ? t.DrawPos.ToIntVec3() : c;
+                    if (!at.InBounds(map) || (!def.seeThroughFog && fog.IsFogged(at))
+                        || (def.hideAtSnowOrSandDepth < 1f && snow.GetDepth(at) > def.hideAtSnowOrSandDepth))
+                    {
+                        break;
+                    }
+                    if (def.drawOffscreen || r.ExpandedBy(1).Overlaps(t.OccupiedDrawRect()))
+                    {
+                        passThings[b].Add(t);
+                    }
+                    break;
+                }
+            }
+            for (int b = lowest; b < viewBand; b++)
+            {
+                List<Thing> list = passThings[b];
+                if (list.Count == 0)
+                {
+                    continue;
+                }
+                ThingsDrawn += list.Count;
+                PassRect = passRects[b];
+                InBandPass = true;
+                ABStackedWaylith.BeginFloor(b);
+                try
+                {
+                    // Vanilla's phases, in its order; the middle one in parallel as vanilla does.
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        try
+                        {
+                            list[i].DynamicDrawPhase(DrawPhase.EnsureInitialized);
+                        }
+                        catch (Exception e)
+                        {
+                            Log.ErrorOnce("[AASB] exception preparing " + list[i] + " on a lower floor: " + e, list[i].thingIDNumber ^ 0x3ab6);
+                        }
+                    }
+                    if (list.Count >= 32 && !DebugViewSettings.singleThreadedDrawing)
+                    {
+                        System.Threading.Tasks.Parallel.For(0, list.Count, i => list[i].DynamicDrawPhase(DrawPhase.ParallelPreDraw));
+                    }
+                    else
+                    {
+                        for (int i = 0; i < list.Count; i++)
+                        {
+                            list[i].DynamicDrawPhase(DrawPhase.ParallelPreDraw);
+                        }
+                    }
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        try
+                        {
+                            list[i].DynamicDrawPhase(DrawPhase.Draw);
+                        }
+                        catch (Exception e)
+                        {
+                            Log.ErrorOnce("[AASB] exception drawing " + list[i] + " on a lower floor: " + e, list[i].thingIDNumber ^ 0x3ab7);
+                        }
+                    }
+                }
+                finally
+                {
+                    InBandPass = false;
+                    ABStackedWaylith.EndFloor();
+                }
+            }
+        }
+
         /// <summary>MapDrawer.DrawMapMesh for one floor's area, without the map-wide layers
         /// (they are drawn once, by the viewed floor's own call).</summary>
-        private static void DrawSections(Map map, CellRect view)
+        private static void DrawSections(Map map, CellRect view, int floor)
         {
             Section[,] sections = Patch_MapDrawer_ABMirrorDirtyUp.SectionsOf(map.mapDrawer);
             if (sections == null)
@@ -415,7 +592,10 @@ namespace AsAboveSoBelow
                     }
                     if (view.Overlaps(section.Bounds))
                     {
-                        section.DrawSection();
+                        if (floor < 0 || !ABStackedWaylith.DrawSectionRetained(section, floor))
+                        {
+                            section.DrawSection();
+                        }
                     }
                     else
                     {
@@ -565,12 +745,74 @@ namespace AsAboveSoBelow
         private static readonly AccessTools.FieldRef<DynamicDrawManager, Map> MapRef =
             AccessTools.FieldRefAccess<DynamicDrawManager, Map>("map");
 
+        [HarmonyPriority(Priority.First)]
+        private static void Prefix()
+        {
+            if (!ABStacked.InBandPass)
+            {
+                ABStacked.viewDynamicStart = Stopwatch.GetTimestamp();
+            }
+        }
+
         [HarmonyPriority(Priority.Last)]
         private static void Postfix(DynamicDrawManager __instance)
         {
             if (!ABStacked.InBandPass)
             {
+                ABStacked.ViewDynamicTicks += Stopwatch.GetTimestamp() - ABStacked.viewDynamicStart;
                 ABStacked.DrawLowerFloors(MapRef(__instance));
+            }
+        }
+    }
+
+    /// <summary>Probe timing of the viewed floor's own section drawing.</summary>
+    [HarmonyPatch(typeof(MapDrawer), nameof(MapDrawer.DrawMapMesh))]
+    public static class Patch_MapDrawer_ABStackedTiming
+    {
+        [HarmonyPriority(Priority.First)]
+        private static void Prefix()
+        {
+            ABStacked.viewSectionStart = Stopwatch.GetTimestamp();
+        }
+
+        [HarmonyPriority(Priority.Last)]
+        private static void Postfix()
+        {
+            ABStacked.ViewSectionTicks += Stopwatch.GetTimestamp() - ABStacked.viewSectionStart;
+        }
+    }
+
+    /// <summary>Vanilla keeps one sun-shadow view rect per frame, whichever rect asked first.
+    /// A lower floor's pass asks for a different rect, so the kept one is dropped whenever
+    /// the pass changes.</summary>
+    [HarmonyPatch]
+    public static class Patch_SunShadows_ABStackedRect
+    {
+        private static readonly Type Layer = AccessTools.TypeByName("Verse.SectionLayer_SunShadows");
+        private static readonly AccessTools.FieldRef<int> FrameRef =
+            AccessTools.StaticFieldRefAccess<int>(AccessTools.Field(Layer, "frame"));
+
+        private static System.Reflection.MethodBase TargetMethod()
+        {
+            return AccessTools.Method(Layer, "GetSunShadowsViewRect");
+        }
+
+        public static bool Fix = true;
+        private static CellRect last;
+        private static bool lastIn;
+
+        private static void Prefix()
+        {
+            if (!Fix)
+            {
+                return;
+            }
+            bool now = ABStacked.InBandPass;
+            if (now != lastIn || (now && ABStacked.PassRect != last))
+            {
+                lastIn = now;
+                last = ABStacked.PassRect;
+                FrameRef() = -1;
             }
         }
     }
