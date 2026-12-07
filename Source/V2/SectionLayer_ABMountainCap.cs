@@ -1731,7 +1731,7 @@ namespace AsAboveSoBelow
                 return false;
             }
             Material tile = QueueClone(MaterialAtlasPool.SubMaterialFromAtlas(atlas, (LinkDirections)mask));
-            LayerSubMesh tileMesh = tile != null ? layer.GetSubMesh(tile) : null;
+            LayerSubMesh tileMesh = ABProjectedSectionLayer.TileSubMesh(layer, tile);
             if (tileMesh == null)
             {
                 return false;
@@ -2076,7 +2076,7 @@ namespace AsAboveSoBelow
                 if (variants != null && variants.Length > 0)
                 {
                     Material vmat = QueueClone(variants[StableCellIndex(source, variants.Length)]);
-                    LayerSubMesh vsub = vmat != null ? layer.GetSubMesh(vmat) : null;
+                    LayerSubMesh vsub = ABProjectedSectionLayer.TileSubMesh(layer, vmat);
                     if (vsub != null)
                     {
                         Vector2 ds = live != null ? live.drawSize : Vector2.one;
@@ -2116,7 +2116,7 @@ namespace AsAboveSoBelow
             }
             Material tile = QueueClone(
                 MaterialAtlasPool.SubMaterialFromAtlas(baseMat, (LinkDirections)mask));
-            LayerSubMesh tsub = tile != null ? layer.GetSubMesh(tile) : null;
+            LayerSubMesh tsub = ABProjectedSectionLayer.TileSubMesh(layer, tile);
             if (tsub == null)
             {
                 return emitted;
