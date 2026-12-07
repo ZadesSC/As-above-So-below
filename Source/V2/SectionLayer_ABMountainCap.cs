@@ -1434,7 +1434,7 @@ namespace AsAboveSoBelow
             // Lifted like the fades: the tile under it writes depth at y.
             float vy = y + MeadowFadeAltBias;
             int cols = xs.Count, rows = zs.Count;
-            int v0 = sub.verts.Count;
+            int v0 = sub.verts.Count, c0 = sub.colors.Count;
             for (int i = 0; i < cols; i++)
             {
                 for (int j = 0; j < rows; j++)
@@ -1468,6 +1468,12 @@ namespace AsAboveSoBelow
                     sub.tris.Add(d); sub.tris.Add(a); sub.tris.Add(m);
                     drew = true;
                 }
+            }
+            if (!drew)
+            {
+                // Nothing survived the mask: drop this cell's grid, or the submesh keeps vertices with no triangles.
+                sub.verts.RemoveRange(v0, sub.verts.Count - v0);
+                sub.colors.RemoveRange(c0, sub.colors.Count - c0);
             }
             return drew;
         }
