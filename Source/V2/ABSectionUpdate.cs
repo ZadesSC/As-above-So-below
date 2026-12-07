@@ -40,11 +40,17 @@ public static class ABSectionUpdate
         s.dirtyFlags |= flags;
     }
 
-    // __state is this call's frame number (index + 1), or 0 once popped. The finalizer takes it by
+    // __state is this call's frame number (index + 1), or 0 when the call isn't tracked or once popped. The finalizer takes it by
     // ref and clears it first, so it pops once even if Harmony runs it again after a later
     // finalizer throws.
     public static void Prefix(Section __instance, out int __state)
     {
+        // TryUpdate returns at once on a clean section and runs no layer, so there is nothing to track.
+        if (__instance.dirtyFlags == 0)
+        {
+            __state = 0;
+            return;
+        }
         if (depth == active.Length)
         {
             Array.Resize(ref active, depth * 2);

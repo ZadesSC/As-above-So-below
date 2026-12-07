@@ -31,18 +31,11 @@ namespace AsAboveSoBelow
     [StaticConstructorOnStartup]
     public class SectionLayer_ABBelowV2 : ABProjectedSectionLayer
     {
-        /// <summary>Below content draws at FULL brightness and FULL size - no artificial
-        /// dim, no "fake zoom out" shrink.
-        ///
-        /// V1 tinted and shrank below content as a depth cue, because its below view had no
-        /// real lighting of its own and needed some way to read as "further away". V2 has
-        /// SectionLayer_ABBelowLighting, which shades below content with the SURFACE's own
-        /// glow - so an artificial dim on top is exactly the double-darkening that made the
-        /// sky view murky, and it fights the ONE BIG MAP premise: looking down a hole should
-        /// show the level below as it actually is.
-        ///
-        /// Depth now reads from what is genuinely there - the air mask and fog around the
-        /// opening, and the opaque rooftops and mountain caps framing it.</summary>
+        /// <summary>Vertex colour of the below terrain, its edge fades, the mass fill and the air
+        /// backdrop: white, so their materials draw untinted. The "lower floor dimming" setting is
+        /// not applied here: SectionLayer_ABDepthShade multiplies it over these prints, and
+        /// FinishNewVerts tints the things that draw above that overlay. FinishNewVerts also
+        /// shrinks things with depth (the depth falloff setting).</summary>
         private static readonly Color32 BelowTint = new Color32(255, 255, 255, 255);
 
         /// <summary>Transparent counterpart of BelowTint. Terrain edge fades encode their
