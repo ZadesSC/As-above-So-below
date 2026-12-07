@@ -4202,12 +4202,17 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         SetDim(0f);
         var cases = new List<object>();
         bool ok = true;
-        void ClearDrops(CellRect area)
+        // Removes only what a case created: items and buildings that weren't on the map before it, anywhere (mined
+        // drops can land outside the case's cells).
+        HashSet<Thing> Snapshot() => new HashSet<Thing>(map.listerThings.AllThings);
+        void ClearNew(HashSet<Thing> before)
         {
-            foreach (Thing t in area.Cells.Where(x => x.InBounds(map)).SelectMany(x => x.GetThingList(map).ToList()).Distinct().ToList())
+            foreach (Thing t in map.listerThings.AllThings.Where(t => !before.Contains(t)).ToList())
                 if (!t.Destroyed && (t.def.category == ThingCategory.Item || t.def.category == ThingCategory.Building))
                     t.Destroy(DestroyMode.Vanish);
         }
+        int ThingsNear(IntVec3 x) => CellRect.CenteredOn(x, 2).Cells.Where(y => y.InBounds(map)).Sum(y => y.GetThingList(map).Count);
+        int alreadyThere = 0;
         foreach (bool alongX in new[] { true, false })
             foreach (int d in new[] { 0, 1, 2 })
                 foreach (ThingDef rockDef in new[] { ThingDefOf.MineableSteel, ThingDefOf.Granite })
@@ -4216,6 +4221,8 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                     IntVec3 across = alongX ? new IntVec3(corner.x - 1, 0, corner.z + 3) : new IntVec3(corner.x + 3, 0, corner.z - 1);
                     float px = alongX ? corner.x : corner.x + 3.5f, pz = alongX ? corner.z + 3.5f : corner.z;
                     Section acrossSec = map.mapDrawer.SectionAt(across);
+                    alreadyThere += ThingsNear(at);
+                    var before = Snapshot();
                     try
                     {
                         tg.SetTerrain(across, ABDefOf.AB_WallTop);
@@ -4253,14 +4260,14 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                     }
                     finally
                     {
-                        ClearDrops(CellRect.CenteredOn(at, 2));
+                        ClearNew(before);
                         tg.SetTerrain(at, air);
                         tg.SetTerrain(across, air);
                         map.roofCollapseBuffer.Clear();
                         Flush(map);
                     }
                 }
-        c.Event("rock-across-section-edge", new { corner = corner.ToString(), cases });
+        c.Event("rock-across-section-edge", new { corner = corner.ToString(), alreadyThere, cases });
         Check(c, "a natural rock on a built rooftop near a section edge shades the wall top across it, and removing the rock clears that shade on the next update",
             ok, cases);
 
@@ -4268,6 +4275,8 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         IntVec3 m = new IntVec3(corner.x + 1, 0, corner.z + 3), mAcross = new IntVec3(corner.x - 1, 0, corner.z + 3);
         Section mSec = map.mapDrawer.SectionAt(mAcross);
         bool sentSpawn, sentRemove;
+        int costAlreadyThere = ThingsNear(m);
+        var costBefore = Snapshot();
         try
         {
             tg.SetTerrain(mAcross, ABDefOf.AB_WallTop);
@@ -4284,12 +4293,12 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         }
         finally
         {
-            ClearDrops(CellRect.CenteredOn(m, 2));
+            ClearNew(costBefore);
             tg.SetTerrain(m, air);
             tg.SetTerrain(mAcross, air);
             Flush(map);
         }
-        c.Event("rock-across-section-edge-cost", new { at = m.ToString(), sentSpawn, sentRemove });
+        c.Event("rock-across-section-edge-cost", new { at = m.ToString(), alreadyThere = costAlreadyThere, sentSpawn, sentRemove });
         Check(c, "a rock placed and removed on mountain top 1 cell from a section edge sends no depth shade reach flag", !sentSpawn && !sentRemove,
             new { sentSpawn, sentRemove });
     }
