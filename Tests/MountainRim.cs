@@ -6581,33 +6581,52 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
     /// <summary>The sorted triangle list: what an area draws.</summary>
     static List<string> Signature(List<Tri> tris) => tris.Select(t => t.key + "|" + t.geo).OrderBy(s => s, StringComparer.Ordinal).ToList();
 
-    /// <summary>Triangle counts per layer and material that differ between two drawings.</summary>
+    /// <summary>Per layer and material whose triangles differ between two drawings: the counts, and the plan
+    /// bounds (x and z from the area's corner) of the triangles only one drawing has.</summary>
     static string[] Diff(List<Tri> a, List<Tri> b)
     {
+        var sa = new HashSet<string>(Signature(a)); var sb = new HashSet<string>(Signature(b));
+        var only = a.Where(t => !sb.Contains(t.key + "|" + t.geo)).Concat(b.Where(t => !sa.Contains(t.key + "|" + t.geo))).ToList();
+        string Bounds(IEnumerable<Tri> ts)
+        {
+            var pts = ts.SelectMany(t => t.plan.Substring(t.plan.LastIndexOf('|') + 1).Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+                .Select(p => p.Split(',')).Select(p => (x: float.Parse(p[0], System.Globalization.CultureInfo.InvariantCulture), z: float.Parse(p[1], System.Globalization.CultureInfo.InvariantCulture))).ToList();
+            return pts.Count == 0 ? "" : " x" + F(pts.Min(p => p.x)) + ".." + F(pts.Max(p => p.x)) + " z" + F(pts.Min(p => p.z)) + ".." + F(pts.Max(p => p.z));
+        }
         var ga = a.GroupBy(t => t.key).ToDictionary(g => g.Key, g => g.Count());
         var gb = b.GroupBy(t => t.key).ToDictionary(g => g.Key, g => g.Count());
-        return ga.Keys.Union(gb.Keys).Where(k => (ga.TryGetValue(k, out int x) ? x : 0) != (gb.TryGetValue(k, out int y) ? y : 0)).OrderBy(k => k)
-            .Select(k => k + " " + (ga.TryGetValue(k, out int x) ? x : 0) + "->" + (gb.TryGetValue(k, out int y) ? y : 0)).ToArray();
+        return ga.Keys.Union(gb.Keys).Where(k => only.Any(t => t.key == k)).OrderBy(k => k)
+            .Select(k => k + " " + (ga.TryGetValue(k, out int x) ? x : 0) + "->" + (gb.TryGetValue(k, out int y) ? y : 0) + Bounds(only.Where(t => t.key == k))).ToArray();
     }
 
-    enum Lower { Open, LoneRim, Plateau, PlateauBesideSoil, RimPair }
-    enum Upper { Solid, Hole, EastOpen, NorthEastOpen, Open, EastHalfOpen }
+    enum Lower { Open, LoneRim, Plateau, PlateauBesideSoil, RimPair, PaintedFloor }
+    enum Upper { Solid, Hole, EastOpen, NorthEastOpen, Open, EastHalfOpen, EastFarOpen }
+
+    /// <summary>Two structure paints far apart in colour, for the painted floor.</summary>
+    static ColorDef[] Paints()
+    {
+        var all = DefDatabase<ColorDef>.AllDefs.Where(d => d.colorType == ColorType.Structure).OrderBy(d => d.color.r - d.color.b).ThenBy(d => d.defName).ToList();
+        return all.Count >= 2 ? new[] { all.First(), all.Last() } : null;
+    }
 
     /// <summary>Lays the 9x9 site: <paramref name="lower"/> on +1, <paramref name="upper"/> on +2, open air on +3.
     /// PlateauBesideSoil has soil west of the centre column; RimPair is mountain top at the centre and east of it;
-    /// EastHalfOpen opens +2 east of the centre column.</summary>
+    /// PaintedFloor is a plateau with a wood floor in the first paint at the centre. EastHalfOpen opens +2 east of the centre column and
+    /// EastFarOpen two columns east of it, which erodes the +2 cell east of the centre but not the centre.</summary>
     static void Lay(Map map, Lower lower, Upper upper)
     {
         IntVec3 step = Step(map);
-        TerrainDef top = ABDefOf.AB_MountainTop, air = ABDefOf.AB_OpenAir;
+        TerrainDef top = ABDefOf.AB_MountainTop, air = ABDefOf.AB_OpenAir, soil = TerrainDefOf.Soil;
         foreach (IntVec3 p in CellRect.CenteredOn(site, 4))
         {
             IntVec3 o = p - site;
             TerrainDef l = lower == Lower.Open ? air : lower == Lower.LoneRim ? (p == site ? top : air) : lower == Lower.Plateau ? top
-                : lower == Lower.RimPair ? (o == IntVec3.Zero || o == IntVec3.East ? top : air) : o.x <= -1 ? TerrainDefOf.Soil : top;
+                : lower == Lower.RimPair ? (o == IntVec3.Zero || o == IntVec3.East ? top : air)
+                : lower == Lower.PaintedFloor ? (p == site ? TerrainDefOf.WoodPlankFloor : top)
+                : o.x <= -1 ? soil : top;
             TerrainDef u = upper == Upper.Solid ? top : upper == Upper.Hole ? (p == site ? air : top) : upper == Upper.EastOpen ? (o == IntVec3.East ? air : top)
                 : upper == Upper.NorthEastOpen ? (o == IntVec3.North + IntVec3.East ? air : top)
-                : upper == Upper.EastHalfOpen ? (o.x >= 1 ? air : top) : air;
+                : upper == Upper.EastHalfOpen ? (o.x >= 1 ? air : top) : upper == Upper.EastFarOpen ? (o.x >= 2 ? air : top) : air;
             TerrainDef[] want = { l, u, air };
             for (int i = 0; i < 3; i++)
             {
@@ -6617,6 +6636,8 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
                 map.fogGrid.Unfog(q);
             }
         }
+        if (lower == Lower.PaintedFloor)
+            map.terrainGrid.SetTerrainColor(site, Paints()[0]);
     }
 
     /// <summary>Clears what a case may leave on the site: things, pollution, snow and sand.</summary>
@@ -6680,6 +6701,8 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
                 apply = (m, at) => m.pollutionGrid.SetPolluted(at, true, silent: true), revert = (m, at) => m.pollutionGrid.SetPolluted(at, false, silent: true) },
             new Change { name = "turn the neighbouring soil to gravel", lower = Lower.PlateauBesideSoil,
                 apply = (m, at) => m.terrainGrid.SetTerrain(at + IntVec3.West, TerrainDefOf.Gravel), revert = (m, at) => m.terrainGrid.SetTerrain(at + IntVec3.West, TerrainDefOf.Soil) },
+            new Change { name = "repaint a wood floor", lower = Lower.PaintedFloor, supported = _ => Paints() != null,
+                apply = (m, at) => m.terrainGrid.SetTerrainColor(at, Paints()[1]), revert = (m, at) => m.terrainGrid.SetTerrainColor(at, Paints()[0]) },
         };
     }
 
@@ -6715,11 +6738,26 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
         CellRect area = CellRect.CenteredOn(view, 1);
         var cells = CellRect.CenteredOn(site, 4).Cells.SelectMany(p => new[] { p, p + step, p + step * 2 }).ToList();
         bool sand = map.sandGrid != null;
-        var was = cells.Select(q => (q, t: map.terrainGrid.TerrainAt(q), fog: map.fogGrid.IsFogged(q),
+        var was = cells.Select(q => (q, t: map.terrainGrid.TerrainAt(q), colour: map.terrainGrid.ColorAt(q), fog: map.fogGrid.IsFogged(q),
             pol: ModsConfig.BiotechActive && q.IsPolluted(map), snow: map.snowGrid.GetDepth(q), sand: sand ? map.sandGrid.GetDepth(q) : 0f)).ToList();
         c.Event("hidden-site", new { site = site.ToString(), view = view.ToString(), bands.Slot });
         try
         {
+            // EastFarOpen erodes the +2 cell east of the centre, so +1 shows beside the solid centre. Check that it does.
+            {
+                IntVec3 east = view + IntVec3.East;
+                CellRect eastCell = CellRect.SingleCell(east);
+                Lay(map, Lower.Open, Upper.EastFarOpen);
+                Clean(map);
+                Flush(map);
+                var open = Signature(Drawn(map, eastCell, true));
+                Lay(map, Lower.Plateau, Upper.EastFarOpen);
+                Flush(map);
+                var plateau = Signature(Drawn(map, eastCell, true));
+                Check(c, "with +2 open two cells east of the centre, +1 shows through the +2 cell east of the centre",
+                    !open.SequenceEqual(plateau), new { east = east.ToString(), open = open.Count, plateau = plateau.Count });
+            }
+
             foreach (Change ch in Changes())
             {
                 if (!ch.supported(map))
@@ -6727,61 +6765,79 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
                     c.Event("hidden-change-skipped", new { ch.name });
                     continue;
                 }
-                foreach (Upper upper in new[] { Upper.Solid, Upper.Hole })
+                foreach (Upper upper in new[] { Upper.Solid, Upper.EastFarOpen, Upper.Hole })
                 {
                     Lay(map, ch.lower, upper);
                     Clean(map);
                     Flush(map);
-                    var s0 = Drawn(map, area, true);
+                    // Beside the eroded cell, only the centre: the eroded cell draws +1 under it, whose pieces may follow the centre.
+                    CellRect where = upper == Upper.EastFarOpen ? CellRect.SingleCell(view) : area;
+                    var s0 = Drawn(map, where, true);
                     ch.apply(map, site);
                     Flush(map);
-                    var si = Drawn(map, area, false);
-                    var sf = Drawn(map, area, true);
+                    var si = Drawn(map, where, false);
+                    var sf = Drawn(map, where, true);
                     ch.revert(map, site);
                     Clean(map);
                     Flush(map);
-                    var sr = Drawn(map, area, true);
-                    List<string> k0 = Signature(s0), ki = Signature(si), kf = Signature(sf), kr = Signature(sr);
-                    bool incSame = ki.SequenceEqual(k0), freshSame = kf.SequenceEqual(k0), incFresh = ki.SequenceEqual(kf), restored = kr.SequenceEqual(k0);
-                    var detail = new { change = ch.name, upper = upper.ToString(), tris = s0.Count, after = sf.Count, incSame, freshSame, incFresh, restored,
-                        diff = Diff(s0, sf), incDiff = Diff(sf, si) };
+                    var sri = Drawn(map, where, false);
+                    var srf = Drawn(map, where, true);
+                    List<string> k0 = Signature(s0), ki = Signature(si), kf = Signature(sf), kri = Signature(sri), krf = Signature(srf);
+                    bool incSame = ki.SequenceEqual(k0), freshSame = kf.SequenceEqual(k0), incFresh = ki.SequenceEqual(kf),
+                        restoredInc = kri.SequenceEqual(k0), restoredFresh = krf.SequenceEqual(k0);
+                    var detail = new { change = ch.name, upper = upper.ToString(), tris = s0.Count, after = sf.Count,
+                        layers = s0.GroupBy(t => t.layer).Select(g => g.Key + " x" + g.Count()).ToArray(), incSame, freshSame, incFresh,
+                        restoredInc, restoredFresh, diff = Diff(s0, sf), incDiff = Diff(sf, si), revertIncDiff = Diff(s0, sri), revertFreshDiff = Diff(s0, srf) };
                     c.Event("hidden-change", detail);
                     if (upper == Upper.Solid)
-                        Check(c, "hidden: " + ch.name + " on +1 under solid +2 leaves the view from +3 unchanged", incSame && freshSame && restored, detail);
+                        Check(c, "hidden: " + ch.name + " on +1 under solid +2 leaves the view from +3 unchanged, and so does undoing it",
+                            incSame && freshSame && restoredInc && restoredFresh, detail);
+                    else if (upper == Upper.EastFarOpen)
+                        Check(c, "hidden: " + ch.name + " on +1 under solid +2 beside an eroded +2 cell leaves the view from +3 unchanged, and so does undoing it",
+                            incSame && freshSame && restoredInc && restoredFresh, detail);
                     else
-                        Check(c, "control: " + ch.name + " on +1 under a hole in +2 shows from +3, and the update matches a fresh build",
-                            !freshSame && incFresh, detail);
+                        Check(c, "control: " + ch.name + " on +1 under a hole in +2 shows from +3, the update matches a fresh build, and undoing it restores the view",
+                            !freshSame && incFresh && restoredInc && restoredFresh, detail);
                 }
             }
 
-            // Order: a lone rim on +1 under a +2 cell whose fill is eroded. The rim's pieces are what the view draws
-            // over the centre with the rim and not without it, by material and plan position (queue and height
-            // move with the number of levels), less +2's own projected pieces. They must draw under +2's flat rock
-            // field there, by queue and height.
-            foreach (Upper upper in new[] { Upper.NorthEastOpen, Upper.EastOpen })
+            // Order: +1 under a +2 cell whose fill is eroded. The +1 pieces are what the view draws over the centre
+            // with them and not without them, by material and plan position (queue and height move with the number of
+            // levels), less +2's own projected pieces. They must draw under +2's flat rock field there, by queue and
+            // height. For a lone rim (against open +1) they must include the rim's tile; for a plateau beside soil
+            // (against the plain plateau) the cap's meadow fades, the highest pieces in a level's band (21-30 above
+            // its base).
+            foreach (var (with, without, upper) in new[] { (Lower.LoneRim, Lower.Open, Upper.NorthEastOpen), (Lower.LoneRim, Lower.Open, Upper.EastOpen),
+                (Lower.PlateauBesideSoil, Lower.Plateau, Upper.NorthEastOpen), (Lower.PlateauBesideSoil, Lower.Plateau, Upper.EastOpen) })
             {
                 CellRect centre = CellRect.SingleCell(view);
-                Lay(map, Lower.Open, upper);
+                Lay(map, without, upper);
                 Clean(map);
                 Flush(map);
-                var without = Drawn(map, centre, true).Where(t => t.layer == nameof(SectionLayer_ABBelowV2)).ToList();
-                Lay(map, Lower.LoneRim, upper);
+                var shared = new HashSet<string>(Drawn(map, centre, true).Where(t => t.layer == nameof(SectionLayer_ABBelowV2)).Select(t => t.plan));
+                Lay(map, with, upper);
                 Flush(map);
-                var with = Drawn(map, centre, true).Where(t => t.layer == nameof(SectionLayer_ABBelowV2)).ToList();
-                var shared = new HashSet<string>(without.Select(t => t.plan));
-                var deeper = with.Where(t => !shared.Contains(t.plan) && t.drop != bands.Slot).ToList();
-                var field = with.Where(t => t.drop == bands.Slot && t.key.Split('|')[1].StartsWith("AB_FlatRockField_")).ToList();
+                var drawn = Drawn(map, centre, true).Where(t => t.layer == nameof(SectionLayer_ABBelowV2)).ToList();
+                var deeper = drawn.Where(t => !shared.Contains(t.plan) && t.drop != bands.Slot).ToList();
+                var field = drawn.Where(t => t.drop == bands.Slot && t.mat.StartsWith("AB_FlatRockField_")).ToList();
+                int tile = deeper.Count(t => t.mat.StartsWith("Cutout_Rock_Atlas"));
+                bool soil = with == Lower.PlateauBesideSoil;
+                int meadow = deeper.Count(t => t.queue >= 2000 && (t.queue - 2000) % 32 >= 21 && (t.queue - 2000) % 32 <= 30);
                 int fieldQueue = field.Count > 0 ? field.Min(t => t.queue) : -1;
                 float fieldY = field.Count > 0 ? field.Min(t => t.yMin) : -1f;
                 int deepQueue = deeper.Count > 0 ? deeper.Max(t => t.queue) : -1;
                 float deepY = deeper.Count > 0 ? deeper.Max(t => t.yMax) : -1f;
-                var detail = new { upper = upper.ToString(), deeper = deeper.Count, field = field.Count, fieldQueue, fieldY, deepQueue, deepY,
+                var detail = new { with = with.ToString(), upper = upper.ToString(), deeper = deeper.Count, tile, meadow, field = field.Count,
+                    fieldQueue, fieldY, deepQueue, deepY,
                     fieldGroups = field.GroupBy(t => t.key).Select(g => g.Key + " x" + g.Count()).ToArray(),
                     deeperGroups = deeper.GroupBy(t => t.key).Select(g => g.Key + " x" + g.Count()).ToArray() };
                 c.Event("hidden-order", detail);
-                Check(c, "a lone rim on +1 under +2 with its " + (upper == Upper.EastOpen ? "east side" : "north east corner") + " open draws under the +2 field from +3",
-                    deeper.Count > 0 && field.Count > 0 && deepQueue < fieldQueue && deepY <= fieldY, detail);
+                Check(c, (soil ? "a plateau on +1 beside soil" : "a lone rim on +1") + " under +2 with its " + (upper == Upper.EastOpen ? "east side" : "north east corner")
+                    + " open draws its " + (soil ? "meadow fades" : "tile") + " under the +2 field from +3",
+                    (soil ? meadow > 0 : tile > 0) && field.Count > 0 && deepQueue < fieldQueue && deepY <= fieldY, detail);
             }
+
+            CloneCaches(c, map, view);
         }
         finally
         {
@@ -6790,6 +6846,8 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
             {
                 if (map.terrainGrid.TerrainAt(w.q) != w.t)
                     map.terrainGrid.SetTerrain(w.q, w.t);
+                if (map.terrainGrid.ColorAt(w.q) != w.colour)
+                    map.terrainGrid.SetTerrainColor(w.q, w.colour);
                 if (ModsConfig.BiotechActive)
                     map.pollutionGrid.SetPolluted(w.q, w.pol, silent: true);
                 map.snowGrid.SetDepth(w.q, w.snow);
