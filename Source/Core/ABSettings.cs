@@ -178,6 +178,11 @@ namespace AsAboveSoBelow
         /// changing it forces a map-mesh regeneration - see ABMod.WriteSettings.</summary>
         public float depthFalloffPerLevel = ABDepthView.DefaultFalloff;
 
+        /// <summary>Lower levels are drawn by the game itself into an image per level, shown
+        /// through the openings of the level above (ABStacked). Off goes back to the copy
+        /// layers, kept only to compare the two.</summary>
+        public bool stackedRender = true;
+
         /// <summary>§73 transit clips: tread-step stairs, peek-and-drop ladders, the
         /// freight elevator, plus the short post-hop hold that gives them time to read.
         /// Off = the old instant hop: no clips, no hold, no stagger.</summary>
@@ -355,6 +360,7 @@ namespace AsAboveSoBelow
             Scribe_Values.Look(ref depthFalloff, "depthFalloff", true);
             Scribe_Values.Look(ref depthFalloffPerLevel, "depthFalloffPerLevel",
                 ABDepthView.DefaultFalloff);
+            Scribe_Values.Look(ref stackedRender, "stackedRender", true);
             Scribe_Values.Look(ref transitAnim, "transitAnim", true);
             Scribe_Values.Look(ref clampZoomToLevel, "clampZoomToLevel", true);
             Scribe_Values.Look(ref progressRendererLevel, "progressRendererLevel", ProgressRendererCompat.LevelTopmost);
@@ -636,9 +642,19 @@ namespace AsAboveSoBelow
             list.CheckboxLabeled("AB_TransitAnim".Translate(), ref transitAnim,
                 "AB_TransitAnimTip".Translate());
 
+            bool stackedWas = stackedRender;
+            list.CheckboxLabeled("AB_StackedRender".Translate(), ref stackedRender,
+                "AB_StackedRenderTip".Translate());
+            if (stackedWas != stackedRender)
+            {
+                bakedVisualDirty = true;
+            }
+
+            // The same setting is a shrink with the copy layers and a dimming tint with
+            // stacked rendering.
             bool falloffWas = depthFalloff;
-            list.CheckboxLabeled("AB_DepthFalloff".Translate(), ref depthFalloff,
-                "AB_DepthFalloffTip".Translate());
+            list.CheckboxLabeled((stackedRender ? "AB_DepthDim" : "AB_DepthFalloff").Translate(), ref depthFalloff,
+                (stackedRender ? "AB_DepthDimTip" : "AB_DepthFalloffTip").Translate());
             if (falloffWas != depthFalloff)
             {
                 bakedVisualDirty = true;
@@ -646,7 +662,7 @@ namespace AsAboveSoBelow
             if (depthFalloff)
             {
                 float three = depthFalloffPerLevel * depthFalloffPerLevel * depthFalloffPerLevel;
-                list.Label("AB_DepthFalloffAmount".Translate(
+                list.Label((stackedRender ? "AB_DepthDimAmount" : "AB_DepthFalloffAmount").Translate(
                     depthFalloffPerLevel.ToStringPercent(), three.ToStringPercent()));
                 float chosen = list.Slider(depthFalloffPerLevel,
                     ABDepthView.MinFalloff, ABDepthView.MaxFalloff);
