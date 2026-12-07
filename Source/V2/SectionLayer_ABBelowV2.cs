@@ -1029,7 +1029,7 @@ namespace AsAboveSoBelow
                     }
                     // A custom flag dirties only the cell's own section, so each section the
                     // reach touches is named: the rect's corners cover them all.
-                    CellRect r = CellRect.CenteredOn(above, RimReach).ClipInsideMap(map);
+                    CellRect r = CellRect.CenteredOn(above, RimReach).ClipInsideMap(map).ClipInsideRect(bands.RectOfBand(b));
                     map.mapDrawer.MapMeshDirty(new IntVec3(r.minX, 0, r.minZ), flag);
                     map.mapDrawer.MapMeshDirty(new IntVec3(r.minX, 0, r.maxZ), flag);
                     map.mapDrawer.MapMeshDirty(new IntVec3(r.maxX, 0, r.minZ), flag);
