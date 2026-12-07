@@ -6490,18 +6490,70 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
     /// <summary>One triangle a layer draws, in view coordinates.</summary>
     sealed class Tri
     {
-        public string layer, key, geo, plan;
+        public string layer, mat, key, geo, plan;
         public int queue, drop;
         public float yMin, yMax;
     }
 
+    static string F(float v) => v.ToString("F3", System.Globalization.CultureInfo.InvariantCulture);
+    static string Rgba(Color v) => F(v.r) + "/" + F(v.g) + "/" + F(v.b) + "/" + F(v.a);
+
+    /// <summary>What a material draws with: name, queue, shader, texture and its placement, and tints.</summary>
+    static string Look(Material m)
+    {
+        string s = m.name + "|q" + m.renderQueue + "|" + m.shader?.name + "|" + m.mainTexture?.name
+            + "|uv" + F(m.mainTextureOffset.x) + "," + F(m.mainTextureOffset.y) + "," + F(m.mainTextureScale.x) + "," + F(m.mainTextureScale.y);
+        if (m.HasProperty("_Color"))
+            s += "|c" + Rgba(m.color);
+        if (m.HasProperty("_ColorTwo"))
+            s += "|c2" + Rgba(m.GetColor("_ColorTwo"));
+        return s;
+    }
+
+    static readonly FieldInfo lightMeshF = AccessTools.Field(typeof(SectionLayer_ABBelowLighting), "mesh");
+    static readonly FieldInfo lightOffsetF = AccessTools.Field(typeof(SectionLayer_ABBelowLighting), "offset");
+
     /// <summary>Every triangle of every finalized submesh of every layer of the sections under
-    /// <paramref name="area"/> that overlaps it, projected submeshes shifted by their drop. With
-    /// <paramref name="fresh"/> each layer is regenerated first.</summary>
+    /// <paramref name="area"/> that overlaps it, projected submeshes shifted by their drop, with vertex
+    /// colours and uvs. It includes the below-lighting overlay's own mesh, which that layer draws
+    /// translated and outside its submesh list. With <paramref name="fresh"/> each layer is regenerated first.</summary>
     static List<Tri> Drawn(Map map, CellRect area, bool fresh)
     {
         var res = new List<Tri>();
         const float eps = 0.002f;
+        void Add(SectionLayer l, Material mat, int d, IList<Vector3> verts, IList<int> tris, IList<Color32> cols, IList<Vector3> uvs, Vector3 shift)
+        {
+            string name = l.GetType().Name;
+            string key = name + "|" + Look(mat) + "|d" + d;
+            bool colours = cols != null && cols.Count == verts.Count, uv = uvs != null && uvs.Count == verts.Count;
+            for (int t = 0; t + 2 < tris.Count; t += 3)
+            {
+                Vector3 a = verts[tris[t]] + shift, b = verts[tris[t + 1]] + shift, cc = verts[tris[t + 2]] + shift;
+                float minX = Mathf.Min(a.x, Mathf.Min(b.x, cc.x)), maxX = Mathf.Max(a.x, Mathf.Max(b.x, cc.x));
+                float minZ = Mathf.Min(a.z, Mathf.Min(b.z, cc.z)) + d, maxZ = Mathf.Max(a.z, Mathf.Max(b.z, cc.z)) + d;
+                if (maxX <= area.minX + eps || minX >= area.maxX + 1 - eps || maxZ <= area.minZ + eps || minZ >= area.maxZ + 1 - eps)
+                    continue;
+                var sb = new System.Text.StringBuilder();
+                var plan = new System.Text.StringBuilder(name + "|" + mat.name + "|" + mat.shader?.name + "|d" + d + "|");
+                for (int k = 0; k < 3; k++)
+                {
+                    int vi = tris[t + k];
+                    Vector3 v = verts[vi] + shift;
+                    sb.Append(F(v.x - area.minX)).Append(',').Append(F(v.y)).Append(',').Append(F(v.z + d - area.minZ));
+                    plan.Append(F(v.x - area.minX)).Append(',').Append(F(v.z + d - area.minZ)).Append(';');
+                    if (colours)
+                    {
+                        Color32 col = cols[vi];
+                        sb.Append('#').Append(col.r).Append('.').Append(col.g).Append('.').Append(col.b).Append('.').Append(col.a);
+                    }
+                    if (uv)
+                        sb.Append('@').Append(F(uvs[vi].x)).Append(',').Append(F(uvs[vi].y));
+                    sb.Append(';');
+                }
+                res.Add(new Tri { layer = name, mat = mat.name, key = key, geo = sb.ToString(), plan = plan.ToString(), queue = mat.renderQueue, drop = d,
+                    yMin = Mathf.Min(a.y, Mathf.Min(b.y, cc.y)), yMax = Mathf.Max(a.y, Mathf.Max(b.y, cc.y)) });
+            }
+        }
         foreach (Section sec in area.Cells.Select(x => map.mapDrawer.SectionAt(x)).Distinct().ToList())
             foreach (SectionLayer l in (List<SectionLayer>)layersF.GetValue(sec))
             {
@@ -6516,36 +6568,12 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
                     if (sub.material == null || sub.verts.Count == 0 || sub.disabled || !sub.finalized)
                         continue;
                     drops.TryGetValue(sub, out int d);
-                    bool colours = sub.colors.Count == sub.verts.Count;
-                    string key = l.GetType().Name + "|" + sub.material.name + "|q" + sub.material.renderQueue + "|" + sub.material.shader?.name
-                        + "|" + sub.material.mainTexture?.name + "|d" + d;
-                    for (int t = 0; t + 2 < sub.tris.Count; t += 3)
-                    {
-                        Vector3 a = sub.verts[sub.tris[t]], b = sub.verts[sub.tris[t + 1]], cc = sub.verts[sub.tris[t + 2]];
-                        float minX = Mathf.Min(a.x, Mathf.Min(b.x, cc.x)), maxX = Mathf.Max(a.x, Mathf.Max(b.x, cc.x));
-                        float minZ = Mathf.Min(a.z, Mathf.Min(b.z, cc.z)) + d, maxZ = Mathf.Max(a.z, Mathf.Max(b.z, cc.z)) + d;
-                        if (maxX <= area.minX + eps || minX >= area.maxX + 1 - eps || maxZ <= area.minZ + eps || minZ >= area.maxZ + 1 - eps)
-                            continue;
-                        var sb = new System.Text.StringBuilder();
-                        var plan = new System.Text.StringBuilder(l.GetType().Name + "|" + sub.material.name + "|" + sub.material.shader?.name + "|d" + d + "|");
-                        for (int k = 0; k < 3; k++)
-                        {
-                            int vi = sub.tris[t + k];
-                            Vector3 v = sub.verts[vi];
-                            sb.Append((v.x - area.minX).ToString("F3")).Append(',').Append(v.y.ToString("F3")).Append(',')
-                                .Append((v.z + d - area.minZ).ToString("F3"));
-                            plan.Append((v.x - area.minX).ToString("F3")).Append(',').Append((v.z + d - area.minZ).ToString("F3")).Append(';');
-                            if (colours)
-                            {
-                                Color32 col = sub.colors[vi];
-                                sb.Append('#').Append(col.r).Append('.').Append(col.g).Append('.').Append(col.b).Append('.').Append(col.a);
-                            }
-                            sb.Append(';');
-                        }
-                        res.Add(new Tri { layer = l.GetType().Name, key = key, geo = sb.ToString(), plan = plan.ToString(), queue = sub.material.renderQueue, drop = d,
-                            yMin = Mathf.Min(a.y, Mathf.Min(b.y, cc.y)), yMax = Mathf.Max(a.y, Mathf.Max(b.y, cc.y)) });
-                    }
+                    // Some layers, vanilla's lighting overlay among them, write colours to the mesh only.
+                    IList<Color32> cols = sub.colors.Count == sub.verts.Count ? (IList<Color32>)sub.colors : sub.mesh != null ? sub.mesh.colors32 : null;
+                    Add(l, sub.material, d, sub.verts, sub.tris, cols, sub.uvs, Vector3.zero);
                 }
+                if (l is SectionLayer_ABBelowLighting && l.Visible && lightMeshF.GetValue(l) is LayerSubMesh lit && lit.mesh != null && !lit.disabled)
+                    Add(l, lit.material, 0, lit.mesh.vertices, lit.mesh.triangles, lit.mesh.colors32, null, (Vector3)lightOffsetF.GetValue(l));
             }
         return res;
     }
