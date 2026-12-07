@@ -488,6 +488,9 @@ namespace AsAboveSoBelow
             return false;
         }
 
+        /// <summary>Never cleared: a section keeps the clone it was given until it regenerates, and a
+        /// second clone for the same key would give it a second submesh. The keys are bounded: one
+        /// per cap material per level band, and the cap's materials come from its own clone caches.</summary>
         private static readonly Dictionary<(Material, int), Material> capQueued = new Dictionary<(Material, int), Material>();
 
         /// <summary>A cap piece in the band of the level it belongs to, over that level's terrain
@@ -504,10 +507,6 @@ namespace AsAboveSoBelow
             int queue = DepthQueueBase + ((7 - Mathf.Clamp(capDepth, 0, 7)) * DepthQueueStride) + sub;
             if (!capQueued.TryGetValue((capMaterial, queue), out Material m) || m == null)
             {
-                if (capQueued.Count >= 2048)
-                {
-                    capQueued.Clear();
-                }
                 m = new Material(capMaterial) { renderQueue = queue };
                 capQueued[(capMaterial, queue)] = m;
             }
@@ -538,6 +537,8 @@ namespace AsAboveSoBelow
         /// <summary>The highest terrain offset in a level's band; the cap's pieces sit above it.</summary>
         private const int TerrainTieMax = 16;
 
+        /// <summary>Never cleared, for the same reason as capQueued. One entry per terrain material;
+        /// TerrainGrid.GetMaterial pools those per terrain, pollution and colour.</summary>
         private static readonly Dictionary<Material, Material[]> depthQueued =
             new Dictionary<Material, Material[]>();
 
@@ -552,10 +553,6 @@ namespace AsAboveSoBelow
             }
             if (!depthQueued.TryGetValue(source, out Material[] byDepth))
             {
-                if (depthQueued.Count > 512)
-                {
-                    depthQueued.Clear();
-                }
                 byDepth = new Material[8];
                 depthQueued[source] = byDepth;
             }
