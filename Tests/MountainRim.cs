@@ -971,6 +971,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         c.Check("mountain top draws flat rock, not the rock's rough terrain", flatField,
             new { materials = massInMats.Select(m => m.name).ToArray() });
         Pollution(c, map);
+        ClippedPollutionFade(c, map);
         RimRockPerSource(c, map, Up(map, new IntVec3(Soil.minX - 1, 0, Soil.minZ + 5)), "mass");
         RimRockPerSource(c, map, Up(map, new IntVec3(Soil.minX + 1, 0, Soil.minZ + 1)), "soil");
         MinedFloors(c, map);
@@ -1085,6 +1086,108 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         CellRect rect = new CellRect(s.botLeft.x, s.botLeft.z, 17, 17);
         rect.ClipInsideMap(map);
         return (cell.x - rect.minX) * rect.Height + (cell.z - rect.minZ);
+    }
+
+    /// <summary>A rim tile with no linked side whose only polluted neighbour is the one to its south west, across a
+    /// section edge: that neighbour's fade is clipped away by the tile's mask, so nothing of it may stay in the cap's
+    /// rim pollution submesh (vertices with no triangles fail to cook on every rebuild). A: the tile alone; B: the same
+    /// tile between two tiles polluted themselves, which must keep their own fades. Needs Biotech. Restores everything
+    /// after.</summary>
+    static void ClippedPollutionFade(Context c, Map map)
+    {
+        if (!ModsConfig.BiotechActive)
+        {
+            c.Event("clipped-pollution-skipped", new { reason = "Biotech is not active" });
+            return;
+        }
+        ABBandMap bands = ABBands.CompOf(map);
+        TerrainGrid tg = map.terrainGrid;
+        bool Free(IntVec3 x) => x.InBounds(map) && bands.BandOf(x) == bands.surfaceBand + 1 && !bands.InGutter(x)
+            && x.GetThingList(map).Count == 0 && !tg.TerrainAt(x).IsWater;
+        CellRect band = bands.RectOfBand(bands.surfaceBand + 1);
+        CellRect sec = CellRect.Empty;
+        for (int sx = 0; sx + Section.Size <= map.Size.x && sec.IsEmpty; sx += Section.Size)
+            for (int sz = (band.minZ / Section.Size + 1) * Section.Size; sz + Section.Size <= band.maxZ && sec.IsEmpty; sz += Section.Size)
+            {
+                CellRect r = new CellRect(sx, sz, Section.Size, Section.Size);
+                if (r.ExpandedBy(2).Cells.All(Free))
+                    sec = r;
+            }
+        if (sec.IsEmpty)
+        {
+            c.Check("a +1 section with 2 clear cells around it exists for the clipped pollution checks", false);
+            return;
+        }
+        bool sand = ModsConfig.OdysseyActive;
+        var was = sec.ExpandedBy(2).Cells.Select(x => (at: x, t: tg.TerrainAt(x), fog: map.fogGrid.IsFogged(x), pol: x.IsPolluted(map),
+            snow: map.snowGrid.GetDepth(x), sand: sand ? map.sandGrid.GetDepth(x) : 0f)).ToList();
+        SectionLayer cap = map.mapDrawer.SectionAt(sec.CenterCell).GetLayer(typeof(SectionLayer_ABMountainCap));
+        List<LayerSubMesh> RimPolluted() => cap.subMeshes.Where(q => q.material != null && q.material.name.StartsWith("AB_FlatRockRimPolluted_")).ToList();
+        void Clear()
+        {
+            foreach (var w in was)
+            {
+                tg.SetTerrain(w.at, ABDefOf.AB_OpenAir);
+                map.fogGrid.Unfog(w.at);
+                map.pollutionGrid.SetPolluted(w.at, false);
+                map.snowGrid.SetDepth(w.at, 0f);
+                if (sand)
+                    map.sandGrid.SetDepth(w.at, 0f);
+            }
+        }
+        IntVec3 at = new IntVec3(sec.minX + 8, 0, sec.minZ), sw = at + new IntVec3(-1, 0, -1);
+        try
+        {
+            // A. The control first: the tile polluted itself draws its rim pollution.
+            Clear();
+            tg.SetTerrain(at, ABDefOf.AB_MountainTop);
+            tg.SetTerrain(sw, ABDefOf.AB_MountainTop);
+            map.pollutionGrid.SetPolluted(at, true);
+            FloorAboveScenario.Flush(map);
+            int controlTris = RimPolluted().Sum(q => q.tris.Count);
+            map.pollutionGrid.SetPolluted(at, false);
+            map.pollutionGrid.SetPolluted(sw, true);
+            FloorAboveScenario.Flush(map);
+            var badA = FloorAboveScenario.BadSubMeshes(cap.subMeshes);
+            int rimVertsA = RimPolluted().Sum(q => q.verts.Count);
+            c.Event("clipped-pollution-a", new { section = sec.ToString(), at = at.ToString(), sw = sw.ToString(), controlTris, rimVerts = rimVertsA, bad = badA });
+            c.Check("a rim tile whose only polluted neighbour's fade is clipped away leaves no rim pollution vertices, and no cap submesh has vertices without triangles",
+                controlTris > 0 && rimVertsA == 0 && badA.Count == 0, new { controlTris, rimVerts = rimVertsA, bad = badA });
+
+            // B. The same tile between two tiles three cells away that are polluted themselves.
+            IntVec3 a = at + new IntVec3(-3, 0, 0), b = at, cc = at + new IntVec3(3, 0, 0);
+            Clear();
+            foreach (IntVec3 x in new[] { a, b, cc, sw })
+                tg.SetTerrain(x, ABDefOf.AB_MountainTop);
+            map.pollutionGrid.SetPolluted(a, true);
+            map.pollutionGrid.SetPolluted(cc, true);
+            FloorAboveScenario.Flush(map);
+            int before = RimPolluted().Sum(q => q.verts.Count);
+            map.pollutionGrid.SetPolluted(sw, true);
+            FloorAboveScenario.Flush(map);
+            var subs = RimPolluted();
+            int after = subs.Sum(q => q.verts.Count);
+            int inB = subs.Sum(q => q.verts.Count(v => v.x > b.x + 0.001f && v.x < b.x + 0.999f && v.z > b.z + 0.001f && v.z < b.z + 0.999f));
+            bool indices = subs.All(q => q.tris.All(i => i < q.verts.Count));
+            var badB = FloorAboveScenario.BadSubMeshes(cap.subMeshes);
+            c.Event("clipped-pollution-b", new { a = a.ToString(), b = b.ToString(), c = cc.ToString(), before, after, inB, indices, bad = badB });
+            c.Check("a clipped pollution fade between two polluted rim tiles leaves their fades whole and nothing inside its own cell",
+                before > 0 && after == before && inB == 0 && indices && badB.Count == 0, new { before, after, inB, indices, bad = badB });
+        }
+        finally
+        {
+            foreach (var w in was)
+            {
+                tg.SetTerrain(w.at, w.t);
+                map.pollutionGrid.SetPolluted(w.at, w.pol);
+                map.snowGrid.SetDepth(w.at, w.snow);
+                if (sand)
+                    map.sandGrid.SetDepth(w.at, w.sand);
+                if (w.fog)
+                    map.fogGrid.Refog(CellRect.SingleCell(w.at));
+            }
+            FloorAboveScenario.Flush(map);
+        }
     }
 
     /// <summary>Pollution on an interior mountain top cell, as vanilla draws it on stone floors: the flat rock
@@ -2068,10 +2171,16 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 Check(c, "drop shadow falls off over 1-3 cells from the " + kind, s[0] <= 200 && s[0] < s[1] && s[1] < s[2] && s[2] < 255,
                     new { shades = s });
             }
-            IntVec3 far = Up(map, new IntVec3(Block(2).CenterCell.x, 0, origin.z + H - 1));
+            // Four rows in from the garden's top, so every cell within 3 is inside the garden; the nearest block is 4
+            // away, past the shadow's reach.
+            IntVec3 far = Up(map, new IntVec3(Block(2).CenterCell.x, 0, origin.z + H - 4));
+            MethodInfo isSolid = AccessTools.Method(typeof(SectionLayer_ABMountainCap), "IsSolidCell", new[] { typeof(Map), typeof(ABBandMap), typeof(IntVec3) });
+            var nearSolids = CellRect.CenteredOn(far, 3).Cells.Where(x => x.InBounds(map) && (isSolid == null || (bool)isSolid.Invoke(null, new object[] { map, bands, x })))
+                .Select(x => x.ToString()).ToList();
+            Check(c, "no solid lies within 3 cells of the far drop shadow probe", nearSolids.Count == 0, new { far = far.ToString(), nearSolids });
             int farShade = Enumerable.Range(0, 3).SelectMany(i => Enumerable.Range(0, 3).Select(j => ShadeAt(map, far, far.x + i * 0.5f, far.z + j * 0.5f))).Min();
-            Check(c, "no drop shadow 7 cells from any solid", farShade == 255, new { far = far.ToString(), farShade });
-            c.Event("drop-shadow", new { shades, far = far.ToString(), farShade });
+            Check(c, "no drop shadow 4 cells from any solid", farShade == 255, new { far = far.ToString(), farShade });
+            c.Event("drop-shadow", new { shades, far = far.ToString(), farShade, nearSolids });
 
             // Dimming: the south-west corner of the far cell (a flat quad away from solids), read without regenerating
             // it after each change.
@@ -3757,6 +3866,9 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             c.Event("pollution-fade-from-above", new { clean = clean.ToString(), onOne, onOneDirty, fromTwo, fromTwoDirty, mats });
             Check(c, "from two floors up, a clean interior mass cell beside a polluted one shows the pollution fade once, as on +1",
                 onOne > 0 && fromTwo == onOne && onOneDirty == 0 && fromTwoDirty == 0, new { onOne, fromTwo, onOneDirty, fromTwoDirty, mats });
+            var bad = BadSubMeshes(new[] { one, clean }.SelectMany(x => Subs(map, x, typeof(SectionLayer_ABMountainCap), false))
+                .Concat(new[] { two, two + IntVec3.East }.SelectMany(x => Subs(map, x, typeof(SectionLayer_ABBelowV2), false))).Distinct());
+            Check(c, "the polluted cap on +1 and its view from +2 have no submesh with vertices but no triangles", bad.Count == 0, new { bad });
         }
         finally
         {
@@ -3896,6 +4008,12 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
     }
 
     /// <summary>Regenerates every dirty section through vanilla's own update.</summary>
+    /// <summary>Submeshes with vertices but no triangles (they fail to cook), colours not matching vertices, or a
+    /// triangle index past the vertices.</summary>
+    internal static List<string> BadSubMeshes(IEnumerable<LayerSubMesh> subs) => subs
+        .Where(q => q.verts.Count > 0 && q.tris.Count == 0 || q.colors.Count != 0 && q.colors.Count != q.verts.Count || q.tris.Any(i => i >= q.verts.Count))
+        .Select(q => (q.material?.name ?? "null") + " v" + q.verts.Count + " t" + q.tris.Count + " c" + q.colors.Count).ToList();
+
     internal static void Flush(Map map)
     {
         foreach (Section s in ((Section[,])AccessTools.Field(typeof(MapDrawer), "sections").GetValue(map.mapDrawer)))
@@ -3951,6 +4069,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             }
         c.Event("section-edge-shade", new { corner = corner.ToString(), cases });
         Check(c, "a floor laid near a section edge reshades the neighbouring section, and removing it clears the shade", ok, cases);
+        RockAcrossSectionEdge(c, map, tg, corner);
         MaskAcrossSectionEdge(c, map, bands, tg, corner);
         CoverAcrossSectionEdge(c, map, bands, tg, corner);
         MaskOnEverySolid(c, map, bands, tg);
@@ -3980,6 +4099,104 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         SkirtAcrossEdge(c, map, bands, tg, corner);
         if (bands.bandCount - 1 - bands.surfaceBand >= 3)
             CapRockThroughMass(c, map, bands, tg, corner);
+    }
+
+    /// <summary>A natural rock on a built rooftop 0-2 cells inside a section shades a wall top across the edge in the
+    /// neighbouring section, and removing it clears that shade on the next update. The rooftop alone casts nothing onto
+    /// the wall top; the rock does (CastsOntoWallTop reads its edifice), so only a Buildings dirty carries the change,
+    /// and at 1 and 2 cells only the depth shade's dirty reach gets it across. Steel is mined (DestroyMined), granite
+    /// vanishes. A rock on mountain top, which casts either way, must send no reach flag. Restores everything after.</summary>
+    static void RockAcrossSectionEdge(Context c, Map map, TerrainGrid tg, IntVec3 corner)
+    {
+        TerrainDef air = ABDefOf.AB_OpenAir;
+        ulong reach = (ulong)ABDefOf.AB_DepthShade;
+        SetDim(0f);
+        var cases = new List<object>();
+        bool ok = true;
+        void ClearDrops(CellRect area)
+        {
+            foreach (Thing t in area.Cells.Where(x => x.InBounds(map)).SelectMany(x => x.GetThingList(map).ToList()).Distinct().ToList())
+                if (!t.Destroyed && (t.def.category == ThingCategory.Item || t.def.category == ThingCategory.Building))
+                    t.Destroy(DestroyMode.Vanish);
+        }
+        foreach (bool alongX in new[] { true, false })
+            foreach (int d in new[] { 0, 1, 2 })
+                foreach (ThingDef rockDef in new[] { ThingDefOf.MineableSteel, ThingDefOf.Granite })
+                {
+                    IntVec3 at = alongX ? new IntVec3(corner.x + d, 0, corner.z + 3) : new IntVec3(corner.x + 3, 0, corner.z + d);
+                    IntVec3 across = alongX ? new IntVec3(corner.x - 1, 0, corner.z + 3) : new IntVec3(corner.x + 3, 0, corner.z - 1);
+                    float px = alongX ? corner.x : corner.x + 3.5f, pz = alongX ? corner.z + 3.5f : corner.z;
+                    Section acrossSec = map.mapDrawer.SectionAt(across);
+                    try
+                    {
+                        tg.SetTerrain(across, ABDefOf.AB_WallTop);
+                        tg.SetTerrain(at, ABDefOf.AB_RoofSurface);
+                        Flush(map);
+                        int baseline = ShadeAt(map, across, px, pz, false);
+                        Thing rock = GenSpawn.Spawn(rockDef, at, map);
+                        map.roofCollapseBuffer.Clear();
+                        Flush(map);
+                        int withRock = ShadeAt(map, across, px, pz, false);
+                        if (rock is Mineable mineable && rockDef == ThingDefOf.MineableSteel)
+                            mineable.DestroyMined(null);
+                        else
+                        {
+                            // Keep the rooftop: vanilla would lay the rock's rough terrain, which casts by itself.
+                            if (rock is Building rb)
+                                rb.canChangeTerrainOnDestroyed = false;
+                            rock.Destroy(DestroyMode.Vanish);
+                        }
+                        string terrainAfter = tg.TerrainAt(at).defName;
+                        bool sent = (acrossSec.dirtyFlags & reach) != 0;
+                        Flush(map);
+                        int removed = ShadeAt(map, across, px, pz, false);
+                        int fresh = ShadeAt(map, across, px, pz, true);
+                        bool caseOk = baseline == 255 && withRock < 255 && sent && removed == 255 && fresh == removed && terrainAfter == ABDefOf.AB_RoofSurface.defName;
+                        ok &= caseOk;
+                        cases.Add(new { edge = alongX ? "west" : "south", d, rock = rockDef.defName, at = at.ToString(), across = across.ToString(),
+                            baseline, withRock, sent, removed, fresh, terrainAfter, caseOk });
+                    }
+                    finally
+                    {
+                        ClearDrops(CellRect.CenteredOn(at, 2));
+                        tg.SetTerrain(at, air);
+                        tg.SetTerrain(across, air);
+                        map.roofCollapseBuffer.Clear();
+                        Flush(map);
+                    }
+                }
+        c.Event("rock-across-section-edge", new { corner = corner.ToString(), cases });
+        Check(c, "a natural rock on a built rooftop near a section edge shades the wall top across it, and removing the rock clears that shade on the next update",
+            ok, cases);
+
+        // Cost guard: a rock on mountain top casts onto a wall top with or without its edifice, so the key doesn't change.
+        IntVec3 m = new IntVec3(corner.x + 1, 0, corner.z + 3), mAcross = new IntVec3(corner.x - 1, 0, corner.z + 3);
+        Section mSec = map.mapDrawer.SectionAt(mAcross);
+        bool sentSpawn, sentRemove;
+        try
+        {
+            tg.SetTerrain(mAcross, ABDefOf.AB_WallTop);
+            tg.SetTerrain(m, ABDefOf.AB_MountainTop);
+            Flush(map);
+            Thing rock = GenSpawn.Spawn(ThingDefOf.Granite, m, map);
+            map.roofCollapseBuffer.Clear();
+            sentSpawn = (mSec.dirtyFlags & reach) != 0;
+            Flush(map);
+            if (rock is Building rb)
+                rb.canChangeTerrainOnDestroyed = false;
+            rock.Destroy(DestroyMode.Vanish);
+            sentRemove = (mSec.dirtyFlags & reach) != 0;
+        }
+        finally
+        {
+            ClearDrops(CellRect.CenteredOn(m, 2));
+            tg.SetTerrain(m, air);
+            tg.SetTerrain(mAcross, air);
+            Flush(map);
+        }
+        c.Event("rock-across-section-edge-cost", new { at = m.ToString(), sentSpawn, sentRemove });
+        Check(c, "a rock placed and removed on mountain top 1 cell from a section edge sends no depth shade reach flag", !sentSpawn && !sentRemove,
+            new { sentSpawn, sentRemove });
     }
 
     /// <summary>What a layer draws in a section, with its materials' identities (a painted or polluted material is a
@@ -5196,6 +5413,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
 
             NoCoverPasses(c, map, bands, tg);
             DirtyCounts(c, map, bands, tg);
+            UpdateFirstCost(c, map);
         }
         finally
         {
@@ -5279,6 +5497,26 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         {
             PerfProbe.Unpatch();
         }
+    }
+
+    /// <summary>The per-frame cost of updating a clean map: MapMeshDrawerUpdate_First on every section with nothing
+    /// dirty, timed in batches of 500 calls; the median batch, in microseconds per call (event only).</summary>
+    static void UpdateFirstCost(Context c, Map map)
+    {
+        Flush(map);
+        var sw = new System.Diagnostics.Stopwatch();
+        var perCall = new List<double>();
+        for (int b = 0; b < 7; b++)
+        {
+            sw.Restart();
+            for (int i = 0; i < 500; i++)
+                map.mapDrawer.MapMeshDrawerUpdate_First();
+            sw.Stop();
+            perCall.Add(sw.Elapsed.TotalMilliseconds * 1000.0 / 500);
+        }
+        perCall.Sort();
+        int sections = ((Section[,])AccessTools.Field(typeof(MapDrawer), "sections").GetValue(map.mapDrawer)).Length;
+        c.Event("perf-update-first-us", new { sections, median = Math.Round(perCall[perCall.Count / 2], 2), all = perCall.Select(x => Math.Round(x, 2)).ToArray() });
     }
 
     /// <summary>How many sections and layers a change dirties, and checks that changes nothing reads leave the
@@ -5630,6 +5868,40 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 Hour(12);
                 foreach (IntVec3 x in map.AllCells) map.snowGrid.SetDepth(x, 1f);
             });
+        if (only.Contains("rockmine"))
+        {
+            // Bug 2 of the #131 review: rocks on a built rooftop 1-2 cells inside a section, a wall top strip across
+            // the edge. The second shot mines the rocks; the wall top must lose their shade.
+            TerrainGrid tg = map.terrainGrid;
+            IntVec3 corner = OpenCorner(map, ABBands.CompOf(map), tg);
+            var rocks = new List<Thing>();
+            if (corner.IsValid)
+            {
+                IntVec3 view = new IntVec3(corner.x, 0, corner.z + 3);
+                Add("rockmine-rock", view, 5f, () =>
+                {
+                    for (int z = corner.z + 1; z <= corner.z + 5; z++)
+                    {
+                        for (int x = corner.x - 2; x < corner.x; x++)
+                            tg.SetTerrain(new IntVec3(x, 0, z), ABDefOf.AB_WallTop);
+                        for (int x = corner.x; x <= corner.x + 3; x++)
+                            tg.SetTerrain(new IntVec3(x, 0, z), ABDefOf.AB_RoofSurface);
+                        for (int x = corner.x + 1; x <= corner.x + 2; x++)
+                            rocks.Add(GenSpawn.Spawn(ThingDefOf.MineableSteel, new IntVec3(x, 0, z), map));
+                    }
+                    map.roofCollapseBuffer.Clear();
+                });
+                Add("rockmine-mined", view, 5f, () =>
+                {
+                    foreach (Thing r in rocks)
+                        if (!r.Destroyed && r is Mineable m)
+                            m.DestroyMined(null);
+                    foreach (Thing t in CellRect.FromLimits(corner.x, corner.z, corner.x + 3, corner.z + 6).Cells
+                        .SelectMany(x => x.GetThingList(map).ToList()).Where(t => t.def.category == ThingCategory.Item).ToList())
+                        t.Destroy(DestroyMode.Vanish);
+                });
+            }
+        }
         RimShots.Run(c, shots);
     }
 
@@ -5888,6 +6160,36 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
             return (new { via, inner = inner.CellRect.ToString(), same, depthAtBreak = stack.Length, nested,
                 outerFlags = outerAfter, outerKept, throwing, caught = nestCaught, trace = caughtTrace }, nested && outerKept && (!throwing || nestCaught));
         }
+        // The update stack skips a clean section (TryUpdate runs no layer there): our prefix pushes no frame for it and
+        // one for a dirty section, and the finalizer pops it. Called directly: patching TryUpdate here and unpatching
+        // it again leaves the rig running the unpatched method for the rest of the case.
+        Type updT = typeof(SectionLayer_ABRockRootFill).Assembly.GetType("AsAboveSoBelow.ABSectionUpdate");
+        FieldInfo depthF = updT == null ? null : AccessTools.Field(updT, "depth");
+        MethodInfo prefixM = updT == null ? null : AccessTools.Method(updT, "Prefix"), finalizerM = updT == null ? null : AccessTools.Method(updT, "Finalizer");
+        int Depth() => depthF != null ? (int)depthF.GetValue(null) : -1;
+        int cleanDepth = -2, dirtyDepth = -2, depthAfter = -2;
+        if (prefixM != null && finalizerM != null && finalizerM.GetParameters().Length == 2)
+        {
+            FloorAboveScenario.Flush(map);
+            ulong flagsWere = quiet.dirtyFlags;
+            foreach (bool dirty in new[] { false, true })
+            {
+                quiet.dirtyFlags = dirty ? (ulong)ABDefOf.AB_ShadowMask : 0UL;
+                var args = new object[] { quiet, null };
+                prefixM.Invoke(null, args);
+                if (dirty)
+                    dirtyDepth = Depth();
+                else
+                    cleanDepth = Depth();
+                finalizerM.Invoke(null, new object[] { quiet, args[1] });
+            }
+            quiet.dirtyFlags = flagsWere;
+            depthAfter = Depth();
+        }
+        c.Event("update-depth", new { cleanDepth, dirtyDepth, depthAfter });
+        Check(c, "updating a clean section pushes no update frame, a dirty one pushes one, and none is left after",
+            cleanDepth == 0 && dirtyDepth == 1 && depthAfter == 0, new { cleanDepth, dirtyDepth, depthAfter });
+
         lock (errors)
             errors.Clear();
         Application.logMessageReceivedThreaded += OnLog;
