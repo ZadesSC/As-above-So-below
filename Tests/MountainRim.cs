@@ -6212,9 +6212,9 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
             harmony.Patch(AccessTools.Method(rootT, "Break"), prefix: new HarmonyMethod(typeof(RootFillBreakScenario), nameof(BreakPrefix)));
             if (throwing && tryUpdateHarmony == null)
             {
-                // Patched once and left on until Teardown (it does nothing while throwOn is null): unpatching
-                // Section.TryUpdate mid-case has made later updates in this case skip every patch on it, ours included
-                // (#139).
+                // Patched once and left on until Teardown (it does nothing while throwOn is null). A patch and unpatch
+                // of Section.TryUpdate early in Assert has made later updates skip every patch on it, ours included,
+                // until the next patch (#139); not unpatching keeps the case clear of that.
                 tryUpdateHarmony = new Harmony("aasb.test.root-fill-tryupdate");
                 tryUpdateHarmony.Patch(AccessTools.Method(typeof(Section), nameof(Section.TryUpdate)),
                     finalizer: new HarmonyMethod(typeof(RootFillBreakScenario), nameof(ThrowFinalizer)) { priority = Priority.Last });
@@ -6272,7 +6272,7 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
         }
         // The update stack skips a clean section (TryUpdate runs no layer there): our prefix pushes no frame for it and
         // one for a dirty section, and the finalizer pops it. Called directly: a clean update runs no layer to watch
-        // from, and a test patch on TryUpdate can't be removed mid-case safely (#139).
+        // from, and a test patch and unpatch on TryUpdate here has dropped every patch on it for later steps (#139).
         Type updT = typeof(SectionLayer_ABRockRootFill).Assembly.GetType("AsAboveSoBelow.ABSectionUpdate");
         FieldInfo depthF = updT == null ? null : AccessTools.Field(updT, "depth");
         MethodInfo prefixM = updT == null ? null : AccessTools.Method(updT, "Prefix"), finalizerM = updT == null ? null : AccessTools.Method(updT, "Finalizer");
