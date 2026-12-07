@@ -408,8 +408,9 @@ namespace AsAboveSoBelow
         /// The walk steps one Slot at a time, re-entering the shared descent whenever it
         /// lands on see-through terrain, so an air gap between two masses is crossed exactly
         /// as the normal view crosses it. It stops on: a non-mass cell (the solid floor, which
-        /// is INCLUDED as the opaque bottom of the stack), fog (illegible - the level above
-        /// stays opaque instead), the gutter, or the map floor.
+        /// is INCLUDED as the opaque bottom of the stack), a mass cell whose fill covers the
+        /// whole cell (nothing under it can show), fog (illegible - the level above stays
+        /// opaque instead), the gutter, or the map floor.
         /// </summary>
         private int BuildDepthStack(Map map, ABBandMap bands, TerrainGrid terrainGrid,
             FogGrid fog, IntVec3 first)
@@ -422,7 +423,8 @@ namespace AsAboveSoBelow
             }
             IntVec3 cur = first;
             while (count < depthCell.Length
-                && SectionLayer_ABMountainCap.CarriesMass(map, cur))
+                && SectionLayer_ABMountainCap.CarriesMass(map, cur)
+                && FillErodes(map, terrainGrid, cur))
             {
                 IntVec3 probe = new IntVec3(cur.x, cur.y, cur.z - bands.Slot);
                 if (!probe.InBounds(map) || bands.InGutter(probe))
@@ -446,6 +448,25 @@ namespace AsAboveSoBelow
                 cur = probe;
             }
             return count;
+        }
+
+        /// <summary>Does the fill of mass cell <paramref name="c"/> retract anywhere, so the floor
+        /// under it can show? A fully linked cell is an opaque square and ends the column.</summary>
+        private bool FillErodes(Map map, TerrainGrid terrainGrid, IntVec3 c)
+        {
+            if (!SectionLayer_ABMountainCap.TryMassFillCoverage(map, c,
+                    SectionLayer_ABMountainCap.IsCapMassTerrain(terrainGrid.TerrainAt(c)), fanCovered))
+            {
+                return false;
+            }
+            for (int i = 0; i < 9; i++)
+            {
+                if (!fanCovered[i])
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>
