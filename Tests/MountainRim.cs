@@ -2257,7 +2257,10 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 NoColumnRock(c, map, tg);
                 VariantInteriorFromAbove(c, map, bands, tg);
                 if (ModsConfig.BiotechActive)
+                {
                     PollutionFadeFromAbove(c, map, bands, tg);
+                    ClippedFadeFromAbove(c, map, bands, tg);
+                }
                 MeadowCornerFromAbove(c, map, bands, tg);
                 GroundRockChangeFromAbove(c, map, tg);
                 MassBesideFloors(c, map, tg);
@@ -3877,6 +3880,80 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             foreach (var sn in snow)
                 map.snowGrid.SetDepth(sn.at, sn.depth);
             UndoPatch(map, tg, undo);
+        }
+    }
+
+    /// <summary>Seen from +2: a +1 rim tile on the south edge row of the +2 view's section, whose only polluted
+    /// neighbour is the one to its south west, in the section below. That fade is clipped away, so the view's rim
+    /// pollution must keep nothing of it (vertices with no triangles fail to cook). The control pollutes the tile
+    /// itself. Uses plain open air on +1 and +2 and restores everything after.</summary>
+    static void ClippedFadeFromAbove(Context c, Map map, ABBandMap bands, TerrainGrid tg)
+    {
+        int slot = bands.Slot, one = bands.surfaceBand + 1;
+        bool sand = ModsConfig.OdysseyActive;
+        bool Free(IntVec3 x, int band) => x.InBounds(map) && bands.BandOf(x) == band && !bands.InGutter(x) && x.GetThingList(map).Count == 0
+            && tg.TerrainAt(x) == ABDefOf.AB_OpenAir && tg.UnderTerrainAt(x) == null && tg.FoundationAt(x) == null
+            && tg.TempTerrainAt(x) == null && tg.ColorAt(x) == null;
+        IntVec3 at = IntVec3.Invalid;
+        foreach (IntVec3 t in bands.RectOfBand(one + 1).Cells)
+            if (t.z % Section.Size == 0 && t.x % Section.Size == 8 && CellRect.CenteredOn(t, 2).Cells.All(x => Free(x, one + 1))
+                && CellRect.CenteredOn(t - new IntVec3(0, 0, slot), 2).Cells.All(x => Free(x, one)))
+            {
+                at = t - new IntVec3(0, 0, slot);
+                break;
+            }
+        if (!at.IsValid)
+        {
+            Check(c, "a +1 cell under the south edge row of a +2 section, with open air 2 cells around it on both floors, exists for the clipped fade from above", false);
+            return;
+        }
+        IntVec3 target = at + new IntVec3(0, 0, slot), sw = at + new IntVec3(-1, 0, -1);
+        var cells = CellRect.CenteredOn(at, 2).Cells.Concat(CellRect.CenteredOn(target, 2).Cells).ToList();
+        var was = cells.Select(x => (at: x, fog: map.fogGrid.IsFogged(x), pol: x.IsPolluted(map), snow: map.snowGrid.GetDepth(x),
+            sand: sand ? map.sandGrid.GetDepth(x) : 0f)).ToList();
+        SectionLayer view = map.mapDrawer.SectionAt(target).GetLayer(typeof(SectionLayer_ABBelowV2));
+        List<LayerSubMesh> Rim() => view.subMeshes.Where(q => q.material != null && q.material.name.StartsWith("AB_FlatRockRimPolluted_")).ToList();
+        try
+        {
+            foreach (var w in was)
+            {
+                map.fogGrid.Unfog(w.at);
+                map.pollutionGrid.SetPolluted(w.at, false);
+                map.snowGrid.SetDepth(w.at, 0f);
+                if (sand)
+                    map.sandGrid.SetDepth(w.at, 0f);
+            }
+            tg.SetTerrain(at, ABDefOf.AB_MountainTop);
+            tg.SetTerrain(sw, ABDefOf.AB_MountainTop);
+            map.pollutionGrid.SetPolluted(at, true);
+            Flush(map);
+            view.Regenerate();
+            int control = Rim().Sum(q => q.tris.Count);
+            map.pollutionGrid.SetPolluted(at, false);
+            map.pollutionGrid.SetPolluted(sw, true);
+            Flush(map);
+            view.Regenerate();
+            var rim = Rim();
+            int verts = rim.Sum(q => q.verts.Count), colors = rim.Sum(q => q.colors.Count), tris = rim.Sum(q => q.tris.Count);
+            var bad = BadSubMeshes(view.subMeshes);
+            c.Event("clipped-fade-from-above", new { at = at.ToString(), target = target.ToString(), control, verts, colors, tris, bad });
+            Check(c, "from +2, a rim tile on the view's south edge whose only polluted neighbour's fade is clipped away leaves no rim pollution, and no view submesh has vertices without triangles",
+                control > 0 && verts == 0 && colors == 0 && tris == 0 && bad.Count == 0, new { control, verts, colors, tris, bad });
+        }
+        finally
+        {
+            tg.SetTerrain(at, ABDefOf.AB_OpenAir);
+            tg.SetTerrain(sw, ABDefOf.AB_OpenAir);
+            foreach (var w in was)
+            {
+                map.pollutionGrid.SetPolluted(w.at, w.pol);
+                map.snowGrid.SetDepth(w.at, w.snow);
+                if (sand)
+                    map.sandGrid.SetDepth(w.at, w.sand);
+                if (w.fog)
+                    map.fogGrid.Refog(CellRect.SingleCell(w.at));
+            }
+            Flush(map);
         }
     }
 
