@@ -6774,6 +6774,74 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
         }
     }
 
+    /// <summary>The level clone caches give a section the same clone for the same piece however many other keys
+    /// arrive. Each pass asks a section for one cap piece and one terrain in a level band, then adds more new keys
+    /// to each cache than 8a26747's limits (2,048 cap clones, 512 terrain materials), at which it cleared them.</summary>
+    static void CloneCaches(Context c, Map map, IntVec3 at)
+    {
+        Type below = typeof(SectionLayer_ABBelowV2);
+        if (AccessTools.Field(below, "capQueued") == null)
+        {
+            c.Event("hidden-clone-caches-skipped", new { reason = "this build has no cap clone cache" });
+            return;
+        }
+        var capQueued = (Dictionary<(Material, int), Material>)AccessTools.Field(below, "capQueued").GetValue(null);
+        var depthQueued = (Dictionary<Material, Material[]>)AccessTools.Field(below, "depthQueued").GetValue(null);
+        MethodInfo levelMaterial = AccessTools.Method(below, "LevelMaterial");
+        MethodInfo depthQueue = AccessTools.Method(below, "DepthQueue");
+        int lowQueue = (int)AccessTools.Property(typeof(SectionLayer_ABMountainCap), "LowQueue").GetValue(null);
+        var layer = new SectionLayer_ABBelowV2(map.mapDrawer.SectionAt(at));
+        AccessTools.Field(below, "capDepth").SetValue(layer, 0);
+        Material source = map.terrainGrid.GetMaterial(TerrainDefOf.Soil, false, null);
+        var made = new HashSet<Material>();
+        Material New(int queue)
+        {
+            var m = new Material(source) { renderQueue = queue };
+            made.Add(m);
+            return m;
+        }
+        Material piece = New(lowQueue + 2), terrain = New(source.renderQueue);
+        int capBefore = capQueued.Count, depthBefore = depthQueued.Count, capPeak = 0, depthPeak = 0;
+        var counts = new List<int>();
+        try
+        {
+            for (int pass = 0; pass < 3; pass++)
+            {
+                layer.GetSubMesh((Material)levelMaterial.Invoke(layer, new object[] { piece }));
+                layer.GetSubMesh((Material)depthQueue.Invoke(null, new object[] { terrain, 1, 2 }));
+                counts.Add(layer.subMeshes.Count);
+                for (int i = 0; i < 2049; i++)
+                    levelMaterial.Invoke(layer, new object[] { New(piece.renderQueue) });
+                for (int i = 0; i < 513; i++)
+                    depthQueue.Invoke(null, new object[] { New(terrain.renderQueue), 1, 2 });
+                capPeak = Mathf.Max(capPeak, capQueued.Count);
+                depthPeak = Mathf.Max(depthPeak, depthQueued.Count);
+            }
+        }
+        finally
+        {
+            layer.Dispose();
+            foreach (var key in capQueued.Keys.Where(k => made.Contains(k.Item1)).ToList())
+            {
+                UnityEngine.Object.Destroy(capQueued[key]);
+                capQueued.Remove(key);
+            }
+            foreach (Material key in depthQueued.Keys.Where(made.Contains).ToList())
+            {
+                foreach (Material m in depthQueued[key])
+                    if (m != null)
+                        UnityEngine.Object.Destroy(m);
+                depthQueued.Remove(key);
+            }
+            foreach (Material m in made)
+                UnityEngine.Object.Destroy(m);
+        }
+        var detail = new { counts, capBefore, capPeak, capAfter = capQueued.Count, depthBefore, depthPeak, depthAfter = depthQueued.Count };
+        c.Event("hidden-clone-caches", detail);
+        Check(c, "a section asking for the same cap piece and terrain after thousands of other keys keeps one submesh for each",
+            counts.Count == 3 && counts.All(n => n == 2), detail);
+    }
+
     /// <summary>With "media" set to 1: from +3, a lone rim under solid +2 (clean and polluted), two rim cells under
     /// the edge of +2 and the opening beside it, and a lone rim under a hole; then an ordinary stretch of generated
     /// mountain on +1 and +2.</summary>
