@@ -6822,7 +6822,7 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
                 var field = drawn.Where(t => t.drop == bands.Slot && t.mat.StartsWith("AB_FlatRockField_")).ToList();
                 int tile = deeper.Count(t => t.mat.StartsWith("Cutout_Rock_Atlas"));
                 bool soil = with == Lower.PlateauBesideSoil;
-                int meadow = deeper.Count(t => t.queue >= 2000 && (t.queue - 2000) % 32 >= 21 && (t.queue - 2000) % 32 <= 30);
+                int meadow = deeper.Count(t => t.mat.StartsWith("TerrainFadeRough_") && t.queue >= 2000 && (t.queue - 2000) % 32 >= 21 && (t.queue - 2000) % 32 <= 30);
                 int fieldQueue = field.Count > 0 ? field.Min(t => t.queue) : -1;
                 float fieldY = field.Count > 0 ? field.Min(t => t.yMin) : -1f;
                 int deepQueue = deeper.Count > 0 ? deeper.Max(t => t.queue) : -1;
