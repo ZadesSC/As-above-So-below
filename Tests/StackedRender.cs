@@ -30,10 +30,10 @@ using Verse.AI.Group;
 //             opening does. Terrain, paint, pollution (Biotech), building, wall, item, snow, water, plant, pawn,
 //             seen from +1 and +3.
 //   bugs      The spike's bug layouts: paint under stacked walls under a thin rooftop, water under an eroded
-//             thin rooftop, a varied floor under solid soil with rocks, a hidden rim cell (clean, polluted,
+//             thin rooftop, a varied floor under solid ground with rocks, a hidden rim cell (clean, polluted,
 //             opened). Every state of each layout must look the same from above.
 //   edits     A change below an opening shows from +1, +2 and +3 on the second frame, and dirties nothing on
-//             the floors above except the one-band rim-art signal.
+//             the floors above except the rim-art signal.
 //   inst      Draws issued one by one and as instanced batches show at every depth, including a batch with one
 //             instance in the opening and another far away.
 //   weather   Rain and snow are drawn once (by the viewed floor); no lower floor's image gets a sky overlay,
@@ -47,8 +47,12 @@ using Verse.AI.Group;
 //   brackets  The selection bracket and the targeting highlight of a thing below an opening draw over it (pixels).
 //   glow      Campfires (day and night), sun lamps (day) and standing lamps (night) below an opening are as
 //             bright through it as directly.
+//   colour    Plain, drop shadow, depth dim (0.8 per floor) and a fog edge below an opening, against the direct
+//             view: the drop shadow darkens only the edge cell, the dim follows the depth.
+//   paint     Two cells painted the same RGB, one with alpha 0 and one with 1/255, look the same through an
+//             opening as directly (the image's alpha must not drop pixels).
 //   modesave  Switching modes through the settings save while another map is current leaves this map as a
-//             fresh rebuild would, both ways.
+//             fresh rebuild would, both ways; switching away and back before the save does not rebuild.
 //   rim       A +2 ledge's fill follows a ground change seen through +1's open air, and every section within
 //             reach on every floor that can see a change gets the rim signal.
 //   outer     Another caller's capture during the frame keeps its draws and the frame's lower passes.
@@ -606,6 +610,8 @@ public sealed class StackedRender : Rwtf.Scenario
         if (set.Contains("life")) AddLife();
         if (set.Contains("interact")) AddInteract();
         if (set.Contains("glow")) AddGlow();
+        if (set.Contains("paint")) AddPaint();
+        if (set.Contains("colour")) AddColour();
         if (set.Contains("modesave")) AddModeSave();
         if (set.Contains("rim")) AddRim();
         if (set.Contains("outer")) AddOuter();
@@ -933,12 +939,13 @@ public sealed class StackedRender : Rwtf.Scenario
         Same("bug-water", 2, two, 11f, centreCell(2), new List<Action> { water(1), water(0) });
         if (c.Parameter("bugviews", "0") == "1")
             Same("diag-water-1", 1, one, 11f, centreCell(1), new List<Action> { water(1), water(0) });
-        // (c) Rocks on solid soil on +2, over a varied +1, seen from +3: +1 never shows.
+        // (c) Rocks on solid ground on +2, over a varied +1, seen from +3: +1 never shows. Concrete, not
+        // soil: wild plants grew on soil during the settle and changed the picture.
         var lowers = new Func<IntVec3, TerrainDef>[] { o => top, o => soil, o => TerrainDefOf.WoodPlankFloor, o => air,
             o => (((o.x + o.z) % 2) + 2) % 2 == 0 ? top : soil };
         Same("bug-rocks", 3, three, 11f, CellRect.CenteredOn(bug, 3).MovedBy(step.ToIntVec2 * 2), lowers.Select(lo => (Action)(() =>
         {
-            Lay((o, lvl) => lvl == 0 ? soil : lvl == 1 ? lo(o) : lvl == 2 ? soil : air);
+            Lay((o, lvl) => lvl == 0 ? soil : lvl == 1 ? lo(o) : lvl == 2 ? TerrainDefOf.Concrete : air);
             GenSpawn.Spawn(ThingDefOf.Granite, two, m); GenSpawn.Spawn(ThingDefOf.Granite, two + IntVec3.East, m);
             foreach (IntVec3 p in CellRect.CenteredOn(bug, 4)) for (int k = -1; k < ups; k++) m.fogGrid.Unfog(Up(p, k));
         })).ToList());
@@ -1369,6 +1376,66 @@ public sealed class StackedRender : Rwtf.Scenario
         else { ABMod.Settings.depthFalloff = true; ABStacked.DropShadow = true; }
     }
 
+    // colour: plain, drop shadow, depth dim and a fog edge below an opening, sampled along a row of four
+    // cells from the opening's edge. Plain matches the direct view, the drop shadow darkens the edge cell,
+    // dimming darkens more with depth, and fogged cells read the same through the opening as directly.
+    void AddColour()
+    {
+        IntVec3 g = Up(bug, -1);
+        var direct = new List<double>();
+        var plain = new Dictionary<int, List<double>>();
+        float perLevel = ABMod.Settings.depthFalloffPerLevel;
+        foreach (var (id, depth) in new[] { ("direct", 0), ("plain", 1), ("plain", 3), ("shade", 1), ("shade", 3), ("dim", 1), ("dim", 3), ("fog", 0), ("fog", 1), ("fog", 3) })
+        {
+            int k = depth; string label = id;
+            Add(new StackedStep
+            {
+                name = "colour-" + label + "-k" + k, band = s0 + k, centre = Up(g, k), size = 11f, settle = 24,
+                pre = () =>
+                {
+                    Hour(12);
+                    if (label == "direct")
+                    {
+                        Lay((o, lvl) => lvl == 0 || (lvl == 1 && o.x < 0) ? TerrainDefOf.Concrete : ABDefOf.AB_OpenAir);
+                        m.mapDrawer.RegenerateEverythingNow();
+                    }
+                    if (label == "fog" && k == 0) m.fogGrid.Refog(CellRect.FromLimits(g.x + 2, g.z - 2, g.x + 4, g.z + 2));
+                    ABMod.Settings.depthFalloff = label == "dim";
+                    ABMod.Settings.depthFalloffPerLevel = 0.8f;
+                    ABStacked.DropShadow = label == "shade";
+                },
+                check = img =>
+                {
+                    var samples = new List<double>();
+                    for (int dx = 0; dx <= 3; dx++)
+                        samples.Add(StackedPixels.LumaMean(img, StackedPixels.Cells(CellRect.SingleCell(Up(g, k) + new IntVec3(dx, 0, 0)), 0.28f)));
+                    c.Event("colour", new { label, up = k, samples });
+                    bool Near(double a, double b) => Math.Abs(a - b) <= 3 + 0.04 * b;
+                    if (label == "direct") { direct.AddRange(samples); return; }
+                    if (label == "plain")
+                    {
+                        plain[k] = samples;
+                        Check("colour-plain-up" + k + ": matches the direct view", direct.Count == 4 && samples.Zip(direct, Near).All(x => x), new { samples, direct });
+                    }
+                    if (label == "shade" && plain.ContainsKey(k))
+                        Check("colour-shade-up" + k + ": the drop shadow darkens the edge cell only", samples[0] < plain[k][0] - 5 && Near(samples[3], plain[k][3]), new { samples, plain = plain[k] });
+                    if (label == "dim" && plain.ContainsKey(k))
+                    {
+                        double want = plain[k][3] * Math.Pow(0.8, k);
+                        Check("colour-dim-up" + k + ": dimmed by 0.8 per floor", Math.Abs(samples[3] - want) <= 3 + 0.06 * want, new { samples, want });
+                    }
+                    if (label == "fog")
+                    {
+                        if (k == 0) { direct.Clear(); direct.AddRange(samples); return; }
+                        Check("colour-fog-up" + k + ": the fog edge matches the direct view", direct.Count == 4 && samples.Zip(direct, Near).All(x => x), new { samples, direct });
+                    }
+                },
+                post = () => { ABMod.Settings.depthFalloffPerLevel = perLevel; DimOff(false); },
+            });
+        }
+        Add(new StackedStep { name = "colour-end", band = -1, settle = 2, shot = false, pre = () => { foreach (IntVec3 q in CellRect.CenteredOn(g, 4)) m.fogGrid.Unfog(q); } });
+    }
+
     // glow: sun lamps and campfires below an opening are as bright through it as in the direct view.
     void AddGlow()
     {
@@ -1422,6 +1489,56 @@ public sealed class StackedRender : Rwtf.Scenario
                     });
                 }
             }
+    }
+
+    // paint: two concrete cells painted the same RGB, one with alpha 0 and one with alpha 1/255, look the
+    // same through an opening as directly. The image's alpha is not coverage and must not drop pixels.
+    void AddPaint()
+    {
+        IntVec3 g = Up(bug, -1);
+        IntVec3 p0 = g + IntVec3.West, p1 = g + IntVec3.East;
+        var paints = new[]
+        {
+            new ColorDef { defName = "AB_TestPaintAlpha0", color = new Color(1f, 0.15f, 0.8f, 0f) },
+            new ColorDef { defName = "AB_TestPaintAlpha1", color = new Color(1f, 0.15f, 0.8f, 1f / 255f) },
+        };
+        double d0 = -1, d1 = -1;
+        foreach (int k in new[] { 0, 1, 3 })
+        {
+            int kk = k;
+            if (kk > ups) continue;
+            Add(new StackedStep
+            {
+                name = "paint-alpha-k" + kk, band = s0 + kk, centre = Up(g, kk), size = 11f, settle = 30,
+                pre = () =>
+                {
+                    DimOff(true);
+                    Hour(12);
+                    if (kk == 0)
+                    {
+                        Lay((o, lvl) => lvl == 0 ? TerrainDefOf.Concrete : ABDefOf.AB_OpenAir);
+                        m.terrainGrid.SetTerrainColor(p0, paints[0]);
+                        m.terrainGrid.SetTerrainColor(p1, paints[1]);
+                        m.mapDrawer.RegenerateEverythingNow();
+                    }
+                },
+                check = img =>
+                {
+                    double Mean(IntVec3 q) => StackedPixels.LumaMean(img, StackedPixels.Cells(CellRect.SingleCell(Up(q, kk)), 0.3f));
+                    double zero = Mean(p0), one = Mean(p1);
+                    c.Event("paint-alpha", new { up = kk, zero, one, directZero = d0, directOne = d1 });
+                    if (kk == 0)
+                    {
+                        d0 = zero; d1 = one;
+                        Check("paint-alpha: both painted cells show directly", Math.Abs(zero - one) <= 3, new { zero, one });
+                        return;
+                    }
+                    Check("paint-alpha-up" + kk + ": the alpha-0 cell is as directly", d0 > 0 && Math.Abs(zero - d0) <= 3 + 0.04 * d0, new { zero, direct = d0 });
+                    Check("paint-alpha-up" + kk + ": the alpha-1/255 cell is as directly", d1 > 0 && Math.Abs(one - d1) <= 3 + 0.04 * d1, new { one, direct = d1 });
+                },
+                post = () => DimOff(false),
+            });
+        }
     }
 
     // modesave: switching modes from the settings while another map is current leaves this map as a
@@ -1486,6 +1603,24 @@ public sealed class StackedRender : Rwtf.Scenario
         Pair("copies");
         Away(true);
         Pair("stacked");
+        // Switching away and back before the save leaves the meshes as they were built: no rebuild.
+        Add(new StackedStep
+        {
+            name = "modesave-noop", band = s0 + 1, centre = bug, settle = 2, shot = false,
+            pre = () =>
+            {
+                FieldInfo count = AccessTools.Field(typeof(ABStacked), "Rebuilds");
+                MethodInfo set = AccessTools.Method(typeof(ABSettings), "SetStackedRender");
+                int before = count == null ? -1 : (int)count.GetValue(null);
+                bool was = ABMod.Settings.stackedRender;
+                set?.Invoke(ABMod.Settings, new object[] { !was });
+                set?.Invoke(ABMod.Settings, new object[] { was });
+                LoadedModManager.GetMod<ABMod>().WriteSettings();
+                int after = count == null ? -1 : (int)count.GetValue(null);
+                c.Event("modesave-noop", new { before, after, stacked = ABMod.Settings.stackedRender });
+                Check("modesave-noop: switching away and back before the save does not rebuild", count != null && set != null && after == before, new { before, after });
+            },
+        });
         Add(new StackedStep { name = "modesave-end", band = s0 + 1, centre = bug, settle = 2, shot = false, pre = () => Hour(12) });
     }
 
