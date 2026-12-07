@@ -39,6 +39,10 @@ namespace AsAboveSoBelow
         /// below-content change can repaint the cap without dirtying every other layer.</summary>
         public static MapMeshFlagDef AB_BelowThings;
 
+        /// <summary>Dirty flag for SectionLayer_ABStackedShade: a terrain change up to three
+        /// cells away, in a neighbouring section, moves the drop shadow.</summary>
+        public static MapMeshFlagDef AB_StackedShade;
+
         static ABDefOf()
         {
             DefOfHelper.EnsureInitializedInCtor(typeof(ABDefOf));
