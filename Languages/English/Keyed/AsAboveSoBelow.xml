@@ -144,6 +144,7 @@ You can turn this back off at any time; existing colonies keep the size they wer
   <AB_VisualsNote>How looking down through a level at the ones beneath it is drawn. Purely visual and can be changed at any time; it does not affect generation, pathing or what your colonists can reach.</AB_VisualsNote>
   <AB_StackedRender>Draw lower levels as the game draws them</AB_StackedRender>
   <AB_StackedRenderTip>Each level you can see through an opening is drawn by the game itself, exactly as it looks when you view it directly, and shown through the openings of the level above. Off goes back to the older way of copying each lower level's contents into the level above, which is kept for now only to compare the two.</AB_StackedRenderTip>
+  <AB_StackedCheckFailed>As Above, So Below cannot draw the floors below on this game build.\n\nRimWorld {0} ({1}) is missing or has changed {2} renderer member(s) the mod uses, for example:\n{3}\n\nOpen-air cells will show nothing below them. Update the game or the mod. The full list is in the log.</AB_StackedCheckFailed>
   <AB_DepthDim>Darken lower levels</AB_DepthDim>
   <AB_DepthDimTip>A level below the one you are viewing is drawn slightly darker, and darker again for each further level down, so a deep column reads as depth instead of as flat levels stacked in a list.</AB_DepthDimTip>
   <AB_DepthDimAmount>Brightness per level down: {0}   (three levels down: {1})</AB_DepthDimAmount>

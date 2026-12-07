@@ -358,11 +358,8 @@ namespace AsAboveSoBelow
                 return;
             }
             told = true;
-            string text = "As Above, So Below cannot draw the floors below on this game build.\n\n"
-                + "RimWorld " + RimWorld.VersionControl.CurrentVersionStringWithRev + " (" + CheckedBuild + ") is missing or has changed "
-                + Missing.Count + " renderer member(s) the mod uses, for example:\n"
-                + string.Join("\n", Missing.GetRange(0, Math.Min(6, Missing.Count)))
-                + "\n\nOpen-air cells will show nothing below them. Update the game or the mod. The full list is in the log.";
+            string text = "AB_StackedCheckFailed".Translate(RimWorld.VersionControl.CurrentVersionStringWithRev, CheckedBuild,
+                Missing.Count, string.Join("\n", Missing.GetRange(0, Math.Min(6, Missing.Count))));
             Find.WindowStack.Add(new Dialog_MessageBox(text));
         }
 
@@ -406,16 +403,15 @@ namespace AsAboveSoBelow
 
         // ---- main-thread calls from the floor loop -----------------------------------
 
-        private static CameraView snapView;
-        private static bool haveSnapView;
-
         /// <summary>Takes the camera's view as the floor images' quads are sized. The images are
         /// drawn from this view, not the camera's view at capture, so they still fill their quads
         /// if something moves the camera in between.</summary>
         public static void SnapView(UnityEngine.Camera cam)
         {
-            snapView = CameraViewFactory.GetView(cam);
-            haveSnapView = true;
+            if (installed)
+            {
+                State.SnapView(cam);
+            }
         }
 
 
@@ -491,6 +487,17 @@ namespace AsAboveSoBelow
 
             private static readonly FieldInfo captureTargetField = AccessTools.Field(typeof(MeshDrawSubmission), "captureTarget");
             private static readonly FieldInfo captureArenaField = AccessTools.Field(typeof(MeshDrawSubmission), "captureArena");
+
+            // Engine-typed statics live here, not in the outer class, so a build missing
+            // the type still lets the outer class load and Check() report it.
+            public static CameraView snapView;
+            public static bool haveSnapView;
+
+            public static void SnapView(UnityEngine.Camera cam)
+            {
+                snapView = CameraViewFactory.GetView(cam);
+                haveSnapView = true;
+            }
 
             private static List<MeshDrawCommand> outerTarget;
             private static DrawPropertyArena outerArena;
@@ -870,14 +877,14 @@ namespace AsAboveSoBelow
                 {
                     sun = new Vector3(s.x, s.y, s.z);
                 }
-                if (!haveSnapView)
+                if (!State.haveSnapView)
                 {
                     Skipped++;
                     DisposeFloors(p);
                     return;
                 }
-                CameraView main = snapView;
-                haveSnapView = false;
+                CameraView main = State.snapView;
+                State.haveSnapView = false;
                 int n = Math.Min(Requests.Count, MaxFloors);
                 for (int i = 0; i < n; i++)
                 {
