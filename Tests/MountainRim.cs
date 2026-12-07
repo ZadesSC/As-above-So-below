@@ -6559,6 +6559,8 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
             {
                 if (fresh)
                     l.Regenerate();
+                if (!l.Visible)
+                    continue;
                 var drops = new Dictionary<LayerSubMesh, int>();
                 if (l is ABProjectedSectionLayer)
                     foreach (var (mesh, drop) in (List<(LayerSubMesh mesh, int drop)>)projectedF.GetValue(l))
@@ -6572,7 +6574,7 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
                     IList<Color32> cols = sub.colors.Count == sub.verts.Count ? (IList<Color32>)sub.colors : sub.mesh != null ? sub.mesh.colors32 : null;
                     Add(l, sub.material, d, sub.verts, sub.tris, cols, sub.uvs, Vector3.zero);
                 }
-                if (l is SectionLayer_ABBelowLighting && l.Visible && lightMeshF.GetValue(l) is LayerSubMesh lit && lit.mesh != null && !lit.disabled)
+                if (l is SectionLayer_ABBelowLighting && lightMeshF.GetValue(l) is LayerSubMesh lit && lit.mesh != null && !lit.disabled)
                     Add(l, lit.material, 0, lit.mesh.vertices, lit.mesh.triangles, lit.mesh.colors32, null, (Vector3)lightOffsetF.GetValue(l));
             }
         return res;
