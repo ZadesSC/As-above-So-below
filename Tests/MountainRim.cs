@@ -5976,6 +5976,20 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
         }
     }
 
+    static Harmony tryUpdateHarmony;
+
+    public override void Teardown(Context c)
+    {
+        tryUpdateHarmony?.UnpatchAll(tryUpdateHarmony.Id);
+        tryUpdateHarmony = null;
+    }
+
+    static FieldInfo stackDepth;
+    static int depthInLayer;
+
+    /// <summary>A prefix on the lower shadows' Regenerate: how many section updates are running.</summary>
+    static void DepthInLayer() => depthInLayer = stackDepth != null ? (int)stackDepth.GetValue(null) : -1;
+
     /// <summary>Another mod's finalizer on Section.TryUpdate that throws when throwOn's update ends.</summary>
     static void ThrowFinalizer(Section __instance)
     {
@@ -6107,9 +6121,15 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
             throwOn = throwing ? inner : null;
             harmony = harmony ?? new Harmony("aasb.test.root-fill-nested");
             harmony.Patch(AccessTools.Method(rootT, "Break"), prefix: new HarmonyMethod(typeof(RootFillBreakScenario), nameof(BreakPrefix)));
-            if (throwing)
-                harmony.Patch(AccessTools.Method(typeof(Section), nameof(Section.TryUpdate)),
+            if (throwing && tryUpdateHarmony == null)
+            {
+                // Patched once and left on until Teardown (it does nothing while throwOn is null): unpatching
+                // Section.TryUpdate mid-case has made later updates in this case skip every patch on it, ours included
+                // (#139).
+                tryUpdateHarmony = new Harmony("aasb.test.root-fill-tryupdate");
+                tryUpdateHarmony.Patch(AccessTools.Method(typeof(Section), nameof(Section.TryUpdate)),
                     finalizer: new HarmonyMethod(typeof(RootFillBreakScenario), nameof(ThrowFinalizer)) { priority = Priority.Last });
+            }
             bool same = inner == sec;
             string via;
             if (same)
@@ -6150,6 +6170,7 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
                 nestInner = null;
                 boundsOuter = null;
                 throwOn = null;
+                // Only this case's Break, RegenerateGeometry and RefreshSubMeshBounds patches; never TryUpdate.
                 harmony.UnpatchAll(harmony.Id);
             }
             sec.DrawSection();
@@ -6161,14 +6182,14 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
                 outerFlags = outerAfter, outerKept, throwing, caught = nestCaught, trace = caughtTrace }, nested && outerKept && (!throwing || nestCaught));
         }
         // The update stack skips a clean section (TryUpdate runs no layer there): our prefix pushes no frame for it and
-        // one for a dirty section, and the finalizer pops it. Called directly: patching TryUpdate here and unpatching
-        // it again leaves the rig running the unpatched method for the rest of the case.
+        // one for a dirty section, and the finalizer pops it. Called directly: a clean update runs no layer to watch
+        // from, and a test patch on TryUpdate can't be removed mid-case safely (#139).
         Type updT = typeof(SectionLayer_ABRockRootFill).Assembly.GetType("AsAboveSoBelow.ABSectionUpdate");
         FieldInfo depthF = updT == null ? null : AccessTools.Field(updT, "depth");
         MethodInfo prefixM = updT == null ? null : AccessTools.Method(updT, "Prefix"), finalizerM = updT == null ? null : AccessTools.Method(updT, "Finalizer");
         int Depth() => depthF != null ? (int)depthF.GetValue(null) : -1;
         int cleanDepth = -2, dirtyDepth = -2, depthAfter = -2;
-        if (prefixM != null && finalizerM != null && finalizerM.GetParameters().Length == 2)
+        if (prefixM != null && finalizerM != null && finalizerM.GetParameters().Select(q => q.ParameterType).SequenceEqual(new[] { typeof(Section), typeof(int).MakeByRefType() }))
         {
             FloorAboveScenario.Flush(map);
             ulong flagsWere = quiet.dirtyFlags;
@@ -6290,6 +6311,26 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
         List<string> seen;
         lock (errors)
             seen = errors.ToList();
+        // This case's own TryUpdate patch must not have dropped ours: a real update of a dirty section still runs the
+        // update stack, seen from inside one of its layers.
+        stackDepth = AccessTools.Field(typeof(SectionLayer_ABRockRootFill).Assembly.GetType("AsAboveSoBelow.ABSectionUpdate"), "depth");
+        var layerHarmony = new Harmony("aasb.test.root-fill-depth-in-layer");
+        int endDepth;
+        try
+        {
+            layerHarmony.Patch(AccessTools.DeclaredMethod(typeof(SectionLayer_ABBelowShadows), "Regenerate"),
+                prefix: new HarmonyMethod(typeof(RootFillBreakScenario), nameof(DepthInLayer)));
+            Section probe = map.mapDrawer.SectionAt(cell);
+            depthInLayer = -2;
+            probe.dirtyFlags |= (ulong)ABDefOf.AB_ShadowMask;
+            probe.TryUpdate(probe.CellRect);
+            endDepth = depthInLayer;
+        }
+        finally { layerHarmony.UnpatchAll(layerHarmony.Id); }
+        c.Event("update-depth-at-end", new { endDepth, testPatch = tryUpdateHarmony != null });
+        Check(c, "at the end of the case, a section update still runs the update stack (one update running inside its layer)",
+            endDepth == 1, new { endDepth, testPatch = tryUpdateHarmony != null });
+
         c.Event("root-fill-break", new { steps = results, forced, errors = seen.Select(Short).ToArray() });
         Check(c, "across the whole case, each forced root fill failure logs exactly one error, the original with its details, and nothing else is logged",
             seen.Count == forced && seen.All(Original), new { forced, errors = seen.Count, original = seen.Count(Original) });
