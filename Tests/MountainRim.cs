@@ -6562,11 +6562,12 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
             .Select(k => k + " " + (ga.TryGetValue(k, out int x) ? x : 0) + "->" + (gb.TryGetValue(k, out int y) ? y : 0)).ToArray();
     }
 
-    enum Lower { Open, LoneRim, Plateau, PlateauBesideSoil }
-    enum Upper { Solid, Hole, EastOpen, NorthEastOpen, Open }
+    enum Lower { Open, LoneRim, Plateau, PlateauBesideSoil, RimPair }
+    enum Upper { Solid, Hole, EastOpen, NorthEastOpen, Open, EastHalfOpen }
 
     /// <summary>Lays the 9x9 site: <paramref name="lower"/> on +1, <paramref name="upper"/> on +2, open air on +3.
-    /// PlateauBesideSoil has soil west of the centre column.</summary>
+    /// PlateauBesideSoil has soil west of the centre column; RimPair is mountain top at the centre and east of it;
+    /// EastHalfOpen opens +2 east of the centre column.</summary>
     static void Lay(Map map, Lower lower, Upper upper)
     {
         IntVec3 step = Step(map);
@@ -6575,9 +6576,10 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
         {
             IntVec3 o = p - site;
             TerrainDef l = lower == Lower.Open ? air : lower == Lower.LoneRim ? (p == site ? top : air) : lower == Lower.Plateau ? top
-                : o.x <= -1 ? TerrainDefOf.Soil : top;
+                : lower == Lower.RimPair ? (o == IntVec3.Zero || o == IntVec3.East ? top : air) : o.x <= -1 ? TerrainDefOf.Soil : top;
             TerrainDef u = upper == Upper.Solid ? top : upper == Upper.Hole ? (p == site ? air : top) : upper == Upper.EastOpen ? (o == IntVec3.East ? air : top)
-                : upper == Upper.NorthEastOpen ? (o == IntVec3.North + IntVec3.East ? air : top) : air;
+                : upper == Upper.NorthEastOpen ? (o == IntVec3.North + IntVec3.East ? air : top)
+                : upper == Upper.EastHalfOpen ? (o.x >= 1 ? air : top) : air;
             TerrainDef[] want = { l, u, air };
             for (int i = 0; i < 3; i++)
             {
@@ -6772,8 +6774,9 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
         }
     }
 
-    /// <summary>With "media" set to 1: from +3, a lone rim under solid +2 (clean and polluted), under +2 open on its
-    /// east side, and under a hole; then an ordinary stretch of generated mountain on +1 and +2.</summary>
+    /// <summary>With "media" set to 1: from +3, a lone rim under solid +2 (clean and polluted), two rim cells under
+    /// the edge of +2 and the opening beside it, and a lone rim under a hole; then an ordinary stretch of generated
+    /// mountain on +1 and +2.</summary>
     public override void AfterReload(Context c)
     {
         if (c.Parameter("media", "0") != "1" || !site.IsValid)
@@ -6797,8 +6800,8 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
         Add("hidden-solid-none", view, 5f, () => State(Lower.Open, Upper.Solid, false));
         if (ModsConfig.BiotechActive)
             Add("hidden-solid-rim-polluted", view, 5f, () => State(Lower.LoneRim, Upper.Solid, true));
-        Add("hidden-east-open-rim", view, 5f, () => State(Lower.LoneRim, Upper.EastOpen, false));
-        Add("hidden-east-open-none", view, 5f, () => State(Lower.Open, Upper.EastOpen, false));
+        Add("hidden-edge-rim", view, 5f, () => State(Lower.RimPair, Upper.EastHalfOpen, false));
+        Add("hidden-edge-none", view, 5f, () => State(Lower.Open, Upper.EastHalfOpen, false));
         Add("hidden-hole-rim", view, 5f, () => State(Lower.LoneRim, Upper.Hole, false));
         // An ordinary mountain: the +3 cell over the +2 cell with the most even mix of mountain top and open air
         // around it, on +2 and on +1.
