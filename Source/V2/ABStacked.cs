@@ -270,19 +270,27 @@ namespace AsAboveSoBelow
 
         /// <summary>Issues the lower floors' draw calls and draws the image of the floor right
         /// below the view. Called once a frame after the viewed floor's own dynamic drawing.</summary>
+        private static void ResetStats()
+        {
+            LastFloors = 0;
+            LastLowest = -1;
+            LastPassTicks = 0;
+        }
+
         internal static void DrawLowerFloors(Map map)
         {
             // Calls that are not the frame's own drawing (another map, a pass in progress)
-            // return before touching this frame's requests.
-            if (!On || InBandPass || map == null || map != Find.CurrentMap || !WorldRendererUtility.DrawingMap)
+            // return before touching this frame's requests or stats.
+            if (InBandPass || map == null || map != Find.CurrentMap || !WorldRendererUtility.DrawingMap)
             {
                 return;
             }
             ABBandMap bands = ABBands.CompOf(map);
             Camera main = Find.Camera;
             CameraDriver driver = Find.CameraDriver;
-            if (bands == null || !bands.Banded || main == null || driver == null)
+            if (!On || bands == null || !bands.Banded || main == null || driver == null)
             {
+                ResetStats();
                 return;
             }
             try
@@ -290,14 +298,15 @@ namespace AsAboveSoBelow
                 if (!ABStackedWaylith.Ensure())
                 {
                     // No other way to draw them is tried: the floors below stay blank.
+                    ResetStats();
                     ABStackedWaylith.TellPlayer();
                     return;
                 }
                 if (ABStackedWaylith.OuterCaptureOpen)
                 {
                     // Another caller (Progress Renderer's export) is capturing this drawing for
-                    // its own image. Its capture and this frame's requests are left alone; the
-                    // export shows the viewed floor.
+                    // its own image. Its capture and this frame's requests and stats are left
+                    // alone; the export shows the viewed floor.
                     OuterCaptureSkips++;
                     return;
                 }
@@ -305,12 +314,11 @@ namespace AsAboveSoBelow
             catch (Exception e)
             {
                 // The renderer side could not even load: the floors below stay blank.
+                ResetStats();
                 Log.ErrorOnce(ABLog.Tag + " Stacked rendering cannot run on this game build's renderer. Lower floors will not be drawn. " + e, 762195991);
                 return;
             }
-            LastFloors = 0;
-            LastLowest = -1;
-            LastPassTicks = 0;
+            ResetStats();
             ABStackedWaylith.Requests.Clear();
             int viewBand = ABBandView.RenderBand(map);
             if (viewBand <= 0 || viewBand >= ABStackedWaylith.MaxFloors || !bands.AnyUnfoggedBelow(viewBand))
