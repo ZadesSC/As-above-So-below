@@ -28,6 +28,7 @@ namespace AsAboveSoBelow
     /// plants, items and buildings draw under it, while this floor's own trees, buildings and
     /// pawns at a rim draw over it.
     /// </summary>
+    [StaticConstructorOnStartup]
     public class SectionLayer_ABDepthShade : SectionLayer
     {
         /// <summary>How far the drop shadow reaches into the see-through area, in cells.</summary>
