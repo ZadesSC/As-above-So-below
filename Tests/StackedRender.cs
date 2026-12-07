@@ -45,7 +45,8 @@ using Verse.AI.Group;
 //             switched off; a resize replaces them.
 //   interact  Click-through, selection, overlays, lift-target highlight, fleck mirror up and not down.
 //   brackets  The selection bracket and the targeting highlight of a thing below an opening draw over it (pixels).
-//   glow      Sun lamps and campfires below an opening are as bright through it as directly, day and night.
+//   glow      Campfires (day and night), sun lamps (day) and standing lamps (night) below an opening are as
+//             bright through it as directly.
 //   modesave  Switching modes through the settings save while another map is current leaves this map as a
 //             fresh rebuild would, both ways.
 //   rim       A +2 ledge's fill follows a ground change seen through +1's open air, and every section within
@@ -1372,8 +1373,8 @@ public sealed class StackedRender : Rwtf.Scenario
     void AddGlow()
     {
         IntVec3 g = Up(bug, -1);
-        foreach (string scene in new[] { "fires", "sunlamp" })
-            foreach (int hour in new[] { 12, 23 })
+        // Sun lamps keep a daytime schedule, so the night scene uses standing lamps.
+        foreach (var (scene, hour) in new[] { ("fires", 12), ("fires", 23), ("sunlamp", 12), ("lamp", 23) })
             {
                 string sc = scene; int h = hour;
                 double direct = -1;
@@ -1381,7 +1382,7 @@ public sealed class StackedRender : Rwtf.Scenario
                 {
                     int kk = k;
                     if (kk > ups) continue;
-                    bool first = kk == 0 && h == 12;
+                    bool first = kk == 0 && (h == 12 || sc == "lamp");
                     Add(new StackedStep
                     {
                         name = "glow-" + sc + "-h" + h + "-k" + k, band = s0 + kk, centre = Up(bug, kk - 1), size = 11f, settle = first ? 400 : 40,
@@ -1401,7 +1402,8 @@ public sealed class StackedRender : Rwtf.Scenario
                                     Thing bat = Spawn(m, "Battery", g + new IntVec3(-3, 0, 0));
                                     bat?.TryGetComp<CompPowerBattery>()?.SetStoredEnergyPct(1f);
                                     Spawn(m, "PowerConduit", g + new IntVec3(-2, 0, 0)); Spawn(m, "PowerConduit", g + new IntVec3(-1, 0, 0));
-                                    Spawn(m, "SunLamp", g); Spawn(m, "SunLamp", g + new IntVec3(2, 0, 2)); Spawn(m, "SunLamp", g + new IntVec3(2, 0, -2));
+                                    string lamp = sc == "lamp" ? "StandingLamp" : "SunLamp";
+                                    Spawn(m, lamp, g); Spawn(m, lamp, g + new IntVec3(2, 0, 2)); Spawn(m, lamp, g + new IntVec3(2, 0, -2));
                                 }
                                 m.mapDrawer.RegenerateEverythingNow();
                             }
