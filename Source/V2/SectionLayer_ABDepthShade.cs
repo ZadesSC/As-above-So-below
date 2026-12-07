@@ -98,10 +98,11 @@ namespace AsAboveSoBelow
         {
             // Terrain for which cells are solid or see-through; AB_BelowStructure, the mirror
             // of a lower floor's terrain and building changes, for how many levels a cell
-            // looks down (a floor laid under it changes that); AB_DepthShade for solids
-            // changing up to Reach cells away in a neighbouring section. Buildings and
-            // FogOfWar for the rim shade, which follows the cap's cells (a mined rock wall or
-            // lifted fog adds one).
+            // looks down (a floor laid under it changes that); AB_DepthShade for terrain or a
+            // natural rock changing up to Reach cells away in a neighbouring section. Buildings
+            // for natural rock, which decides whether a solid casts onto a wall top, and for the
+            // rim shade, which follows the cap's cells (a mined rock wall adds one); FogOfWar
+            // for the rim shade too (lifted fog adds one).
             relevantChangeTypes = (ulong)MapMeshFlagDefOf.Terrain | (ulong)ABDefOf.AB_BelowStructure
                 | (ulong)ABDefOf.AB_DepthShade | (ulong)MapMeshFlagDefOf.Buildings
                 | (ulong)MapMeshFlagDefOf.FogOfWar;
@@ -450,14 +451,17 @@ namespace AsAboveSoBelow
         }
     }
 
-    /// <summary>A terrain change up to <see cref="Reach"/> cells from a section's edge changes
-    /// that section's drop shadow, and its cap rim, rock fade and cap snow and sand (they read
-    /// cells two away). Vanilla only dirties the sections of the cell and its 8 neighbours.
-    /// Every layer listing AB_DepthShade is refreshed.
+    /// <summary>A terrain or building change up to <see cref="Reach"/> cells from a section's
+    /// edge can change that section's drop shadow, and its cap rim, rock fade and cap snow and
+    /// sand (they read cells two away). Vanilla only dirties the sections of the cell and its 8
+    /// neighbours. Every layer listing AB_DepthShade is refreshed.
     ///
     /// At two or more cells those layers read only what <see cref="ReachKey"/> keeps of a
-    /// cell. Most Terrain dirties (pollution, the snow and sand depth thresholds, paint, a
-    /// floor laid on a floor, a floor-covering building) leave it alone, and send nothing.</summary>
+    /// cell: its terrain, and whether it casts onto a wall top, which also reads its natural
+    /// rock edifice. Most Terrain and Buildings dirties (pollution, the snow and sand depth
+    /// thresholds, paint, a floor laid on a floor, most buildings) leave it alone, and send
+    /// nothing. Things dirties are not read: Thing.DeSpawn sends one before the edifice is
+    /// removed, and the Buildings dirty that follows carries the change.</summary>
     [HarmonyPatch(typeof(MapDrawer), nameof(MapDrawer.MapMeshDirty),
         new Type[] { typeof(IntVec3), typeof(ulong), typeof(bool), typeof(bool) })]
     public static class Patch_MapDrawer_ABDepthShadeReach
@@ -470,7 +474,7 @@ namespace AsAboveSoBelow
         private static void Postfix(MapDrawer __instance, IntVec3 loc, ulong dirtyFlags)
         {
             if (Current.ProgramState != ProgramState.Playing
-                || (dirtyFlags & (ulong)MapMeshFlagDefOf.Terrain) == 0
+                || (dirtyFlags & ((ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings)) == 0
                 || !Patch_MapDrawer_ABMirrorDirtyUp.HasSections(__instance))
             {
                 return;
@@ -492,13 +496,14 @@ namespace AsAboveSoBelow
             }
         }
 
-        /// <summary>Dev switch: off sends the reach flags on every upper-floor Terrain dirty.</summary>
+        /// <summary>Dev switch: off sends the reach flags on every upper-floor Terrain or Buildings dirty.</summary>
         internal static bool OnlyOnReachChange = true;
 
         /// <summary>What the reach layers read of a cell two or more cells away: whether it is
-        /// see-through or a wall top (the depth shade's casters, the cap's
-        /// links), and whether it is mass and which surface it is (casting onto a wall top).
-        /// Never 0.</summary>
+        /// see-through or a wall top (the depth shade's casters, the cap's links), whether it is
+        /// mass terrain and which surface it is, and whether it casts onto a wall top
+        /// (<see cref="SectionLayer_ABMountainCap.CastsOntoWallTop"/>, which also reads its
+        /// natural rock edifice). Never 0.</summary>
         internal static byte ReachKey(Map map, IntVec3 c)
         {
             TerrainGrid grid = map.terrainGrid;
@@ -517,6 +522,11 @@ namespace AsAboveSoBelow
                 key |= 8;
             }
             key |= (int)SectionLayer_ABMountainCap.SurfaceOf(grid, c, t) << 4;
+            // The predicate's own answer: it also reads the cell's edifice (natural rock).
+            if (SectionLayer_ABMountainCap.CastsOntoWallTop(map, grid, c))
+            {
+                key |= 64;
+            }
             return (byte)key;
         }
 
