@@ -182,6 +182,9 @@ namespace AsAboveSoBelow
         /// into SectionLayer_ABDepthShade's vertices, so a change regenerates the map mesh.</summary>
         public float belowDimPerLevel = DefaultBelowDim;
 
+        /// <summary>SPIKE: stacked rendering replaces the below-view copy layers.</summary>
+        public bool stackedRender;
+
         public const float DefaultBelowDim = 0.12f;
 
         public const float MaxBelowDim = 0.5f;
@@ -364,6 +367,7 @@ namespace AsAboveSoBelow
             Scribe_Values.Look(ref depthFalloffPerLevel, "depthFalloffPerLevel",
                 ABDepthView.DefaultFalloff);
             Scribe_Values.Look(ref belowDimPerLevel, "belowDimPerLevel", DefaultBelowDim);
+            Scribe_Values.Look(ref stackedRender, "stackedRender", false);
             Scribe_Values.Look(ref transitAnim, "transitAnim", true);
             Scribe_Values.Look(ref clampZoomToLevel, "clampZoomToLevel", true);
             Scribe_Values.Look(ref progressRendererLevel, "progressRendererLevel", ProgressRendererCompat.LevelTopmost);

@@ -227,6 +227,10 @@ namespace AsAboveSoBelow
 
         private static void Postfix(MapDrawer __instance)
         {
+            if (ABStacked.InBandPass)
+            {
+                return;
+            }
             Map map = null;
             try
             {

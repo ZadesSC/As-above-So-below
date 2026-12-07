@@ -81,7 +81,7 @@ namespace AsAboveSoBelow
                 | (ulong)ABDefOf.AB_BelowThings;
         }
 
-        public override bool Visible => ABGuard.On(ABGuard.Rendering);
+        public override bool Visible => ABGuard.On(ABGuard.Rendering) && !ABStacked.On;
 
         protected override void RegenerateGeometry()
         {
@@ -1024,6 +1024,45 @@ namespace AsAboveSoBelow
                 int fromBand = bands.BandOf(loc);
                 if (fromBand < 0)
                 {
+                    return;
+                }
+                if (ABStacked.On)
+                {
+                    // Stacked rendering: nothing above prints this floor. Only the cap and the
+                    // root fill still read the floor below (rock type, fog), so they alone hear of it.
+                    ulong sf = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings
+                        | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)MapMeshFlagDefOf.Roofs;
+                    if ((dirtyFlags & sf) == 0)
+                    {
+                        return;
+                    }
+                    mirroring = true;
+                    try
+                    {
+                        ulong keep = (ulong)ABDefOf.AB_BelowStructure;
+                        if ((dirtyFlags & ((ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings)) != 0)
+                        {
+                            DirtyCapRockViews(map, bands, loc, fromBand, keep);
+                        }
+                        for (int b = fromBand + 1; b < bands.bandCount; b++)
+                        {
+                            IntVec3 above = bands.Translate(loc, b);
+                            if (!above.InBounds(map) || bands.InGutter(above))
+                            {
+                                break;
+                            }
+                            map.mapDrawer.MapMeshDirty(above, keep, regenAdjacentCells: AtSectionEdge(above), regenAdjacentSections: false);
+                            ABStacked.MirrorDirties++;
+                            if (!AnyOpenAround(map, bands, above) && !MassAround(map, above))
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        mirroring = false;
+                    }
                     return;
                 }
                 int steps = 0;

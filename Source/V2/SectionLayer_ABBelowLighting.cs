@@ -53,7 +53,7 @@ namespace AsAboveSoBelow
                 | (ulong)ABDefOf.AB_BelowThings;
         }
 
-        public override bool Visible => ABGuard.On(ABGuard.Rendering)
+        public override bool Visible => ABGuard.On(ABGuard.Rendering) && !ABStacked.On
             && ABV2Debug.DrawBelowLighting
             && DebugViewSettings.drawLightingOverlay;
 
@@ -439,7 +439,7 @@ namespace AsAboveSoBelow
 
         private static void Postfix(SectionLayer_LightingOverlay __instance, ref bool __result)
         {
-            if (!__result || !ABGuard.On(ABGuard.Rendering) || LetVanillaDraw)
+            if (!__result || !ABGuard.On(ABGuard.Rendering) || LetVanillaDraw || ABStacked.On)
             {
                 return;
             }

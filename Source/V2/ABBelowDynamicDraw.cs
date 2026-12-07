@@ -448,8 +448,15 @@ namespace AsAboveSoBelow
         {
             try
             {
+                if (ABStacked.InBandPass)
+                {
+                    return;
+                }
                 Map map = MapRef(__instance);
-                ABBelowDynamicDraw.DrawBelowPawns(map);
+                if (!ABStacked.On)
+                {
+                    ABBelowDynamicDraw.DrawBelowPawns(map);
+                }
                 // §73 transit ghosts: entry clips drawn at the origin mouth, after the
                 // below pass so they compose above it like any same-band pawn would.
                 ABStairAnim.DrawGhosts(map);

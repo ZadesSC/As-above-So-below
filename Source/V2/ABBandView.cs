@@ -426,6 +426,12 @@ namespace AsAboveSoBelow
 
         private static void Postfix(ref CellRect __result)
         {
+            if (ABStacked.InBandPass)
+            {
+                // Stacked rendering: a lower floor's draw calls see that floor's area.
+                __result = ABStacked.PassRect;
+                return;
+            }
             try
             {
                 if (cachedFrame != Time.frameCount)

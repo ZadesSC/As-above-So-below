@@ -570,6 +570,10 @@ namespace AsAboveSoBelow
         [HarmonyPriority(Priority.Low)]
         private static void Postfix(DynamicDrawManager __instance)
         {
+            if (ABStacked.InBandPass)
+            {
+                return;
+            }
             try
             {
                 ABCombatRelay.Draw(MapRef(__instance));

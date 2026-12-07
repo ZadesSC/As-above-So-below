@@ -101,6 +101,10 @@ namespace AsAboveSoBelow
 
         private static void MirrorCore(Map map, FleckCreationData fleckData)
         {
+            if (ABStacked.On)
+            {
+                return;
+            }
             if (mirroring)
             {
                 return; // this IS the mirror

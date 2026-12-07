@@ -299,7 +299,7 @@ namespace AsAboveSoBelow
         {
             get
             {
-                if (!ABGuard.On(ABGuard.Rendering) || !DebugViewSettings.drawShadows)
+                if (!ABGuard.On(ABGuard.Rendering) || !DebugViewSettings.drawShadows || ABStacked.On)
                 {
                     return false;
                 }
@@ -819,7 +819,7 @@ namespace AsAboveSoBelow
         {
             get
             {
-                if (!ABGuard.On(ABGuard.Rendering) || !DebugViewSettings.drawShadows)
+                if (!ABGuard.On(ABGuard.Rendering) || !DebugViewSettings.drawShadows || ABStacked.On)
                 {
                     return false;
                 }

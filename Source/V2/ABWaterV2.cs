@@ -447,7 +447,7 @@ namespace AsAboveSoBelow
         {
             get
             {
-                if (!ABGuard.On(ABGuard.Rendering) || !ABV2Debug.DrawBelowWater)
+                if (!ABGuard.On(ABGuard.Rendering) || !ABV2Debug.DrawBelowWater || ABStacked.On)
                 {
                     return false;
                 }

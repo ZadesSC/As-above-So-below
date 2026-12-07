@@ -109,7 +109,7 @@ namespace AsAboveSoBelow
                 | (ulong)MapMeshFlagDefOf.FogOfWar;
         }
 
-        public override bool Visible => ABGuard.On(ABGuard.Rendering);
+        public override bool Visible => ABGuard.On(ABGuard.Rendering) && (!ABStacked.On || ABStacked.DropShadow);
 
         internal static float Altitude => AltitudeLayer.Building.AltitudeFor() - SectionLayer_ABBelowV2.BelowAltitudeNudge * 0.5f;
 
@@ -227,9 +227,17 @@ namespace AsAboveSoBelow
                     float dim = 1f;
                     if (!wallTop)
                     {
-                        int levels = ABBands.TryResolveVisibleBelow(map, bands, cell, out IntVec3 _, out int drop) && slot > 0
-                            ? Mathf.Max(1, drop / slot) : 1;
-                        dim = DimFor(levels);
+                        if (ABStacked.On)
+                        {
+                            // The images nest, so each floor dims one level; a tint on the image does it.
+                            dim = ABStacked.TintImage ? 1f : DimFor(1);
+                        }
+                        else
+                        {
+                            int levels = ABBands.TryResolveVisibleBelow(map, bands, cell, out IntVec3 _, out int drop) && slot > 0
+                                ? Mathf.Max(1, drop / slot) : 1;
+                            dim = DimFor(levels);
+                        }
                     }
                     bool[] grid2 = wallTop ? castsOnWallTop : casts;
                     float[] shades = wallTop ? vertexShadeWallTop : vertexShade;
@@ -331,7 +339,8 @@ namespace AsAboveSoBelow
                 {
                     return false;
                 }
-                int levels = ABBands.TryResolveVisibleBelow(map, bands, n, out IntVec3 _, out int drop) && slot > 0
+                int levels = ABStacked.On ? (ABStacked.TintImage ? 0 : 1)
+                    : ABBands.TryResolveVisibleBelow(map, bands, n, out IntVec3 _, out int drop) && slot > 0
                     ? Mathf.Max(1, drop / slot) : 1;
                 b = (byte)Mathf.RoundToInt(255f * DimFor(levels) * ShadowAt(0f));
                 return true;

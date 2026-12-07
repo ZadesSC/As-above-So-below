@@ -59,7 +59,7 @@ namespace AsAboveSoBelow
                 | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowThings | (ulong)ABDefOf.AB_BelowCover;
         }
 
-        public override bool Visible => ABGuard.On(ABGuard.Rendering);
+        public override bool Visible => ABGuard.On(ABGuard.Rendering) && !ABStacked.On;
 
         protected abstract Material Material { get; }
         protected abstract Texture2D PollutedTexture { get; }
