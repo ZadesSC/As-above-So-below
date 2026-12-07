@@ -5687,6 +5687,7 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
 
     static Section nestInner, throwOn;
     static bool nestCaught;
+    static string[] caughtTrace;
     static Section[] breakStack;
     static readonly Exception marker = new InvalidOperationException("test finalizer fault");
 
@@ -5696,7 +5697,11 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
         Section inner = nestInner;
         nestInner = null;
         try { inner?.TryUpdate(inner.CellRect); }
-        catch (Exception e) when (e == marker) { nestCaught = true; }
+        catch (Exception e) when (e == marker)
+        {
+            nestCaught = true;
+            caughtTrace = (e.StackTrace ?? "").Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0).Take(3).ToArray();
+        }
     }
 
     /// <summary>Another mod's finalizer on Section.TryUpdate that throws when throwOn's update ends.</summary>
@@ -5826,6 +5831,7 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
             bool viaHook = nestHook != null && !throwing;
             breakStack = null;
             nestCaught = false;
+            caughtTrace = null;
             throwOn = throwing ? inner : null;
             harmony = harmony ?? new Harmony("aasb.test.root-fill-nested");
             harmony.Patch(AccessTools.Method(rootT, "Break"), prefix: new HarmonyMethod(typeof(RootFillBreakScenario), nameof(BreakPrefix)));
@@ -5880,7 +5886,7 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
             var stack = breakStack ?? new Section[0];
             bool nested = stack.Length >= 2 && stack[0] == sec && stack[stack.Length - 1] == inner;
             return (new { via, inner = inner.CellRect.ToString(), same, depthAtBreak = stack.Length, nested,
-                outerFlags = outerAfter, outerKept, throwing, caught = nestCaught }, nested && outerKept && (!throwing || nestCaught));
+                outerFlags = outerAfter, outerKept, throwing, caught = nestCaught, trace = caughtTrace }, nested && outerKept && (!throwing || nestCaught));
         }
         lock (errors)
             errors.Clear();
@@ -5919,8 +5925,10 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
                 {
                     FailIn(sec, new CellRect(-100, -100, 1, 1));
                     bool leftDirty = sec.GetLayer(rootT).Dirty;
+                    bool brokenBefore = (bool)broken.GetValue(null);
                     sec.DrawSection();
-                    return (new { leftDirty }, true);
+                    bool brokenAfter = (bool)broken.GetValue(null);
+                    return (new { leftDirty, brokenBefore, brokenAfter }, leftDirty && !brokenBefore && brokenAfter);
                 });
 
             // 2. The map's sections built from scratch, as on a map's first draw.
