@@ -616,6 +616,28 @@ namespace AsAboveSoBelow
             return was;
         }
 
+        /// <summary>Set when the rendering mode changed; every map is rebuilt when the
+        /// settings are saved (ABMod.WriteSettings). Reading it clears it.</summary>
+        private static bool stackedModeDirty;
+
+        public static bool ConsumeStackedModeDirty()
+        {
+            bool was = stackedModeDirty;
+            stackedModeDirty = false;
+            return was;
+        }
+
+        /// <summary>Changes the rendering mode the way the checkbox does. The maps are
+        /// rebuilt when the settings are saved.</summary>
+        public void SetStackedRender(bool on)
+        {
+            if (stackedRender != on)
+            {
+                stackedRender = on;
+                stackedModeDirty = true;
+            }
+        }
+
         /// <summary>
         /// The depth cue. Full reasoning lives on ABDepthView; this pane only has to say
         /// what it costs the player.
@@ -642,13 +664,10 @@ namespace AsAboveSoBelow
             list.CheckboxLabeled("AB_TransitAnim".Translate(), ref transitAnim,
                 "AB_TransitAnimTip".Translate());
 
-            bool stackedWas = stackedRender;
-            list.CheckboxLabeled("AB_StackedRender".Translate(), ref stackedRender,
+            bool stacked = stackedRender;
+            list.CheckboxLabeled("AB_StackedRender".Translate(), ref stacked,
                 "AB_StackedRenderTip".Translate());
-            if (stackedWas != stackedRender)
-            {
-                bakedVisualDirty = true;
-            }
+            SetStackedRender(stacked);
 
             // The same setting is a shrink with the copy layers and a dimming tint with
             // stacked rendering.

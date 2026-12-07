@@ -43,6 +43,13 @@ namespace AsAboveSoBelow
             // temperature patch has to do - converge its applied/idle state now rather
             // than waiting for the next sweep.
             ABPatchLifecycle.Recheck("write-settings");
+            if (ABSettings.ConsumeStackedModeDirty())
+            {
+                // Every map, not just the current one: each carries layers that read the mode.
+                ABSettings.ConsumeBakedVisualDirty();
+                ABStacked.Rebuild();
+                return;
+            }
             if (!ABSettings.ConsumeBakedVisualDirty()
                 || Current.ProgramState != ProgramState.Playing)
             {
