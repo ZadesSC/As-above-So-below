@@ -84,6 +84,12 @@ namespace AsAboveSoBelow
             Material material = (flag ? DepthCurtain : map.MapEdgeMaterial);
             if (!(material == null))
             {
+                // The curtain belongs to the view: it would cover a lower floor's image.
+                ABStackedWaylith.ViewOnly(material);
+                if (flag)
+                {
+                    ABStackedWaylith.ViewOnly(ZeroColourQuad);
+                }
                 CellRect cellRect = aBBandMap.RectOfBand(ABBandView.RenderBand(map));
                 float centreX = (float)map.Size.x * 0.5f;
                 float width = (float)map.Size.x + 2000f;
@@ -227,6 +233,10 @@ namespace AsAboveSoBelow
 
         private static void Postfix(MapDrawer __instance)
         {
+            if (ABStacked.InBandPass)
+            {
+                return;
+            }
             Map map = null;
             try
             {
