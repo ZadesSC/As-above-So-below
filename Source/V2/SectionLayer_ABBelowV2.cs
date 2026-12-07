@@ -513,23 +513,15 @@ namespace AsAboveSoBelow
             return m;
         }
 
-        /// <summary>
-        /// DEPTH-ORDERED TERRAIN QUEUE. Draw order between two terrain materials is decided
-        /// by render QUEUE, not by altitude or submission order, so a painter's-algorithm
-        /// stack cannot simply emit deepest-first and hope: a deep stone (high
-        /// renderPrecedence) would still paint over a shallow soil.
-        ///
-        /// Every level of the stack is therefore re-queued into its own band, 32 queues apart.
-        /// Inside a band the terrain takes 0-16 (its queue above 2000, clamped at 16) and the
-        /// cap's pieces for that level take 17-31 (<see cref="LevelMaterial"/>). A terrain's queue is
-        /// 2000 plus its renderPrecedence, and most precedences are above 16, so most terrains sit
-        /// at 16 and are not ordered by precedence within a level. The whole range stays at 2000-2255,
-        /// inside the terrain family, below the cutout range where pawns and buildings live.
-        ///
-        /// A single-level column (the overwhelming majority) is left completely alone - the
-        /// unmodified material, byte-identical to before the stack existed.
-        /// </summary>
-        /// <summary>Terrain family base. 8 levels x 32 keeps the whole range at 2000-2255.</summary>
+        // Terrain draw order comes from the material's render queue, not from altitude or the
+        // order of printing, so in a column that shows more than one level each level gets its
+        // own band of 32 queues: the deepest (level 7) at 2000, the nearest (level 0) at 2224.
+        // Inside a band the terrain takes 0-16 (its queue above 2000, clamped at 16) and the
+        // level's cap pieces take 17-31 (LevelMaterial). A terrain's queue is 2000 plus its
+        // renderPrecedence and most precedences are above 16, so most terrains sit at 16 and are
+        // not ordered by precedence within a level. The whole range, 2000-2255, stays in the
+        // terrain family, below the cutout queues of things. A single-level column keeps its
+        // original materials.
         private const int DepthQueueBase = 2000;
 
         private const int DepthQueueStride = 32;
