@@ -6837,7 +6837,7 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
                     (soil ? meadow > 0 : tile > 0) && field.Count > 0 && deepQueue < fieldQueue && deepY <= fieldY, detail);
             }
 
-            CloneCaches(c, map, view);
+            CloneCaches(c, map, view, bands.Slot);
         }
         finally
         {
@@ -6860,12 +6860,15 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
         }
     }
 
-    /// <summary>The level clone caches give a section the same clone for the same piece however many other keys
-    /// arrive. Each pass asks a section for one cap piece and one terrain in a level band, then adds more new keys
-    /// to each cache than 8a26747's limits (2,048 cap clones, 512 terrain materials), at which it cleared them.</summary>
-    static void CloneCaches(Context c, Map map, IntVec3 at)
+    /// <summary>The clone caches on the cap and below path give a section the same clone for the same piece however
+    /// many other keys arrive. Each pass asks a below-view section, printing a level of a multi-level column, for a
+    /// meadow fade, a rock field and an atlas tile through the cap's clone caches and the projected layer's submesh
+    /// calls, and for a terrain through the level terrain cache. Then it sends more new sources through each cache than
+    /// the limits at which they used to clear (512 for the cap's three, 2,048 for the cap level clones, 512 for the
+    /// terrain).</summary>
+    static void CloneCaches(Context c, Map map, IntVec3 at, int slot)
     {
-        Type below = typeof(SectionLayer_ABBelowV2);
+        Type below = typeof(SectionLayer_ABBelowV2), cap = typeof(SectionLayer_ABMountainCap);
         if (AccessTools.Field(below, "capQueued") == null)
         {
             c.Event("hidden-clone-caches-skipped", new { reason = "this build has no cap clone cache" });
@@ -6873,41 +6876,61 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
         }
         var capQueued = (Dictionary<(Material, int), Material>)AccessTools.Field(below, "capQueued").GetValue(null);
         var depthQueued = (Dictionary<Material, Material[]>)AccessTools.Field(below, "depthQueued").GetValue(null);
+        var upstream = new[] { "fadeClones", "fieldFadeClones", "queueClones" }
+            .Select(n => (Dictionary<Material, Material>)AccessTools.Field(cap, n).GetValue(null)).ToArray();
+        Func<Material, Material> fade = m => (Material)AccessTools.Method(cap, "FadeClone").Invoke(null, new object[] { m });
+        Func<Material, Material> field = m => (Material)AccessTools.Method(cap, "FieldFadeClone").Invoke(null, new object[] { m });
+        Func<Material, Material> tile = m => (Material)AccessTools.Method(cap, "QueueClone").Invoke(null, new object[] { m });
         MethodInfo levelMaterial = AccessTools.Method(below, "LevelMaterial");
         MethodInfo depthQueue = AccessTools.Method(below, "DepthQueue");
-        int lowQueue = (int)AccessTools.Property(typeof(SectionLayer_ABMountainCap), "LowQueue").GetValue(null);
+        MethodInfo terrainSub = AccessTools.Method(typeof(ABProjectedSectionLayer), "TerrainSubMesh");
+        MethodInfo tileSub = AccessTools.Method(typeof(ABProjectedSectionLayer), "TileSubMesh");
         var layer = new SectionLayer_ABBelowV2(map.mapDrawer.SectionAt(at));
-        AccessTools.Field(below, "capDepth").SetValue(layer, 0);
-        Material source = map.terrainGrid.GetMaterial(TerrainDefOf.Soil, false, null);
+        AccessTools.Field(below, "capDepth").SetValue(layer, 1);
+        var projected = (System.Collections.IList)projectedF.GetValue(layer);
+        Material soil = map.terrainGrid.GetMaterial(TerrainDefOf.Soil, false, null);
         var made = new HashSet<Material>();
-        Material New(int queue)
+        Material New()
         {
-            var m = new Material(source) { renderQueue = queue };
+            var m = new Material(soil);
             made.Add(m);
             return m;
         }
-        Material piece = New(lowQueue + 2), terrain = New(source.renderQueue);
-        int capBefore = capQueued.Count, depthBefore = depthQueued.Count, capPeak = 0, depthPeak = 0;
+        Material meadowSource = soil, fieldSource = New(), tileSource = New(), terrain = New();
+        int[] before = upstream.Select(d => d.Count).ToArray();
+        int capBefore = capQueued.Count, depthBefore = depthQueued.Count;
         var counts = new List<int>();
         try
         {
             for (int pass = 0; pass < 3; pass++)
             {
-                layer.GetSubMesh((Material)levelMaterial.Invoke(layer, new object[] { piece }));
+                terrainSub.Invoke(null, new object[] { layer, fade(meadowSource), slot });
+                terrainSub.Invoke(null, new object[] { layer, field(fieldSource), slot });
+                tileSub.Invoke(null, new object[] { layer, tile(tileSource) });
                 layer.GetSubMesh((Material)depthQueue.Invoke(null, new object[] { terrain, 1, 2 }));
-                counts.Add(layer.subMeshes.Count);
-                for (int i = 0; i < 2049; i++)
-                    levelMaterial.Invoke(layer, new object[] { New(piece.renderQueue) });
+                counts.Add(layer.subMeshes.Count + projected.Count);
                 for (int i = 0; i < 513; i++)
-                    depthQueue.Invoke(null, new object[] { New(terrain.renderQueue), 1, 2 });
-                capPeak = Mathf.Max(capPeak, capQueued.Count);
-                depthPeak = Mathf.Max(depthPeak, depthQueued.Count);
+                {
+                    fade(New());
+                    field(New());
+                    tile(New());
+                    depthQueue.Invoke(null, new object[] { New(), 1, 2 });
+                }
+                for (int i = 0; i < 2049; i++)
+                    levelMaterial.Invoke(layer, new object[] { New() });
             }
         }
         finally
         {
             layer.Dispose();
-            foreach (var key in capQueued.Keys.Where(k => made.Contains(k.Item1)).ToList())
+            var clones = new HashSet<Material>();
+            foreach (var d in upstream)
+                foreach (Material key in d.Keys.Where(made.Contains).ToList())
+                {
+                    clones.Add(d[key]);
+                    d.Remove(key);
+                }
+            foreach (var key in capQueued.Keys.Where(k => made.Contains(k.Item1) || clones.Contains(k.Item1)).ToList())
             {
                 UnityEngine.Object.Destroy(capQueued[key]);
                 capQueued.Remove(key);
@@ -6919,13 +6942,14 @@ public sealed class HiddenChangesScenario : Rwtf.Scenario
                         UnityEngine.Object.Destroy(m);
                 depthQueued.Remove(key);
             }
-            foreach (Material m in made)
+            foreach (Material m in clones.Concat(made))
                 UnityEngine.Object.Destroy(m);
         }
-        var detail = new { counts, capBefore, capPeak, capAfter = capQueued.Count, depthBefore, depthPeak, depthAfter = depthQueued.Count };
+        var detail = new { counts, upstreamBefore = before, upstreamAfter = upstream.Select(d => d.Count).ToArray(), capBefore,
+            capAfter = capQueued.Count, depthBefore, depthAfter = depthQueued.Count };
         c.Event("hidden-clone-caches", detail);
-        Check(c, "a section asking for the same cap piece and terrain after thousands of other keys keeps one submesh for each",
-            counts.Count == 3 && counts.All(n => n == 2), detail);
+        Check(c, "a section asking for the same meadow fade, rock field, tile and terrain after thousands of other sources keeps one submesh for each",
+            counts.Count == 3 && counts.All(n => n == 4), detail);
     }
 
     /// <summary>With "media" set to 1: from +3, a lone rim under solid +2 (clean and polluted), two rim cells under
