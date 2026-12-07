@@ -6431,3 +6431,384 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
             seen.Count == forced && seen.All(Original), new { forced, errors = seen.Count, original = seen.Count(Original) });
     }
 }
+
+// Hidden changes must not show (#131 review 3). Uses MountainRimFixture; needs three upper floors (parameter upper=3),
+// and Biotech for the pollution changes.
+//
+//   aasb.hidden-changes  At a 9x9 site on +1, +2 and +3 with no things, each change in Changes is made to the +1 cell
+//                        under the site's centre while +2 above it is solid mountain top, and the view from +3 over
+//                        the centre's 3x3 must draw exactly what it drew before (after the update, after a fresh
+//                        build, and after the change is reverted). The same change under a one-cell hole in +2 is the
+//                        control: it must show, and the update must match a fresh build. Then, with a lone rim on +1
+//                        under a +2 cell open on one side or diagonally, the deeper level's pieces must draw under the
+//                        +2 field, by queue and altitude. To cover a new kind of change, add it to Changes. With
+//                        "media" set to 1 on a --rendered run it photographs the layouts from +3.
+public sealed class HiddenChangesScenario : Rwtf.Scenario
+{
+    public override string Id => "aasb.hidden-changes";
+    public override string Intent => "A change under an opaque nearer floor doesn't change what a higher floor draws";
+    public override string[] SupportedGameVersions => new[] { "1.7" };
+    public override FixtureProvider Fixture => new MountainRimFixture();
+    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2" };
+
+    static bool checks = true;
+
+    static void Check(Context c, string name, bool ok, object detail = null)
+    {
+        if (checks)
+            c.Check(name, ok, detail);
+        else
+            c.Event("check-skipped", new { name, ok, detail });
+    }
+
+    static IntVec3 site = IntVec3.Invalid;
+    static readonly FieldInfo layersF = AccessTools.Field(typeof(Section), "layers");
+    static readonly FieldInfo projectedF = AccessTools.Field(typeof(ABProjectedSectionLayer), "projectedInOrder");
+
+    static IntVec3 Step(Map map) => IntVec3.North * ABBands.CompOf(map).Slot;
+
+    static void Flush(Map map)
+    {
+        map.roofCollapseBuffer.Clear();
+        FloorAboveScenario.Flush(map);
+    }
+
+    /// <summary>One triangle a layer draws, in view coordinates.</summary>
+    sealed class Tri
+    {
+        public string layer, key, geo, plan;
+        public int queue, drop;
+        public float yMin, yMax;
+    }
+
+    /// <summary>Every triangle of every finalized submesh of every layer of the sections under
+    /// <paramref name="area"/> that overlaps it, projected submeshes shifted by their drop. With
+    /// <paramref name="fresh"/> each layer is regenerated first.</summary>
+    static List<Tri> Drawn(Map map, CellRect area, bool fresh)
+    {
+        var res = new List<Tri>();
+        const float eps = 0.002f;
+        foreach (Section sec in area.Cells.Select(x => map.mapDrawer.SectionAt(x)).Distinct().ToList())
+            foreach (SectionLayer l in (List<SectionLayer>)layersF.GetValue(sec))
+            {
+                if (fresh)
+                    l.Regenerate();
+                var drops = new Dictionary<LayerSubMesh, int>();
+                if (l is ABProjectedSectionLayer)
+                    foreach (var (mesh, drop) in (List<(LayerSubMesh mesh, int drop)>)projectedF.GetValue(l))
+                        drops[mesh] = drop;
+                foreach (LayerSubMesh sub in l.subMeshes)
+                {
+                    if (sub.material == null || sub.verts.Count == 0 || sub.disabled || !sub.finalized)
+                        continue;
+                    drops.TryGetValue(sub, out int d);
+                    bool colours = sub.colors.Count == sub.verts.Count;
+                    string key = l.GetType().Name + "|" + sub.material.name + "|q" + sub.material.renderQueue + "|" + sub.material.shader?.name
+                        + "|" + sub.material.mainTexture?.name + "|d" + d;
+                    for (int t = 0; t + 2 < sub.tris.Count; t += 3)
+                    {
+                        Vector3 a = sub.verts[sub.tris[t]], b = sub.verts[sub.tris[t + 1]], cc = sub.verts[sub.tris[t + 2]];
+                        float minX = Mathf.Min(a.x, Mathf.Min(b.x, cc.x)), maxX = Mathf.Max(a.x, Mathf.Max(b.x, cc.x));
+                        float minZ = Mathf.Min(a.z, Mathf.Min(b.z, cc.z)) + d, maxZ = Mathf.Max(a.z, Mathf.Max(b.z, cc.z)) + d;
+                        if (maxX <= area.minX + eps || minX >= area.maxX + 1 - eps || maxZ <= area.minZ + eps || minZ >= area.maxZ + 1 - eps)
+                            continue;
+                        var sb = new System.Text.StringBuilder();
+                        var plan = new System.Text.StringBuilder(l.GetType().Name + "|" + sub.material.name + "|" + sub.material.shader?.name + "|d" + d + "|");
+                        for (int k = 0; k < 3; k++)
+                        {
+                            int vi = sub.tris[t + k];
+                            Vector3 v = sub.verts[vi];
+                            sb.Append((v.x - area.minX).ToString("F3")).Append(',').Append(v.y.ToString("F3")).Append(',')
+                                .Append((v.z + d - area.minZ).ToString("F3"));
+                            plan.Append((v.x - area.minX).ToString("F3")).Append(',').Append((v.z + d - area.minZ).ToString("F3")).Append(';');
+                            if (colours)
+                            {
+                                Color32 col = sub.colors[vi];
+                                sb.Append('#').Append(col.r).Append('.').Append(col.g).Append('.').Append(col.b).Append('.').Append(col.a);
+                            }
+                            sb.Append(';');
+                        }
+                        res.Add(new Tri { layer = l.GetType().Name, key = key, geo = sb.ToString(), plan = plan.ToString(), queue = sub.material.renderQueue, drop = d,
+                            yMin = Mathf.Min(a.y, Mathf.Min(b.y, cc.y)), yMax = Mathf.Max(a.y, Mathf.Max(b.y, cc.y)) });
+                    }
+                }
+            }
+        return res;
+    }
+
+    /// <summary>The sorted triangle list: what an area draws.</summary>
+    static List<string> Signature(List<Tri> tris) => tris.Select(t => t.key + "|" + t.geo).OrderBy(s => s, StringComparer.Ordinal).ToList();
+
+    /// <summary>Triangle counts per layer and material that differ between two drawings.</summary>
+    static string[] Diff(List<Tri> a, List<Tri> b)
+    {
+        var ga = a.GroupBy(t => t.key).ToDictionary(g => g.Key, g => g.Count());
+        var gb = b.GroupBy(t => t.key).ToDictionary(g => g.Key, g => g.Count());
+        return ga.Keys.Union(gb.Keys).Where(k => (ga.TryGetValue(k, out int x) ? x : 0) != (gb.TryGetValue(k, out int y) ? y : 0)).OrderBy(k => k)
+            .Select(k => k + " " + (ga.TryGetValue(k, out int x) ? x : 0) + "->" + (gb.TryGetValue(k, out int y) ? y : 0)).ToArray();
+    }
+
+    enum Lower { Open, LoneRim, Plateau, PlateauBesideSoil }
+    enum Upper { Solid, Hole, EastOpen, NorthEastOpen, Open }
+
+    /// <summary>Lays the 9x9 site: <paramref name="lower"/> on +1, <paramref name="upper"/> on +2, open air on +3.
+    /// PlateauBesideSoil has soil west of the centre column.</summary>
+    static void Lay(Map map, Lower lower, Upper upper)
+    {
+        IntVec3 step = Step(map);
+        TerrainDef top = ABDefOf.AB_MountainTop, air = ABDefOf.AB_OpenAir;
+        foreach (IntVec3 p in CellRect.CenteredOn(site, 4))
+        {
+            IntVec3 o = p - site;
+            TerrainDef l = lower == Lower.Open ? air : lower == Lower.LoneRim ? (p == site ? top : air) : lower == Lower.Plateau ? top
+                : o.x <= -1 ? TerrainDefOf.Soil : top;
+            TerrainDef u = upper == Upper.Solid ? top : upper == Upper.Hole ? (p == site ? air : top) : upper == Upper.EastOpen ? (o == IntVec3.East ? air : top)
+                : upper == Upper.NorthEastOpen ? (o == IntVec3.North + IntVec3.East ? air : top) : air;
+            TerrainDef[] want = { l, u, air };
+            for (int i = 0; i < 3; i++)
+            {
+                IntVec3 q = p + step * i;
+                if (map.terrainGrid.TerrainAt(q) != want[i])
+                    map.terrainGrid.SetTerrain(q, want[i]);
+                map.fogGrid.Unfog(q);
+            }
+        }
+    }
+
+    /// <summary>Clears what a case may leave on the site: things, pollution, snow and sand.</summary>
+    static void Clean(Map map)
+    {
+        IntVec3 step = Step(map);
+        foreach (IntVec3 p in CellRect.CenteredOn(site, 4))
+            for (int i = 0; i < 3; i++)
+            {
+                IntVec3 q = p + step * i;
+                foreach (Thing t in q.GetThingList(map).ToList())
+                    if (!t.Destroyed)
+                        t.Destroy(DestroyMode.Vanish);
+                if (ModsConfig.BiotechActive && q.IsPolluted(map))
+                    map.pollutionGrid.SetPolluted(q, false, silent: true);
+                if (map.snowGrid.GetDepth(q) > 0f)
+                    map.snowGrid.SetDepth(q, 0f);
+                if (map.sandGrid != null && map.sandGrid.GetDepth(q) > 0f)
+                    map.sandGrid.SetDepth(q, 0f);
+            }
+    }
+
+    /// <summary>A change to the +1 cell under the site's centre (or beside it), on a lower layout.</summary>
+    sealed class Change
+    {
+        public string name;
+        public Lower lower;
+        public Action<Map, IntVec3> apply, revert;
+        public Func<Map, bool> supported = _ => true;
+    }
+
+    /// <summary>The changes covered. Natural rock or a mined floor within one cell of the hidden cell are left out:
+    /// the cap above takes its rock from them, which is meant to show.</summary>
+    static List<Change> Changes()
+    {
+        Thing made = null;
+        Func<Map, bool> biotech = _ => ModsConfig.BiotechActive;
+        return new List<Change>
+        {
+            new Change { name = "pollute a lone rim", lower = Lower.LoneRim, supported = biotech,
+                apply = (m, at) => m.pollutionGrid.SetPolluted(at, true, silent: true), revert = (m, at) => m.pollutionGrid.SetPolluted(at, false, silent: true) },
+            new Change { name = "remove a lone rim", lower = Lower.LoneRim,
+                apply = (m, at) => m.terrainGrid.SetTerrain(at, ABDefOf.AB_OpenAir), revert = (m, at) => m.terrainGrid.SetTerrain(at, ABDefOf.AB_MountainTop) },
+            new Change { name = "pollute a plateau cell", lower = Lower.Plateau, supported = biotech,
+                apply = (m, at) => m.pollutionGrid.SetPolluted(at, true, silent: true), revert = (m, at) => m.pollutionGrid.SetPolluted(at, false, silent: true) },
+            new Change { name = "open a hole in the plateau", lower = Lower.Plateau,
+                apply = (m, at) => m.terrainGrid.SetTerrain(at, ABDefOf.AB_OpenAir), revert = (m, at) => m.terrainGrid.SetTerrain(at, ABDefOf.AB_MountainTop) },
+            new Change { name = "turn a plateau cell to soil", lower = Lower.Plateau,
+                apply = (m, at) => m.terrainGrid.SetTerrain(at, TerrainDefOf.Soil), revert = (m, at) => m.terrainGrid.SetTerrain(at, ABDefOf.AB_MountainTop) },
+            new Change { name = "snow on a plateau cell", lower = Lower.Plateau,
+                apply = (m, at) => m.snowGrid.SetDepth(at, 1f), revert = (m, at) => m.snowGrid.SetDepth(at, 0f) },
+            new Change { name = "sand on a plateau cell", lower = Lower.Plateau, supported = m => m.sandGrid != null,
+                apply = (m, at) => m.sandGrid.SetDepth(at, 1f), revert = (m, at) => m.sandGrid.SetDepth(at, 0f) },
+            new Change { name = "a steel wall on a plateau cell", lower = Lower.Plateau,
+                apply = (m, at) => made = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), at, m),
+                revert = (m, at) => made?.Destroy(DestroyMode.Vanish) },
+            new Change { name = "an item on a plateau cell", lower = Lower.Plateau,
+                apply = (m, at) => made = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Steel), at, m),
+                revert = (m, at) => made?.Destroy(DestroyMode.Vanish) },
+            new Change { name = "pollute a plateau cell beside soil", lower = Lower.PlateauBesideSoil, supported = biotech,
+                apply = (m, at) => m.pollutionGrid.SetPolluted(at, true, silent: true), revert = (m, at) => m.pollutionGrid.SetPolluted(at, false, silent: true) },
+            new Change { name = "turn the neighbouring soil to gravel", lower = Lower.PlateauBesideSoil,
+                apply = (m, at) => m.terrainGrid.SetTerrain(at + IntVec3.West, TerrainDefOf.Gravel), revert = (m, at) => m.terrainGrid.SetTerrain(at + IntVec3.West, TerrainDefOf.Soil) },
+        };
+    }
+
+    /// <summary>A site on +1 whose 9x9 holds no things on +1, +2 or +3, well inside the band.</summary>
+    static IntVec3 FindSite(Map map, ABBandMap bands)
+    {
+        IntVec3 step = Step(map);
+        int one = bands.surfaceBand + 1;
+        foreach (IntVec3 x in bands.RectOfBand(one).ContractedBy(10).Cells)
+            if (new[] { 0, 1, 2 }.All(i => CellRect.CenteredOn(x + step * i, 5).Cells.All(y => y.InBounds(map) && bands.BandOf(y) == one + i
+                && !bands.InGutter(y) && y.GetThingList(map).Count == 0)))
+                return x;
+        return IntVec3.Invalid;
+    }
+
+    public override void Assert(Context c)
+    {
+        checks = c.Parameter("checks", "1") != "0";
+        Map map = c.Map;
+        ABBandMap bands = ABBands.CompOf(map);
+        if (bands.bandCount - 1 - bands.surfaceBand < 3)
+        {
+            Check(c, "the map has three upper floors for the hidden change checks", false, new { bands.bandCount, bands.surfaceBand });
+            return;
+        }
+        site = FindSite(map, bands);
+        if (!site.IsValid)
+        {
+            Check(c, "a 9x9 site with no things on +1, +2 and +3 exists", false);
+            return;
+        }
+        IntVec3 step = Step(map), view = site + step * 2;
+        CellRect area = CellRect.CenteredOn(view, 1);
+        var cells = CellRect.CenteredOn(site, 4).Cells.SelectMany(p => new[] { p, p + step, p + step * 2 }).ToList();
+        bool sand = map.sandGrid != null;
+        var was = cells.Select(q => (q, t: map.terrainGrid.TerrainAt(q), fog: map.fogGrid.IsFogged(q),
+            pol: ModsConfig.BiotechActive && q.IsPolluted(map), snow: map.snowGrid.GetDepth(q), sand: sand ? map.sandGrid.GetDepth(q) : 0f)).ToList();
+        c.Event("hidden-site", new { site = site.ToString(), view = view.ToString(), bands.Slot });
+        try
+        {
+            foreach (Change ch in Changes())
+            {
+                if (!ch.supported(map))
+                {
+                    c.Event("hidden-change-skipped", new { ch.name });
+                    continue;
+                }
+                foreach (Upper upper in new[] { Upper.Solid, Upper.Hole })
+                {
+                    Lay(map, ch.lower, upper);
+                    Clean(map);
+                    Flush(map);
+                    var s0 = Drawn(map, area, true);
+                    ch.apply(map, site);
+                    Flush(map);
+                    var si = Drawn(map, area, false);
+                    var sf = Drawn(map, area, true);
+                    ch.revert(map, site);
+                    Clean(map);
+                    Flush(map);
+                    var sr = Drawn(map, area, true);
+                    List<string> k0 = Signature(s0), ki = Signature(si), kf = Signature(sf), kr = Signature(sr);
+                    bool incSame = ki.SequenceEqual(k0), freshSame = kf.SequenceEqual(k0), incFresh = ki.SequenceEqual(kf), restored = kr.SequenceEqual(k0);
+                    var detail = new { change = ch.name, upper = upper.ToString(), tris = s0.Count, after = sf.Count, incSame, freshSame, incFresh, restored,
+                        diff = Diff(s0, sf), incDiff = Diff(sf, si) };
+                    c.Event("hidden-change", detail);
+                    if (upper == Upper.Solid)
+                        Check(c, "hidden: " + ch.name + " on +1 under solid +2 leaves the view from +3 unchanged", incSame && freshSame && restored, detail);
+                    else
+                        Check(c, "control: " + ch.name + " on +1 under a hole in +2 shows from +3, and the update matches a fresh build",
+                            !freshSame && incFresh, detail);
+                }
+            }
+
+            // Order: a lone rim on +1 under a +2 cell whose fill is eroded. The rim's pieces are what the view draws
+            // over the centre with the rim and not without it, by material and plan position (queue and height
+            // move with the number of levels), less +2's own projected pieces. They must draw under +2's flat rock
+            // field there, by queue and height.
+            foreach (Upper upper in new[] { Upper.NorthEastOpen, Upper.EastOpen })
+            {
+                CellRect centre = CellRect.SingleCell(view);
+                Lay(map, Lower.Open, upper);
+                Clean(map);
+                Flush(map);
+                var without = Drawn(map, centre, true).Where(t => t.layer == nameof(SectionLayer_ABBelowV2)).ToList();
+                Lay(map, Lower.LoneRim, upper);
+                Flush(map);
+                var with = Drawn(map, centre, true).Where(t => t.layer == nameof(SectionLayer_ABBelowV2)).ToList();
+                var shared = new HashSet<string>(without.Select(t => t.plan));
+                var deeper = with.Where(t => !shared.Contains(t.plan) && t.drop != bands.Slot).ToList();
+                var field = with.Where(t => t.drop == bands.Slot && t.key.Split('|')[1].StartsWith("AB_FlatRockField_")).ToList();
+                int fieldQueue = field.Count > 0 ? field.Min(t => t.queue) : -1;
+                float fieldY = field.Count > 0 ? field.Min(t => t.yMin) : -1f;
+                int deepQueue = deeper.Count > 0 ? deeper.Max(t => t.queue) : -1;
+                float deepY = deeper.Count > 0 ? deeper.Max(t => t.yMax) : -1f;
+                var detail = new { upper = upper.ToString(), deeper = deeper.Count, field = field.Count, fieldQueue, fieldY, deepQueue, deepY,
+                    fieldGroups = field.GroupBy(t => t.key).Select(g => g.Key + " x" + g.Count()).ToArray(),
+                    deeperGroups = deeper.GroupBy(t => t.key).Select(g => g.Key + " x" + g.Count()).ToArray() };
+                c.Event("hidden-order", detail);
+                Check(c, "a lone rim on +1 under +2 with its " + (upper == Upper.EastOpen ? "east side" : "north east corner") + " open draws under the +2 field from +3",
+                    deeper.Count > 0 && field.Count > 0 && deepQueue < fieldQueue && deepY <= fieldY, detail);
+            }
+        }
+        finally
+        {
+            Clean(map);
+            foreach (var w in was)
+            {
+                if (map.terrainGrid.TerrainAt(w.q) != w.t)
+                    map.terrainGrid.SetTerrain(w.q, w.t);
+                if (ModsConfig.BiotechActive)
+                    map.pollutionGrid.SetPolluted(w.q, w.pol, silent: true);
+                map.snowGrid.SetDepth(w.q, w.snow);
+                if (sand)
+                    map.sandGrid.SetDepth(w.q, w.sand);
+                if (w.fog)
+                    map.fogGrid.Refog(CellRect.SingleCell(w.q));
+            }
+            Flush(map);
+        }
+    }
+
+    /// <summary>With "media" set to 1: from +3, a lone rim under solid +2 (clean and polluted), under +2 open on its
+    /// east side, and under a hole; then an ordinary stretch of generated mountain on +1 and +2.</summary>
+    public override void AfterReload(Context c)
+    {
+        if (c.Parameter("media", "0") != "1" || !site.IsValid)
+            return;
+        Map map = c.Map;
+        ABBandMap bands = ABBands.CompOf(map);
+        string tag = c.Parameter("shotTag", "");
+        IntVec3 step = Step(map), view = site + step * 2;
+        var shots = new List<RimShots.Shot>();
+        void Add(string name, IntVec3 centre, float size, Action pre) =>
+            shots.Add(new RimShots.Shot { centre = centre, size = size, name = name + tag, pre = pre });
+        void State(Lower lower, Upper upper, bool polluted)
+        {
+            Lay(map, lower, upper);
+            Clean(map);
+            if (polluted && ModsConfig.BiotechActive)
+                map.pollutionGrid.SetPolluted(site, true, silent: true);
+            map.mapDrawer.RegenerateEverythingNow();
+        }
+        Add("hidden-solid-rim", view, 5f, () => State(Lower.LoneRim, Upper.Solid, false));
+        Add("hidden-solid-none", view, 5f, () => State(Lower.Open, Upper.Solid, false));
+        if (ModsConfig.BiotechActive)
+            Add("hidden-solid-rim-polluted", view, 5f, () => State(Lower.LoneRim, Upper.Solid, true));
+        Add("hidden-east-open-rim", view, 5f, () => State(Lower.LoneRim, Upper.EastOpen, false));
+        Add("hidden-east-open-none", view, 5f, () => State(Lower.Open, Upper.EastOpen, false));
+        Add("hidden-hole-rim", view, 5f, () => State(Lower.LoneRim, Upper.Hole, false));
+        // An ordinary mountain: the +3 cell over the +2 cell with the most even mix of mountain top and open air
+        // around it, on +2 and on +1.
+        int two = bands.surfaceBand + 2;
+        IntVec3 best = IntVec3.Invalid;
+        float bestScore = float.MaxValue;
+        foreach (IntVec3 x in bands.RectOfBand(two).ContractedBy(8).Cells.Where(x => x.x % 4 == 0 && x.z % 4 == 0))
+        {
+            float Share(IntVec3 centre) => CellRect.CenteredOn(centre, 6).Cells.Count(y => y.InBounds(map) && map.terrainGrid.TerrainAt(y) == ABDefOf.AB_MountainTop) / 169f;
+            float a = Share(x), b = Share(x - step);
+            if (a < 0.2f || b < 0.2f)
+                continue;
+            float score = Mathf.Abs(a - 0.5f) + Mathf.Abs(b - 0.6f);
+            if (score < bestScore)
+            {
+                bestScore = score;
+                best = x;
+            }
+        }
+        if (best.IsValid)
+            Add("hidden-ordinary-mountain", best + step, 14f, () => map.mapDrawer.RegenerateEverythingNow());
+        c.Event("hidden-media", new { ordinary = best.ToString() });
+        RimShots.Run(c, shots);
+    }
+
+    public override void Teardown(Context c) => RimShots.Stop();
+}
