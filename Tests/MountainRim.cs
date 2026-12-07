@@ -6451,12 +6451,19 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
 //
 //   aasb.hidden-changes  At a 9x9 site on +1, +2 and +3 with no things, each change in Changes is made to the +1 cell
 //                        under the site's centre while +2 above it is solid mountain top, and the view from +3 over
-//                        the centre's 3x3 must draw exactly what it drew before (after the update, after a fresh
-//                        build, and after the change is reverted). The same change under a one-cell hole in +2 is the
-//                        control: it must show, and the update must match a fresh build. Then, with a lone rim on +1
-//                        under a +2 cell open on one side or diagonally, the deeper level's pieces must draw under the
-//                        +2 field, by queue and altitude. To cover a new kind of change, add it to Changes. With
-//                        "media" set to 1 on a --rendered run it photographs the layouts from +3.
+//                        the centre's 3x3 must draw exactly what it drew before: after the update, after a fresh
+//                        build, and after the change is undone (incrementally and fresh). The same holds over the
+//                        centre cell alone when the +2 cell east of it is eroded (+2 open two columns east), and a
+//                        check confirms +1 shows through that eroded cell. The same change under a one-cell hole in
+//                        +2 is the control: it must show, the update must match a fresh build, and the undo must
+//                        restore the first drawing, incrementally and fresh. The drawing is every triangle of every
+//                        visible layer, with material, tint, uvs and vertex colours, and the below lighting overlay.
+//                        Order: under a +2 cell open on one side or diagonally, a lone rim's tile, and a plateau's
+//                        meadow fades beside soil, must draw under the +2 field, by queue and altitude. Last, the cap
+//                        and below clone caches are pushed past their old limits, and a section asking for the same
+//                        pieces through the real submesh path must keep one submesh for each. To cover a new kind of
+//                        change, add it to Changes. With "media" set to 1 on a --rendered run it photographs the
+//                        layouts from +3.
 public sealed class HiddenChangesScenario : Rwtf.Scenario
 {
     public override string Id => "aasb.hidden-changes";
