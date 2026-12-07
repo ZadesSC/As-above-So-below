@@ -268,14 +268,15 @@ namespace AsAboveSoBelow
             }
         }
 
-        /// <summary>Issues the lower floors' draw calls and draws the image of the floor right
-        /// below the view. Called once a frame after the viewed floor's own dynamic drawing.</summary>
         private static void ResetStats()
         {
             LastFloors = 0;
             LastLowest = -1;
             LastPassTicks = 0;
         }
+
+        /// <summary>Issues the lower floors' draw calls and draws the image of the floor right
+        /// below the view. Called once a frame after the viewed floor's own dynamic drawing.</summary>
 
         internal static void DrawLowerFloors(Map map)
         {
@@ -493,8 +494,10 @@ namespace AsAboveSoBelow
                 return;
             }
             ABMod.Settings.SetStackedRender(on);
-            ABSettings.ConsumeStackedModeDirty();
-            Rebuild();
+            if (ABSettings.CommitStackedMode())
+            {
+                Rebuild();
+            }
         }
 
         /// <summary>Rebuilds every map's sections after a mode change. Vanilla's rebuild

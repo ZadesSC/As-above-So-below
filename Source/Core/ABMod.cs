@@ -38,12 +38,13 @@ namespace AsAboveSoBelow
         /// </summary>
         public override void WriteSettings()
         {
+            // The mode is committed before the save so the file gets the new value.
+            bool modeChanged = ABSettings.CommitStackedMode();
             base.WriteSettings();
             // The master toggle or the offset sliders may have changed what the band
             // temperature patch has to do - converge its applied/idle state now rather
             // than waiting for the next sweep.
             ABPatchLifecycle.Recheck("write-settings");
-            bool modeChanged = ABSettings.ConsumeStackedModeDirty();
             bool bakedDirty = ABSettings.ConsumeBakedVisualDirty();
             if (Current.ProgramState != ProgramState.Playing)
             {

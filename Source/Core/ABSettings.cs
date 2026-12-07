@@ -616,35 +616,33 @@ namespace AsAboveSoBelow
             return was;
         }
 
-        /// <summary>True while the mode has been changed since the maps were last built;
-        /// builtStacked is the mode they were built for.</summary>
-        private static bool stackedModePending;
+        /// <summary>The checkbox's choice while it differs from stackedRender, else null.
+        /// Drawing and regeneration read stackedRender only, so a choice changes nothing
+        /// until the settings are saved (CommitStackedMode).</summary>
+        private bool? stackedChoice;
 
-        private static bool builtStacked;
+        /// <summary>The mode the checkbox shows: the pending choice, else the active mode.</summary>
+        public bool StackedChoice => stackedChoice ?? stackedRender;
 
-        /// <summary>True when the mode differs from the one the maps were built for, so the
-        /// maps need rebuilding (ABMod.WriteSettings). Clears the pending change.</summary>
-        public static bool ConsumeStackedModeDirty()
-        {
-            bool changed = stackedModePending && ABMod.Settings != null && ABMod.Settings.stackedRender != builtStacked;
-            stackedModePending = false;
-            return changed;
-        }
-
-        /// <summary>Changes the rendering mode the way the checkbox does. The maps are
-        /// rebuilt when the settings are saved.</summary>
+        /// <summary>Records the checkbox's choice. It takes effect when the settings are saved.</summary>
         public void SetStackedRender(bool on)
         {
-            if (stackedRender == on)
+            stackedChoice = on == stackedRender ? (bool?)null : on;
+        }
+
+        /// <summary>Makes the pending choice the active mode. True when the mode changed, so
+        /// the maps need rebuilding.</summary>
+        public static bool CommitStackedMode()
+        {
+            ABSettings s = ABMod.Settings;
+            if (s?.stackedChoice == null)
             {
-                return;
+                return false;
             }
-            if (!stackedModePending)
-            {
-                builtStacked = stackedRender;
-                stackedModePending = true;
-            }
-            stackedRender = on;
+            bool changed = s.stackedChoice.Value != s.stackedRender;
+            s.stackedRender = s.stackedChoice.Value;
+            s.stackedChoice = null;
+            return changed;
         }
 
         /// <summary>
@@ -673,7 +671,7 @@ namespace AsAboveSoBelow
             list.CheckboxLabeled("AB_TransitAnim".Translate(), ref transitAnim,
                 "AB_TransitAnimTip".Translate());
 
-            bool stacked = stackedRender;
+            bool stacked = StackedChoice;
             list.CheckboxLabeled("AB_StackedRender".Translate(), ref stacked,
                 "AB_StackedRenderTip".Translate());
             SetStackedRender(stacked);
@@ -681,8 +679,8 @@ namespace AsAboveSoBelow
             // The same setting is a shrink with the copy layers and a dimming tint with
             // stacked rendering.
             bool falloffWas = depthFalloff;
-            list.CheckboxLabeled((stackedRender ? "AB_DepthDim" : "AB_DepthFalloff").Translate(), ref depthFalloff,
-                (stackedRender ? "AB_DepthDimTip" : "AB_DepthFalloffTip").Translate());
+            list.CheckboxLabeled((stacked ? "AB_DepthDim" : "AB_DepthFalloff").Translate(), ref depthFalloff,
+                (stacked ? "AB_DepthDimTip" : "AB_DepthFalloffTip").Translate());
             if (falloffWas != depthFalloff)
             {
                 bakedVisualDirty = true;
@@ -690,7 +688,7 @@ namespace AsAboveSoBelow
             if (depthFalloff)
             {
                 float three = depthFalloffPerLevel * depthFalloffPerLevel * depthFalloffPerLevel;
-                list.Label((stackedRender ? "AB_DepthDimAmount" : "AB_DepthFalloffAmount").Translate(
+                list.Label((stacked ? "AB_DepthDimAmount" : "AB_DepthFalloffAmount").Translate(
                     depthFalloffPerLevel.ToStringPercent(), three.ToStringPercent()));
                 float chosen = list.Slider(depthFalloffPerLevel,
                     ABDepthView.MinFalloff, ABDepthView.MaxFalloff);
