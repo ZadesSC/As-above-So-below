@@ -3988,14 +3988,17 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             int slot = bands.Slot;
             var capSubs = Subs(map, x, typeof(SectionLayer_ABMountainCap), false).ToList();
             // The cap's own meadow fade, by its queue: from above, the view's terrain edge pass also fades the soil onto
-            // the cell, on the depth queue.
+            // the cell, on the level's terrain queue. A column that shows more than one level moves the cap's meadow
+            // fades into the level's band, at 21-30 above its base.
             var capQueues = new HashSet<int>(capSubs.Where(q => q.finalized && q.material != null && meadow(q.material)).Select(q => q.material.renderQueue));
             Func<Material, bool> soilFade = meadow;
             meadow = m => soilFade(m) && capQueues.Contains(m.renderQueue);
+            Func<Material, bool> viewMeadow = m => soilFade(m) && (capQueues.Contains(m.renderQueue)
+                || m.renderQueue >= 2000 && m.renderQueue < 2256 && (m.renderQueue - 2000) % 32 >= 21 && (m.renderQueue - 2000) % 32 <= 30);
             var viewSubs = Subs(map, two, typeof(SectionLayer_ABBelowV2), false).ToList();
             int oneNE = CornerAlpha(capSubs, x, true, 0, meadow), oneNW = CornerAlpha(capSubs, x, false, 0, meadow);
-            int twoNE = CornerAlpha(viewSubs, x, true, slot, meadow), twoNW = CornerAlpha(viewSubs, x, false, slot, meadow);
-            int fromTwo = ViewTris(map, two, x, meadow), onOne = TrisIn(map, typeof(SectionLayer_ABMountainCap), x, meadow);
+            int twoNE = CornerAlpha(viewSubs, x, true, slot, viewMeadow), twoNW = CornerAlpha(viewSubs, x, false, slot, viewMeadow);
+            int fromTwo = ViewTris(map, two, x, viewMeadow), onOne = TrisIn(map, typeof(SectionLayer_ABMountainCap), x, meadow);
             var viewMats = viewSubs.Where(q => q.finalized && q.material != null && soilFade(q.material)).Select(q => q.material.name + "/" + q.material.renderQueue
                 + "/" + ViewTris(map, two, x, m => m == q.material)).ToList();
             c.Event("meadow-corner-from-above", new { x = x.ToString(), oneNE, oneNW, twoNE, twoNW, onOne, fromTwo, viewMats });
