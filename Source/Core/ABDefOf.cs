@@ -43,6 +43,10 @@ namespace AsAboveSoBelow
         /// cells away, in a neighbouring section, moves the drop shadow.</summary>
         public static MapMeshFlagDef AB_StackedShade;
 
+        /// <summary>With stacked rendering, a change below that the rim art above can see
+        /// (Patch_MapDrawer_ABMirrorDirtyUp.MirrorStacked). Only the rim layers listen to it.</summary>
+        public static MapMeshFlagDef AB_StackedRim;
+
         static ABDefOf()
         {
             DefOfHelper.EnsureInitializedInCtor(typeof(ABDefOf));

@@ -1003,33 +1003,54 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>With stacked rendering each floor is drawn from its own sections, so a
-        /// change below repaints nothing above, except the rim art that reads the floor one
-        /// slot down (SectionLayer_ABMountainCap, SectionLayer_ABRockRootFill). Only changes
-        /// that art can see are sent, one band up.</summary>
+        /// change below repaints nothing above, except the rim art
+        /// (SectionLayer_ABMountainCap, SectionLayer_ABRockRootFill). That art reads cells
+        /// next to its own and looks down through open air as far as it goes, so the change
+        /// is sent to every floor above that can see it, to every section within
+        /// <see cref="RimReach"/> cells of the column, with a flag only that art listens to.</summary>
         private static void MirrorStacked(Map map, ABBandMap bands, IntVec3 loc, int fromBand, ulong dirtyFlags)
         {
             ulong seen = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings
                 | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)MapMeshFlagDefOf.Roofs;
-            if ((dirtyFlags & seen) == 0 || fromBand + 1 >= bands.bandCount || bands.InGutter(loc))
+            if ((dirtyFlags & seen) == 0 || bands.InGutter(loc))
             {
                 return;
             }
-            IntVec3 above = bands.Translate(loc, fromBand + 1);
-            if (!above.InBounds(map) || bands.InGutter(above))
-            {
-                return;
-            }
+            ulong flag = (ulong)ABDefOf.AB_StackedRim;
             mirroring = true;
             try
             {
-                map.mapDrawer.MapMeshDirty(above, (ulong)ABDefOf.AB_BelowThings);
-                StackedMirrors++;
+                for (int b = fromBand + 1; b < bands.bandCount; b++)
+                {
+                    IntVec3 above = bands.Translate(loc, b);
+                    if (!above.InBounds(map) || bands.InGutter(above))
+                    {
+                        break;
+                    }
+                    // A custom flag dirties only the cell's own section, so each section the
+                    // reach touches is named: the rect's corners cover them all.
+                    CellRect r = CellRect.CenteredOn(above, RimReach).ClipInsideMap(map);
+                    map.mapDrawer.MapMeshDirty(new IntVec3(r.minX, 0, r.minZ), flag);
+                    map.mapDrawer.MapMeshDirty(new IntVec3(r.minX, 0, r.maxZ), flag);
+                    map.mapDrawer.MapMeshDirty(new IntVec3(r.maxX, 0, r.minZ), flag);
+                    map.mapDrawer.MapMeshDirty(new IntVec3(r.maxX, 0, r.maxZ), flag);
+                    StackedMirrors++;
+                    // Floors further up see this cell only through open air here.
+                    if (!AnyOpenAround(map, bands, above))
+                    {
+                        break;
+                    }
+                }
             }
             finally
             {
                 mirroring = false;
             }
         }
+
+        /// <summary>How far from a column the rim art reads: a ledge cell samples its eight
+        /// neighbours' columns, and the mountain cap's rock lookup their neighbours.</summary>
+        private const int RimReach = 2;
 
         public static int StackedMirrors;
 
