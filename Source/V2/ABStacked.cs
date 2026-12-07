@@ -55,6 +55,8 @@ namespace AsAboveSoBelow
 
         private const float QuadY = -0.05f;
 
+        private const float ImageAlphaScale = 1000f;
+
         /// <summary>One floor's image and the material that draws it.</summary>
         public sealed class Image
         {
@@ -143,7 +145,10 @@ namespace AsAboveSoBelow
                 wrapMode = TextureWrapMode.Clamp,
             };
             img.rt.Create();
-            img.mat = new Material(ShaderDatabase.Cutout)
+            // Opaque (CutoutOverlay is Cutout's fragment shader without alpha blending): the
+            // image's alpha is not coverage. Glow and the lighting overlay leave it below 1,
+            // and blending by it darkened lit areas below.
+            img.mat = new Material(ShaderDatabase.CutoutOverlay)
             {
                 name = "ABStackedImage" + band,
                 mainTexture = img.rt,
@@ -243,10 +248,10 @@ namespace AsAboveSoBelow
             }
         }
 
-        /// <summary>Images alive now, for tests.</summary>
         /// <summary>For tests: the image of <paramref name="band"/>, or null.</summary>
         public static RenderTexture ImageOf(int band) => band >= 0 && band < images.Length ? images[band]?.rt : null;
 
+        /// <summary>Images alive now, for tests.</summary>
         public static int LiveImages
         {
             get
@@ -267,10 +272,8 @@ namespace AsAboveSoBelow
         /// below the view. Called once a frame after the viewed floor's own dynamic drawing.</summary>
         internal static void DrawLowerFloors(Map map)
         {
-            LastFloors = 0;
-            LastLowest = -1;
-            LastPassTicks = 0;
-            ABStackedWaylith.Requests.Clear();
+            // Calls that are not the frame's own drawing (another map, a pass in progress)
+            // return before touching this frame's requests.
             if (!On || InBandPass || map == null || map != Find.CurrentMap || !WorldRendererUtility.DrawingMap)
             {
                 return;
@@ -282,19 +285,33 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            if (!ABStackedWaylith.Ensure())
+            try
             {
-                // No other way to draw them is tried: the floors below stay blank.
-                ABStackedWaylith.TellPlayer();
+                if (!ABStackedWaylith.Ensure())
+                {
+                    // No other way to draw them is tried: the floors below stay blank.
+                    ABStackedWaylith.TellPlayer();
+                    return;
+                }
+                if (ABStackedWaylith.OuterCaptureOpen)
+                {
+                    // Another caller (Progress Renderer's export) is capturing this drawing for
+                    // its own image. Its capture and this frame's requests are left alone; the
+                    // export shows the viewed floor.
+                    OuterCaptureSkips++;
+                    return;
+                }
+            }
+            catch (Exception e)
+            {
+                // The renderer side could not even load: the floors below stay blank.
+                Log.ErrorOnce(ABLog.Tag + " Stacked rendering cannot run on this game build's renderer. Lower floors will not be drawn. " + e, 762195991);
                 return;
             }
-            if (ABStackedWaylith.OuterCaptureOpen)
-            {
-                // Another caller (Progress Renderer's export) is capturing this drawing for
-                // its own image. Its capture is left alone; the export shows the viewed floor.
-                OuterCaptureSkips++;
-                return;
-            }
+            LastFloors = 0;
+            LastLowest = -1;
+            LastPassTicks = 0;
+            ABStackedWaylith.Requests.Clear();
             int viewBand = ABBandView.RenderBand(map);
             if (viewBand <= 0 || viewBand >= ABStackedWaylith.MaxFloors || !bands.AnyUnfoggedBelow(viewBand))
             {
@@ -433,7 +450,9 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            img.mat.color = new Color(tint, tint, tint, 1f);
+            // The shader still discards texels whose alpha times this is under 0.5; a large
+            // alpha keeps every texel the pass drew.
+            img.mat.color = new Color(tint, tint, tint, ImageAlphaScale);
             Matrix4x4 m = Matrix4x4.TRS(new Vector3(img.centreX, QuadY, img.centreZ + slot), Quaternion.identity,
                 new Vector3(img.halfW * 2f, 1f, img.halfH * 2f));
             Graphics.DrawMesh(Quad, m, img.mat, 0);
@@ -467,11 +486,15 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            ABMod.Settings.stackedRender = on;
+            ABMod.Settings.SetStackedRender(on);
+            ABSettings.ConsumeStackedModeDirty();
             Rebuild();
         }
 
-        internal static void Rebuild()
+        /// <summary>Rebuilds every map's sections after a mode change. Vanilla's rebuild
+        /// skips hidden layers, and the lighting overlay is hidden in copies mode but carries
+        /// stacked mode's holes, so it is rebuilt directly as well.</summary>
+        public static void Rebuild()
         {
             if (Current.ProgramState != ProgramState.Playing)
             {
@@ -479,7 +502,25 @@ namespace AsAboveSoBelow
             }
             foreach (Map map in Find.Maps)
             {
-                map.mapDrawer?.RegenerateEverythingNow();
+                MapDrawer drawer = map.mapDrawer;
+                if (drawer == null)
+                {
+                    continue;
+                }
+                drawer.RegenerateEverythingNow();
+                Section[,] sections = SectionsRef(drawer);
+                if (sections == null)
+                {
+                    continue;
+                }
+                foreach (Section section in sections)
+                {
+                    SectionLayer layer = section?.GetLayer(typeof(SectionLayer_LightingOverlay));
+                    if (layer != null && !layer.Visible)
+                    {
+                        layer.Regenerate();
+                    }
+                }
             }
         }
 
@@ -600,8 +641,10 @@ namespace AsAboveSoBelow
                         tris.Add(tr); tris.Add(br); tris.Add(ce);
                     }
                 }
-                // Also puts the full list back after stacked is switched off.
-                if (holes > 0 || tris.Count != sm.tris.Count)
+                // Vanilla builds the triangle list once and later only recolours, so the list
+                // is uploaded only when the holes changed. This also puts the full list back
+                // after stacked is switched off.
+                if (!Same(tris, sm.tris))
                 {
                     sm.tris.Clear();
                     sm.tris.AddRange(tris);
@@ -614,20 +657,27 @@ namespace AsAboveSoBelow
                 Log.ErrorOnce(ABLog.Tag + " stacked lighting holes threw: " + e, 762195990);
             }
         }
-    }
 
-    /// <summary>The overlay's holes follow this floor's terrain, so a terrain change rebuilds it.</summary>
-    [HarmonyPatch(typeof(SectionLayer_LightingOverlay), MethodType.Constructor, new Type[] { typeof(Section) })]
-    public static class Patch_LightingOverlay_ABStackedFlags
-    {
-        private static void Postfix(SectionLayer_LightingOverlay __instance)
+        private static bool Same(List<int> a, List<int> b)
         {
-            __instance.relevantChangeTypes |= (ulong)MapMeshFlagDefOf.Terrain;
+            if (a.Count != b.Count)
+            {
+                return false;
+            }
+            for (int i = 0; i < a.Count; i++)
+            {
+                if (a[i] != b[i])
+                {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 
     /// <summary>Keeps the reach masks in step with terrain, one cell at a time, and dirties
-    /// the drop shadow of neighbouring sections a changed cell can reach.</summary>
+    /// the drop shadow of neighbouring sections a changed cell can reach and the cell's
+    /// lighting overlay.</summary>
     [HarmonyPatch(typeof(TerrainGrid), "DoTerrainChangedEffects")]
     public static class Patch_TerrainGrid_ABStackedCell
     {
@@ -637,6 +687,16 @@ namespace AsAboveSoBelow
             if (ABStacked.On && Current.ProgramState == ProgramState.Playing)
             {
                 SectionLayer_ABStackedShade.DirtyAround(___map, c);
+                // The lighting overlay's holes follow terrain (Patch_LightingOverlay_ABStackedHoles),
+                // but vanilla's overlay does not listen for terrain changes.
+                if (ABBands.CompOf(___map)?.Banded == true && c.InBounds(___map))
+                {
+                    SectionLayer layer = ___map.mapDrawer.SectionAt(c)?.GetLayer(typeof(SectionLayer_LightingOverlay));
+                    if (layer != null)
+                    {
+                        layer.Dirty = true;
+                    }
+                }
             }
         }
     }
