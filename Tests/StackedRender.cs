@@ -1,0 +1,1399 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using AsAboveSoBelow;
+using HarmonyLib;
+using RimWorld;
+using RimWorld.Planet;
+using Rwtf;
+using UnityEngine;
+using Verse;
+using Verse.AI;
+using Verse.AI.Group;
+
+// Stacked rendering (#145): each lower floor is drawn by the game into its own image and shown through the
+// openings of the floor above. Standalone rwtf adapter (Harmony + this mod; Biotech and Odyssey for the cases
+// that say so). Run with `--rendered`; the cases read their own screenshots. Host config: fixtureMode
+// "scenario", fixtureContract mirrors StackedFixture.Contract, initialWorldRecipe "finite-no-pawn-v2",
+// progression {"mode": "native-frames-v1", "frameLimit": 100000, "wallSeconds": 590}, and run with --ticks 99000.
+//
+// One scenario, aasb.stacked-render; parameter "set" picks the parts (comma separated), parameter "mode" is
+// "stacked" (default) or "copies" (the old copy layers, for comparison).
+//
+//   check     The renderer check passed and the feature sits ahead of the host's map feature. With
+//             expectCheck=fail (the 4985 game) the check must fail, name what is missing, show a message, and
+//             draw nothing below.
+//   hidden    A change under a solid upper floor gives no difference from above; the same change under an
+//             opening does. Terrain, paint, pollution (Biotech), building, wall, item, snow, water, plant, pawn,
+//             seen from +1 and +3.
+//   bugs      The spike's bug layouts: paint under stacked walls under a thin rooftop, water under an eroded
+//             thin rooftop, a varied floor under solid soil with rocks, a hidden rim cell (clean, polluted,
+//             opened). Every state of each layout must look the same from above.
+//   edits     A change below an opening shows from +1, +2 and +3 on the second frame, and dirties nothing on
+//             the floors above except the one-band rim-art signal.
+//   inst      Draws issued one by one and as instanced batches show at every depth, including a batch with one
+//             instance in the opening and another far away.
+//   weather   Rain and snow are drawn once (by the viewed floor); no lower floor's image gets a sky overlay,
+//             the band curtain or an image quad.
+//   shadows   Sun shadows on a lower floor seen through an opening match its direct view at 07, 12 and 17 h,
+//             with walls just outside the opening as casters.
+//   switch    (Odyssey) Torrential rain, then copies and back to stacked: the lower floor still shows.
+//   life      Images are released with no opening in view, in planet view, on another map and when stacked is
+//             switched off; a resize replaces them.
+//   interact  Click-through, selection, overlays, lift-target highlight, fleck mirror up and not down.
+//   media     Screenshots for review (no checks).
+//   perf      Main-thread cost per frame, stacked against copies, at normal and full zoom-out from +1/+2/+3.
+public sealed class StackedFixture : FixtureProvider
+{
+    public override FixtureContract Contract => new FixtureContract
+    {
+        Id = "aasb-stacked-render",
+        Version = "1",
+        Intent = "Generate a natural banded colony on a pinned world tile for stacked rendering checks",
+        HorizonTicks = 100000,
+        Capabilities = new[] { "generated-map", "environment", "save-reload" },
+        Interventions = new[]
+        {
+            "placeholder-map-kept", "real-banded-generation", "natural-world-tile-unmodified", "map-seed-string",
+            "start-time-noon", "storyteller-disabled", "random-diseases-disabled", "random-mental-states-disabled",
+            "clear-weather", "ambient-wildlife-disabled", "setup-pawn-world-retirement",
+        },
+        Invariants = new Dictionary<string, double> { { "minimumBands", 2 } },
+    };
+
+    /// <summary>The small unbanded map the run starts on, kept for the map-change case.</summary>
+    internal static Map Other;
+
+    static int Width(Context c) => int.Parse(c.Parameter("width", "126"));
+
+    internal static int Upper(Context c) => int.Parse(c.Parameter("upper", "3"));
+
+    public override void Setup(Context c)
+    {
+        var settings = ABMod.Settings;
+        // On a build that fails the renderer check, stay off until the scenario turns stacked
+        // rendering on, so the failure lands inside the case.
+        if (c.Parameter("expectCheck", "pass") == "fail") settings.stackedRender = false;
+        bool old = settings.multiLevel;
+        settings.multiLevel = false;
+        try
+        {
+            new MapRecipe { Size = 75, Seed = 65000, Biome = "Desert", Weather = "Clear", Temperature = 21 }.Generate(c);
+        }
+        finally
+        {
+            settings.multiLevel = old;
+        }
+        Map placeholder = c.Map;
+        settings.multiLevel = true;
+        settings.upperLevels = Upper(c);
+        settings.lowerLevels = 1;
+        var biome = c.Def<BiomeDef>(c.Parameter("biome", "TemperateForest"));
+        var wanted = (Hilliness)Enum.Parse(typeof(Hilliness), c.Parameter("hilliness", "Mountainous"));
+        int tile = int.Parse(c.Parameter("tile", "-1"));
+        if (tile < 0)
+        {
+            for (int i = 0; i < Find.WorldGrid.TilesCount && tile < 0; i++)
+            {
+                var t = Find.WorldGrid[i];
+                if (!t.WaterCovered && t.PrimaryBiome == biome && t.hilliness == wanted && !Find.WorldObjects.AnyWorldObjectAt(i))
+                    tile = i;
+            }
+        }
+        if (tile < 0)
+            throw new Unsupported("No " + wanted + " " + biome.defName + " tile in this world");
+        var st = Find.WorldGrid[tile];
+        if (Find.WorldObjects.AnyWorldObjectAt(tile))
+            throw new Unsupported("Tile " + tile + " is taken");
+        c.Event("world-tile", new
+        {
+            worldSeed = Find.World.info.seedString, tile, biome = st.PrimaryBiome.defName, hilliness = st.hilliness.ToString(),
+            activeMods = LoadedModManager.RunningModsListForReading.Select(m => m.PackageId).ToArray(),
+        });
+        c.ReleaseEnvironment();
+        var parent = (MapParent)WorldObjectMaker.MakeWorldObject(WorldObjectDefOf.Settlement);
+        parent.Tile = tile;
+        parent.SetFaction(Faction.OfPlayer);
+        Find.WorldObjects.Add(parent);
+        Find.TickManager.gameStartAbsTick = 10 * GenDate.TicksPerDay + 12 * GenDate.TicksPerHour - Find.TickManager.TicksGame;
+        string prior = Find.World.info.seedString;
+        string seed = c.Parameter("seed", "71001");
+        Find.World.info.seedString = seed;
+        Map map;
+        try
+        {
+            map = MapGenerator.GenerateMap(new IntVec3(Width(c), 1, Width(c)), parent, parent.MapGeneratorDef);
+        }
+        finally
+        {
+            Find.World.info.seedString = prior;
+        }
+        c.Event("map-generated", new { worldSeed = prior, tile, seed, size = new[] { map.Size.x, map.Size.z } });
+        Current.Game.CurrentMap = map;
+        c.Rebind(false);
+        foreach (var pawn in placeholder.mapPawns.AllPawnsSpawned.ToList())
+        {
+            pawn.GetLord()?.Notify_PawnLost(pawn, PawnLostCondition.ExitedMap);
+            pawn.ownership?.UnclaimAll();
+            pawn.jobs?.StopAll();
+            pawn.DeSpawn();
+            Find.WorldPawns.PassToWorld(pawn, PawnDiscardDecideMode.KeepForever);
+        }
+        Other = placeholder;
+        c.ConfigureEnvironment(new EnvironmentPolicy
+        {
+            Weather = "Clear", Storyteller = false, RandomDiseases = false, RandomMentalStates = false,
+            SuppressWildlife = true,
+        });
+    }
+
+    public override void Validate(Context c, string stage)
+    {
+        var bands = ABBands.CompOf(c.Map);
+        bool pass = c.Map.Size.x == Width(c) && bands != null && bands.Banded && bands.bandCount == 2 + Upper(c)
+                    && bands.surfaceBand == 1;
+        c.Check("banded generation fixture " + stage, pass);
+        c.Event("fixture-validation", new { stage, supported = true, passed = pass, invariants = Contract.Invariants });
+    }
+}
+
+/// <summary>Screenshot pixels.</summary>
+public static class StackedPixels
+{
+    public sealed class Image
+    {
+        public int w, h;
+        public Color32[] px;
+    }
+
+    public static Image Load(string path)
+    {
+        if (!File.Exists(path))
+            return null;
+        var tex = new Texture2D(2, 2);
+        try
+        {
+            if (!tex.LoadImage(File.ReadAllBytes(path)))
+                return null;
+            return new Image { w = tex.width, h = tex.height, px = tex.GetPixels32() };
+        }
+        finally
+        {
+            UnityEngine.Object.Destroy(tex);
+        }
+    }
+
+    /// <summary>Screen pixels (origin bottom left) of a world x/z rectangle at the current camera.</summary>
+    public static RectInt ScreenRect(float minX, float minZ, float maxX, float maxZ)
+    {
+        Camera cam = Find.Camera;
+        Vector3 p = cam.transform.position;
+        float halfH = cam.orthographicSize, halfW = halfH * Screen.width / Screen.height;
+        int x0 = Mathf.FloorToInt((minX - (p.x - halfW)) / (2 * halfW) * Screen.width);
+        int x1 = Mathf.CeilToInt((maxX - (p.x - halfW)) / (2 * halfW) * Screen.width);
+        int y0 = Mathf.FloorToInt((minZ - (p.z - halfH)) / (2 * halfH) * Screen.height);
+        int y1 = Mathf.CeilToInt((maxZ - (p.z - halfH)) / (2 * halfH) * Screen.height);
+        x0 = Mathf.Clamp(x0, 0, Screen.width); x1 = Mathf.Clamp(x1, 0, Screen.width);
+        y0 = Mathf.Clamp(y0, 0, Screen.height); y1 = Mathf.Clamp(y1, 0, Screen.height);
+        return new RectInt(x0, y0, Math.Max(0, x1 - x0), Math.Max(0, y1 - y0));
+    }
+
+    /// <summary>The screen rectangle of a cell rectangle, inset by <paramref name="inset"/> cells.</summary>
+    public static RectInt Cells(CellRect r, float inset = 0.2f) =>
+        ScreenRect(r.minX + inset, r.minZ + inset, r.maxX + 1 - inset, r.maxZ + 1 - inset);
+
+    /// <summary>Pixels in <paramref name="area"/> (scaled from screen to image size) whose largest channel
+    /// difference is over <paramref name="tolerance"/>.</summary>
+    public static int Diff(Image a, Image b, RectInt area, int tolerance, out int total, out int exact)
+    {
+        total = 0;
+        exact = 0;
+        if (a == null || b == null || a.w != b.w || a.h != b.h)
+            return -1;
+        float sx = a.w / (float)Screen.width, sy = a.h / (float)Screen.height;
+        int x0 = (int)(area.xMin * sx), x1 = (int)(area.xMax * sx), y0 = (int)(area.yMin * sy), y1 = (int)(area.yMax * sy);
+        int n = 0;
+        for (int y = Math.Max(0, y0); y < Math.Min(a.h, y1); y++)
+            for (int x = Math.Max(0, x0); x < Math.Min(a.w, x1); x++)
+            {
+                Color32 p = a.px[y * a.w + x], q = b.px[y * a.w + x];
+                int d = Math.Max(Math.Abs(p.r - q.r), Math.Max(Math.Abs(p.g - q.g), Math.Abs(p.b - q.b)));
+                total++;
+                if (d > 0) exact++;
+                if (d > tolerance) n++;
+            }
+        return n;
+    }
+
+    public static int Count(Image a, RectInt area, Func<Color32, bool> pred)
+    {
+        if (a == null)
+            return -1;
+        float sx = a.w / (float)Screen.width, sy = a.h / (float)Screen.height;
+        int x0 = (int)(area.xMin * sx), x1 = (int)(area.xMax * sx), y0 = (int)(area.yMin * sy), y1 = (int)(area.yMax * sy);
+        int n = 0;
+        for (int y = Math.Max(0, y0); y < Math.Min(a.h, y1); y++)
+            for (int x = Math.Max(0, x0); x < Math.Min(a.w, x1); x++)
+                if (pred(a.px[y * a.w + x])) n++;
+        return n;
+    }
+
+    /// <summary>Standard deviation of luminance in an area, 0..255.</summary>
+    public static double LumaStd(Image a, RectInt area)
+    {
+        if (a == null)
+            return -1;
+        float sx = a.w / (float)Screen.width, sy = a.h / (float)Screen.height;
+        int x0 = (int)(area.xMin * sx), x1 = (int)(area.xMax * sx), y0 = (int)(area.yMin * sy), y1 = (int)(area.yMax * sy);
+        double s = 0, s2 = 0; int n = 0;
+        for (int y = Math.Max(0, y0); y < Math.Min(a.h, y1); y++)
+            for (int x = Math.Max(0, x0); x < Math.Min(a.w, x1); x++)
+            {
+                Color32 p = a.px[y * a.w + x];
+                double l = 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
+                s += l; s2 += l * l; n++;
+            }
+        if (n == 0) return 0;
+        double m = s / n;
+        return Math.Sqrt(Math.Max(0, s2 / n - m * m));
+    }
+}
+
+/// <summary>Per-frame timing hooks for the perf part.</summary>
+public static class StackedTiming
+{
+    public static long mapUpdate, frameCapture, hostCapture;
+    static bool installed;
+    public static string presentMode = "", notes = "";
+
+    public static void Install(Context c)
+    {
+        if (installed) return;
+        installed = true;
+        var h = new Harmony("aasb.stacked-render.timing");
+        h.Patch(AccessTools.Method(typeof(Map), nameof(Map.MapUpdate)), prefix: new HarmonyMethod(typeof(StackedTiming), nameof(Pre)),
+            postfix: new HarmonyMethod(typeof(StackedTiming), nameof(PostMap)));
+        try
+        {
+            Type fr = AccessTools.TypeByName("Waylith.Rendering.FrameRenderer");
+            Type mf = AccessTools.TypeByName("RimWorldWaylith.Rendering.MapRenderFeature");
+            h.Patch(AccessTools.Method(fr, "CaptureFrame"), prefix: new HarmonyMethod(typeof(StackedTiming), nameof(Pre)),
+                postfix: new HarmonyMethod(typeof(StackedTiming), nameof(PostFrame)));
+            h.Patch(AccessTools.Method(mf, "CaptureFrame"), prefix: new HarmonyMethod(typeof(StackedTiming), nameof(Pre)),
+                postfix: new HarmonyMethod(typeof(StackedTiming), nameof(PostHost)));
+            // Uncapped and without vsync, so frame time is the work and not the display.
+            Type win = AccessTools.TypeByName("Waylith.EngineWindow");
+            Type vs = AccessTools.TypeByName("Waylith.Graphics.VSyncMode");
+            AccessTools.Method(win, "SetVSyncMode").Invoke(null, new object[] { Enum.ToObject(vs, 0) });
+            Application.targetFrameRate = -1;
+            AccessTools.Property(win, "TargetFrameRateOverride").SetValue(null, (int?)0);
+        }
+        catch (Exception e)
+        {
+            notes += e.GetType().Name + ": " + e.Message;
+        }
+        c.Event("timing-installed", new { notes });
+    }
+
+    public static string PresentMode()
+    {
+        try
+        {
+            Type app = AccessTools.TypeByName("Waylith.EngineApplication");
+            object inst = AccessTools.Property(app, "Instance").GetValue(null);
+            object rc = AccessTools.Property(app, "RenderContext").GetValue(inst);
+            return AccessTools.Property(rc.GetType(), "PresentMode")?.GetValue(rc)?.ToString();
+        }
+        catch (Exception e)
+        {
+            return e.GetType().Name;
+        }
+    }
+
+    public static void Pre(out long __state) { __state = Stopwatch.GetTimestamp(); }
+    public static void PostMap(long __state) { mapUpdate += Stopwatch.GetTimestamp() - __state; }
+    public static void PostFrame(long __state) { frameCapture += Stopwatch.GetTimestamp() - __state; }
+    public static void PostHost(long __state) { hostCapture += Stopwatch.GetTimestamp() - __state; }
+}
+
+/// <summary>Draw hooks for the instanced test: one runs inside every DrawDynamicThings (so a
+/// lower floor's pass captures it in that floor's list), one after the map's update (so only
+/// the frame-list walk can hand it to a lower floor).</summary>
+public static class StackedDraws
+{
+    public static Action inDynamic, afterMap;
+    static bool installed;
+
+    public static void Install()
+    {
+        if (installed) return;
+        installed = true;
+        var h = new Harmony("aasb.stacked-render.draws");
+        h.Patch(AccessTools.Method(typeof(DynamicDrawManager), nameof(DynamicDrawManager.DrawDynamicThings)),
+            postfix: new HarmonyMethod(typeof(StackedDraws), nameof(Dynamic)));
+        h.Patch(AccessTools.Method(typeof(Map), nameof(Map.MapUpdate)), postfix: new HarmonyMethod(typeof(StackedDraws), nameof(AfterMap)));
+    }
+
+    static void Dynamic() => inDynamic?.Invoke();
+    static void AfterMap(Map __instance) { if (__instance == Find.CurrentMap) afterMap?.Invoke(); }
+}
+
+public sealed class StackedStep
+{
+    public string name;
+    public int band = -1;
+    public IntVec3 centre;
+    public float size = 11f;
+    public Action pre, each, post;
+    public Action<StackedPixels.Image> check;
+    public int settle = 12;
+    public bool shot = true, ui;
+    public int sample;
+    public Map map;
+}
+
+public sealed class StackedRender : Rwtf.Scenario
+{
+    public override string Id => "aasb.stacked-render";
+    public override string Intent => "Stacked rendering: hidden changes, depth, instancing, weather, shadows, lifecycle and cost";
+    public override string EvidenceLevel => "assigned-job";
+    public override string ProgressionMode => "native-frames-v1";
+    public override string[] SupportedGameVersions => new[] { "1.7" };
+    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2" };
+    public override FixtureProvider Fixture => new StackedFixture();
+
+    Context c;
+    Map m;
+    ABBandMap b;
+    int s0, ups;
+    IntVec3 step, at, bug;
+    readonly List<StackedStep> steps = new List<StackedStep>();
+    readonly List<(string label, bool pass, object data)> checks = new List<(string, bool, object)>();
+    readonly List<string> missingShots = new List<string>();
+    readonly List<Pawn> walkers = new List<Pawn>();
+    int index, phase, frame, writeFrames, sampled;
+    string writing;
+    long tickAbs;
+    bool copies;
+
+    IntVec3 Up(IntVec3 p, int k) => p + step * k;
+    void Check(string label, bool pass, object data = null) { checks.Add((label, pass, data)); c.Event("stacked-check", new { label, pass, data }); }
+    string Shot(string name) => Path.Combine(c.Output, name + ".png");
+    void Add(StackedStep s) { steps.Add(s); }
+    void Mode(bool stacked) => ABStacked.Set(stacked);
+    void Hour(int hour)
+    {
+        Find.TickManager.gameStartAbsTick = 10 * GenDate.TicksPerDay + hour * GenDate.TicksPerHour - Find.TickManager.TicksGame;
+        tickAbs = Find.TickManager.TicksAbs;
+    }
+
+    static Thing Spawn(Map m, string def, IntVec3 p, ThingDef stuff = null, Rot4? rot = null)
+    {
+        ThingDef d = DefDatabase<ThingDef>.GetNamedSilentFail(def);
+        if (d == null) return null;
+        foreach (IntVec3 q in GenAdj.OccupiedRect(p, rot ?? Rot4.North, d.size))
+            foreach (Thing t in q.GetThingList(m).ToList())
+                if (!(t is Pawn) && !t.Destroyed && t.def.destroyable) t.Destroy(DestroyMode.Vanish);
+        Thing made = ThingMaker.MakeThing(d, d.MadeFromStuff ? (stuff ?? GenStuff.DefaultStuffFor(d)) : null);
+        if (made.def.CanHaveFaction) made.SetFaction(Faction.OfPlayer);
+        return GenSpawn.Spawn(made, p, m, rot ?? Rot4.North);
+    }
+
+    Pawn Colonist(IntVec3 p, bool still)
+    {
+        Pawn pawn = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+            canGeneratePawnRelations: false, forceGenerateNewPawn: true));
+        GenSpawn.Spawn(pawn, p, m);
+        if (still && pawn.drafter != null) pawn.drafter.Drafted = true;
+        return pawn;
+    }
+
+    bool SiteOk(IntVec3 x)
+    {
+        TerrainGrid tg = m.terrainGrid;
+        int top = 0, air = 0;
+        foreach (IntVec3 p in CellRect.CenteredOn(x, 9))
+        {
+            if (p.GetEdifice(m) != null || m.fogGrid.IsFogged(p) || p.GetTerrain(m).IsWater) return false;
+            TerrainDef t = tg.TerrainAt(Up(p, 1));
+            if (t == ABDefOf.AB_MountainTop) top++;
+            if (t == ABDefOf.AB_OpenAir) air++;
+        }
+        return top >= 25 && air >= 150 && tg.TerrainAt(Up(x, 1)) == ABDefOf.AB_OpenAir;
+    }
+
+    void FindSites()
+    {
+        m = c.Map; b = ABBands.CompOf(m); step = IntVec3.North * b.Slot;
+        s0 = b.surfaceBand; ups = b.bandCount - 1 - s0;
+        CellRect surf = b.RectOfBand(s0).ContractedBy(14);
+        at = IntVec3.Invalid;
+        foreach (IntVec3 x in surf.Cells) if ((x.x + x.z) % 3 == 0 && SiteOk(x)) { at = x; break; }
+        if (!at.IsValid)
+            at = surf.Cells.First(x => CellRect.CenteredOn(x, 9).Cells.All(p => p.GetEdifice(m) == null && !p.GetTerrain(m).IsWater));
+        bug = b.RectOfBand(s0 + 1).ContractedBy(10).Cells.First(x => (x - Up(at, 1)).LengthHorizontalSquared > 30 * 30
+            && Enumerable.Range(-1, ups + 1).All(i => CellRect.CenteredOn(x + step * i, 5).Cells.All(q => q.GetEdifice(m) == null)));
+        c.Event("sites", new { at = at.ToString(), bug = bug.ToString(), slot = b.Slot, bands = b.bandCount, surface = s0, size = m.Size.ToString() });
+    }
+
+    /// <summary>The court: a room with a lamp, a campfire, items, trees, grass, a turbine, water, snow, fog,
+    /// pawns; all floors above opened over it, a balcony on +1 and a deck on +2.</summary>
+    void BuildCourt()
+    {
+        foreach (IntVec3 p in CellRect.CenteredOn(at, 12))
+        {
+            foreach (Thing t in p.GetThingList(m).ToList())
+                if (t.def.category == ThingCategory.Plant && (p - at).LengthHorizontalSquared < 81) t.Destroy(DestroyMode.Vanish);
+            for (int k = 2; k <= ups; k++)
+            {
+                IntVec3 q = Up(p, k);
+                foreach (Thing t in q.GetThingList(m).ToList()) if (!t.Destroyed && t.def.destroyable) t.Destroy(DestroyMode.Vanish);
+                if (m.terrainGrid.TerrainAt(q) != ABDefOf.AB_OpenAir) m.terrainGrid.SetTerrain(q, ABDefOf.AB_OpenAir);
+            }
+            for (int k = 0; k <= ups; k++) m.fogGrid.Unfog(Up(p, k));
+        }
+        foreach (IntVec3 p in new CellRect(at.x - 8, at.z - 2, 5, 5)) m.terrainGrid.SetTerrain(p, TerrainDefOf.WoodPlankFloor);
+        foreach (IntVec3 p in new CellRect(at.x - 9, at.z - 3, 7, 7).EdgeCells)
+            if (!(p.x == at.x - 3 && p.z == at.z)) Spawn(m, "Wall", p, ThingDefOf.Steel);
+        Spawn(m, "TorchLamp", new IntVec3(at.x - 6, 0, at.z));
+        Spawn(m, "Campfire", new IntVec3(at.x + 1, 0, at.z - 4));
+        Thing steel = Spawn(m, "Steel", new IntVec3(at.x, 0, at.z + 2)); if (steel != null) steel.stackCount = 60;
+        Spawn(m, "ChunkGranite", new IntVec3(at.x + 1, 0, at.z + 2));
+        Spawn(m, "WoodLog", new IntVec3(at.x + 2, 0, at.z + 2));
+        if (Spawn(m, "Plant_TreeOak", new IntVec3(at.x + 4, 0, at.z + 4)) is Plant pl) pl.Growth = 1f;
+        if (Spawn(m, "Plant_TreePoplar", new IntVec3(at.x + 6, 0, at.z + 1)) is Plant pl2) pl2.Growth = 1f;
+        for (int i = 0; i < 6; i++) if (Spawn(m, "Plant_Grass", new IntVec3(at.x + 3 + i % 3, 0, at.z - 1 - i / 3)) is Plant pg) pg.Growth = 1f;
+        Spawn(m, "WindTurbine", new IntVec3(at.x + 6, 0, at.z - 6));
+        foreach (IntVec3 p in new CellRect(at.x - 9, at.z - 9, 4, 5)) m.terrainGrid.SetTerrain(p, TerrainDefOf.WaterShallow);
+        foreach (IntVec3 p in new CellRect(at.x - 3, at.z - 9, 4, 4)) m.snowGrid.SetDepth(p, 1f);
+        m.fogGrid.Refog(new CellRect(at.x + 7, at.z + 6, 4, 4));
+        if (ups >= 1)
+            foreach (IntVec3 p in new CellRect(at.x - 1, at.z + 6, 4, 2)) m.terrainGrid.SetTerrain(Up(p, 1), TerrainDefOf.WoodPlankFloor);
+        if (ups >= 2)
+            foreach (IntVec3 p in new CellRect(at.x + 8, at.z - 2, 3, 3)) m.terrainGrid.SetTerrain(Up(p, 2), TerrainDefOf.WoodPlankFloor);
+        for (int i = 0; i < 4; i++)
+            walkers.Add(Colonist(i < 3 ? new IntVec3(at.x - 1 + i, 0, at.z - 1) : Up(new IntVec3(at.x, 0, at.z + 6), 1), false));
+        c.Event("court-built", new { at = at.ToString(), pawns = m.mapPawns.AllPawnsSpawned.Count });
+    }
+
+    void Walk()
+    {
+        foreach (Pawn p in walkers)
+        {
+            if (!p.Spawned || p.Downed) continue;
+            IntVec3 dest = p.Position + new IntVec3(Find.TickManager.TicksGame / 300 % 2 == 0 ? 4 : -4, 0, 0);
+            if (dest.InBounds(m) && dest.Standable(m) && p.CurJobDef != JobDefOf.Goto)
+                p.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.Goto, dest), JobTag.Misc);
+        }
+    }
+
+    /// <summary>A 9x9 column of terrain across the floors from the surface (level 0) up, cleared of things,
+    /// snow, pollution and roofs.</summary>
+    void Lay(Func<IntVec3, int, TerrainDef> terrain)
+    {
+        foreach (IntVec3 p in CellRect.CenteredOn(bug, 4))
+            for (int k = -1; k < ups; k++)
+            {
+                IntVec3 q = Up(p, k);
+                foreach (Thing t in q.GetThingList(m).ToList()) if (!t.Destroyed && (t.def.destroyable || t is Pawn)) t.Destroy(DestroyMode.Vanish);
+                if (m.snowGrid.GetDepth(q) > 0f) m.snowGrid.SetDepth(q, 0);
+                if (ModsConfig.BiotechActive && q.IsPolluted(m)) m.pollutionGrid.SetPolluted(q, false, silent: true);
+                m.roofGrid.SetRoof(q, null);
+            }
+        foreach (IntVec3 p in CellRect.CenteredOn(bug, 4))
+            for (int k = -1; k < ups; k++)
+            {
+                IntVec3 q = Up(p, k);
+                TerrainDef want = terrain(p - bug, k + 1) ?? ABDefOf.AB_OpenAir;
+                if (m.terrainGrid.TerrainAt(q) != want) m.terrainGrid.SetTerrain(q, want);
+                m.terrainGrid.SetTerrainColor(q, null);
+                m.fogGrid.Unfog(q);
+            }
+    }
+
+    static Section[,] SectionsOf(Map m) => (Section[,])AccessTools.Field(typeof(MapDrawer), "sections").GetValue(m.mapDrawer);
+
+    /// <summary>Moves every section's dirty flags out of the way without regenerating anything.</summary>
+    void ZeroFlags() { foreach (Section sec in SectionsOf(m)) sec.TryUpdate(CellRect.Empty); }
+
+    /// <summary>Sections per band above <paramref name="band"/> with dirty flags: any flag, and flags other
+    /// than AB_BelowThings.</summary>
+    object UpperDirty(int band, out int other, out int beyond)
+    {
+        other = 0; beyond = 0;
+        var per = new List<object>();
+        ulong signal = ABDefOf.AB_BelowThings;
+        foreach (Section sec in SectionsOf(m))
+        {
+            int sb = b.BandOf(sec.botLeft + new IntVec3(8, 0, 8));
+            if (sb <= band || sec.dirtyFlags == 0) continue;
+            if ((sec.dirtyFlags & ~signal) != 0) other++;
+            if (sb > band + 1) beyond++;
+            per.Add(new { band = sb, at = sec.botLeft.ToString(), flags = sec.dirtyFlags });
+        }
+        return per;
+    }
+
+    public override void Setup(Context c)
+    {
+        this.c = c;
+        Prefs.PauseOnLoad = false;
+        FindSites();
+        copies = c.Parameter("mode", "stacked") == "copies";
+        Mode(!copies);
+        string set = c.Parameter("set", "check");
+        if (c.Parameter("shade", "1") == "0") ABStacked.DropShadow = false;
+        if (c.Parameter("holes", "1") == "0") ABStacked.LightingHoles = false;
+        if (set.Contains("check")) AddCheck();
+        if (set.Contains("hidden")) AddHidden();
+        if (set.Contains("bugs")) AddBugs();
+        if (set.Contains("edits")) AddEdits();
+        if (set.Contains("inst")) AddInstanced();
+        if (set.Contains("weather")) AddWeather();
+        if (set.Contains("shadows")) AddShadows();
+        if (set.Contains("switch")) AddSwitch();
+        if (set.Contains("life")) AddLife();
+        if (set.Contains("interact")) AddInteract();
+        if (set.Contains("media")) AddMedia();
+        if (set.Contains("perf")) AddPerf();
+        c.Event("steps", steps.Select(s => s.name).ToArray());
+        Screen.SetResolution(int.Parse(c.Parameter("screenW", "1920")), int.Parse(c.Parameter("screenH", "1200")), FullScreenMode.Windowed);
+        Hour(12);
+        if (!set.Contains("weather") && !set.Contains("switch"))
+        {
+            // Rain or fog would move between screenshots.
+            m.weatherManager.curWeather = WeatherDefOf.Clear;
+            m.weatherManager.lastWeather = WeatherDefOf.Clear;
+        }
+    }
+
+    public override bool AdvanceNative(Context c)
+    {
+        // Keep the time of day still: lighting and sun shadows must not move between screenshots.
+        if (tickAbs != 0) Find.TickManager.gameStartAbsTick += (int)(tickAbs - Find.TickManager.TicksAbs);
+        if (index >= steps.Count) return true;
+        StackedStep s = steps[index];
+        if (phase == 0)
+        {
+            ((UIRoot_Play)Find.UIRoot).screenshotMode.Active = !s.ui;
+            s.pre?.Invoke();
+            if (s.band >= 0 && Find.CurrentMap == m) ABBandView.SetBand(m, s.band, false);
+            frame = 0; sampled = 0; phase = 1;
+        }
+        if (Find.CurrentMap == m && s.band >= 0) Find.CameraDriver.SetRootPosAndSize(s.centre.ToVector3Shifted(), s.size);
+        s.each?.Invoke();
+        if (phase == 1)
+        {
+            frame++;
+            if (frame <= s.settle) return false;
+            if (s.sample > 0 && sampled < s.sample) { sampled++; return false; }
+            if (s.shot)
+            {
+                writing = Shot(s.name);
+                if (File.Exists(writing)) File.Delete(writing);
+                ScreenCapture.CaptureScreenshot(writing);
+                c.Event("shot", new { s.name, band = s.band, centre = s.centre.ToString(), s.size, stacked = ABStacked.On, report = ABStacked.Report() });
+                phase = 2; writeFrames = 0;
+                return false;
+            }
+            phase = 3;
+        }
+        if (phase == 2)
+        {
+            if (File.Exists(writing) && new FileInfo(writing).Length > 0)
+            {
+                if (++writeFrames < 4) return false;
+                phase = 3;
+            }
+            else
+            {
+                if (++writeFrames > 180) { missingShots.Add(s.name); phase = 3; }
+                return false;
+            }
+        }
+        if (phase == 3)
+        {
+            try
+            {
+                if (s.check != null) s.check(s.shot ? StackedPixels.Load(Shot(s.name)) : null);
+                s.post?.Invoke();
+            }
+            catch (Exception e)
+            {
+                Check("step " + s.name + " ran", false, e.ToString());
+            }
+            index++; phase = 0;
+        }
+        return false;
+    }
+
+    public override void Assert(Context c)
+    {
+        c.Check("all steps ran", index >= steps.Count, new { index, of = steps.Count });
+        c.Check("every screenshot was written", missingShots.Count == 0, new { missing = missingShots });
+        foreach (var k in checks) c.Check(k.label, k.pass, k.data);
+    }
+
+    public override void Teardown(Context c)
+    {
+        ((UIRoot_Play)Find.UIRoot).screenshotMode.Active = false;
+    }
+
+    // ---- check -------------------------------------------------------------------------------------------
+
+    void AddCheck()
+    {
+        bool expectFail = c.Parameter("expectCheck", "pass") == "fail";
+        Add(new StackedStep
+        {
+            name = "check-up" + ups, band = s0 + ups, centre = Up(at, ups), size = 13f, settle = 40, ui = true,
+            check = img =>
+            {
+                bool ok = ABStackedWaylith.Missing != null && ABStackedWaylith.Missing.Count == 0;
+                var fr = Waylith.EngineApplication.Instance?.FrameRenderer;
+                var features = fr == null ? new string[0] : Enumerable.Range(0, fr.GetFeatureCount()).Select(i => fr.GetFeatureAt(i).GetType().FullName).ToArray();
+                int ours = Array.FindIndex(features, f => f.Contains("ABStackedWaylith"));
+                int host = Array.FindIndex(features, f => f.EndsWith("MapRenderFeature"));
+                var windows = Find.WindowStack.Windows.Select(w => w.GetType().Name).ToArray();
+                c.Event("waylith-check", new { ok, build = ABStackedWaylith.CheckedBuild, game = VersionControl.CurrentVersionStringWithRev,
+                    missing = ABStackedWaylith.Missing, error = ABStackedWaylith.LastError, features, windows, report = ABStacked.Report() });
+                if (!expectFail)
+                {
+                    Check("the renderer check passes", ok, ABStackedWaylith.Missing);
+                    Check("the feature is installed ahead of the host's map feature", ours >= 0 && host >= 0 && ours < host, features);
+                    Check("lower floors were drawn", ABStacked.LastFloors > 0 && ABStackedWaylith.Items > 0, ABStacked.Report());
+                }
+                else
+                {
+                    Check("the renderer check fails on this build", !ok && ABStackedWaylith.Missing != null && ABStackedWaylith.Missing.Count > 0, ABStackedWaylith.Missing);
+                    Check("the player is told", windows.Contains("Dialog_MessageBox"), windows);
+                    Check("no feature was installed and nothing below was drawn", ours < 0 && ABStacked.LastFloors == 0, ABStacked.Report());
+                }
+            },
+        });
+        Add(new StackedStep
+        {
+            name = "check-closed", band = s0 + ups, centre = Up(at, ups), size = 13f, settle = 20,
+            pre = () => { foreach (var w in Find.WindowStack.Windows.OfType<Dialog_MessageBox>().ToList()) w.Close(); },
+        });
+    }
+
+    // ---- hidden ------------------------------------------------------------------------------------------
+
+    /// <summary>A change at the surface cell <paramref name="o"/> cells from the column centre.</summary>
+    sealed class Change
+    {
+        public string name;
+        public bool soil, needsBiotech;
+        public Action<IntVec3> apply;
+    }
+
+    List<Change> Changes()
+    {
+        var paint = DefDatabase<ColorDef>.AllDefs.Where(d => d.colorType == ColorType.Structure).OrderBy(d => d.color.r - d.color.b).Last();
+        return new List<Change>
+        {
+            new Change { name = "terrain", apply = x => m.terrainGrid.SetTerrain(x, TerrainDefOf.Concrete) },
+            new Change { name = "paint", apply = x => m.terrainGrid.SetTerrainColor(x, paint) },
+            new Change { name = "pollution", soil = true, needsBiotech = true, apply = x => m.pollutionGrid.SetPolluted(x, true, silent: true) },
+            new Change { name = "building", apply = x => Spawn(m, DefDatabase<ThingDef>.GetNamedSilentFail("Stool") != null ? "Stool" : "PlantPot", x) },
+            new Change { name = "wall", apply = x => Spawn(m, "Wall", x, ThingDefOf.Steel) },
+            new Change { name = "item", apply = x => { Thing t = Spawn(m, "Steel", x); if (t != null) t.stackCount = 50; } },
+            new Change { name = "snow", apply = x => m.snowGrid.SetDepth(x, 1f) },
+            new Change { name = "water", apply = x => m.terrainGrid.SetTerrain(x, TerrainDefOf.WaterShallow) },
+            new Change { name = "plant", soil = true, apply = x => { if (Spawn(m, "Plant_Grass", x) is Plant p) p.Growth = 1f; } },
+            new Change { name = "pawn", apply = x => Colonist(x, true) },
+        };
+    }
+
+    void AddHidden()
+    {
+        IntVec3 g = Up(bug, -1);
+        IntVec3 hiddenCell = g + new IntVec3(-2, 0, 0), openCell = g + new IntVec3(2, 0, 0);
+        // The solid half of +1 (column x offsets -4..0) and the cell under the opening.
+        CellRect solidHalf(int k) => CellRect.FromLimits(bug.x - 4, bug.z - 4, bug.x, bug.z + 4).MovedBy(step.ToIntVec2 * (k - 1));
+        CellRect openSpot(int k) => CellRect.CenteredOn(openCell, 1).MovedBy(step.ToIntVec2 * k);
+        string kinds = c.Parameter("kinds", "");
+        float hsize = float.Parse(c.Parameter("hsize", "11"), System.Globalization.CultureInfo.InvariantCulture);
+        foreach (Change ch in Changes())
+        {
+            if (ch.needsBiotech && !ModsConfig.BiotechActive) continue;
+            if (kinds.Length > 0 && !kinds.Split(',').Contains(ch.name)) continue;
+            foreach (int k in new[] { 1, 3 })
+            {
+                if (k > ups) continue;
+                Change cc = ch; int kk = k;
+                string id = "hidden-" + ch.name + "-up" + k;
+                StackedPixels.Image before = null, hiddenShot = null;
+                Add(new StackedStep
+                {
+                    name = id + "-a", band = s0 + kk, centre = Up(bug, kk - 1), size = hsize, settle = 12,
+                    pre = () =>
+                    {
+                        Lay((o, lvl) => lvl == 0 ? (cc.soil ? TerrainDefOf.Soil : TerrainDefOf.WoodPlankFloor)
+                            : lvl == 1 ? (o.x <= 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir);
+                    },
+                    check = img => before = img,
+                });
+                Add(new StackedStep
+                {
+                    name = id + "-b", band = s0 + kk, centre = Up(bug, kk - 1), size = hsize, settle = 12,
+                    pre = () => cc.apply(hiddenCell),
+                    check = img =>
+                    {
+                        hiddenShot = img;
+                        int n = StackedPixels.Diff(before, img, StackedPixels.Cells(solidHalf(kk)), 2, out int total, out int exact);
+                        c.Event("hidden-diff", new { id, under = "solid", changed = n, exact, total, stacked = ABStacked.On });
+                        Check(id + ": a change under the solid floor does not show", n == 0 && total > 0, new { changed = n, exact, total });
+                    },
+                });
+                Add(new StackedStep
+                {
+                    name = id + "-c", band = s0 + kk, centre = Up(bug, kk - 1), size = hsize, settle = 12,
+                    pre = () => cc.apply(openCell),
+                    check = img =>
+                    {
+                        int n = StackedPixels.Diff(hiddenShot, img, StackedPixels.Cells(openSpot(kk)), 2, out int total, out int exact);
+                        c.Event("hidden-diff", new { id, under = "opening", changed = n, exact, total, stacked = ABStacked.On });
+                        if (c.Parameter("readback", "0") == "1")
+                        {
+                            RenderTexture rt = ABStacked.ImageOf(s0 + kk - 1);
+                            var baker = UnityStubs.Rendering.CameraTextureRenderer.Current as RimWorldWaylith.Rendering.CameraTextureBaker;
+                            if (rt != null && baker != null && baker.TryReadPixels(rt, out byte[] px))
+                            {
+                                var grey = new List<int>();
+                                int minX = int.MaxValue, maxX = -1, minY = int.MaxValue, maxY = -1;
+                                for (int y = 0; y < rt.height; y++)
+                                    for (int x = 0; x < rt.width; x++)
+                                    {
+                                        int i = (y * rt.width + x) * 4;
+                                        if (Math.Abs(px[i] - px[i + 2]) < 12 && px[i] > 70) { minX = Math.Min(minX, x); maxX = Math.Max(maxX, x); minY = Math.Min(minY, y); maxY = Math.Max(maxY, y); }
+                                    }
+                                c.Event("readback", new { id, w = rt.width, h = rt.height, minX, maxX, minY, maxY });
+                                using (var fs = File.Create(Shot(id + "-image").Replace(".png", ".ppm")))
+                                {
+                                    byte[] head = System.Text.Encoding.ASCII.GetBytes("P6\n" + rt.width + " " + rt.height + "\n255\n");
+                                    fs.Write(head, 0, head.Length);
+                                    byte[] rgb = new byte[rt.width * rt.height * 3];
+                                    for (int i = 0, j = 0; i < px.Length; i += 4, j += 3) { rgb[j] = px[i]; rgb[j + 1] = px[i + 1]; rgb[j + 2] = px[i + 2]; }
+                                    fs.Write(rgb, 0, rgb.Length);
+                                }
+                            }
+                            else c.Event("readback", new { id, failed = true, rt = rt != null, baker = baker != null });
+                        }
+                        Check(id + ": the same change under the opening shows", n > 0, new { changed = n, total });
+                    },
+                });
+            }
+        }
+    }
+
+    // ---- bugs --------------------------------------------------------------------------------------------
+
+    /// <summary>Writes the floor images of <paramref name="bands"/> next to the screenshots
+    /// (diagnostics only; readback=1).</summary>
+    void DumpImages(string id, IEnumerable<int> bands)
+    {
+        if (c.Parameter("readback", "0") != "1") return;
+        var baker = UnityStubs.Rendering.CameraTextureRenderer.Current as RimWorldWaylith.Rendering.CameraTextureBaker;
+        foreach (int band in bands)
+        {
+            RenderTexture rt = ABStacked.ImageOf(band);
+            if (rt == null || baker == null || !baker.TryReadPixels(rt, out byte[] px)) continue;
+            using (var fs = File.Create(Path.Combine(c.Output, id + "-img" + band + ".ppm")))
+            {
+                byte[] head = System.Text.Encoding.ASCII.GetBytes("P6\n" + rt.width + " " + rt.height + "\n255\n");
+                fs.Write(head, 0, head.Length);
+                byte[] rgb = new byte[rt.width * rt.height * 3];
+                for (int i = 0, j = 0; i < px.Length; i += 4, j += 3) { rgb[j] = px[i]; rgb[j + 1] = px[i + 1]; rgb[j + 2] = px[i + 2]; }
+                fs.Write(rgb, 0, rgb.Length);
+            }
+        }
+    }
+
+    /// <summary>One layout drawn in several states; every state must give the same image in
+    /// <paramref name="area"/> as the first (or, with <paramref name="shows"/>, a different one).</summary>
+    void Same(string id, int k, IntVec3 centre, float size, CellRect area, List<Action> states, bool shows = false)
+    {
+        StackedPixels.Image first = null;
+        for (int i = 0; i < states.Count; i++)
+        {
+            int ii = i; Action st = states[i];
+            Add(new StackedStep
+            {
+                name = id + "-" + i, band = s0 + k, centre = centre, size = size, settle = 240,
+                pre = () => { st(); m.mapDrawer.RegenerateEverythingNow(); },
+                check = img =>
+                {
+                    DumpImages(id + "-" + ii, Enumerable.Range(s0, k));
+                    c.Event("bug-column", new { id, state = ii, column = Enumerable.Range(-1, ups + 1).Select(l => m.terrainGrid.TerrainAt(Up(bug, l)).defName
+                        + (Up(bug, l).GetEdifice(m) is Building ed ? "+" + ed.def.defName : "") + (m.roofGrid.RoofAt(Up(bug, l)) is RoofDef rf ? "^" + rf.defName : "")).ToArray() });
+                    if (ii == 0) { first = img; return; }
+                    int n = StackedPixels.Diff(first, img, StackedPixels.Cells(area), 2, out int total, out int exact);
+                    c.Event("bug-diff", new { id, state = ii, changed = n, exact, total, stacked = ABStacked.On });
+                    if (shows) Check(id + ": state " + ii + " differs from state 0 from +" + k, n > total / 4 && total > 0, new { changed = n, exact, total });
+                    else Check(id + ": state " + ii + " looks the same as state 0 from +" + k, n == 0 && total > 0, new { changed = n, exact, total });
+                },
+            });
+        }
+    }
+
+    void AddBugs()
+    {
+        if (ups < 3) return;
+        // Dev has no thin rock rooftop terrain (edges-stack adds AB_ThinRockRooftop); its rock top is AB_MountainTop.
+        TerrainDef thin = DefDatabase<TerrainDef>.GetNamedSilentFail("AB_ThinRockRooftop") ?? ABDefOf.AB_MountainTop, top = ABDefOf.AB_MountainTop, air = ABDefOf.AB_OpenAir, soil = TerrainDefOf.Soil;
+        var paints = DefDatabase<ColorDef>.AllDefs.Where(d => d.colorType == ColorType.Structure).OrderBy(d => d.color.r - d.color.b).ToList();
+        IntVec3 g = Up(bug, -1), one = bug, two = Up(bug, 1), three = Up(bug, 2);
+        CellRect centreCell(int k) => CellRect.SingleCell(bug).MovedBy(step.ToIntVec2 * (k - 1));
+        // (a) Paint under two stacked steel walls, the upper one under a thin rock roof, seen from +3.
+        Action walls(int s) => () =>
+        {
+            Lay((o, lvl) => lvl == 0 ? soil : lvl == 2 ? (o.x <= 0 ? thin : air) : air);
+            m.terrainGrid.SetTerrain(g, TerrainDefOf.WoodPlankFloor);
+            GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), g, m);
+            m.terrainGrid.SetTerrain(one, ABDefOf.AB_WallTop);
+            GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), one, m);
+            // A roof over +1 is +2's floor here: only the roofed states have one.
+            if (s < 2) m.roofGrid.SetRoof(one, RoofDefOf.RoofRockThin);
+            m.terrainGrid.SetTerrain(two, s >= 2 ? air : thin);
+            m.terrainGrid.SetTerrainColor(g, s % 2 == 1 ? paints.Last() : paints.First());
+            // Settle the wall tops now: left to the sync, +2 over the +1 wall comes out open air or
+            // a wall top depending on the previous state, and the drop shadow differs with it.
+            ABSkySync.SyncAbove(m, one);
+            c.Event("walls-layout", new { s, two = m.terrainGrid.TerrainAt(two).defName, one = m.terrainGrid.TerrainAt(one).defName });
+        };
+        Same("bug-walls-roofed", 3, three, 11f, centreCell(3), new List<Action> { walls(0), walls(1) });
+        // Opened above, the wall tops show the walls below; the paint stays under the bottom wall.
+        Same("bug-walls-open", 3, three, 11f, centreCell(3), new List<Action> { walls(2), walls(3) });
+        if (c.Parameter("bugviews", "0") == "1")
+            for (int lv = 0; lv <= 2; lv++)
+                Same("diag-walls-open-" + lv, lv, Up(bug, lv - 1), 11f, centreCell(lv), new List<Action> { walls(2), walls(3) });
+        // (b) Water under a thin rock rooftop with an eroded edge, seen from +2: hidden while the rooftop is whole.
+        Action water(int s) => () => Lay((o, lvl) => lvl == 0 ? (o == IntVec3.Zero && s != 1 ? TerrainDefOf.WaterDeep : soil)
+            : lvl == 1 ? (o.x > 0 || (s == 2 && o == IntVec3.Zero) ? air : thin) : air);
+        Same("bug-water", 2, two, 11f, centreCell(2), new List<Action> { water(1), water(0) });
+        if (c.Parameter("bugviews", "0") == "1")
+            Same("diag-water-1", 1, one, 11f, centreCell(1), new List<Action> { water(1), water(0) });
+        // (c) Rocks on solid soil on +2, over a varied +1, seen from +3: +1 never shows.
+        var lowers = new Func<IntVec3, TerrainDef>[] { o => top, o => soil, o => TerrainDefOf.WoodPlankFloor, o => air,
+            o => (((o.x + o.z) % 2) + 2) % 2 == 0 ? top : soil };
+        Same("bug-rocks", 3, three, 11f, CellRect.CenteredOn(bug, 3).MovedBy(step.ToIntVec2 * 2), lowers.Select(lo => (Action)(() =>
+        {
+            Lay((o, lvl) => lvl == 0 ? soil : lvl == 1 ? lo(o) : lvl == 2 ? soil : air);
+            GenSpawn.Spawn(ThingDefOf.Granite, two, m); GenSpawn.Spawn(ThingDefOf.Granite, two + IntVec3.East, m);
+            foreach (IntVec3 p in CellRect.CenteredOn(bug, 4)) for (int k = -1; k < ups; k++) m.fogGrid.Unfog(Up(p, k));
+        })).ToList());
+        // (d) A +1 rim cell under solid mountain top on +2, seen from +3: clean, polluted, opened.
+        Action rim(int s) => () =>
+        {
+            Lay((o, lvl) => lvl == 0 ? soil : lvl == 1 ? (o == IntVec3.Zero && s != 2 ? top : air) : lvl == 2 ? top : air);
+            if (ModsConfig.BiotechActive) m.pollutionGrid.SetPolluted(one, s == 1, true);
+        };
+        Same("bug-hidden-rim", 3, three, 11f, CellRect.CenteredOn(bug, 2).MovedBy(step.ToIntVec2 * 2), new List<Action> { rim(0), rim(1), rim(2) });
+    }
+
+    // ---- edits -------------------------------------------------------------------------------------------
+
+    void AddEdits()
+    {
+        IntVec3 g = Up(bug, -1);
+        for (int k = 1; k <= ups; k++)
+        {
+            int kk = k;
+            IntVec3 x = g + new IntVec3(2, 0, 1 + kk - 2);
+            StackedPixels.Image before = null;
+            int other = -1, beyond = -1; object dirty = null;
+            Add(new StackedStep
+            {
+                name = "edit-up" + k + "-before", band = s0 + kk, centre = Up(bug, kk - 1), size = 11f, settle = 14,
+                pre = () => Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : lvl == 1 ? (o.x <= 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir),
+                check = img => before = img,
+            });
+            Add(new StackedStep
+            {
+                // settle 1: the screenshot is of the second frame after the change.
+                name = "edit-up" + k + "-frame2", band = s0 + kk, centre = Up(bug, kk - 1), size = 11f, settle = 1,
+                pre = () =>
+                {
+                    ZeroFlags();
+                    m.terrainGrid.SetTerrain(x, TerrainDefOf.Concrete);
+                    // Not a wall: a roof-holding edifice gets a wall top written on the floor
+                    // above (ABSkySync), which is a real change up there, not render dirtying.
+                    Spawn(m, DefDatabase<ThingDef>.GetNamedSilentFail("Stool") != null ? "Stool" : "PlantPot", x + IntVec3.East);
+                    dirty = UpperDirty(s0, out other, out beyond);
+                },
+                check = img =>
+                {
+                    CellRect spot = CellRect.FromLimits(x.x, x.z, x.x + 1, x.z).MovedBy(step.ToIntVec2 * kk);
+                    int n = StackedPixels.Diff(before, img, StackedPixels.Cells(spot), 2, out int total, out _);
+                    Check("edit-up" + kk + ": a change below an opening shows on the second frame", n > total / 4 && total > 0, new { changed = n, total });
+                    Check("edit-up" + kk + ": nothing above is dirtied but the one-band rim signal", other == 0 && beyond == 0, new { other, beyond, dirty });
+                },
+            });
+        }
+    }
+
+    // ---- inst --------------------------------------------------------------------------------------------
+
+    void AddInstanced()
+    {
+        Material mark = new Material(MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, Color.magenta, 3490));
+        mark.enableInstancing = true;
+        float y = AltitudeLayer.MoteOverhead.AltitudeFor();
+        IntVec3 g = Up(bug, -1);
+        Vector3 Cell(int dx, int dz) => new Vector3(g.x + dx + 0.5f, y, g.z + dz + 0.5f);
+        var three = new Matrix4x4[3];
+        var split = new Matrix4x4[2];
+        StackedDraws.Install();
+        // The batch of three is issued inside DrawDynamicThings, so a lower floor's pass captures
+        // it. The single draw and the split batch are issued after the map update, so only the
+        // frame-list walk reaches them; one instance of the split batch is in the opening, the
+        // other 40 cells west, off screen.
+        Action inDynamic = () =>
+        {
+            for (int i = 0; i < 3; i++) three[i] = Matrix4x4.TRS(Cell(1 + i, 0), Quaternion.identity, Vector3.one * 0.8f);
+            Graphics.DrawMeshInstanced(MeshPool.plane10, 0, mark, three, 3);
+        };
+        Action afterMap = () =>
+        {
+            Graphics.DrawMesh(MeshPool.plane10, Matrix4x4.TRS(Cell(1, 3), Quaternion.identity, Vector3.one * 0.8f), mark, 0);
+            split[0] = Matrix4x4.TRS(Cell(3, -3), Quaternion.identity, Vector3.one * 0.8f);
+            split[1] = Matrix4x4.TRS(Cell(-40, -3), Quaternion.identity, Vector3.one * 0.8f);
+            Graphics.DrawMeshInstanced(MeshPool.plane10, 0, mark, split, 2);
+        };
+        bool Magenta(Color32 p) => p.r > 70 && p.b > 70 && p.g < 40 && Math.Abs(p.r - p.b) < 40;
+        for (int k = 0; k <= ups; k++)
+        {
+            int kk = k;
+            Add(new StackedStep
+            {
+                name = "inst-" + (k == 0 ? "direct" : "up" + k), band = s0 + kk, centre = Up(bug, kk - 1), size = 11f, settle = 14,
+                pre = () =>
+                {
+                    Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir);
+                    StackedDraws.inDynamic = inDynamic; StackedDraws.afterMap = afterMap;
+                },
+                post = () => { StackedDraws.inDynamic = null; StackedDraws.afterMap = null; },
+                check = img =>
+                {
+                    var spots = new (string, int, int)[] { ("single", 1, 3), ("batch", 2, 0), ("split", 3, -3) };
+                    var counts = new Dictionary<string, int>();
+                    foreach (var (n, dx, dz) in spots)
+                    {
+                        Vector3 p = Cell(dx, dz) + new Vector3(0, 0, kk * b.Slot);
+                        counts[n] = StackedPixels.Count(img, StackedPixels.ScreenRect(p.x - 0.3f, p.z - 0.3f, p.x + 0.3f, p.z + 0.3f), Magenta);
+                    }
+                    c.Event("inst", new { up = kk, counts, instanced = ABStackedWaylith.Instanced, items = ABStackedWaylith.Items, strays = ABStackedWaylith.Strays });
+                    foreach (var kv in counts)
+                        Check("inst-" + (kk == 0 ? "direct" : "up" + kk) + ": the " + kv.Key + " draw shows", kv.Value > 20, kv.Value);
+                },
+            });
+        }
+    }
+
+    // ---- weather -----------------------------------------------------------------------------------------
+
+    void AddWeather()
+    {
+        int k = Math.Min(2, ups);
+        foreach (string wd in new[] { "Rain", "SnowHard" })
+        {
+            string wn = wd;
+            Add(new StackedStep
+            {
+                name = "weather-" + wd + "-warm", band = s0, centre = at, size = 13f, settle = 200, shot = false,
+                pre = () =>
+                {
+                    c.ReleaseEnvironment();
+                    m.weatherManager.TransitionTo(DefDatabase<WeatherDef>.GetNamed(wn));
+                    m.weatherManager.curWeatherAge = 4000;
+                },
+            });
+            int directDraws = 0, directFrames = 0;
+            Add(new StackedStep
+            {
+                name = "weather-" + wd + "-direct", band = s0, centre = at, size = 13f, settle = 20, sample = 60,
+                pre = () => { ABStacked.SkyOverlayDraws = 0; },
+                each = () => directFrames++,
+                post = () => { directDraws = ABStacked.SkyOverlayDraws; },
+            });
+            HashSet<string> names = null;
+            int stackedDraws = 0, frames = 0;
+            Add(new StackedStep
+            {
+                name = "weather-" + wd + "-up" + k, band = s0 + k, centre = Up(at, k), size = 13f, settle = 20, sample = 60,
+                pre = () => { ABStacked.SkyOverlayDraws = 0; directFrames = 0; ABStackedWaylith.LogStrayNames = true; ABStackedWaylith.StrayNames.Clear(); ABStackedWaylith.ViewOnlyNames.Clear(); },
+                each = () => frames++,
+                post = () =>
+                {
+                    stackedDraws = ABStacked.SkyOverlayDraws;
+                    ABStackedWaylith.LogStrayNames = false;
+                    names = new HashSet<string>(ABStackedWaylith.StrayNames);
+                    var overlayNames = new HashSet<string>(ABStackedWaylith.ViewOnlyNames);
+                    var leaked = names.Where(n => overlayNames.Contains(n) || n.StartsWith("ABStackedImage")).ToList();
+                    c.Event("weather", new { wd = wn, directDraws, stackedDraws, frames, overlayNames, strayNames = names.ToArray(), dropped = ABStackedWaylith.ViewOnlyDropped, leaked });
+                    Check("weather-" + wn + ": drawn by the viewed floor only, as often as in direct view", stackedDraws > 0 && Math.Abs(stackedDraws - directDraws) <= Math.Max(2, directDraws / 10), new { stackedDraws, directDraws });
+                    Check("weather-" + wn + ": no lower floor's image gets a sky overlay, the curtain or an image", leaked.Count == 0 && overlayNames.Count > 0 && ABStackedWaylith.ViewOnlyDropped > 0, new { leaked, overlayNames, dropped = ABStackedWaylith.ViewOnlyDropped });
+                },
+            });
+        }
+        Add(new StackedStep
+        {
+            name = "weather-clear", band = s0, centre = at, size = 13f, settle = 5, shot = false,
+            pre = () => c.ConfigureEnvironment(new EnvironmentPolicy { Weather = "Clear", Storyteller = false, RandomDiseases = false, RandomMentalStates = false, SuppressWildlife = true }),
+        });
+    }
+
+    // ---- shadows -----------------------------------------------------------------------------------------
+
+    void AddShadows()
+    {
+        // A 3x3 opening in a plank floor on the top floor; on the floor below, planks with steel walls one
+        // cell outside the opening west and east, hidden under the planks: only their shadows reach in.
+        IntVec3 hole = new IntVec3(at.x + 26, 0, at.z + 20);
+        if (!hole.InBounds(m) || !b.RectOfBand(s0).ExpandedBy(-8).Contains(hole)) hole = new IntVec3(at.x - 26, 0, at.z + 20);
+        int top = ups, low = ups - 1;
+        bool built = false;
+        Action build = () =>
+        {
+            foreach (int k in new[] { low, top })
+                foreach (IntVec3 q in CellRect.CenteredOn(Up(hole, k), 8))
+                {
+                    foreach (Thing t in q.GetThingList(m).ToList()) if (!(t is Pawn) && !t.Destroyed && t.def.destroyable) t.Destroy(DestroyMode.Vanish);
+                    IntVec3 gq = q - step * k;
+                    TerrainDef want = k == top && (gq - hole).LengthHorizontalSquared <= 2 ? ABDefOf.AB_OpenAir : TerrainDefOf.WoodPlankFloor;
+                    if (m.terrainGrid.TerrainAt(q) != want) m.terrainGrid.SetTerrain(q, want);
+                    m.roofGrid.SetRoof(q, null);
+                    m.fogGrid.Unfog(q);
+                }
+            IntVec3 l = Up(hole, low);
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                Spawn(m, "Wall", new IntVec3(l.x + 2, 0, l.z + dz), ThingDefOf.Steel);
+                Spawn(m, "Wall", new IntVec3(l.x - 2, 0, l.z + dz), ThingDefOf.Steel);
+            }
+            m.mapDrawer.RegenerateEverythingNow();
+        };
+        CellRect holeAt(int k) => CellRect.CenteredOn(Up(hole, k), 1);
+        bool dimWas = true, shadeWas = true;
+        foreach (int hour in new[] { 7, 12, 17 })
+        {
+            int h = hour;
+            StackedPixels.Image direct = null;
+            Add(new StackedStep
+            {
+                name = "shadow-h" + h + "-direct", band = s0 + low, centre = Up(hole, low), size = 11f, settle = 16,
+                pre = () =>
+                {
+                    if (!built) { built = true; build(); dimWas = ABMod.Settings.depthFalloff; shadeWas = ABStacked.DropShadow; }
+                    // Untinted and without the drop shadow, so the opening shows the floor below exactly.
+                    ABMod.Settings.depthFalloff = false; ABStacked.DropShadow = false;
+                    Hour(h);
+                },
+                check = img => direct = img,
+            });
+            Add(new StackedStep
+            {
+                name = "shadow-h" + h + "-up", band = s0 + top, centre = Up(hole, top), size = 11f, settle = 16,
+                check = img =>
+                {
+                    // The same screen area: the camera is moved by exactly one slot.
+                    RectInt area = StackedPixels.Cells(holeAt(top), 0.15f);
+                    int n = StackedPixels.Diff(direct, img, area, 8, out int total, out int exact);
+                    Vector2 v = GenCelestial.GetLightSourceInfo(m, GenCelestial.LightType.Shadow).vector;
+                    c.Event("shadow", new { hour = h, changed = n, exact, total, vector = v.ToString() });
+                    Check("shadow-h" + h + ": the opening shows the floor below as its direct view does", total > 0 && n <= total / 100, new { changed = n, exact, total });
+                },
+                post = () => { if (h == 17) { ABMod.Settings.depthFalloff = dimWas; ABStacked.DropShadow = shadeWas; Hour(12); } },
+            });
+        }
+    }
+
+    // ---- switch ------------------------------------------------------------------------------------------
+
+    void AddSwitch()
+    {
+        WeatherDef torrent = DefDatabase<WeatherDef>.GetNamedSilentFail("TorrentialRain") ?? DefDatabase<WeatherDef>.GetNamedSilentFail("RainyThunderstorm");
+        int k = Math.Min(2, ups);
+        RectInt area = default;
+        double std0 = 0;
+        Add(new StackedStep
+        {
+            name = "switch-warm", band = s0 + k, centre = Up(at, k), size = 11f, settle = 200, shot = false,
+            pre = () => { c.ReleaseEnvironment(); m.weatherManager.TransitionTo(torrent); m.weatherManager.curWeatherAge = 4000; Mode(true); },
+        });
+        foreach (string tag in new[] { "stacked", "copies", "stacked2" })
+        {
+            string tg = tag;
+            Add(new StackedStep
+            {
+                name = "switch-" + tag, band = s0 + k, centre = Up(at, k), size = 11f, settle = 40,
+                pre = () => Mode(tg != "copies"),
+                check = img =>
+                {
+                    area = StackedPixels.Cells(CellRect.CenteredOn(Up(at, k), 3), 0.3f);
+                    double std = StackedPixels.LumaStd(img, area);
+                    if (tg == "stacked") std0 = std;
+                    c.Event("switch", new { tag = tg, weather = m.weatherManager.curWeather.defName, std, report = ABStacked.Report(), items = ABStackedWaylith.Items });
+                    if (tg == "stacked2")
+                        Check("switch: the floor below still shows in stacked mode after copies under " + torrent?.defName,
+                            ABStacked.LastFloors > 0 && ABStackedWaylith.Items > 0 && std > Math.Max(4, std0 * 0.5), new { std, std0, ABStacked.LastFloors, ABStackedWaylith.Items });
+                },
+            });
+        }
+        Add(new StackedStep
+        {
+            name = "switch-clear", band = s0, centre = at, size = 13f, settle = 5, shot = false,
+            pre = () => c.ConfigureEnvironment(new EnvironmentPolicy { Weather = "Clear", Storyteller = false, RandomDiseases = false, RandomMentalStates = false, SuppressWildlife = true }),
+        });
+    }
+
+    // ---- life --------------------------------------------------------------------------------------------
+
+    void AddLife()
+    {
+        int made0 = 0, released0 = 0;
+        Add(new StackedStep
+        {
+            name = "life-open", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 20, shot = false,
+            post = () =>
+            {
+                made0 = ABStacked.ImagesMade; released0 = ABStacked.ImagesReleased;
+                Check("life: images exist while openings are in view", ABStacked.LiveImages >= 2, ABStacked.Report());
+            },
+        });
+        Add(new StackedStep
+        {
+            name = "life-surface", band = s0, centre = at, size = 13f, settle = 12, shot = false,
+            post = () => Check("life: no images with nothing below in view", ABStacked.LiveImages == 0, ABStacked.Report()),
+        });
+        Add(new StackedStep { name = "life-back1", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 12, shot = false });
+        Add(new StackedStep
+        {
+            name = "life-planet", band = -1, settle = 30, shot = false,
+            pre = () => CameraJumper.TryShowWorld(),
+            post = () =>
+            {
+                Check("life: no images in planet view", ABStacked.LiveImages == 0, ABStacked.Report());
+                CameraJumper.TryHideWorld();
+            },
+        });
+        Add(new StackedStep { name = "life-back2", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 12, shot = false });
+        Add(new StackedStep
+        {
+            name = "life-other-map", band = -1, settle = 20, shot = false,
+            pre = () =>
+            {
+                if (StackedFixture.Other == null) return;
+                c.ReleaseForNativeTransition();
+                Current.Game.CurrentMap = StackedFixture.Other;
+            },
+            post = () =>
+            {
+                if (StackedFixture.Other != null)
+                    Check("life: images released on another map", ABStacked.LiveImages == 0, ABStacked.Report());
+                Current.Game.CurrentMap = m;
+                c.AcquireNativeMap();
+                c.ConfigureEnvironment(new EnvironmentPolicy { Weather = "Clear", Storyteller = false, RandomDiseases = false, RandomMentalStates = false, SuppressWildlife = true });
+            },
+        });
+        Add(new StackedStep { name = "life-back3", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 12, shot = false });
+        int beforeResize = 0;
+        Add(new StackedStep
+        {
+            name = "life-resize", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 30, shot = true,
+            pre = () => { beforeResize = ABStacked.ImagesMade; Screen.SetResolution(1600, 1000, FullScreenMode.Windowed); },
+            check = img => Check("life: a resize replaces the images and draws on", ABStacked.ImagesMade > beforeResize && ABStacked.LastFloors > 0 && ABStackedWaylith.LastError == null,
+                new { report = ABStacked.Report(), screen = Screen.width + "x" + Screen.height, error = ABStackedWaylith.LastError }),
+            post = () => Screen.SetResolution(int.Parse(c.Parameter("screenW", "1920")), int.Parse(c.Parameter("screenH", "1200")), FullScreenMode.Windowed),
+        });
+        Add(new StackedStep
+        {
+            name = "life-off", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 12, shot = false,
+            pre = () => Mode(false),
+            post = () => { Check("life: images released with stacked off", ABStacked.LiveImages == 0, ABStacked.Report()); Mode(true); },
+        });
+        Add(new StackedStep
+        {
+            name = "life-on", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 20, shot = true,
+            check = img => Check("life: drawing again after stacked is back on, every image released once unused",
+                ABStacked.LastFloors > 0 && ABStacked.ImagesReleased > released0 && ABStackedWaylith.LastError == null,
+                new { report = ABStacked.Report(), made0, released0 }),
+        });
+    }
+
+    // ---- interact ----------------------------------------------------------------------------------------
+
+    void AddInteract()
+    {
+        Pawn low = null;
+        Add(new StackedStep
+        {
+            name = "interact-select-up1", band = s0 + 1, centre = Up(at, 1), size = 11f, settle = 30, ui = true,
+            pre = () =>
+            {
+                if (walkers.Count == 0) BuildCourt();
+                low = walkers[0];
+                if (low.drafter != null) low.drafter.Drafted = true;
+                Find.Selector.ClearSelection();
+                foreach (Pawn p in walkers.Take(2)) Find.Selector.Select(p, false, false);
+            },
+            each = () =>
+            {
+                MethodInfo hl = AccessTools.Method(typeof(GenDraw), "DrawTargetingHighlight_Thing");
+                if (low != null && hl != null) hl.Invoke(null, new object[] { low });
+            },
+            check = img =>
+            {
+                Vector3 click = Up(low.Position, 1).ToVector3Shifted();
+                bool ok = ABBelowClickThrough.TryTranslate(m, click, out Vector3 tr);
+                Check("interact: a click over a lower pawn goes through to it", ok && IntVec3.FromVector3(tr) == low.Position, new { click = click.ToString(), translated = tr.ToString(), at = low.Position.ToString() });
+                bool lifted = ABBelowOverlays.TryLocalizeToView(m, low.DrawPos, out Vector3 local);
+                Check("interact: overlays lift a lower pawn into the view", lifted && Math.Abs(local.z - low.DrawPos.z - b.Slot) < 0.01f, new { lifted, local = local.ToString() });
+            },
+            post = () => Find.Selector.ClearSelection(),
+        });
+        int mirroredBefore = 0;
+        Add(new StackedStep
+        {
+            name = "interact-flecks-up1", band = s0 + 1, centre = Up(at, 1), size = 11f, settle = 6, ui = false,
+            pre = () =>
+            {
+                mirroredBefore = ABFleckMirror.mirrored;
+                // A fleck on the floor below the view: drawn in its own floor's image, not mirrored.
+                FleckMaker.ThrowSmoke(at.ToVector3Shifted(), m, 2f);
+            },
+            post = () =>
+            {
+                int down = ABFleckMirror.mirrored - mirroredBefore;
+                Check("interact: a fleck below the view is not mirrored up", down == 0, down);
+            },
+        });
+        Add(new StackedStep
+        {
+            name = "interact-flecks-from-above", band = s0 + 1, centre = Up(at, 1), size = 11f, settle = 6,
+            pre = () =>
+            {
+                mirroredBefore = ABFleckMirror.mirrored;
+                // A fleck on +2 over open air, seen from +1 through an open ceiling: mirrored down to the view.
+                IntVec3 above = Up(at + new IntVec3(3, 0, 0), 2);
+                FleckMaker.ThrowSmoke(above.ToVector3Shifted(), m, 2f);
+            },
+            post = () =>
+            {
+                int up = ABFleckMirror.mirrored - mirroredBefore;
+                Check("interact: a fleck above an open ceiling is mirrored into the view", up > 0, up);
+            },
+        });
+    }
+
+    // ---- media -------------------------------------------------------------------------------------------
+
+    void AddMedia()
+    {
+        Add(new StackedStep { name = "media-build", band = s0, centre = at, size = 13f, settle = 3, shot = false, pre = () => { if (walkers.Count == 0) BuildCourt(); } });
+        foreach (int hour in new[] { 12, 23 })
+            for (int k = 1; k <= ups; k++)
+                foreach (float size in new[] { 13f, 30f })
+                {
+                    int h = hour, kk = k;
+                    Add(new StackedStep { name = "media-h" + h + "-up" + k + "-s" + (int)size + (copies ? "-copies" : ""), band = s0 + kk, centre = Up(at, kk), size = size, settle = 40,
+                        pre = () => Hour(h), each = Walk });
+                }
+        for (int i = 0; i < 24; i++)
+        {
+            int ii = i;
+            Add(new StackedStep { name = "media-move-up2-" + i.ToString("00"), band = s0 + 2, centre = Up(at, 2), size = 11f, settle = ii == 0 ? 20 : 4, each = Walk,
+                pre = () => { if (ii == 0) Hour(12); } });
+        }
+    }
+
+    // ---- perf --------------------------------------------------------------------------------------------
+
+    void AddPerf()
+    {
+        int frames = int.Parse(c.Parameter("perfFrames", "90"));
+        int cycles = int.Parse(c.Parameter("cycles", "3"));
+        string[] cfgs = c.Parameter("cfgs", "copies,stacked").Split(',');
+        string[] views = c.Parameter("views", "s24-up1,s24-up2,s24-up3,s60-up1,s60-up2,s60-up3").Split(',');
+        var acc = new Dictionary<string, Dictionary<string, List<double>>>();
+        long ml = 0, fc = 0, hc = 0, ours = 0, pass = 0, sw = 0;
+        Action<string> start = key =>
+        {
+            ml = StackedTiming.mapUpdate; fc = StackedTiming.frameCapture; hc = StackedTiming.hostCapture;
+            ours = ABStackedWaylith.CaptureTicks; pass = ABStacked.TotalPassTicks; sw = Stopwatch.GetTimestamp();
+        };
+        Action<string> sample = key =>
+        {
+            double f = 1000.0 / Stopwatch.Frequency;
+            long now = Stopwatch.GetTimestamp();
+            if (!acc.TryGetValue(key, out var d)) acc[key] = d = new Dictionary<string, List<double>>();
+            void Put(string n, double v) { if (!d.TryGetValue(n, out var l)) d[n] = l = new List<double>(); l.Add(v); }
+            double mu = (StackedTiming.mapUpdate - ml) * f, fcap = (StackedTiming.frameCapture - fc) * f;
+            Put("frame", (now - sw) * f);
+            Put("mapUpdate", mu);
+            Put("frameCapture", fcap);
+            Put("hostList", (StackedTiming.hostCapture - hc) * f);
+            Put("ourList", (ABStackedWaylith.CaptureTicks - ours) * f);
+            Put("ourPass", (ABStacked.TotalPassTicks - pass) * f);
+            Put("mainThread", mu + fcap);
+            start(key);
+        };
+        Add(new StackedStep { name = "perf-build", band = s0, centre = at, size = 13f, settle = 3, shot = false, pre = () =>
+        {
+            if (walkers.Count == 0) BuildCourt();
+            int busy = int.Parse(c.Parameter("busy", "170"));
+            var rnd = new System.Random(7);
+            for (int i = 0; i < busy; i++)
+            {
+                int floor = i % 4 < 2 ? 0 : 1 + (i / 4) % ups;
+                CellRect r = CellRect.CenteredOn(Up(at, floor), 40).ClipInsideRect(b.RectOfBand(s0 + floor).ContractedBy(4));
+                for (int tries = 0; tries < 50; tries++)
+                {
+                    IntVec3 q = new IntVec3(r.minX + rnd.Next(r.Width), 0, r.minZ + rnd.Next(r.Height));
+                    if (!q.Standable(m) || m.fogGrid.IsFogged(q)) continue;
+                    Pawn p = i % 5 == 0 ? PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer, canGeneratePawnRelations: false, forceGenerateNewPawn: true))
+                        : PawnGenerator.GeneratePawn(PawnKindDef.Named("Muffalo"), null);
+                    GenSpawn.Spawn(p, q, m);
+                    break;
+                }
+            }
+            StackedTiming.Install(c);
+        } });
+        var rnd2 = new System.Random(11);
+        for (int cy = 0; cy < cycles; cy++)
+            foreach (string v in views)
+                foreach (string cf in cfgs.OrderBy(x => rnd2.Next()))
+                {
+                    float size = float.Parse(v.Substring(1, v.IndexOf('-') - 1));
+                    int k = int.Parse(v.Substring(v.IndexOf("up") + 2));
+                    if (k > ups) continue;
+                    string key = v + "|" + cf, cc = cf;
+                    Add(new StackedStep
+                    {
+                        name = "perf-" + v + "-" + cf + "-" + cy, band = s0 + k, centre = Up(at, k), size = size, settle = 30, sample = frames, shot = false,
+                        pre = () => { Hour(12); Mode(cc != "copies"); },
+                        each = () => { if (phase == 1 && frame == 30) start(key); else if (phase == 1 && frame > 30) sample(key); Walk(); },
+                    });
+                }
+        Add(new StackedStep
+        {
+            name = "perf-report", band = s0, centre = at, size = 13f, settle = 2, shot = false,
+            post = () =>
+            {
+                double Med(List<double> l) { var s = l.OrderBy(x => x).ToList(); return s.Count == 0 ? 0 : s[s.Count / 2]; }
+                double P95(List<double> l) { var s = l.OrderBy(x => x).ToList(); return s.Count == 0 ? 0 : s[Math.Min(s.Count - 1, (int)(s.Count * 0.95))]; }
+                foreach (var kv in acc)
+                    c.Event("perf", new { view = kv.Key.Split('|')[0], cfg = kv.Key.Split('|')[1], frames = kv.Value["frame"].Count,
+                        median = kv.Value.ToDictionary(x => x.Key, x => Math.Round(Med(x.Value), 3)),
+                        p95 = kv.Value.ToDictionary(x => x.Key, x => Math.Round(P95(x.Value), 3)),
+                        presentMode = StackedTiming.PresentMode(), screen = Screen.width + "x" + Screen.height, pawns = m.mapPawns.AllPawnsSpawned.Count });
+                Mode(true);
+            },
+        });
+    }
+}
