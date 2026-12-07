@@ -52,7 +52,8 @@ using Verse.AI.Group;
 //   paint     Two cells painted the same RGB, one with alpha 0 and one with 1/255, look the same through an
 //             opening as directly (the image's alpha must not drop pixels).
 //   modesave  Switching modes through the settings save while another map is current leaves this map as a
-//             fresh rebuild would, both ways; switching away and back before the save does not rebuild.
+//             fresh rebuild would, both ways; switching away and back before the save does not rebuild; and
+//             switching away and back with frames drawn in between leaves no floor stale.
 //   rim       A +2 ledge's fill follows a ground change seen through +1's open air, and every section within
 //             reach on every floor that can see a change gets the rim signal.
 //   outer     Another caller's capture during the frame keeps its draws and the frame's lower passes.
@@ -1620,6 +1621,56 @@ public sealed class StackedRender : Rwtf.Scenario
                 c.Event("modesave-noop", new { before, after, stacked = ABMod.Settings.stackedRender });
                 Check("modesave-noop: switching away and back before the save does not rebuild", count != null && set != null && after == before, new { before, after });
             },
+        });
+        // Switching modes and back in the settings with frames drawn in between: the frames must stay
+        // in the saved mode, so a pending section update in the copies mode is not lost. Ground paint
+        // is changed in copies mode while +1 is out of view, the other mode is chosen and the game
+        // draws from +3, the choice is undone and saved, and +1's first frame must match a rebuild.
+        IntVec3 gp = Up(bug, -1);
+        var red = new ColorDef { defName = "AB_TestPaintRed", color = new Color(0.85f, 0.1f, 0.1f, 1f) };
+        StackedPixels.Image first = null;
+        void Choose(bool to) => AccessTools.Method(typeof(ABSettings), "SetStackedRender")?.Invoke(ABMod.Settings, new object[] { to });
+        Add(new StackedStep
+        {
+            name = "modeflip-build", band = s0 + 3, centre = Up(bug, 2), size = 11f, settle = 20, shot = false,
+            pre = () =>
+            {
+                DimOff(true);
+                Mode(false);
+                Lay((o, lvl) => lvl == 0 ? TerrainDefOf.Concrete : lvl == 1 ? (o.x <= 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir);
+                FullRebuild();
+            },
+        });
+        Add(new StackedStep
+        {
+            name = "modeflip-paint", band = s0 + 3, centre = Up(bug, 2), size = 11f, settle = 20, shot = false,
+            pre = () => { foreach (IntVec3 q in CellRect.CenteredOn(gp, 4)) m.terrainGrid.SetTerrainColor(q, red); },
+        });
+        Add(new StackedStep
+        {
+            name = "modeflip-other", band = s0 + 3, centre = Up(bug, 2), size = 11f, settle = 20, shot = false,
+            pre = () => Choose(true),
+            post = () => c.Event("modeflip-other", new { saved = ABMod.Settings.stackedRender, drawnStacked = ABStacked.On }),
+        });
+        Add(new StackedStep
+        {
+            name = "modeflip-back", band = s0 + 1, centre = bug, size = 11f, settle = 2,
+            pre = () => { Choose(false); LoadedModManager.GetMod<ABMod>().WriteSettings(); },
+            check = img => first = img,
+        });
+        Add(new StackedStep
+        {
+            name = "modeflip-fresh", band = s0 + 1, centre = bug, size = 11f, settle = 30,
+            pre = FullRebuild,
+            check = img =>
+            {
+                RectInt area = StackedPixels.Cells(CellRect.CenteredOn(bug, 4), 0.2f);
+                int n = StackedPixels.Diff(first, img, area, 4, out int total, out int exact);
+                c.Event("modeflip", new { changed = n, exact, total, stacked = ABStacked.On });
+                Check("modeflip: after switching modes and back with frames drawn between, +1 looks as a fresh rebuild does",
+                    first != null && total > 0 && n <= total / 200, new { changed = n, exact, total });
+            },
+            post = () => { Mode(true); DimOff(false); },
         });
         Add(new StackedStep { name = "modesave-end", band = s0 + 1, centre = bug, settle = 2, shot = false, pre = () => Hour(12) });
     }
