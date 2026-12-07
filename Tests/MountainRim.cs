@@ -2912,7 +2912,9 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             int verts = layer.subMeshes.Where(s => IsShadowShader(s.material)).Sum(s => s.verts.Count);
             bool resolves = ABBands.TryResolveVisibleBelow(map, bands, g, out IntVec3 shown, out int drop);
             c.Event("ground-shadow", new { ground = g.ToString(), basement = low.ToString(), verts, resolves, shown = shown.ToString(), drop });
-            Check(c, "a see-through ground cell over a basement wall draws no lower sun shadow", verts == 0, new { verts, resolves });
+            // The view must reach the basement wall, or the check proves nothing.
+            Check(c, "a see-through ground cell over a basement wall shows the wall and draws no lower sun shadow",
+                resolves && shown == low && drop == bands.Slot && verts == 0, new { verts, resolves, shown = shown.ToString(), drop });
         }
         finally
         {
