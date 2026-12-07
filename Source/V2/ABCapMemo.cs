@@ -136,12 +136,14 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>True when <paramref name="def"/>, the rock just worked out for the cell,
-        /// differs from the last one worked out for it (or none was), and records it.</summary>
-        internal bool RockChanged(IntVec3 c, ThingDef def)
+        /// differs from the last one worked out for it, and records it. <paramref name="unknown"/>
+        /// is set when none was worked out for it yet; the caller decides whether that counts.</summary>
+        internal bool RockChanged(IntVec3 c, ThingDef def, out bool unknown)
         {
             int i = c.z * sizeX + c.x;
             ushort r = Encode(def);
-            bool changed = r == 0 || lastRock[i] != r;
+            unknown = lastRock[i] == 0;
+            bool changed = r == 0 || (!unknown && lastRock[i] != r);
             lastRock[i] = r;
             return changed;
         }
@@ -158,9 +160,12 @@ namespace AsAboveSoBelow
         new Type[] { typeof(IntVec3), typeof(ulong), typeof(bool), typeof(bool) })]
     public static class Patch_MapDrawer_ABCapMemoVersion
     {
-        private static void Prefix()
+        private static void Prefix(MapDrawer __instance)
         {
-            ABCapMemo.Bump();
+            if (Patch_MapDrawer_ABMirrorDirtyUp.HasSections(__instance))
+            {
+                ABCapMemo.Bump();
+            }
         }
     }
 }

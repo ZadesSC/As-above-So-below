@@ -46,12 +46,16 @@ namespace AsAboveSoBelow
         /// fog or roof change below.</summary>
         public static MapMeshFlagDef AB_BelowStructure;
 
+        /// <summary>Dirty flag for the projected snow and sand, sent by the upward mirror to the
+        /// sections beside a column when snow or sand changes below.</summary>
+        public static MapMeshFlagDef AB_BelowCover;
+
         /// <summary>Dirty flag for SectionLayer_ABDepthShade, sent to the next section over
         /// when terrain changes within the drop shadow's reach of its edge.</summary>
         public static MapMeshFlagDef AB_DepthShade;
 
-        /// <summary>Dirty flag for SectionLayer_ABBelowShadows, sent to the sections within its
-        /// mask reach when terrain changes on an upper floor.</summary>
+        /// <summary>Dirty flag for SectionLayer_ABBelowShadows only: the upward mirror's
+        /// shadow-only dirty.</summary>
         public static MapMeshFlagDef AB_ShadowMask;
 
         static ABDefOf()

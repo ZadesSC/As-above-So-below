@@ -58,7 +58,17 @@ namespace AsAboveSoBelow
                 }
                 catch (Exception e)
                 {
-                    Log.Warning(ABLog.Tag + " Skipped patch class " + type.Name + ": " + e.Message);
+                    // The cap memo's version patch keeps the memo honest; without it every cap
+                    // answer can go stale. Without ABSectionUpdate, flags set on a section during
+                    // its own update are lost and its layers stay stale.
+                    if (type == typeof(Patch_MapDrawer_ABCapMemoVersion) || type == typeof(ABSectionUpdate))
+                    {
+                        Log.Error(ABLog.Tag + " Skipped patch class " + type.Name + ": " + e.Message);
+                    }
+                    else
+                    {
+                        Log.Warning(ABLog.Tag + " Skipped patch class " + type.Name + ": " + e.Message);
+                    }
                 }
             }
         }

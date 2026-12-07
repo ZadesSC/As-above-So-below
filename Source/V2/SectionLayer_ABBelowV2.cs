@@ -864,6 +864,22 @@ namespace AsAboveSoBelow
         private static readonly AccessTools.FieldRef<MapDrawer, Map> MapRef =
             AccessTools.FieldRefAccess<MapDrawer, Map>("map");
 
+        private static readonly AccessTools.FieldRef<MapDrawer, Section[,]> SectionsRef =
+            AccessTools.FieldRefAccess<MapDrawer, Section[,]>("sections");
+
+        /// <summary>False for a map generating during play: vanilla drops its dirties.</summary>
+        internal static bool HasSections(MapDrawer drawer)
+        {
+            return SectionsRef(drawer) != null;
+        }
+
+        /// <summary>The drawer's sections, or null. Entries are null while RegenerateEverythingNow
+        /// is still building a map's sections.</summary>
+        internal static Section[,] SectionsOf(MapDrawer drawer)
+        {
+            return SectionsRef(drawer);
+        }
+
         private static bool mirroring;
 
         /// <summary>For each thing bigger than one cell at <paramref name="loc"/> or under it
@@ -920,8 +936,9 @@ namespace AsAboveSoBelow
 
         private static void Postfix(MapDrawer __instance, IntVec3 loc, ulong dirtyFlags)
         {
-            // The depth shade's and shadow mask's reach flags are for their own sections only.
-            if (mirroring || (dirtyFlags & ~((ulong)ABDefOf.AB_DepthShade | (ulong)ABDefOf.AB_ShadowMask)) == 0)
+            // Our own section-only flags are never mirrored.
+            if (mirroring || (dirtyFlags & ~((ulong)ABDefOf.AB_DepthShade | (ulong)ABDefOf.AB_ShadowMask
+                | (ulong)ABDefOf.AB_BelowCover)) == 0)
             {
                 return;
             }
@@ -933,7 +950,7 @@ namespace AsAboveSoBelow
             // into a method whose first line is a return. On a seven-band map that is on the
             // order of 1.3 million dead dispatches per carve, paid entirely inside the
             // generation window this mod has spent three profiling runs shortening.
-            if (Current.ProgramState != ProgramState.Playing)
+            if (Current.ProgramState != ProgramState.Playing || !HasSections(__instance))
             {
                 return;
             }
@@ -965,10 +982,9 @@ namespace AsAboveSoBelow
                 // VANILLA layers - ThingsGeneral is the 1.6 atlas bake - for content those
                 // layers cannot render; #315 measured that waste at ~15-25 ms per 48-cell
                 // burst, and the session's 83-100 ms worst frames were exactly these bursts.
-                // Every AB below layer now lists AB_BelowThings in relevantChangeTypes;
-                // a below layer that misses the flag goes stale on below changes (the
-                // "mineables disappear on floor 2" class), so ADD THE FLAG when adding a
-                // layer - the mirror is no longer flag-agnostic.
+                // A below layer that prints what the floor below holds lists AB_BelowThings;
+                // one that misses it goes stale on below changes (the "mineables disappear
+                // on floor 2" class), so add it when adding such a layer.
                 ulong mirrorFlag = (ulong)ABDefOf.AB_BelowThings;
                 // The cap, depth shade, root fill and lower sun shadows read only the floor
                 // below's terrain, buildings, fog and roofs; they list AB_BelowStructure, sent
@@ -976,6 +992,9 @@ namespace AsAboveSoBelow
                 ulong structureFlags = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings
                     | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)MapMeshFlagDefOf.Roofs;
                 bool structural = (dirtyFlags & structureFlags) != 0;
+                // The projected snow and sand average each cell's eight neighbours, as vanilla's
+                // do, so a cover change reaches the sections beside the column.
+                bool cover = (dirtyFlags & ((ulong)MapMeshFlagDefOf.Snow | (ulong)MapMeshFlagDefOf.Sand)) != 0;
                 ulong upFlags = structural ? mirrorFlag | (ulong)ABDefOf.AB_BelowStructure : mirrorFlag;
                 mirroring = true;
                 try
@@ -1029,6 +1048,11 @@ namespace AsAboveSoBelow
                         // for our flags.)
                         map.mapDrawer.MapMeshDirty(above, upFlags, regenAdjacentCells: structural && openAround && edge,
                             regenAdjacentSections: false);
+                        if (cover && openAround && edge)
+                        {
+                            map.mapDrawer.MapMeshDirty(above, (ulong)ABDefOf.AB_BelowCover, regenAdjacentCells: true,
+                                regenAdjacentSections: false);
+                        }
                         if (openNear && edge)
                         {
                             // Vanilla marks the neighbours' sections; the shadow mask flag alone
@@ -1177,7 +1201,12 @@ namespace AsAboveSoBelow
                     continue;
                 }
                 bool reads = SectionLayer_ABMountainCap.ReadsGroundRock(map, bands, n);
-                bool rockChanged = memo == null || memo.RockChanged(n, SectionLayer_ABMountainCap.CapRockAtLive(map, n, bands.Slot));
+                // A cell with no rock recorded yet has never been drawn by the cap (the cap
+                // records each rock it draws), so the change counts only if the cap draws it now.
+                // With the memo switched off the cap records nothing, so an unknown cell counts.
+                bool unknown = false;
+                bool rockChanged = memo == null || memo.RockChanged(n, SectionLayer_ABMountainCap.CapRockAtLive(map, n, bands.Slot), out unknown)
+                    || (unknown && (!ABCapMemo.Enabled || SectionLayer_ABMountainCap.CapSurfaceAt(map, bands, n, out _)));
                 changed |= reads && (rockChanged || !OnlyOnCapRockChange);
             }
             return changed;

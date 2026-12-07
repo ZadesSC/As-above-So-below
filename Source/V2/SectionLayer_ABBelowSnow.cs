@@ -56,7 +56,7 @@ namespace AsAboveSoBelow
             : base(section)
         {
             relevantChangeTypes = (ulong)flag | (ulong)MapMeshFlagDefOf.Terrain
-                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowThings;
+                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowThings | (ulong)ABDefOf.AB_BelowCover;
         }
 
         public override bool Visible => ABGuard.On(ABGuard.Rendering);

@@ -452,9 +452,8 @@ namespace AsAboveSoBelow
 
     /// <summary>A terrain change up to <see cref="Reach"/> cells from a section's edge changes
     /// that section's drop shadow, and its cap rim, rock fade and cap snow and sand (they read
-    /// cells two away); one up to <see cref="SectionLayer_ABBelowShadows.MaskReach"/> cells away
-    /// can change whether it needs a shadow mask. Vanilla only dirties the sections of the cell
-    /// and its 8 neighbours. Every layer listing AB_DepthShade or AB_ShadowMask is refreshed.
+    /// cells two away). Vanilla only dirties the sections of the cell and its 8 neighbours.
+    /// Every layer listing AB_DepthShade is refreshed.
     ///
     /// At two or more cells those layers read only what <see cref="ReachKey"/> keeps of a
     /// cell. Most Terrain dirties (pollution, the snow and sand depth thresholds, paint, a
@@ -471,7 +470,8 @@ namespace AsAboveSoBelow
         private static void Postfix(MapDrawer __instance, IntVec3 loc, ulong dirtyFlags)
         {
             if (Current.ProgramState != ProgramState.Playing
-                || (dirtyFlags & (ulong)MapMeshFlagDefOf.Terrain) == 0)
+                || (dirtyFlags & (ulong)MapMeshFlagDefOf.Terrain) == 0
+                || !Patch_MapDrawer_ABMirrorDirtyUp.HasSections(__instance))
             {
                 return;
             }
@@ -485,7 +485,6 @@ namespace AsAboveSoBelow
                     return;
                 }
                 DirtyAcrossEdges(map, loc, Reach, (ulong)ABDefOf.AB_DepthShade);
-                DirtyAcrossEdges(map, loc, SectionLayer_ABBelowShadows.MaskReach, (ulong)ABDefOf.AB_ShadowMask);
             }
             catch (Exception e)
             {
@@ -497,7 +496,7 @@ namespace AsAboveSoBelow
         internal static bool OnlyOnReachChange = true;
 
         /// <summary>What the reach layers read of a cell two or more cells away: whether it is
-        /// see-through or a wall top (the depth shade's casters, the shadow mask, the cap's
+        /// see-through or a wall top (the depth shade's casters, the cap's
         /// links), and whether it is mass and which surface it is (casting onto a wall top).
         /// Never 0.</summary>
         internal static byte ReachKey(Map map, IntVec3 c)
@@ -584,10 +583,8 @@ namespace AsAboveSoBelow
                 // A key that was already out of date is forgotten, so the next dirty still counts.
                 keys[i] = keys[i] == before ? now : (byte)0;
             }
-            ulong flags = (ulong)ABDefOf.AB_DepthShade | (ulong)ABDefOf.AB_ShadowMask;
-            map.mapDrawer.MapMeshDirty(c, flags, regenAdjacentCells: false, regenAdjacentSections: false);
+            map.mapDrawer.MapMeshDirty(c, (ulong)ABDefOf.AB_DepthShade, regenAdjacentCells: false, regenAdjacentSections: false);
             DirtyAcrossEdges(map, c, Reach, (ulong)ABDefOf.AB_DepthShade);
-            DirtyAcrossEdges(map, c, SectionLayer_ABBelowShadows.MaskReach, (ulong)ABDefOf.AB_ShadowMask);
         }
 
         /// <summary>True when the cell's <see cref="ReachKey"/> differs from the one last seen

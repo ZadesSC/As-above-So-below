@@ -29,6 +29,12 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
     private Color32 lastShade;
     private bool shadeDirty;
     internal static bool Enabled = true;
+
+    /// <summary>Test hook: the next this many regenerations throw, to drive the failure path.</summary>
+    internal static int FailForTest;
+
+    /// <summary>Test hook: the next regeneration first updates this section, to drive a nested update.</summary>
+    internal static Section NestedUpdateForTest;
     private static readonly Color32 White = new Color32(byte.MaxValue, byte.MaxValue, byte.MaxValue, byte.MaxValue);
     public override bool Visible => !broken && ABGuard.On(ABGuard.Rendering);
 
@@ -145,6 +151,17 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
         Map map = section.map;
         try
         {
+            if (NestedUpdateForTest != null)
+            {
+                Section inner = NestedUpdateForTest;
+                NestedUpdateForTest = null;
+                inner.TryUpdate(inner.CellRect);
+            }
+            if (FailForTest > 0)
+            {
+                FailForTest--;
+                throw new InvalidOperationException("test fault in the rock root fill");
+            }
             ABBandMap aBBandMap = ABBands.CompOf(map);
             bool flag = aBBandMap?.Banded ?? false;
             int num;
@@ -183,8 +200,7 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
                         continue;
                     }
 
-                    bool flag4 = building != null && (building.def.mineable || (building.def.building != null && building.def.building.isNaturalRock));
-                    if ((!flag4 & flag) && SectionLayer_ABMountainCap.LedgeRockTile && aBBandMap.LevelOf(intVec) > 0 && (IsOpenLedge(terrainGrid.TerrainAt(intVec)) || IsRimGround(map, aBBandMap, terrainGrid, intVec)) && TryPickLedgeGround(map, aBBandMap, terrainGrid, aB_MountainTop, intVec, out var def, out var sample, out int drop) && SectionLayer_ABMountainCap.LedgeInteriorTileFor(map, aBBandMap, intVec) != null)
+                    if (TryLedgeGroundUnder(map, aBBandMap, terrainGrid, intVec, out var def, out var sample, out int drop))
                     {
                         Material material = terrainGrid.GetMaterial(def, sample.IsValid && SectionLayer_ABMountainCap.DrawsPolluted(map, sample) && def.graphicPolluted != BaseContent.BadGraphic, sample.IsValid ? terrainGrid.ColorAt(sample) : null);
                         Material material2 = IsOpenLedge(terrainGrid.TerrainAt(intVec)) ? GroundClone(material) : RimGroundClone(material);
@@ -257,11 +273,64 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
         }
         catch (Exception ex)
         {
-            broken = true;
             ClearProjectedMeshes();
             ClearSubMeshes(MeshParts.All);
             shadeSub = null;
             Log.Error("[As above, So below] Rock root fill failed and is off for this session (rock corners fall back to vanilla). Details: " + ex);
+            Break();
+        }
+    }
+
+    /// <summary>Turns the root fill off for the session and rebuilds everything that reads it.
+    /// The failing section is usually mid-update, so <see cref="ABSectionUpdate"/> sets its flags
+    /// once that update returns.</summary>
+    internal static void Break()
+    {
+        if (broken)
+        {
+            return;
+        }
+        broken = true;
+        RootFillChanged(null);
+    }
+
+    /// <summary>The cap leaves its rock field out where the root fill draws the ground past the
+    /// rim (TryLedgeGroundUnder), so when the root fill is switched on or off, or breaks, the
+    /// root fill, the cap and the lower lighting rebuild on every loaded banded map as their
+    /// sections next update. <paramref name="except"/> is a map the caller rebuilds itself.
+    ///
+    /// Flags are set section by section, skipping sections not built yet: this can run while
+    /// RegenerateEverythingNow is still building a map's sections, where WholeMapChanged would
+    /// throw on the empty entries. Sections built later read the new state anyway.</summary>
+    internal static void RootFillChanged(Map except)
+    {
+        ABCapMemo.Bump();
+        // Every layer that reads the root fill's state: the root fill and the cap (AB_BelowStructure),
+        // and the lower lighting, which bakes LitAsOpenEdge into its vertex colours (AB_BelowThings).
+        ulong flags = (ulong)ABDefOf.AB_BelowStructure | (ulong)ABDefOf.AB_BelowThings;
+        foreach (Map m in Find.Maps)
+        {
+            try
+            {
+                ABBandMap bands = m != except ? ABBands.CompOf(m) : null;
+                Section[,] sections = bands != null && bands.Banded && m.mapDrawer != null
+                    ? Patch_MapDrawer_ABMirrorDirtyUp.SectionsOf(m.mapDrawer) : null;
+                if (sections == null)
+                {
+                    continue;
+                }
+                foreach (Section s in sections)
+                {
+                    if (s != null)
+                    {
+                        ABSectionUpdate.Dirty(s, flags);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Error("[As above, So below] Could not mark map " + m?.uniqueID + " for a rock root fill rebuild: " + e);
+            }
         }
     }
 
@@ -354,6 +423,29 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
     private static bool IsOpenLedge(TerrainDef t)
     {
         return SectionLayer_ABMountainCap.IsCapMassTerrain(t);
+    }
+
+    /// <summary>Does the root fill draw the ground seen past the rim under this cell? The cap
+    /// leaves out its rock field there, so both read this one test.</summary>
+    internal static bool TryLedgeGroundUnder(Map map, ABBandMap bands, TerrainGrid terrain, IntVec3 c, out TerrainDef def, out IntVec3 sample, out int drop)
+    {
+        def = null;
+        sample = IntVec3.Invalid;
+        drop = 0;
+        if (!Enabled || broken || !ABGuard.On(ABGuard.Rendering) || !SectionLayer_ABMountainCap.LedgeRockTile
+            || bands == null || !bands.Banded || !c.InBounds(map) || map.fogGrid.IsFogged(c) || bands.InGutter(c)
+            || bands.LevelOf(c) <= 0)
+        {
+            return false;
+        }
+        Building b = map.edificeGrid[c];
+        if (b != null && (b.def.mineable || (b.def.building != null && b.def.building.isNaturalRock)))
+        {
+            return false;
+        }
+        return (IsOpenLedge(terrain.TerrainAt(c)) || IsRimGround(map, bands, terrain, c))
+            && TryPickLedgeGround(map, bands, terrain, ABDefOf.AB_MountainTop, c, out def, out sample, out drop)
+            && SectionLayer_ABMountainCap.LedgeInteriorTileFor(map, bands, c) != null;
     }
 
     internal static bool TryPickLedgeGround(Map map, ABBandMap bands, TerrainGrid terrain, TerrainDef mountainTop, IntVec3 c, out TerrainDef def, out IntVec3 sample, out int drop)
@@ -486,9 +578,11 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
         return false;
     }
 
+    /// <summary>Is this rock lit as an open edge, because the root fill draws ground under its
+    /// corners? Not while the root fill is off or broken.</summary>
     internal static bool LitAsOpenEdge(Map map, ABBandMap bands, int idx)
     {
-        if (!Enabled || bands == null || !bands.Banded)
+        if (!Enabled || broken || bands == null || !bands.Banded)
         {
             return false;
         }

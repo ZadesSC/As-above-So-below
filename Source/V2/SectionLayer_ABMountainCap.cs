@@ -509,8 +509,8 @@ namespace AsAboveSoBelow
                         // The rock field: flat rock for atlas rock, rough terrain otherwise. It retracts
                         // from open sides; an edge cell's rounded atlas corners show the ground the
                         // rock root fill picks there instead, when it picks one.
-                        bool rootFillUnder = mask != 15 && atlas != null && SectionLayer_ABRockRootFill.Enabled
-                            && SectionLayer_ABRockRootFill.TryPickLedgeGround(map, bands, grid, ABDefOf.AB_MountainTop, cell, out _, out _, out _);
+                        bool rootFillUnder = mask != 15 && atlas != null
+                            && SectionLayer_ABRockRootFill.TryLedgeGroundUnder(map, bands, grid, cell, out _, out _, out _);
                         if (!rootFillUnder)
                         {
                             emitted |= EmitFieldAt(this, map, cell, y, rock, rough, n, s, e, w, sw, nw, ne, se);
@@ -1042,7 +1042,8 @@ namespace AsAboveSoBelow
             public Material rimPolluted;
         }
 
-        private static readonly Dictionary<ThingDef, FlatRock> flatRocks = new Dictionary<ThingDef, FlatRock>();
+        /// <summary>Per rock and atlas, so swapping a rock's graphic back reuses its first set.</summary>
+        private static readonly Dictionary<(ThingDef, Material), FlatRock> flatRocks = new Dictionary<(ThingDef, Material), FlatRock>();
 
         /// <summary>The flat rock look of a linked (atlas) rock: a solid texture in the colour of
         /// the atlas's fully linked tile, the flat top of a vanilla rock wall, on vanilla's
@@ -1061,12 +1062,12 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            if (flatRocks.TryGetValue(rock, out flat) && flat.atlas == atlas)
+            if (flatRocks.TryGetValue((rock, atlas), out flat))
             {
                 return true;
             }
-            // New, or the rock's graphic was swapped (Better Mountains settings). The old set is
-            // left alive: meshes not yet regenerated still draw with it. Swaps are rare.
+            // New, or the rock's graphic was swapped to a new atlas (Better Mountains settings).
+            // The old set is kept: meshes not yet regenerated still draw with it.
             Color top = AtlasTopColor(atlas);
             Texture2D tex = new Texture2D(4, 4, TextureFormat.RGBA32, false) { name = "AB_FlatRock_" + rock.defName };
             Color[] px = new Color[16];
@@ -1100,7 +1101,7 @@ namespace AsAboveSoBelow
                 flat.fadePolluted = new Material(flat.pollutedFade) { name = "AB_FlatRockFadePolluted_" + rock.defName, renderQueue = lowQueue + 43 };
             }
             flat.fade.renderQueue = lowQueue + 43; // over the meadow fades, under the cap snow (+44)
-            flatRocks[rock] = flat;
+            flatRocks[(rock, atlas)] = flat;
             return true;
         }
 
@@ -1185,7 +1186,7 @@ namespace AsAboveSoBelow
             return polluted && flat.fieldPolluted != null ? flat.fieldPolluted : flat.field;
         }
 
-        private static readonly Dictionary<(ThingDef, int, bool), Material> flatRockQueued = new Dictionary<(ThingDef, int, bool), Material>();
+        private static readonly Dictionary<(ThingDef, Material, int, bool), Material> flatRockQueued = new Dictionary<(ThingDef, Material, int, bool), Material>();
 
         /// <summary>The flat rock field at <paramref name="queueOf"/>'s render queue, for a view
         /// that orders it as the terrain it replaces. Null when the rock has no atlas.</summary>
@@ -1196,10 +1197,9 @@ namespace AsAboveSoBelow
             {
                 return field;
             }
-            var key = (rock, queueOf.renderQueue, polluted);
-            if (!flatRockQueued.TryGetValue(key, out Material m) || m == null || m.mainTexture != field.mainTexture)
+            var key = (rock, AtlasBaseFor(rock), queueOf.renderQueue, polluted);
+            if (!flatRockQueued.TryGetValue(key, out Material m) || m == null)
             {
-                // A stale clone (after an atlas swap) is left alive like the flat rock it came from.
                 m = new Material(field) { renderQueue = queueOf.renderQueue };
                 flatRockQueued[key] = m;
             }
@@ -1783,9 +1783,9 @@ namespace AsAboveSoBelow
             return IsCapMassTerrain(t);
         }
 
-        /// <summary>The GROUND map's rock def at (or beside) the column: the standing
-        /// mountain rock below, else the nearest one within a cardinal step, else the
-        /// leave-terrain of a mined ground cell. Regen-time reads only.</summary>
+        /// <summary>The floor below's rock def at the column: the standing rock there, else
+        /// the rock a mined floor there was cut from, else the first standing rock of its 8
+        /// neighbours in GenAdj.AdjacentCells order. Regen-time reads only.</summary>
         private static ThingDef GroundRockAt(Map ground, IntVec3 c)
         {
             if (ground == null || ground.Disposed || !c.InBounds(ground))
