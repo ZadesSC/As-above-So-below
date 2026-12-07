@@ -98,6 +98,7 @@ namespace AsAboveSoBelow
                 }
                 ScanBoundary(missing);
                 CheckReflected(missing);
+                CheckImageShader(missing);
             }
             catch (Exception e)
             {
@@ -112,6 +113,22 @@ namespace AsAboveSoBelow
                     + string.Join("; ", missing));
             }
             return missing.Count == 0;
+        }
+
+        /// <summary>The image shader ships with the mod (1.7/Shaders, Defs/Misc/AB_Shaders.xml).</summary>
+        private static void CheckImageShader(List<string> missing)
+        {
+            if (DefDatabase<ShaderDef>.GetNamedSilentFail(ABStacked.ImageShaderName) == null)
+            {
+                missing.Add("shader def " + ABStacked.ImageShaderName);
+                return;
+            }
+            MethodInfo resolve = AccessTools.Method("Waylith.Rendering.ShaderRegistry:TryResolve");
+            object[] args = { ABStacked.ImageShaderName, null };
+            if (resolve == null || !(bool)resolve.Invoke(null, args))
+            {
+                missing.Add("shader " + ABStacked.ImageShaderName + " not registered");
+            }
         }
 
         private static readonly Dictionary<short, OpCode> OpCodesByValue = BuildOpCodes();

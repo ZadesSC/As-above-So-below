@@ -55,7 +55,7 @@ namespace AsAboveSoBelow
 
         private const float QuadY = -0.05f;
 
-        private const float ImageAlphaScale = 1000f;
+        public const string ImageShaderName = "AB_StackedImage";
 
         /// <summary>One floor's image and the material that draws it.</summary>
         public sealed class Image
@@ -145,10 +145,9 @@ namespace AsAboveSoBelow
                 wrapMode = TextureWrapMode.Clamp,
             };
             img.rt.Create();
-            // Opaque (CutoutOverlay is Cutout's fragment shader without alpha blending): the
-            // image's alpha is not coverage. Glow and the lighting overlay leave it below 1,
-            // and blending by it darkened lit areas below.
-            img.mat = new Material(ShaderDatabase.CutoutOverlay)
+            // The image's alpha is not coverage (glow, the lighting overlay and some terrain
+            // leave it below 1, even 0), so the shader writes its RGB opaque with no discard.
+            img.mat = new Material(DefDatabase<ShaderDef>.GetNamed(ImageShaderName).Shader)
             {
                 name = "ABStackedImage" + band,
                 mainTexture = img.rt,
@@ -450,9 +449,7 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            // The shader still discards texels whose alpha times this is under 0.5; a large
-            // alpha keeps every texel the pass drew.
-            img.mat.color = new Color(tint, tint, tint, ImageAlphaScale);
+            img.mat.color = new Color(tint, tint, tint, 1f);
             Matrix4x4 m = Matrix4x4.TRS(new Vector3(img.centreX, QuadY, img.centreZ + slot), Quaternion.identity,
                 new Vector3(img.halfW * 2f, 1f, img.halfH * 2f));
             Graphics.DrawMesh(Quad, m, img.mat, 0);

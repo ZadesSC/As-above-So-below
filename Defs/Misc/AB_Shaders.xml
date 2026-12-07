@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+  <!-- Stacked rendering: a lower floor's image, drawn opaque under the floor above. -->
+  <ShaderDef>
+    <defName>AB_StackedImage</defName>
+    <shaderProgram>
+      <fragmentShaderFileName>AB_StackedImage.frag.glsl</fragmentShaderFileName>
+      <depthWrite>true</depthWrite>
+      <renderQueue>2000</renderQueue>
+    </shaderProgram>
+  </ShaderDef>
+</Defs>
