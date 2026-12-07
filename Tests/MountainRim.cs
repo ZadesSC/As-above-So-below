@@ -1092,7 +1092,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
     /// section edge: that neighbour's fade is clipped away by the tile's mask, so nothing of it may stay in the cap's
     /// rim pollution submesh (vertices with no triangles fail to cook on every rebuild). A: the tile alone; B: the same
     /// tile between two tiles polluted themselves, which must keep their own fades. Needs Biotech. Uses a section of
-    /// plain open air and restores everything after.</summary>
+    /// plain open air, writes pollution silently (no pollution effect next tick), and restores everything after.</summary>
     static void ClippedPollutionFade(Context c, Map map)
     {
         if (!ModsConfig.BiotechActive)
@@ -1132,7 +1132,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             {
                 tg.SetTerrain(w.at, ABDefOf.AB_OpenAir);
                 map.fogGrid.Unfog(w.at);
-                map.pollutionGrid.SetPolluted(w.at, false);
+                map.pollutionGrid.SetPolluted(w.at, false, silent: true);
                 map.snowGrid.SetDepth(w.at, 0f);
                 if (sand)
                     map.sandGrid.SetDepth(w.at, 0f);
@@ -1145,11 +1145,11 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             Clear();
             tg.SetTerrain(at, ABDefOf.AB_MountainTop);
             tg.SetTerrain(sw, ABDefOf.AB_MountainTop);
-            map.pollutionGrid.SetPolluted(at, true);
+            map.pollutionGrid.SetPolluted(at, true, silent: true);
             FloorAboveScenario.Flush(map);
             int controlTris = RimPolluted().Sum(q => q.tris.Count);
-            map.pollutionGrid.SetPolluted(at, false);
-            map.pollutionGrid.SetPolluted(sw, true);
+            map.pollutionGrid.SetPolluted(at, false, silent: true);
+            map.pollutionGrid.SetPolluted(sw, true, silent: true);
             FloorAboveScenario.Flush(map);
             var badA = FloorAboveScenario.BadSubMeshes(cap.subMeshes);
             int rimVertsA = RimPolluted().Sum(q => q.verts.Count);
@@ -1162,11 +1162,11 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             Clear();
             foreach (IntVec3 x in new[] { a, b, cc, sw })
                 tg.SetTerrain(x, ABDefOf.AB_MountainTop);
-            map.pollutionGrid.SetPolluted(a, true);
-            map.pollutionGrid.SetPolluted(cc, true);
+            map.pollutionGrid.SetPolluted(a, true, silent: true);
+            map.pollutionGrid.SetPolluted(cc, true, silent: true);
             FloorAboveScenario.Flush(map);
             int before = RimPolluted().Sum(q => q.verts.Count);
-            map.pollutionGrid.SetPolluted(sw, true);
+            map.pollutionGrid.SetPolluted(sw, true, silent: true);
             FloorAboveScenario.Flush(map);
             var subs = RimPolluted();
             int after = subs.Sum(q => q.verts.Count);
@@ -1182,7 +1182,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             foreach (var w in was)
             {
                 tg.SetTerrain(w.at, w.t);
-                map.pollutionGrid.SetPolluted(w.at, w.pol);
+                map.pollutionGrid.SetPolluted(w.at, w.pol, silent: true);
                 map.snowGrid.SetDepth(w.at, w.snow);
                 if (sand)
                     map.sandGrid.SetDepth(w.at, w.sand);
