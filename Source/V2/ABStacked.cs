@@ -62,6 +62,9 @@ namespace AsAboveSoBelow
 
         /// <summary>World sky overlay draws since the last reset (probe counter).</summary>
         public static int WeatherDraws;
+
+        /// <summary>Mask of the layers map-wide sky overlays have been drawn on.</summary>
+        public static int SkyLayers;
         public static bool LightingHoles = true;
 
         /// <summary>Set while a lower floor's draw calls are issued. The view rect patch
@@ -311,7 +314,7 @@ namespace AsAboveSoBelow
                         f.cam.farClipPlane = TopY + 1f;
                         f.cam.backgroundColor = sky;
                         f.cam.depth = -100 + b;
-                        f.cam.cullingMask = ~(1 << WeatherLayer);
+                        f.cam.cullingMask = ~((1 << WeatherLayer) | SkyLayers);
                         f.go.transform.position = new Vector3(camPos.x, TopY, camPos.z + dz);
                         if (Mechanism == 1)
                         {
@@ -591,6 +594,12 @@ namespace AsAboveSoBelow
             if (layer == 0 && ABStacked.On && ABStacked.WeatherOwnLayer)
             {
                 layer = ABStacked.WeatherLayer;
+            }
+            // Vanilla weather overlays pick their own layer; the lower cameras skip whichever
+            // layers the sky overlays were drawn on.
+            if (ABStacked.WeatherOwnLayer)
+            {
+                ABStacked.SkyLayers |= 1 << layer;
             }
         }
     }
