@@ -53,13 +53,13 @@ namespace AsAboveSoBelow
                 | (ulong)ABDefOf.AB_BelowThings;
         }
 
-        public override bool Visible => ABGuard.On(ABGuard.Rendering)
+        public override bool Visible => ABGuard.On(ABGuard.Rendering) && !ABStacked.On
             && ABV2Debug.DrawBelowLighting
             && DebugViewSettings.drawLightingOverlay;
 
         public override void Regenerate()
         {
-            if (!ABGuard.On(ABGuard.Rendering))
+            if (!ABGuard.On(ABGuard.Rendering) || ABStacked.On)
             {
                 Release();
                 return;
@@ -439,7 +439,9 @@ namespace AsAboveSoBelow
 
         private static void Postfix(SectionLayer_LightingOverlay __instance, ref bool __result)
         {
-            if (!__result || !ABGuard.On(ABGuard.Rendering) || LetVanillaDraw)
+            // Stacked rendering keeps vanilla's overlay on every floor (with holes over
+            // open air, Patch_LightingOverlay_ABStackedHoles) and this file's layer off.
+            if (!__result || !ABGuard.On(ABGuard.Rendering) || LetVanillaDraw || ABStacked.On)
             {
                 return;
             }

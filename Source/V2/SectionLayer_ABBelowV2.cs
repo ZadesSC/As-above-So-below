@@ -88,12 +88,12 @@ namespace AsAboveSoBelow
                 | (ulong)ABDefOf.AB_BelowThings;
         }
 
-        public override bool Visible => ABGuard.On(ABGuard.Rendering);
+        public override bool Visible => ABGuard.On(ABGuard.Rendering) && !ABStacked.On;
 
         protected override void RegenerateGeometry()
         {
             ClearSubMeshes(MeshParts.All);
-            if (!ABGuard.On(ABGuard.Rendering))
+            if (!ABGuard.On(ABGuard.Rendering) || ABStacked.On)
             {
                 return;
             }
@@ -924,6 +924,11 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
+                if (ABStacked.On)
+                {
+                    MirrorStacked(map, bands, loc, fromBand, dirtyFlags);
+                    return;
+                }
                 int steps = 0;
                 // ⚠ §36c-B1: THE MIRROR SENDS ONLY THE DEDICATED FLAG, NEVER THE VANILLA
                 // FLAGS IT RECEIVED. Forwarding vanilla flags rebuilt the above sections'
@@ -996,6 +1001,37 @@ namespace AsAboveSoBelow
                 Log.ErrorOnce(ABLog.Tag + " V2: dirty mirror threw: " + e, 762195871);
             }
         }
+
+        /// <summary>With stacked rendering each floor is drawn from its own sections, so a
+        /// change below repaints nothing above, except the rim art that reads the floor one
+        /// slot down (SectionLayer_ABMountainCap, SectionLayer_ABRockRootFill). Only changes
+        /// that art can see are sent, one band up.</summary>
+        private static void MirrorStacked(Map map, ABBandMap bands, IntVec3 loc, int fromBand, ulong dirtyFlags)
+        {
+            ulong seen = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings
+                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)MapMeshFlagDefOf.Roofs;
+            if ((dirtyFlags & seen) == 0 || fromBand + 1 >= bands.bandCount || bands.InGutter(loc))
+            {
+                return;
+            }
+            IntVec3 above = bands.Translate(loc, fromBand + 1);
+            if (!above.InBounds(map) || bands.InGutter(above))
+            {
+                return;
+            }
+            mirroring = true;
+            try
+            {
+                map.mapDrawer.MapMeshDirty(above, (ulong)ABDefOf.AB_BelowThings);
+                StackedMirrors++;
+            }
+            finally
+            {
+                mirroring = false;
+            }
+        }
+
+        public static int StackedMirrors;
 
         /// <summary>
         /// Can ANY column in this cell's 3x3 neighbourhood still see downward?
