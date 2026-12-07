@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "f4b980a1ac2d8e0384177fc18aa6c10c730d97eb3c972cf77d04e422421e3ff0",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "0a7681c4e3d106c37edfaf09ff1d6ab8523be8e66244bd7fc784185a56c2e59b",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -183,7 +183,7 @@
     "Source/V2/ABRangeOverlay.cs": "956d1c6ae31cbea301549d71cd5233e85dff4402966788eb15c80fa215183c3c",
     "Source/V2/ABRockOreGen.cs": "f7861dd948d6c5b5ee478063290bd06edd1854ff34dcd194b3ba1bc3b906a0a7",
     "Source/V2/ABRoofRemoval.cs": "8e55d4263f996f8223ac882eb3e0e3192bd4b9ce25b763ba111ede8dee7436da",
-    "Source/V2/ABSectionUpdate.cs": "8f0fbb07126d999846bf386938a166c4f20ad8fb5dfaac70e96d4adf8564c673",
+    "Source/V2/ABSectionUpdate.cs": "a9a03d67b1585bdb230f860e192dc75ad41537fcec27fed471b1bb0b951a7db2",
     "Source/V2/ABSeeBelowDirty.cs": "3154d6283729cf0bde7279a7bc09f8bff4182db3bce6c448223445664917abe5",
     "Source/V2/ABShaft.cs": "e164209a9308f09c03ba9372ab1dfca38303d477105a8257c9f7fee75638f5b5",
     "Source/V2/ABShamblerCrossLevel.cs": "e5700958b0c7e4cc5ea4f74956e51859cdb0e82a9e4e574c90217afa82efd1c4",
