@@ -3888,8 +3888,9 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
 
     /// <summary>Seen from +2: a +1 rim tile on the south edge row of the +2 view's section, whose only polluted
     /// neighbour is the one to its south west, in the section below. That fade is clipped away, so the view's rim
-    /// pollution must keep nothing of it (vertices with no triangles fail to cook). The control pollutes the tile
-    /// itself. Uses plain open air on +1 and +2 and restores everything after.</summary>
+    /// pollution must add nothing for it (vertices with no triangles fail to cook) to the view's counts with no
+    /// pollution. The control pollutes the tile itself. Uses plain open air on +1 and +2, writes pollution silently
+    /// (no pollution effect next tick), and restores everything after.</summary>
     static void ClippedFadeFromAbove(Context c, Map map, ABBandMap bands, TerrainGrid tg)
     {
         int slot = bands.Slot, one = bands.surfaceBand + 1;
@@ -3921,27 +3922,33 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             foreach (var w in was)
             {
                 map.fogGrid.Unfog(w.at);
-                map.pollutionGrid.SetPolluted(w.at, false);
+                map.pollutionGrid.SetPolluted(w.at, false, silent: true);
                 map.snowGrid.SetDepth(w.at, 0f);
                 if (sand)
                     map.sandGrid.SetDepth(w.at, 0f);
             }
             tg.SetTerrain(at, ABDefOf.AB_MountainTop);
             tg.SetTerrain(sw, ABDefOf.AB_MountainTop);
-            map.pollutionGrid.SetPolluted(at, true);
-            Flush(map);
-            view.Regenerate();
-            int control = Rim().Sum(q => q.tris.Count);
-            map.pollutionGrid.SetPolluted(at, false);
-            map.pollutionGrid.SetPolluted(sw, true);
-            Flush(map);
-            view.Regenerate();
-            var rim = Rim();
-            int verts = rim.Sum(q => q.verts.Count), colors = rim.Sum(q => q.colors.Count), tris = rim.Sum(q => q.tris.Count);
+            // Counts over the whole view section, so compare with the same section before any of this pollution.
+            (int verts, int colors, int tris) Count()
+            {
+                Flush(map);
+                view.Regenerate();
+                var rim = Rim();
+                return (rim.Sum(q => q.verts.Count), rim.Sum(q => q.colors.Count), rim.Sum(q => q.tris.Count));
+            }
+            var clean = Count();
+            map.pollutionGrid.SetPolluted(at, true, silent: true);
+            var control = Count();
+            map.pollutionGrid.SetPolluted(at, false, silent: true);
+            map.pollutionGrid.SetPolluted(sw, true, silent: true);
+            bool swPolluted = sw.IsPolluted(map) && !at.IsPolluted(map);
+            var clipped = Count();
             var bad = BadSubMeshes(view.subMeshes);
-            c.Event("clipped-fade-from-above", new { at = at.ToString(), target = target.ToString(), control, verts, colors, tris, bad });
-            Check(c, "from +2, a rim tile on the view's south edge whose only polluted neighbour's fade is clipped away leaves no rim pollution, and no view submesh has vertices without triangles",
-                control > 0 && verts == 0 && colors == 0 && tris == 0 && bad.Count == 0, new { control, verts, colors, tris, bad });
+            var detail = new { clean = clean.ToString(), control = control.ToString(), clipped = clipped.ToString(), swPolluted, bad };
+            c.Event("clipped-fade-from-above", new { at = at.ToString(), target = target.ToString(), detail });
+            Check(c, "from +2, a rim tile on the view's south edge whose only polluted neighbour's fade is clipped away adds no rim pollution, and no view submesh has vertices without triangles",
+                control.tris > clean.tris && swPolluted && clipped == clean && bad.Count == 0, detail);
         }
         finally
         {
@@ -3949,7 +3956,7 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
             tg.SetTerrain(sw, ABDefOf.AB_OpenAir);
             foreach (var w in was)
             {
-                map.pollutionGrid.SetPolluted(w.at, w.pol);
+                map.pollutionGrid.SetPolluted(w.at, w.pol, silent: true);
                 map.snowGrid.SetDepth(w.at, w.snow);
                 if (sand)
                     map.sandGrid.SetDepth(w.at, w.sand);
