@@ -1091,8 +1091,8 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
     /// <summary>A rim tile with no linked side whose only polluted neighbour is the one to its south west, across a
     /// section edge: that neighbour's fade is clipped away by the tile's mask, so nothing of it may stay in the cap's
     /// rim pollution submesh (vertices with no triangles fail to cook on every rebuild). A: the tile alone; B: the same
-    /// tile between two tiles polluted themselves, which must keep their own fades. Needs Biotech. Restores everything
-    /// after.</summary>
+    /// tile between two tiles polluted themselves, which must keep their own fades. Needs Biotech. Uses a section of
+    /// plain open air, writes pollution silently (no pollution effect next tick), and restores everything after.</summary>
     static void ClippedPollutionFade(Context c, Map map)
     {
         if (!ModsConfig.BiotechActive)
@@ -1102,8 +1102,11 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         }
         ABBandMap bands = ABBands.CompOf(map);
         TerrainGrid tg = map.terrainGrid;
+        // Open air only, with nothing under it, no foundation, temporary terrain or colour, so restoring the top terrain
+        // restores the cell.
         bool Free(IntVec3 x) => x.InBounds(map) && bands.BandOf(x) == bands.surfaceBand + 1 && !bands.InGutter(x)
-            && x.GetThingList(map).Count == 0 && !tg.TerrainAt(x).IsWater;
+            && x.GetThingList(map).Count == 0 && tg.TerrainAt(x) == ABDefOf.AB_OpenAir && tg.UnderTerrainAt(x) == null
+            && tg.FoundationAt(x) == null && tg.TempTerrainAt(x) == null && tg.ColorAt(x) == null;
         CellRect band = bands.RectOfBand(bands.surfaceBand + 1);
         CellRect sec = CellRect.Empty;
         for (int sx = 0; sx + Section.Size <= map.Size.x && sec.IsEmpty; sx += Section.Size)
@@ -1115,7 +1118,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             }
         if (sec.IsEmpty)
         {
-            c.Check("a +1 section with 2 clear cells around it exists for the clipped pollution checks", false);
+            c.Check("a +1 section of open air with 2 clear cells around it exists for the clipped pollution checks", false);
             return;
         }
         bool sand = ModsConfig.OdysseyActive;
@@ -1129,7 +1132,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             {
                 tg.SetTerrain(w.at, ABDefOf.AB_OpenAir);
                 map.fogGrid.Unfog(w.at);
-                map.pollutionGrid.SetPolluted(w.at, false);
+                map.pollutionGrid.SetPolluted(w.at, false, silent: true);
                 map.snowGrid.SetDepth(w.at, 0f);
                 if (sand)
                     map.sandGrid.SetDepth(w.at, 0f);
@@ -1142,11 +1145,11 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             Clear();
             tg.SetTerrain(at, ABDefOf.AB_MountainTop);
             tg.SetTerrain(sw, ABDefOf.AB_MountainTop);
-            map.pollutionGrid.SetPolluted(at, true);
+            map.pollutionGrid.SetPolluted(at, true, silent: true);
             FloorAboveScenario.Flush(map);
             int controlTris = RimPolluted().Sum(q => q.tris.Count);
-            map.pollutionGrid.SetPolluted(at, false);
-            map.pollutionGrid.SetPolluted(sw, true);
+            map.pollutionGrid.SetPolluted(at, false, silent: true);
+            map.pollutionGrid.SetPolluted(sw, true, silent: true);
             FloorAboveScenario.Flush(map);
             var badA = FloorAboveScenario.BadSubMeshes(cap.subMeshes);
             int rimVertsA = RimPolluted().Sum(q => q.verts.Count);
@@ -1159,11 +1162,11 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             Clear();
             foreach (IntVec3 x in new[] { a, b, cc, sw })
                 tg.SetTerrain(x, ABDefOf.AB_MountainTop);
-            map.pollutionGrid.SetPolluted(a, true);
-            map.pollutionGrid.SetPolluted(cc, true);
+            map.pollutionGrid.SetPolluted(a, true, silent: true);
+            map.pollutionGrid.SetPolluted(cc, true, silent: true);
             FloorAboveScenario.Flush(map);
             int before = RimPolluted().Sum(q => q.verts.Count);
-            map.pollutionGrid.SetPolluted(sw, true);
+            map.pollutionGrid.SetPolluted(sw, true, silent: true);
             FloorAboveScenario.Flush(map);
             var subs = RimPolluted();
             int after = subs.Sum(q => q.verts.Count);
@@ -1179,7 +1182,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             foreach (var w in was)
             {
                 tg.SetTerrain(w.at, w.t);
-                map.pollutionGrid.SetPolluted(w.at, w.pol);
+                map.pollutionGrid.SetPolluted(w.at, w.pol, silent: true);
                 map.snowGrid.SetDepth(w.at, w.snow);
                 if (sand)
                     map.sandGrid.SetDepth(w.at, w.sand);
@@ -2257,7 +2260,10 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                 NoColumnRock(c, map, tg);
                 VariantInteriorFromAbove(c, map, bands, tg);
                 if (ModsConfig.BiotechActive)
+                {
                     PollutionFadeFromAbove(c, map, bands, tg);
+                    ClippedFadeFromAbove(c, map, bands, tg);
+                }
                 MeadowCornerFromAbove(c, map, bands, tg);
                 GroundRockChangeFromAbove(c, map, tg);
                 MassBesideFloors(c, map, tg);
@@ -3880,6 +3886,87 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         }
     }
 
+    /// <summary>Seen from +2: a +1 rim tile on the south edge row of the +2 view's section, whose only polluted
+    /// neighbour is the one to its south west, in the section below. That fade is clipped away, so the view's rim
+    /// pollution must add nothing for it (vertices with no triangles fail to cook) to the view's counts with no
+    /// pollution. The control pollutes the tile itself. Uses plain open air on +1 and +2, writes pollution silently
+    /// (no pollution effect next tick), and restores everything after.</summary>
+    static void ClippedFadeFromAbove(Context c, Map map, ABBandMap bands, TerrainGrid tg)
+    {
+        int slot = bands.Slot, one = bands.surfaceBand + 1;
+        bool sand = ModsConfig.OdysseyActive;
+        bool Free(IntVec3 x, int band) => x.InBounds(map) && bands.BandOf(x) == band && !bands.InGutter(x) && x.GetThingList(map).Count == 0
+            && tg.TerrainAt(x) == ABDefOf.AB_OpenAir && tg.UnderTerrainAt(x) == null && tg.FoundationAt(x) == null
+            && tg.TempTerrainAt(x) == null && tg.ColorAt(x) == null;
+        IntVec3 at = IntVec3.Invalid;
+        foreach (IntVec3 t in bands.RectOfBand(one + 1).Cells)
+            if (t.z % Section.Size == 0 && t.x % Section.Size == 8 && CellRect.CenteredOn(t, 2).Cells.All(x => Free(x, one + 1))
+                && CellRect.CenteredOn(t - new IntVec3(0, 0, slot), 2).Cells.All(x => Free(x, one)))
+            {
+                at = t - new IntVec3(0, 0, slot);
+                break;
+            }
+        if (!at.IsValid)
+        {
+            Check(c, "a +1 cell under the south edge row of a +2 section, with open air 2 cells around it on both floors, exists for the clipped fade from above", false);
+            return;
+        }
+        IntVec3 target = at + new IntVec3(0, 0, slot), sw = at + new IntVec3(-1, 0, -1);
+        var cells = CellRect.CenteredOn(at, 2).Cells.Concat(CellRect.CenteredOn(target, 2).Cells).ToList();
+        var was = cells.Select(x => (at: x, fog: map.fogGrid.IsFogged(x), pol: x.IsPolluted(map), snow: map.snowGrid.GetDepth(x),
+            sand: sand ? map.sandGrid.GetDepth(x) : 0f)).ToList();
+        SectionLayer view = map.mapDrawer.SectionAt(target).GetLayer(typeof(SectionLayer_ABBelowV2));
+        List<LayerSubMesh> Rim() => view.subMeshes.Where(q => q.material != null && q.material.name.StartsWith("AB_FlatRockRimPolluted_")).ToList();
+        try
+        {
+            foreach (var w in was)
+            {
+                map.fogGrid.Unfog(w.at);
+                map.pollutionGrid.SetPolluted(w.at, false, silent: true);
+                map.snowGrid.SetDepth(w.at, 0f);
+                if (sand)
+                    map.sandGrid.SetDepth(w.at, 0f);
+            }
+            tg.SetTerrain(at, ABDefOf.AB_MountainTop);
+            tg.SetTerrain(sw, ABDefOf.AB_MountainTop);
+            // Counts over the whole view section, so compare with the same section before any of this pollution.
+            (int verts, int colors, int tris) Count()
+            {
+                Flush(map);
+                view.Regenerate();
+                var rim = Rim();
+                return (rim.Sum(q => q.verts.Count), rim.Sum(q => q.colors.Count), rim.Sum(q => q.tris.Count));
+            }
+            var clean = Count();
+            map.pollutionGrid.SetPolluted(at, true, silent: true);
+            var control = Count();
+            map.pollutionGrid.SetPolluted(at, false, silent: true);
+            map.pollutionGrid.SetPolluted(sw, true, silent: true);
+            bool swPolluted = sw.IsPolluted(map) && !at.IsPolluted(map);
+            var clipped = Count();
+            var bad = BadSubMeshes(view.subMeshes);
+            var detail = new { clean = clean.ToString(), control = control.ToString(), clipped = clipped.ToString(), swPolluted, bad };
+            c.Event("clipped-fade-from-above", new { at = at.ToString(), target = target.ToString(), detail });
+            Check(c, "from +2, a rim tile on the view's south edge whose only polluted neighbour's fade is clipped away adds no rim pollution, and no view submesh has vertices without triangles",
+                control.tris > clean.tris && swPolluted && clipped == clean && bad.Count == 0, detail);
+        }
+        finally
+        {
+            tg.SetTerrain(at, ABDefOf.AB_OpenAir);
+            tg.SetTerrain(sw, ABDefOf.AB_OpenAir);
+            foreach (var w in was)
+            {
+                map.pollutionGrid.SetPolluted(w.at, w.pol, silent: true);
+                map.snowGrid.SetDepth(w.at, w.snow);
+                if (sand)
+                    map.sandGrid.SetDepth(w.at, w.sand);
+                if (w.fog)
+                    map.fogGrid.Refog(CellRect.SingleCell(w.at));
+            }
+            Flush(map);
+        }
+    }
+
     /// <summary>
     /// On a closed +1 mountain top patch, an interior cell X with soil to its north and open air to its north east (a
     /// diagonal drop): the cap's soil fade goes onto X, but not at X's north east corner, beside the drop. On +1 and
@@ -4007,13 +4094,13 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         }
     }
 
-    /// <summary>Regenerates every dirty section through vanilla's own update.</summary>
     /// <summary>Submeshes with vertices but no triangles (they fail to cook), colours not matching vertices, or a
     /// triangle index past the vertices.</summary>
     internal static List<string> BadSubMeshes(IEnumerable<LayerSubMesh> subs) => subs
         .Where(q => q.verts.Count > 0 && q.tris.Count == 0 || q.colors.Count != 0 && q.colors.Count != q.verts.Count || q.tris.Any(i => i >= q.verts.Count))
         .Select(q => (q.material?.name ?? "null") + " v" + q.verts.Count + " t" + q.tris.Count + " c" + q.colors.Count).ToList();
 
+    /// <summary>Regenerates every dirty section through vanilla's own update.</summary>
     internal static void Flush(Map map)
     {
         foreach (Section s in ((Section[,])AccessTools.Field(typeof(MapDrawer), "sections").GetValue(map.mapDrawer)))
@@ -4104,8 +4191,10 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
     /// <summary>A natural rock on a built rooftop 0-2 cells inside a section shades a wall top across the edge in the
     /// neighbouring section, and removing it clears that shade on the next update. The rooftop alone casts nothing onto
     /// the wall top; the rock does (CastsOntoWallTop reads its edifice), so only a Buildings dirty carries the change,
-    /// and at 1 and 2 cells only the depth shade's dirty reach gets it across. Steel is mined (DestroyMined), granite
-    /// vanishes. A rock on mountain top, which casts either way, must send no reach flag. Restores everything after.</summary>
+    /// and at 1 and 2 cells only the depth shade's dirty reach gets it across. The spawn must shade the neighbour; if
+    /// it doesn't, the case fails, and the neighbour is regenerated by hand so removal is still tested from a shade.
+    /// Steel is mined (DestroyMined), granite vanishes. A rock on mountain top, which casts either way, must send no
+    /// reach flag. Restores everything after.</summary>
     static void RockAcrossSectionEdge(Context c, Map map, TerrainGrid tg, IntVec3 corner)
     {
         TerrainDef air = ABDefOf.AB_OpenAir;
@@ -4137,6 +4226,10 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                         map.roofCollapseBuffer.Clear();
                         Flush(map);
                         int withRock = ShadeAt(map, across, px, pz, false);
+                        // A build that doesn't reach across the edge leaves the neighbour unshaded. That fails the case,
+                        // but the neighbour is shaded by hand so removal is still tested from the shaded state.
+                        bool byHand = withRock == 255;
+                        int shaded = byHand ? ShadeAt(map, across, px, pz, true) : withRock;
                         if (rock is Mineable mineable && rockDef == ThingDefOf.MineableSteel)
                             mineable.DestroyMined(null);
                         else
@@ -4151,10 +4244,12 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
                         Flush(map);
                         int removed = ShadeAt(map, across, px, pz, false);
                         int fresh = ShadeAt(map, across, px, pz, true);
-                        bool caseOk = baseline == 255 && withRock < 255 && sent && removed == 255 && fresh == removed && terrainAfter == ABDefOf.AB_RoofSurface.defName;
+                        // At 0 cells vanilla dirties the neighbour itself; at 1 and 2 only the depth shade's reach does.
+                        bool caseOk = baseline == 255 && withRock < 255 && shaded < 255 && (d == 0 || sent) && removed == 255 && fresh == removed
+                            && terrainAfter == ABDefOf.AB_RoofSurface.defName;
                         ok &= caseOk;
                         cases.Add(new { edge = alongX ? "west" : "south", d, rock = rockDef.defName, at = at.ToString(), across = across.ToString(),
-                            baseline, withRock, sent, removed, fresh, terrainAfter, caseOk });
+                            baseline, withRock, byHand, shaded, sent, removed, fresh, terrainAfter, caseOk });
                     }
                     finally
                     {
@@ -5976,6 +6071,20 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
         }
     }
 
+    static Harmony tryUpdateHarmony;
+
+    public override void Teardown(Context c)
+    {
+        tryUpdateHarmony?.UnpatchAll(tryUpdateHarmony.Id);
+        tryUpdateHarmony = null;
+    }
+
+    static FieldInfo stackDepth;
+    static int depthInLayer;
+
+    /// <summary>A prefix on the lower shadows' Regenerate: how many section updates are running.</summary>
+    static void DepthInLayer() => depthInLayer = stackDepth != null ? (int)stackDepth.GetValue(null) : -1;
+
     /// <summary>Another mod's finalizer on Section.TryUpdate that throws when throwOn's update ends.</summary>
     static void ThrowFinalizer(Section __instance)
     {
@@ -6107,9 +6216,15 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
             throwOn = throwing ? inner : null;
             harmony = harmony ?? new Harmony("aasb.test.root-fill-nested");
             harmony.Patch(AccessTools.Method(rootT, "Break"), prefix: new HarmonyMethod(typeof(RootFillBreakScenario), nameof(BreakPrefix)));
-            if (throwing)
-                harmony.Patch(AccessTools.Method(typeof(Section), nameof(Section.TryUpdate)),
+            if (throwing && tryUpdateHarmony == null)
+            {
+                // Patched once and left on until Teardown (it does nothing while throwOn is null). A patch and unpatch
+                // of Section.TryUpdate early in Assert has made later updates skip every patch on it, ours included,
+                // until the next patch (#139); not unpatching keeps the case clear of that.
+                tryUpdateHarmony = new Harmony("aasb.test.root-fill-tryupdate");
+                tryUpdateHarmony.Patch(AccessTools.Method(typeof(Section), nameof(Section.TryUpdate)),
                     finalizer: new HarmonyMethod(typeof(RootFillBreakScenario), nameof(ThrowFinalizer)) { priority = Priority.Last });
+            }
             bool same = inner == sec;
             string via;
             if (same)
@@ -6150,6 +6265,7 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
                 nestInner = null;
                 boundsOuter = null;
                 throwOn = null;
+                // Only this case's Break, RegenerateGeometry and RefreshSubMeshBounds patches; never TryUpdate.
                 harmony.UnpatchAll(harmony.Id);
             }
             sec.DrawSection();
@@ -6161,14 +6277,14 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
                 outerFlags = outerAfter, outerKept, throwing, caught = nestCaught, trace = caughtTrace }, nested && outerKept && (!throwing || nestCaught));
         }
         // The update stack skips a clean section (TryUpdate runs no layer there): our prefix pushes no frame for it and
-        // one for a dirty section, and the finalizer pops it. Called directly: patching TryUpdate here and unpatching
-        // it again leaves the rig running the unpatched method for the rest of the case.
+        // one for a dirty section, and the finalizer pops it. Called directly: a clean update runs no layer to watch
+        // from, and a test patch and unpatch on TryUpdate here has dropped every patch on it for later steps (#139).
         Type updT = typeof(SectionLayer_ABRockRootFill).Assembly.GetType("AsAboveSoBelow.ABSectionUpdate");
         FieldInfo depthF = updT == null ? null : AccessTools.Field(updT, "depth");
         MethodInfo prefixM = updT == null ? null : AccessTools.Method(updT, "Prefix"), finalizerM = updT == null ? null : AccessTools.Method(updT, "Finalizer");
         int Depth() => depthF != null ? (int)depthF.GetValue(null) : -1;
         int cleanDepth = -2, dirtyDepth = -2, depthAfter = -2;
-        if (prefixM != null && finalizerM != null && finalizerM.GetParameters().Length == 2)
+        if (prefixM != null && finalizerM != null && finalizerM.GetParameters().Select(q => q.ParameterType).SequenceEqual(new[] { typeof(Section), typeof(int).MakeByRefType() }))
         {
             FloorAboveScenario.Flush(map);
             ulong flagsWere = quiet.dirtyFlags;
@@ -6290,6 +6406,26 @@ public sealed class RootFillBreakScenario : Rwtf.Scenario
         List<string> seen;
         lock (errors)
             seen = errors.ToList();
+        // This case's own TryUpdate patch must not have dropped ours: a real update of a dirty section still runs the
+        // update stack, seen from inside one of its layers.
+        stackDepth = AccessTools.Field(typeof(SectionLayer_ABRockRootFill).Assembly.GetType("AsAboveSoBelow.ABSectionUpdate"), "depth");
+        var layerHarmony = new Harmony("aasb.test.root-fill-depth-in-layer");
+        int endDepth;
+        try
+        {
+            layerHarmony.Patch(AccessTools.DeclaredMethod(typeof(SectionLayer_ABBelowShadows), "Regenerate"),
+                prefix: new HarmonyMethod(typeof(RootFillBreakScenario), nameof(DepthInLayer)));
+            Section probe = map.mapDrawer.SectionAt(cell);
+            depthInLayer = -2;
+            probe.dirtyFlags |= (ulong)ABDefOf.AB_ShadowMask;
+            probe.TryUpdate(probe.CellRect);
+            endDepth = depthInLayer;
+        }
+        finally { layerHarmony.UnpatchAll(layerHarmony.Id); }
+        c.Event("update-depth-at-end", new { endDepth, testPatch = tryUpdateHarmony != null });
+        Check(c, "at the end of the case, a section update still runs the update stack (one update running inside its layer)",
+            endDepth == 1, new { endDepth, testPatch = tryUpdateHarmony != null });
+
         c.Event("root-fill-break", new { steps = results, forced, errors = seen.Select(Short).ToArray() });
         Check(c, "across the whole case, each forced root fill failure logs exactly one error, the original with its details, and nothing else is logged",
             seen.Count == forced && seen.All(Original), new { forced, errors = seen.Count, original = seen.Count(Original) });
