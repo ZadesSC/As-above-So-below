@@ -4087,13 +4087,13 @@ public sealed class FloorAboveScenario : Rwtf.Scenario
         }
     }
 
-    /// <summary>Regenerates every dirty section through vanilla's own update.</summary>
     /// <summary>Submeshes with vertices but no triangles (they fail to cook), colours not matching vertices, or a
     /// triangle index past the vertices.</summary>
     internal static List<string> BadSubMeshes(IEnumerable<LayerSubMesh> subs) => subs
         .Where(q => q.verts.Count > 0 && q.tris.Count == 0 || q.colors.Count != 0 && q.colors.Count != q.verts.Count || q.tris.Any(i => i >= q.verts.Count))
         .Select(q => (q.material?.name ?? "null") + " v" + q.verts.Count + " t" + q.tris.Count + " c" + q.colors.Count).ToList();
 
+    /// <summary>Regenerates every dirty section through vanilla's own update.</summary>
     internal static void Flush(Map map)
     {
         foreach (Section s in ((Section[,])AccessTools.Field(typeof(MapDrawer), "sections").GetValue(map.mapDrawer)))
