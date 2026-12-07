@@ -41,9 +41,31 @@ namespace AsAboveSoBelow
         {
             if (layer is ABProjectedSectionLayer projectedLayer)
             {
-                return projectedLayer.ProjectedSubMesh(material, drop);
+                return projectedLayer.ProjectedSubMesh(projectedLayer.LevelMaterial(material), drop);
             }
             return layer.GetSubMesh(material);
+        }
+
+        /// <summary>The submesh for a cap tile or sprite emitted in view coordinates, in the queue of
+        /// the level being printed.</summary>
+        internal static LayerSubMesh TileSubMesh(MapDrawLayer layer, Material material)
+        {
+            if (material == null)
+            {
+                return null;
+            }
+            if (layer is ABProjectedSectionLayer projectedLayer)
+            {
+                return projectedLayer.GetSubMesh(projectedLayer.LevelMaterial(material));
+            }
+            return layer.GetSubMesh(material);
+        }
+
+        /// <summary>The material a cap piece draws with on the level this layer is printing: itself,
+        /// unless the layer orders levels by render queue.</summary>
+        protected virtual Material LevelMaterial(Material capMaterial)
+        {
+            return capMaterial;
         }
 
         public override void Regenerate()

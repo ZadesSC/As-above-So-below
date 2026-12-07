@@ -16,7 +16,7 @@ namespace AsAboveSoBelow
         }
 
         public override bool Visible => DebugViewSettings.drawSnow && base.Visible;
-        protected override Material Material => MatBases.Snow;
+        protected override Material Material => SectionLayer_ABCapSnow.SnowMaterial;
         protected override Texture2D PollutedTexture => pollutedSnow.Texture;
         protected override float DepthAt(IntVec3 cell) => Map.snowGrid.GetDepth(cell);
         protected override List<List<int>> VertexWeights => SectionLayer_Snow.vertexWeights;
@@ -32,15 +32,22 @@ namespace AsAboveSoBelow
         }
 
         public override bool Visible => ModsConfig.OdysseyActive && DebugViewSettings.drawSand && base.Visible;
-        protected override Material Material => MatBases.Sand;
+        protected override Material Material => SectionLayer_ABCapSand.SandMaterial;
         protected override Texture2D PollutedTexture => pollutedSand.Texture;
         protected override float DepthAt(IntVec3 cell) => cell.GetSandDepth(Map);
         protected override List<List<int>> VertexWeights => SectionLayer_Sand.vertexWeights;
     }
 
-    /// <summary>Mirrors the snow and sand fans on visible terrain from lower bands.</summary>
+    /// <summary>Mirrors the snow and sand fans on visible terrain from lower bands. Drawn
+    /// with the cap's snow and sand materials (queued over the cap) at an altitude over the
+    /// lower floor's mass silhouette, so the silhouette does not cover its snow.</summary>
     public abstract class ABBelowPrecipitationLayer : ABProjectedSectionLayer
     {
+        /// <summary>Above the lower floor's terrain and mass silhouette, which SectionLayer_ABBelowV2
+        /// prints from TerrainScatter up to +0.07 (silhouette at +0.02, its fades +0.05 over that).
+        /// Lower-floor things print layers higher, so they still draw over the snow.</summary>
+        private const float AltBias = 0.08f;
+
         private readonly float[] adjDepth = new float[9];
         private readonly float[] adjPolluted = new float[9];
         private readonly Color32[] vertexColors = new Color32[9];
@@ -49,7 +56,7 @@ namespace AsAboveSoBelow
             : base(section)
         {
             relevantChangeTypes = (ulong)flag | (ulong)MapMeshFlagDefOf.Terrain
-                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowThings;
+                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowThings | (ulong)ABDefOf.AB_BelowCover;
         }
 
         public override bool Visible => ABGuard.On(ABGuard.Rendering);
@@ -72,7 +79,7 @@ namespace AsAboveSoBelow
             {
                 CellRect rect = section.CellRect;
                 BuildVisibilityCache(map, bands, rect);
-                float altitude = AltitudeLayer.TerrainScatter.AltitudeFor();
+                float altitude = AltitudeLayer.TerrainScatter.AltitudeFor() + AltBias;
                 List<List<int>> weights = VertexWeights;
                 Material material = Material;
                 bool biotech = ModsConfig.BiotechActive;

@@ -32,7 +32,7 @@ namespace AsAboveSoBelow
             }
             TerrainDef terrain = surface.GetTerrain(map);
             RoofDef roof = below.GetRoof(map);
-            if (terrain != ABDefOf.AB_OpenAir && terrain != ABDefOf.AB_RoofSurface)
+            if (terrain != ABDefOf.AB_OpenAir && !ABBands.IsRooftop(terrain))
             {
                 return false;
             }

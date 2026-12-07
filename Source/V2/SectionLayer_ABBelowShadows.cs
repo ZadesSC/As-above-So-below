@@ -129,20 +129,170 @@ namespace AsAboveSoBelow
     /// does the stretching and rotation from the sun vector, which is why this layer is
     /// DYNAMIC - it re-emits as the sun moves rather than baking a fixed shadow.
     ///
-    /// Masking matches the rest of the see-below stack: a shadow is emitted only where the
-    /// cell one band up is open air, so shadows never bleed onto rooftops or mountain caps
-    /// that are opaque from above.
+    /// A caster is emitted where the cell or a neighbour is see-through. The shader moves
+    /// the shadow along the sun vector, so it can still reach this floor's solid cells; the
+    /// shadow mask stops it there (see <see cref="MaskQueue"/>).
     /// </summary>
+    [StaticConstructorOnStartup]
     public class SectionLayer_ABBelowShadows : SectionLayer_Dynamic
     {
         private static readonly Color32 LowVertexColor = new Color32(0, 0, 0, 0);
 
+        /// <summary>
+        /// Sun shadows from a lower floor must not fall on solid cells nearer the viewer (#111).
+        /// The sun-shadow shader moves shadow geometry along the sun vector, so a shadow
+        /// emitted at a see-through cell, or at a rim cell for the rock under it, lands on
+        /// the solid cells beside it. Geometry cannot clip that; vanilla's ShadowMask can:
+        /// shadows drawn after a mask do not show through it. Vanilla draws ShadowMask (3165),
+        /// SunShadow (3170) and SunShadowFade (3175). Ordered by depth after those:
+        /// <list type="bullet">
+        /// <item>this floor's own shadows keep vanilla's queues;</item>
+        /// <item>level 0 mask (<see cref="MaskQueue"/>(0) = 3176) on this floor's solid cells;</item>
+        /// <item>shadows from one level down (<see cref="ShadowQueue"/>(1) = 3177);</item>
+        /// <item>level 1 mask (3178) on the solid cells of the floor one level down that show
+        /// through this one;</item>
+        /// <item>shadows from two or more levels down (3179).</item>
+        /// </list>
+        /// So each floor's things shade that floor and nothing nearer the viewer.
+        ///
+        /// These queues are shared with vanilla: the Tornado draws at 3176 and the OrbitalBeam
+        /// at 3177, and Odyssey's gravship shadow at 3176 (tied with the level 0 mask). The tie is
+        /// harmless in either order: the masks write only stencil bit 4, with no colour or depth,
+        /// and the gravship shadow tests only bit 128, which GravshipMask writes at 3160
+        /// (Shaders.Map.xml). Anomaly's
+        /// darkness and the gravship body draw at 3180, so the levels stop at
+        /// <see cref="MaxLevels"/>: shadows from three or more levels down share the
+        /// two-level queue and can fall on solids two levels down. The deepest level has no
+        /// mask, as no shadows draw after it.
+        /// </summary>
+        internal static int MaskQueue(int level) => 3176 + 2 * Mathf.Clamp(level, 0, MaxLevels - 1);
+
+        internal static int ShadowQueue(int level) => 3175 + 2 * Mathf.Clamp(level, 1, MaxLevels);
+
+        /// <summary>Deepest level that gets its own shadow queue; deeper ones share it. Keeps
+        /// every queue here below 3180.</summary>
+        internal const int MaxLevels = 2;
+
+        private static readonly Material[] masks = new Material[MaxLevels];
+
+        private static readonly Material[] shadows = new Material[MaxLevels + 1];
+
+        private static readonly Material[] fadeShadows = new Material[MaxLevels + 1];
+
+        /// <summary>Each shadow clone's level, and whether it is a fade clone.</summary>
+        private static readonly Dictionary<Material, (int level, bool fade)> levelOf = new Dictionary<Material, (int level, bool fade)>();
+
+        internal static Material MaskFor(int level)
+        {
+            level = Mathf.Clamp(level, 0, MaxLevels - 1);
+            return masks[level] ??= new Material(MatBases.ShadowMask)
+                { name = "AB_ShadowMask_" + level, renderQueue = MaskQueue(level) };
+        }
+
+        /// <summary>The sun shadow material for things <paramref name="level"/> floors below
+        /// the viewed one (1 or more).</summary>
+        internal static Material ShadowFor(bool fade, int level)
+        {
+            level = Mathf.Clamp(level, 1, MaxLevels);
+            Material[] cache = fade ? fadeShadows : shadows;
+            if (cache[level] == null)
+            {
+                cache[level] = new Material(fade ? MatBases.SunShadowFade : MatBases.SunShadow)
+                    { name = (fade ? "AB_BelowSunShadowFade_" : "AB_BelowSunShadow_") + level, renderQueue = ShadowQueue(level) };
+                levelOf[cache[level]] = (level, fade);
+                clonesChanged = true;
+            }
+            return cache[level];
+        }
+
+        private static Color syncedSun, syncedFade;
+
+        private static bool clonesChanged = true;
+
+        /// <summary>Vanilla sets the shadow colour (time of day, weather) on its two shadow
+        /// materials every frame; the clones follow it here when it or the set of clones
+        /// changed.</summary>
+        internal static void SyncShadowColors()
+        {
+            Color sun = MatBases.SunShadow.color;
+            Color fade = MatBases.SunShadowFade.color;
+            if (!clonesChanged && sun == syncedSun && fade == syncedFade)
+            {
+                return;
+            }
+            clonesChanged = false;
+            syncedSun = sun;
+            syncedFade = fade;
+            for (int i = 1; i <= MaxLevels; i++)
+            {
+                if (shadows[i] != null)
+                {
+                    shadows[i].color = sun;
+                }
+                if (fadeShadows[i] != null)
+                {
+                    fadeShadows[i].color = fade;
+                }
+            }
+        }
+
+        /// <summary>Dev switch: off walks the submeshes even when the level is already selected.</summary>
+        internal static bool SkipSameLevel = true;
+
+        /// <summary>
+        /// Points vanilla's SunShadow and SunShadowFade at the submeshes of level
+        /// <paramref name="next"/> and every other shadow submesh at its level's clone.
+        /// Printer_Shadow and things' own prints find their submesh by vanilla's material,
+        /// so this routes the next prints to that level. <paramref name="current"/> is the
+        /// level vanilla's materials point at now (0 = none); 0 for <paramref name="next"/>
+        /// leaves every submesh on a clone, which is how a finished mesh must be drawn.
+        /// Levels past <see cref="MaxLevels"/> share its clone, so they share its submesh too.
+        /// </summary>
+        internal static void SelectShadowLevel(List<LayerSubMesh> subs, ref int current, int next)
+        {
+            next = Math.Min(next, MaxLevels);
+            if (SkipSameLevel && next == current && next > 0)
+            {
+                // Already there: vanilla's materials hold this level's submeshes, and no clone
+                // is at this level (switching to a level turns its clones back to vanilla's).
+                return;
+            }
+            for (int i = 0; i < subs.Count; i++)
+            {
+                LayerSubMesh sub = subs[i];
+                Material m = sub.material;
+                if (m == null)
+                {
+                    continue;
+                }
+                bool fade;
+                int level;
+                if (m == MatBases.SunShadow || m == MatBases.SunShadowFade)
+                {
+                    fade = m == MatBases.SunShadowFade;
+                    level = Math.Max(1, current);
+                }
+                else if (levelOf.TryGetValue(m, out var known))
+                {
+                    level = known.level;
+                    fade = known.fade;
+                }
+                else
+                {
+                    continue;
+                }
+                sub.material = level == next ? (fade ? MatBases.SunShadowFade : MatBases.SunShadow) : ShadowFor(fade, level);
+            }
+            current = next;
+        }
+
         public SectionLayer_ABBelowShadows(Section section) : base(section)
         {
-            // AB_BelowThings: the mirrored below-change signal (§36c-B1). Casters live on
-            // the band below; their appearance/disappearance arrives only via the mirror.
+            // AB_BelowStructure: casters (edifices), their fog and the view down change on the
+            // floors below, and reach here only through the mirror.
+            // AB_ShadowMask: the mirror's shadow-only dirty (skirts read the casters beside them).
             relevantChangeTypes = (ulong)MapMeshFlagDefOf.Buildings | (ulong)MapMeshFlagDefOf.Terrain
-                | (ulong)ABDefOf.AB_BelowThings;
+                | (ulong)ABDefOf.AB_BelowStructure | (ulong)ABDefOf.AB_ShadowMask;
         }
 
         public override bool Visible
@@ -157,9 +307,78 @@ namespace AsAboveSoBelow
             }
         }
 
+        /// <summary>The view grown against the sun vector, as vanilla's SunShadows layer does, so
+        /// a section off screen whose shadows land on screen is drawn.
+        ///
+        /// Side effect: this can regenerate the layer. Only Section.DrawDynamicSections calls
+        /// it, for sections out of view, just before it draws them. Section.TryUpdate
+        /// regenerates only sections in view and leaves the others dirty, so a dirty layer that
+        /// will be drawn is regenerated here first, and Dirty is cleared as TryUpdate does.</summary>
         public override bool ShouldDrawDynamic(CellRect view)
         {
-            return section.CellRect.Overlaps(view);
+            if (!section.CellRect.Overlaps(SunShadowsViewRect(section.map, view)))
+            {
+                return false;
+            }
+            if (Dirty && Visible)
+            {
+                try
+                {
+                    Regenerate();
+                }
+                catch (Exception e)
+                {
+                    Log.Error($"Could not regenerate layer {this.ToStringSafe()}: {e}");
+                }
+                Dirty = false;
+            }
+            return true;
+        }
+
+        /// <summary>Dev switch for tests: when set, used instead of the sun's shadow vector.</summary>
+        internal static Vector2? ShadowVectorOverride = null;
+
+        private static int viewFrame = -1;
+        // The map's id, not the map: a static reference would keep the last map alive after it is gone.
+        private static int viewMap = -1;
+        private static CellRect viewIn, viewOut;
+
+        /// <summary>Vanilla's SectionLayer_SunShadows.GetSunShadowsViewRect, cached per frame, map
+        /// and view.</summary>
+        internal static CellRect SunShadowsViewRect(Map map, CellRect rect)
+        {
+            if (viewFrame == RealTime.frameCount && viewMap == map.uniqueID && viewIn == rect && ShadowVectorOverride == null)
+            {
+                return viewOut;
+            }
+            Vector2 vector = ShadowVectorOverride ?? GenCelestial.GetLightSourceInfo(map, GenCelestial.LightType.Shadow).vector;
+            CellRect r = rect;
+            if (vector.x < 0f)
+            {
+                r.maxX -= Mathf.FloorToInt(vector.x);
+            }
+            else
+            {
+                r.minX -= Mathf.CeilToInt(vector.x);
+            }
+            if (vector.y < 0f)
+            {
+                r.maxZ -= Mathf.FloorToInt(vector.y);
+            }
+            else
+            {
+                r.minZ -= Mathf.CeilToInt(vector.y);
+            }
+            r = r.ClipInsideMap(map);
+            if (ShadowVectorOverride != null)
+            {
+                return r;
+            }
+            viewFrame = RealTime.frameCount;
+            viewMap = map.uniqueID;
+            viewIn = rect;
+            viewOut = r;
+            return viewOut;
         }
 
         /// <summary>Whole map, mirroring vanilla's SunShadows layer. The shadow shader
@@ -179,8 +398,37 @@ namespace AsAboveSoBelow
             base.DrawLayer();
         }
 
+        /// <summary>The masks are not displaced, so they keep the bounds their vertices gave them.</summary>
+        public override void RefreshSubMeshBounds()
+        {
+            Bounds bounds = GetBoundaryRect().ExpandedBy(2).ToBounds();
+            for (int i = 0; i < subMeshes.Count; i++)
+            {
+                if (!IsMask(subMeshes[i].material))
+                {
+                    subMeshes[i].mesh.bounds = bounds;
+                }
+            }
+        }
+
+        private static bool IsMask(Material m)
+        {
+            for (int i = 0; i < masks.Length; i++)
+            {
+                if (m != null && m == masks[i])
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public override void Regenerate()
         {
+            // Cleared before any early return, so a section that stops qualifying drops its old
+            // shadows. ClearSubMeshes, not one submesh's Clear: every submesh is finalized
+            // together, and one left finalized logs "Finalizing mesh which is already finalized".
+            ClearSubMeshes(MeshParts.All);
             if (!MatBases.SunShadow.shader.isSupported || !ABGuard.On(ABGuard.Rendering))
             {
                 return;
@@ -191,13 +439,6 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            // ClearSubMeshes, not sub.Clear: this layer ends up owning TWO submeshes -
-            // SunShadow for the staticSunShadowHeight geometry built here, and SunShadowFade
-            // which Printer_Shadow creates for shadowData things. FinalizeMesh finalizes
-            // every submesh, so clearing only one leaves the other already-finalized on the
-            // next regeneration, logging "Finalizing mesh which is already finalized".
-            ClearSubMeshes(MeshParts.All);
-            LayerSubMesh sub = GetSubMesh(MatBases.SunShadow);
             try
             {
                 FogGrid fog = map.fogGrid;
@@ -214,7 +455,10 @@ namespace AsAboveSoBelow
                     for (int z = rect.minZ; z <= rect.maxZ; z++)
                     {
                         IntVec3 here = new IntVec3(x, 0, z);
-                        if (bands.BandOf(here) <= 0 || bands.InGutter(here))
+                        // Upper floors only. Nothing in play makes a ground-floor cell see-through
+                        // (sky sync rewrites only the terrain it derives), but if one ever is, the
+                        // basement seen through it gets no lower sun shadows.
+                        if (bands.BandOf(here) <= bands.surfaceBand || bands.InGutter(here))
                         {
                             continue;
                         }
@@ -285,6 +529,8 @@ namespace AsAboveSoBelow
                         {
                             continue;
                         }
+                        int slot = bands.Slot;
+                        LayerSubMesh sub = GetSubMesh(ShadowFor(false, slot > 0 ? Math.Max(1, (z - below.z) / slot) : 1));
                         float height = b.def.staticSunShadowHeight;
                         Color32 tall = new Color32(0, 0, 0, (byte)(255f * height));
 
@@ -377,6 +623,7 @@ namespace AsAboveSoBelow
                         }
                     }
                 }
+                emitted |= EmitMask(map, bands, rect);
                 if (emitted)
                 {
                     FinalizeMesh(MeshParts.All);
@@ -389,20 +636,106 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// Is this cell, or any of its eight neighbours, see-through - and if so, how far
-        /// down does the view actually reach?
-        ///
-        /// The mask and the descent are answered together deliberately. A caster at a
-        /// mountain's outer edge sits under an OPAQUE cap, so it can never resolve a descent
-        /// of its own; the level it is casting onto is the one its see-through neighbours
-        /// look down at. The SMALLEST drop among the nine is taken: that is the highest
-        /// visible floor, which is the surface most of the surrounding view is showing, so
-        /// the shadow stays attached to the mass that threw it instead of being drawn
-        /// against a floor two levels further down that happens to peek through one corner.
+        /// The shadow masks: level 0 over this floor's solid cells, and level k over each
+        /// see-through cell that shows an upper-floor solid cell k floors down, for k below
+        /// <see cref="MaxLevels"/> (deeper shadows have no later queue to mask). Every
+        /// upper-floor section gets them: a lower shadow can land up to 15 cells east or west
+        /// and 7 south of its caster (GenCelestial.GetLightSourceInfo). Merged greedily into
+        /// rectangles per level, so a solid section is one quad. Drawn at the Terrain altitude.
         /// </summary>
-        /// <remarks>The TerrainGrid parameter is gone: it had never been read inside this
-        /// method, and its only caller was fetching map.terrainGrid once per section purely
-        /// to hand it over. The shared gate resolves terrain itself.</remarks>
+        private bool EmitMask(Map map, ABBandMap bands, CellRect rect)
+        {
+            // Only upper-floor cells get a mask.
+            if (!SectionLayer_ABMountainCap.SectionHasUpperFloor(map, bands, rect))
+            {
+                return false;
+            }
+            TerrainGrid grid = map.terrainGrid;
+            int slot = bands.Slot;
+            int w = rect.Width, h = rect.Height;
+            for (int x = 0; x < w; x++)
+            {
+                for (int z = 0; z < h; z++)
+                {
+                    IntVec3 c = new IntVec3(rect.minX + x, 0, rect.minZ + z);
+                    int level = -1;
+                    if (bands.BandOf(c) > bands.surfaceBand && !bands.InGutter(c))
+                    {
+                        if (!ABBands.ShowsBelow(grid.TerrainAt(c)))
+                        {
+                            level = 0;
+                        }
+                        else if (slot > 0 && ABBands.TryResolveVisibleBelow(map, bands, c, out IntVec3 shown, out int drop)
+                            && bands.BandOf(shown) > bands.surfaceBand && !bands.InGutter(shown))
+                        {
+                            int k = Math.Max(1, drop / slot);
+                            level = k < MaxLevels ? k : -1;
+                        }
+                    }
+                    maskLevels[z * 17 + x] = level;
+                }
+            }
+            float y = AltitudeLayer.Terrain.AltitudeFor();
+            bool emitted = false;
+            for (int z = 0; z < h; z++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int level = maskLevels[z * 17 + x];
+                    if (level < 0)
+                    {
+                        continue;
+                    }
+                    int x1 = x + 1, z1 = z + 1;
+                    while (x1 < w && maskLevels[z * 17 + x1] == level)
+                    {
+                        x1++;
+                    }
+                    while (z1 < h && MaskRowIs(z1, x, x1, level))
+                    {
+                        z1++;
+                    }
+                    for (int zz = z; zz < z1; zz++)
+                    {
+                        for (int xx = x; xx < x1; xx++)
+                        {
+                            maskLevels[zz * 17 + xx] = -1;
+                        }
+                    }
+                    LayerSubMesh mask = GetSubMesh(MaskFor(level));
+                    int n = mask.verts.Count;
+                    float x0 = rect.minX + x, z0 = rect.minZ + z, xe = rect.minX + x1, ze = rect.minZ + z1;
+                    mask.verts.Add(new Vector3(x0, y, z0));
+                    mask.verts.Add(new Vector3(x0, y, ze));
+                    mask.verts.Add(new Vector3(xe, y, ze));
+                    mask.verts.Add(new Vector3(xe, y, z0));
+                    mask.tris.Add(n);
+                    mask.tris.Add(n + 1);
+                    mask.tris.Add(n + 2);
+                    mask.tris.Add(n);
+                    mask.tris.Add(n + 2);
+                    mask.tris.Add(n + 3);
+                    emitted = true;
+                }
+            }
+            return emitted;
+        }
+
+        /// <summary>Mask level per section cell (-1 for none), row-major, 17 wide.</summary>
+        private static readonly int[] maskLevels = new int[17 * 17];
+
+        private static bool MaskRowIs(int z, int x0, int x1, int level)
+        {
+            for (int x = x0; x < x1; x++)
+            {
+                if (maskLevels[z * 17 + x] != level)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         /// <summary>Scratch list for the candidate depths. One instance: section layers
         /// regenerate on the main thread and this runs per cell of a 17x17 section, so a
         /// fresh List per cell would be pure GC churn on every terrain change.</summary>
@@ -790,6 +1123,23 @@ namespace AsAboveSoBelow
                 sm.verts.Add(new Vector3(i + 1 - InDist, y, j));
                 sm.verts.Add(new Vector3(i + 1, y, j + InDist));
                 CloseCornerTri();
+            }
+        }
+    }
+
+    /// <summary>Keeps the lower-floor shadow materials' colour in step with vanilla's.</summary>
+    [HarmonyPatch(typeof(SkyManager), nameof(SkyManager.SkyManagerUpdate))]
+    public static class Patch_SkyManager_ABBelowShadowColors
+    {
+        private static readonly AccessTools.FieldRef<SkyManager, Map> MapRef =
+            AccessTools.FieldRefAccess<SkyManager, Map>("map");
+
+        private static void Postfix(SkyManager __instance)
+        {
+            // Vanilla sets the shadow colours only for the current map.
+            if (MapRef(__instance) == Find.CurrentMap)
+            {
+                SectionLayer_ABBelowShadows.SyncShadowColors();
             }
         }
     }

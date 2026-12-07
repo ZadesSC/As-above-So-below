@@ -39,6 +39,20 @@ namespace AsAboveSoBelow
         /// <summary>Which band index is the surface (level 0).</summary>
         public int surfaceBand;
 
+        /// <summary>The cap's fallback rock, worked out once the map is banded. Not saved.</summary>
+        internal ThingDef fallbackRock;
+
+        /// <summary>Held answers of the cap's rim tests (<see cref="ABCapMemo"/>). Not saved.</summary>
+        internal ABCapMemo capMemo;
+
+        /// <summary>The last reach key seen per cell (Patch_MapDrawer_ABDepthShadeReach), 0 for
+        /// unknown; null until first needed. Not saved.</summary>
+        internal byte[] reachKeys;
+
+        /// <summary>Cells whose reach key was forgotten before <see cref="reachKeys"/> was built;
+        /// they count as changed once it is. Not saved.</summary>
+        internal HashSet<int> reachForgotten;
+
         /// <summary>
         /// THE COLONY'S OWN CLIMATE, copied from the settings at generation and scribed.
         ///

@@ -178,6 +178,14 @@ namespace AsAboveSoBelow
         /// changing it forces a map-mesh regeneration - see ABMod.WriteSettings.</summary>
         public float depthFalloffPerLevel = ABDepthView.DefaultFalloff;
 
+        /// <summary>How much darker each level below the viewed one draws (0 = off). Baked
+        /// into SectionLayer_ABDepthShade's vertices, so a change regenerates the map mesh.</summary>
+        public float belowDimPerLevel = DefaultBelowDim;
+
+        public const float DefaultBelowDim = 0.12f;
+
+        public const float MaxBelowDim = 0.5f;
+
         /// <summary>§73 transit clips: tread-step stairs, peek-and-drop ladders, the
         /// freight elevator, plus the short post-hop hold that gives them time to read.
         /// Off = the old instant hop: no clips, no hold, no stagger.</summary>
@@ -355,6 +363,7 @@ namespace AsAboveSoBelow
             Scribe_Values.Look(ref depthFalloff, "depthFalloff", true);
             Scribe_Values.Look(ref depthFalloffPerLevel, "depthFalloffPerLevel",
                 ABDepthView.DefaultFalloff);
+            Scribe_Values.Look(ref belowDimPerLevel, "belowDimPerLevel", DefaultBelowDim);
             Scribe_Values.Look(ref transitAnim, "transitAnim", true);
             Scribe_Values.Look(ref clampZoomToLevel, "clampZoomToLevel", true);
             Scribe_Values.Look(ref progressRendererLevel, "progressRendererLevel", ProgressRendererCompat.LevelTopmost);
@@ -655,6 +664,16 @@ namespace AsAboveSoBelow
                     depthFalloffPerLevel = chosen;
                     bakedVisualDirty = true;
                 }
+            }
+
+            float dimOne = 1f - belowDimPerLevel;
+            list.Label("AB_BelowDim".Translate(belowDimPerLevel.ToStringPercent(),
+                (1f - dimOne * dimOne * dimOne).ToStringPercent()), -1f, "AB_BelowDimTip".Translate());
+            float dimChosen = list.Slider(belowDimPerLevel, 0f, MaxBelowDim);
+            if (Mathf.Abs(dimChosen - belowDimPerLevel) > 0.0005f)
+            {
+                belowDimPerLevel = dimChosen;
+                bakedVisualDirty = true;
             }
 
             // No bakedVisualDirty on any of these: the pawn cache is a realtime draw path,
