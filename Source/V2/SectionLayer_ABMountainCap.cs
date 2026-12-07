@@ -226,7 +226,10 @@ namespace AsAboveSoBelow
             return h % count;
         }
 
-        /// <summary>Queue-forced clone per atlas submaterial (16 per rock at most).</summary>
+        /// <summary>Queue-forced clone per atlas submaterial or variant material. Never cleared: a
+        /// section keeps the clone it was given until it regenerates, and the below view caches
+        /// its level clones by this clone. The keys are bounded: MaterialAtlasPool and the rock
+        /// graphics pool them, 16 atlas tiles per rock plus its variants.</summary>
         private static readonly Dictionary<Material, Material> queueClones = new Dictionary<Material, Material>();
 
         private static Material QueueClone(Material source)
@@ -238,10 +241,6 @@ namespace AsAboveSoBelow
             if (queueClones.TryGetValue(source, out Material clone))
             {
                 return clone;
-            }
-            if (queueClones.Count > 512)
-            {
-                queueClones.Clear();
             }
             // Edge tiles sit over the field (lowQueue) and the depth shade's rim quad
             // (lowQueue + 1), under the fades, all below the cutout family (see EnsureQueue).
@@ -256,7 +255,9 @@ namespace AsAboveSoBelow
         /// alpha-add mask that makes the retreating edge organic rather than a straight
         /// line. The swap below is for MODDED rock that ships a Hard-edged rough terrain:
         /// a Hard shader ignores vertex alpha outright, so without it the fan would render
-        /// as a full opaque square and the fix would silently do nothing on that rock.</summary>
+        /// as a full opaque square and the fix would silently do nothing on that rock.
+        /// Never cleared, as queueClones. One key per rough rock terrain material, which
+        /// TerrainGrid.GetMaterial pools per terrain, pollution and colour.</summary>
         private static readonly Dictionary<Material, Material> fieldFadeClones = new Dictionary<Material, Material>();
 
         private static Material FieldFadeClone(Material source)
@@ -268,10 +269,6 @@ namespace AsAboveSoBelow
             if (fieldFadeClones.TryGetValue(source, out Material clone))
             {
                 return clone;
-            }
-            if (fieldFadeClones.Count > 512)
-            {
-                fieldFadeClones.Clear();
             }
             clone = new Material(source);
             if (clone.shader == ShaderDatabase.TerrainHard && ShaderDatabase.TerrainFadeRough != null)
@@ -865,7 +862,9 @@ namespace AsAboveSoBelow
         /// being buried under it (the fill deliberately sits above every terrain queue).
         /// The source queue spread (renderPrecedence) is compressed and preserved so
         /// soil still beats gravel where both fade over the same cell - flattening the
-        /// spread is the documented stairstep-border trap.</summary>
+        /// spread is the documented stairstep-border trap.
+        /// Never cleared, as queueClones. One key per meadow terrain material, which
+        /// TerrainGrid.GetMaterial pools per terrain, pollution and colour.</summary>
         private static readonly Dictionary<Material, Material> fadeClones = new Dictionary<Material, Material>();
 
         private static Material FadeClone(Material source)
@@ -877,10 +876,6 @@ namespace AsAboveSoBelow
             if (fadeClones.TryGetValue(source, out Material clone))
             {
                 return clone;
-            }
-            if (fadeClones.Count > 512)
-            {
-                fadeClones.Clear();
             }
             int spread = Mathf.Clamp((source.renderQueue - 2000) / 25, 0, 38);
             int cutout = ShaderDatabase.Cutout != null ? ShaderDatabase.Cutout.renderQueue : lowQueue + 449;
@@ -1731,7 +1726,7 @@ namespace AsAboveSoBelow
                 return false;
             }
             Material tile = QueueClone(MaterialAtlasPool.SubMaterialFromAtlas(atlas, (LinkDirections)mask));
-            LayerSubMesh tileMesh = tile != null ? layer.GetSubMesh(tile) : null;
+            LayerSubMesh tileMesh = ABProjectedSectionLayer.TileSubMesh(layer, tile);
             if (tileMesh == null)
             {
                 return false;
@@ -2076,7 +2071,7 @@ namespace AsAboveSoBelow
                 if (variants != null && variants.Length > 0)
                 {
                     Material vmat = QueueClone(variants[StableCellIndex(source, variants.Length)]);
-                    LayerSubMesh vsub = vmat != null ? layer.GetSubMesh(vmat) : null;
+                    LayerSubMesh vsub = ABProjectedSectionLayer.TileSubMesh(layer, vmat);
                     if (vsub != null)
                     {
                         Vector2 ds = live != null ? live.drawSize : Vector2.one;
@@ -2116,7 +2111,7 @@ namespace AsAboveSoBelow
             }
             Material tile = QueueClone(
                 MaterialAtlasPool.SubMaterialFromAtlas(baseMat, (LinkDirections)mask));
-            LayerSubMesh tsub = tile != null ? layer.GetSubMesh(tile) : null;
+            LayerSubMesh tsub = ABProjectedSectionLayer.TileSubMesh(layer, tile);
             if (tsub == null)
             {
                 return emitted;

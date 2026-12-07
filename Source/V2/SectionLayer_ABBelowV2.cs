@@ -162,7 +162,7 @@ namespace AsAboveSoBelow
                         bool hasOpaqueBase = false;
                         for (int depthIndex = depthCount - 1; depthIndex >= 0; depthIndex--)
                         {
-                            printedTerrain |= PrintBelowTerrain(map, terrainGrid, depthCell[depthIndex], viewCell, dressingAltitude, slot, depthIndex, depthCount, hasOpaqueBase, out var laidOpaque);
+                            printedTerrain |= PrintBelowTerrain(map, terrainGrid, depthCell[depthIndex], viewCell, dressingAltitude - depthIndex * LevelAltStep, slot, depthIndex, depthCount, hasOpaqueBase, out var laidOpaque);
                             hasOpaqueBase |= laidOpaque;
                         }
 
@@ -306,10 +306,10 @@ namespace AsAboveSoBelow
         /// Two details that must not drift from vanilla:
         ///  - NO uvs. RimWorld terrain shaders sample from WORLD POSITION; writing 0..1 uvs
         ///    per quad (as Printer_Plane does) produces a muddy smear.
-        ///  - The fade verts sit at y = 0 while the base quad sits at the terrain altitude.
-        ///    That reads as a bug but is vanilla's own arrangement: ordering between base
-        ///    and fades is settled by material render QUEUE (renderPrecedence), not by
-        ///    altitude.
+        ///  - In a single-level column the fade verts sit at y = 0 while the base quad sits at
+        ///    the terrain altitude, as vanilla does: render queue orders base and fades. In a
+        ///    column that shows more than one level the fades sit at their level's altitude,
+        ///    so a nearer level's field still passes the depth test over them.
         /// </summary>
         private bool PrintBelowTerrain(Map map, TerrainGrid terrainGrid, IntVec3 below, IntVec3 above, float altitude, int slot, int depth, int levels, bool mayErode, out bool laidOpaque)
         {
@@ -378,10 +378,21 @@ namespace AsAboveSoBelow
                 laidOpaque = true;
             }
 
-            PrintBelowTerrainEdges(map, terrainGrid, below, above, cellTerrain, depth, levels);
-            if (flag3 && !SectionLayer_ABMountainCap.EmitMassSilhouetteAt(this, map, below, drop, altitude + 0.02f, fanCovered, meadowAdj))
+            PrintBelowTerrainEdges(map, terrainGrid, below, above, cellTerrain, depth, levels, levels > 1 ? altitude : 0f);
+            if (flag3)
             {
-                SectionLayer_ABMountainCap.EmitMassRepresentationAt(this, map, below, drop, altitude);
+                capDepth = levels > 1 ? depth : -1;
+                try
+                {
+                    if (!SectionLayer_ABMountainCap.EmitMassSilhouetteAt(this, map, below, drop, altitude + 0.02f, fanCovered, meadowAdj))
+                    {
+                        SectionLayer_ABMountainCap.EmitMassRepresentationAt(this, map, below, drop, altitude);
+                    }
+                }
+                finally
+                {
+                    capDepth = -1;
+                }
             }
 
             return true;
@@ -408,8 +419,9 @@ namespace AsAboveSoBelow
         /// The walk steps one Slot at a time, re-entering the shared descent whenever it
         /// lands on see-through terrain, so an air gap between two masses is crossed exactly
         /// as the normal view crosses it. It stops on: a non-mass cell (the solid floor, which
-        /// is INCLUDED as the opaque bottom of the stack), fog (illegible - the level above
-        /// stays opaque instead), the gutter, or the map floor.
+        /// is INCLUDED as the opaque bottom of the stack), a mass cell whose fill covers the
+        /// whole cell (nothing under it can show), fog (illegible - the level above stays
+        /// opaque instead), the gutter, or the map floor.
         /// </summary>
         private int BuildDepthStack(Map map, ABBandMap bands, TerrainGrid terrainGrid,
             FogGrid fog, IntVec3 first)
@@ -422,7 +434,8 @@ namespace AsAboveSoBelow
             }
             IntVec3 cur = first;
             while (count < depthCell.Length
-                && SectionLayer_ABMountainCap.CarriesMass(map, cur))
+                && SectionLayer_ABMountainCap.CarriesMass(map, cur)
+                && FillErodes(map, terrainGrid, cur))
             {
                 IntVec3 probe = new IntVec3(cur.x, cur.y, cur.z - bands.Slot);
                 if (!probe.InBounds(map) || bands.InGutter(probe))
@@ -448,28 +461,76 @@ namespace AsAboveSoBelow
             return count;
         }
 
-        /// <summary>
-        /// DEPTH-ORDERED TERRAIN QUEUE. Draw order between two terrain materials is decided
-        /// by render QUEUE, not by altitude or submission order, so a painter's-algorithm
-        /// stack cannot simply emit deepest-first and hope: a deep stone (high
-        /// renderPrecedence) would still paint over a shallow soil.
-        ///
-        /// Every level of the stack is therefore re-queued into one controlled band, eight
-        /// units apart, with the material's own precedence preserved as a 0-7 tiebreak inside
-        /// its level. Depth dominates; precedence still orders terrains within a level; and
-        /// the whole band stays inside the terrain family so nothing escapes into the cutout
-        /// range where pawns and buildings live.
-        ///
-        /// A single-level column (the overwhelming majority) is left completely alone - the
-        /// unmodified material, byte-identical to before the stack existed.
-        /// </summary>
-        /// <summary>Terrain family base. Levels are a stride apart, precedence is the
-        /// tiebreak inside a level, and 8 levels x 32 keeps the whole band at 2000-2255 -
-        /// inside the terrain range, nowhere near the cutout family where pawns live.</summary>
+        /// <summary>Each deeper level of a column prints this much lower. The cap's atlas tiles write
+        /// depth, up to 0.06 over their level, so a nearer level's field must sit above them.</summary>
+        private const float LevelAltStep = 0.08f;
+
+        /// <summary>The level whose cap pieces are being printed in a column that shows more than
+        /// one, or -1.</summary>
+        private int capDepth = -1;
+
+        /// <summary>Does the fill of mass cell <paramref name="c"/> retract anywhere, so the floor
+        /// under it can show? A fully linked cell is an opaque square and ends the column.</summary>
+        private bool FillErodes(Map map, TerrainGrid terrainGrid, IntVec3 c)
+        {
+            if (!SectionLayer_ABMountainCap.TryMassFillCoverage(map, c,
+                    SectionLayer_ABMountainCap.IsCapMassTerrain(terrainGrid.TerrainAt(c)), fanCovered))
+            {
+                return false;
+            }
+            for (int i = 0; i < 9; i++)
+            {
+                if (!fanCovered[i])
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Never cleared: a section keeps the clone it was given until it regenerates, and a
+        /// second clone for the same key would give it a second submesh. The keys are bounded: one
+        /// per cap material per level band, and the cap's materials come from its own clone caches.</summary>
+        private static readonly Dictionary<(Material, int), Material> capQueued = new Dictionary<(Material, int), Material>();
+
+        /// <summary>A cap piece in the band of the level it belongs to, over that level's terrain
+        /// (0-16) and in the cap's own order: field 17, pollution fade 18, tile 19, rim pollution
+        /// 20, meadow fades 21-30, rock fade 31.</summary>
+        protected override Material LevelMaterial(Material capMaterial)
+        {
+            if (capDepth < 0 || capMaterial == null)
+            {
+                return capMaterial;
+            }
+            int k = capMaterial.renderQueue - SectionLayer_ABMountainCap.LowQueue;
+            int sub = k <= 3 ? 17 + Mathf.Max(k, 0) : k >= 43 ? 31 : 21 + Mathf.Clamp(k - 4 - 7, 0, 9);
+            int queue = DepthQueueBase + ((7 - Mathf.Clamp(capDepth, 0, 7)) * DepthQueueStride) + sub;
+            if (!capQueued.TryGetValue((capMaterial, queue), out Material m) || m == null)
+            {
+                m = new Material(capMaterial) { renderQueue = queue };
+                capQueued[(capMaterial, queue)] = m;
+            }
+            return m;
+        }
+
+        // Terrain draw order comes from the material's render queue, not from altitude or the
+        // order of printing, so in a column that shows more than one level each level gets its
+        // own band of 32 queues: the deepest (level 7) at 2000, the nearest (level 0) at 2224.
+        // Inside a band the terrain takes 0-16 (its queue above 2000, clamped at 16) and the
+        // level's cap pieces take 17-31 (LevelMaterial). A terrain's queue is 2000 plus its
+        // renderPrecedence and most precedences are above 16, so most terrains sit at 16 and are
+        // not ordered by precedence within a level. The whole range, 2000-2255, stays in the
+        // terrain family, below the cutout queues of things. A single-level column keeps its
+        // original materials.
         private const int DepthQueueBase = 2000;
 
         private const int DepthQueueStride = 32;
 
+        /// <summary>The highest terrain offset in a level's band; the cap's pieces sit above it.</summary>
+        private const int TerrainTieMax = 16;
+
+        /// <summary>Never cleared, for the same reason as capQueued. One entry per terrain material;
+        /// TerrainGrid.GetMaterial pools those per terrain, pollution and colour.</summary>
         private static readonly Dictionary<Material, Material[]> depthQueued =
             new Dictionary<Material, Material[]>();
 
@@ -484,10 +545,6 @@ namespace AsAboveSoBelow
             }
             if (!depthQueued.TryGetValue(source, out Material[] byDepth))
             {
-                if (depthQueued.Count > 512)
-                {
-                    depthQueued.Clear();
-                }
                 byDepth = new Material[8];
                 depthQueued[source] = byDepth;
             }
@@ -499,7 +556,7 @@ namespace AsAboveSoBelow
                 // stone (renderPrecedence 190+) had been re-queued ABOVE it, so the deeper
                 // level painted straight over the nearer one. Every level in a stack has to
                 // live in the same controlled band or the ordering is only half-imposed.
-                int tie = Mathf.Clamp(source.renderQueue - DepthQueueBase, 0, DepthQueueStride - 1);
+                int tie = Mathf.Clamp(source.renderQueue - DepthQueueBase, 0, TerrainTieMax);
                 byDepth[slot] = new Material(source)
                 {
                     renderQueue = DepthQueueBase + ((7 - slot) * DepthQueueStride) + tie
@@ -563,7 +620,7 @@ namespace AsAboveSoBelow
         /// bleed over this cell gets a 9-vertex fan whose alpha marks which of the eight
         /// perimeter points it reaches.</summary>
         private void PrintBelowTerrainEdges(Map map, TerrainGrid terrainGrid, IntVec3 below,
-            IntVec3 above, CellTerrain self, int depth, int levels)
+            IntVec3 above, CellTerrain self, int depth, int levels, float y)
         {
             edgeSet.Clear();
             IntVec3[] around = GenAdj.AdjacentCellsAroundBottom;
@@ -610,15 +667,15 @@ namespace AsAboveSoBelow
                     continue;
                 }
                 int count = sub.verts.Count;
-                sub.verts.Add(new Vector3(x + 0.5f, 0f, z));
-                sub.verts.Add(new Vector3(x, 0f, z));
-                sub.verts.Add(new Vector3(x, 0f, z + 0.5f));
-                sub.verts.Add(new Vector3(x, 0f, z + 1f));
-                sub.verts.Add(new Vector3(x + 0.5f, 0f, z + 1f));
-                sub.verts.Add(new Vector3(x + 1f, 0f, z + 1f));
-                sub.verts.Add(new Vector3(x + 1f, 0f, z + 0.5f));
-                sub.verts.Add(new Vector3(x + 1f, 0f, z));
-                sub.verts.Add(new Vector3(x + 0.5f, 0f, z + 0.5f));
+                sub.verts.Add(new Vector3(x + 0.5f, y, z));
+                sub.verts.Add(new Vector3(x, y, z));
+                sub.verts.Add(new Vector3(x, y, z + 0.5f));
+                sub.verts.Add(new Vector3(x, y, z + 1f));
+                sub.verts.Add(new Vector3(x + 0.5f, y, z + 1f));
+                sub.verts.Add(new Vector3(x + 1f, y, z + 1f));
+                sub.verts.Add(new Vector3(x + 1f, y, z + 0.5f));
+                sub.verts.Add(new Vector3(x + 1f, y, z));
+                sub.verts.Add(new Vector3(x + 0.5f, y, z + 0.5f));
                 for (int j = 0; j < 8; j++)
                 {
                     edgeReach[j] = false;
