@@ -1091,8 +1091,8 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
     /// <summary>A rim tile with no linked side whose only polluted neighbour is the one to its south west, across a
     /// section edge: that neighbour's fade is clipped away by the tile's mask, so nothing of it may stay in the cap's
     /// rim pollution submesh (vertices with no triangles fail to cook on every rebuild). A: the tile alone; B: the same
-    /// tile between two tiles polluted themselves, which must keep their own fades. Needs Biotech. Restores everything
-    /// after.</summary>
+    /// tile between two tiles polluted themselves, which must keep their own fades. Needs Biotech. Uses a section of
+    /// plain open air and restores everything after.</summary>
     static void ClippedPollutionFade(Context c, Map map)
     {
         if (!ModsConfig.BiotechActive)
@@ -1102,8 +1102,11 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         }
         ABBandMap bands = ABBands.CompOf(map);
         TerrainGrid tg = map.terrainGrid;
+        // Open air only, with nothing under it, no foundation, temporary terrain or colour, so restoring the top terrain
+        // restores the cell.
         bool Free(IntVec3 x) => x.InBounds(map) && bands.BandOf(x) == bands.surfaceBand + 1 && !bands.InGutter(x)
-            && x.GetThingList(map).Count == 0 && !tg.TerrainAt(x).IsWater;
+            && x.GetThingList(map).Count == 0 && tg.TerrainAt(x) == ABDefOf.AB_OpenAir && tg.UnderTerrainAt(x) == null
+            && tg.FoundationAt(x) == null && tg.TempTerrainAt(x) == null && tg.ColorAt(x) == null;
         CellRect band = bands.RectOfBand(bands.surfaceBand + 1);
         CellRect sec = CellRect.Empty;
         for (int sx = 0; sx + Section.Size <= map.Size.x && sec.IsEmpty; sx += Section.Size)
@@ -1115,7 +1118,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             }
         if (sec.IsEmpty)
         {
-            c.Check("a +1 section with 2 clear cells around it exists for the clipped pollution checks", false);
+            c.Check("a +1 section of open air with 2 clear cells around it exists for the clipped pollution checks", false);
             return;
         }
         bool sand = ModsConfig.OdysseyActive;
