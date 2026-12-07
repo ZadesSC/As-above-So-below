@@ -56,13 +56,14 @@ public static class ABSectionUpdate
         __state = depth;
     }
 
-    public static Exception Finalizer(Exception __exception, Section __instance, ref int __state)
+    // Returns void, so Harmony rethrows any exception from the update with its trace intact.
+    public static void Finalizer(Section __instance, ref int __state)
     {
         int frame = __state;
         __state = 0;
         if (frame <= 0 || frame > depth || active[frame - 1] != __instance)
         {
-            return __exception;
+            return;
         }
         // Frames above this one belong to updates whose finalizer never ran; they end here too.
         while (depth >= frame)
@@ -78,6 +79,5 @@ public static class ABSectionUpdate
                 Dirty(s, flags);
             }
         }
-        return __exception;
     }
 }
