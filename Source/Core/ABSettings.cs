@@ -616,26 +616,35 @@ namespace AsAboveSoBelow
             return was;
         }
 
-        /// <summary>Set when the rendering mode changed; every map is rebuilt when the
-        /// settings are saved (ABMod.WriteSettings). Reading it clears it.</summary>
-        private static bool stackedModeDirty;
+        /// <summary>True while the mode has been changed since the maps were last built;
+        /// builtStacked is the mode they were built for.</summary>
+        private static bool stackedModePending;
 
+        private static bool builtStacked;
+
+        /// <summary>True when the mode differs from the one the maps were built for, so the
+        /// maps need rebuilding (ABMod.WriteSettings). Clears the pending change.</summary>
         public static bool ConsumeStackedModeDirty()
         {
-            bool was = stackedModeDirty;
-            stackedModeDirty = false;
-            return was;
+            bool changed = stackedModePending && ABMod.Settings != null && ABMod.Settings.stackedRender != builtStacked;
+            stackedModePending = false;
+            return changed;
         }
 
         /// <summary>Changes the rendering mode the way the checkbox does. The maps are
         /// rebuilt when the settings are saved.</summary>
         public void SetStackedRender(bool on)
         {
-            if (stackedRender != on)
+            if (stackedRender == on)
             {
-                stackedRender = on;
-                stackedModeDirty = true;
+                return;
             }
+            if (!stackedModePending)
+            {
+                builtStacked = stackedRender;
+                stackedModePending = true;
+            }
+            stackedRender = on;
         }
 
         /// <summary>

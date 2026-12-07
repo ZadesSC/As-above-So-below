@@ -49,6 +49,7 @@ namespace AsAboveSoBelow
         public static int LastFloors, LastLowest = -1, OuterCaptureSkips, PassFailures;
         public static int SkyOverlayDraws;
         public static int ImagesMade, ImagesReleased;
+        public static int Rebuilds;
 
         /// <summary>Frames an image may go unused before it is released.</summary>
         private const int KeepFrames = 2;
@@ -497,26 +498,37 @@ namespace AsAboveSoBelow
             {
                 return;
             }
+            Rebuilds++;
             foreach (Map map in Find.Maps)
             {
+                // Only banded maps have layers that read the mode.
                 MapDrawer drawer = map.mapDrawer;
-                if (drawer == null)
+                ABBandMap bands = ABBands.CompOf(map);
+                if (drawer == null || bands == null || !bands.Banded)
                 {
                     continue;
                 }
-                drawer.RegenerateEverythingNow();
-                Section[,] sections = SectionsRef(drawer);
-                if (sections == null)
+                try
                 {
-                    continue;
-                }
-                foreach (Section section in sections)
-                {
-                    SectionLayer layer = section?.GetLayer(typeof(SectionLayer_LightingOverlay));
-                    if (layer != null && !layer.Visible)
+                    drawer.RegenerateEverythingNow();
+                    Section[,] sections = SectionsRef(drawer);
+                    if (sections == null)
                     {
-                        layer.Regenerate();
+                        continue;
                     }
+                    foreach (Section section in sections)
+                    {
+                        SectionLayer layer = section?.GetLayer(typeof(SectionLayer_LightingOverlay));
+                        if (layer != null && !layer.Visible)
+                        {
+                            layer.Regenerate();
+                        }
+                    }
+                }
+                catch (Exception e)
+                {
+                    Log.Warning(ABLog.Tag + " could not rebuild " + map + " after the rendering mode changed"
+                        + " (it will refresh as sections dirty): " + e.Message);
                 }
             }
         }
