@@ -37,15 +37,6 @@ namespace AsAboveSoBelow
             return sub;
         }
 
-        internal static LayerSubMesh TerrainSubMesh(MapDrawLayer layer, Material material, int drop)
-        {
-            if (layer is ABProjectedSectionLayer projectedLayer)
-            {
-                return projectedLayer.ProjectedSubMesh(material, drop);
-            }
-            return layer.GetSubMesh(material);
-        }
-
         public override void Regenerate()
         {
             // While building, keep the projected meshes out of vanilla GetSubMesh and
