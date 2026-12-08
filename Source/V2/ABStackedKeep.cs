@@ -435,6 +435,13 @@ namespace AsAboveSoBelow
                     DropKept(dropPending);
                     dropPending = null;
                 }
+                // Also on frames that draw no lower floor, so turning the setting off while none
+                // is in view lets go of everything at once.
+                ABSettings s = ABMod.Settings;
+                if (s != null && !s.cacheLowerFloors)
+                {
+                    DropKept("off in settings");
+                }
                 if (frame - lastSweep >= 60)
                 {
                     lastSweep = frame;
