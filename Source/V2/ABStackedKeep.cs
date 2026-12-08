@@ -20,8 +20,9 @@ namespace AsAboveSoBelow
     /// A section's kept items are remade when the section regenerates (any of Section's
     /// regenerate paths, including TryUpdate), when a kept layer's visibility, submesh list,
     /// submesh mesh, material, render layer or drawn state changes, when a mesh's GPU buffers
-    /// change, when a material's binding, queue or pipeline changes, and when the global
-    /// keyword set changes. All of them are dropped on a map change, a screen resize, a render
+    /// change, when a material's binding, queue or pipeline changes, when a see-through draw's
+    /// depth rank changes (its mesh or submesh bounds), and when the global keyword set
+    /// changes. All of them are dropped on a map change, a screen resize, a render
     /// target rebuild, a settings save, rendering going off, a game start or load, and graphics
     /// shutdown. Those checks and the sweep of unused entries also run on frames that draw no
     /// lower floor, so nothing from a map is held once it is no longer current.
@@ -45,6 +46,11 @@ namespace AsAboveSoBelow
 
         /// <summary>Materials with a shared binding probe (see State.probes).</summary>
         public static int KeptProbes;
+
+        /// <summary>Game start or load drops taken on the main thread, and the threads that asked
+        /// for the last one and took it (for tests).</summary>
+        public static long KeptResets;
+        public static int ResetAskThread, ResetTakeThread;
 
         /// <summary>For tests: the layer types a kept section still draws live, with how many
         /// draws each gave when the section was recorded.</summary>
@@ -128,12 +134,15 @@ namespace AsAboveSoBelow
             }
         }
 
+        /// <summary>Game start or load. This runs in FinalizeInit, which is on the loading thread
+        /// for an asynchronous load, so it only asks; the main thread drops at its next frame.</summary>
         [ABGameReset(0)]
         private static void ResetKept()
         {
             if (installed)
             {
-                State.Forget("game reset");
+                ResetAskThread = Environment.CurrentManagedThreadId;
+                Interlocked.Exchange(ref State.resetRequested, 1);
             }
         }
 
@@ -234,6 +243,7 @@ namespace AsAboveSoBelow
             public FinalDrawItem[] items;
             public GpuMeshBuffer[] seenIndex;
             public int[] pipelines;
+            public ushort[] ranks;
             public Probe[] probes;
             private int refs = 1;
 
@@ -242,6 +252,7 @@ namespace AsAboveSoBelow
                 items = new FinalDrawItem[n];
                 seenIndex = new GpuMeshBuffer[n];
                 pipelines = new int[n];
+                ranks = new ushort[n];
                 probes = new Probe[n];
                 Interlocked.Increment(ref KeptSetsAlive);
             }
@@ -270,13 +281,14 @@ namespace AsAboveSoBelow
             }
         }
 
-        /// <summary>A material's binding as the factory gave it this frame.</summary>
+        /// <summary>A material's binding as the factory gave it this frame. The binding is shared
+        /// and updated in place by any draw of the material, so its queue and pipeline are read
+        /// from it each time, not copied.</summary>
         private sealed class Probe
         {
             public int frame = -1, lastUsed;
             public string keywords;
             public MaterialBinding binding;
-            public int queue, pipeline;
         }
 
         private static partial class State
@@ -294,8 +306,10 @@ namespace AsAboveSoBelow
             private static Map keepMap;
             private static int screenW, screenH;
             private static string foreign;
-            public static int rebuildRequested;
+            public static int rebuildRequested, resetRequested;
             public static string dropPending;
+            private static readonly HashSet<string> warnedOff = new HashSet<string>();
+            private static List<MethodBase> foreignTargets;
             /// <summary>Bumped by every drop; an entry from an older generation is no longer kept.</summary>
             public static int generation;
             private static int lastSweep, lastForeignCheck = -ForeignCheckFrames, lastKeepFrame = -1;
@@ -324,6 +338,29 @@ namespace AsAboveSoBelow
             /// <summary>Another mod's patch on the draw path a kept layer skips.</summary>
             private static string ForeignPatches()
             {
+                List<MethodBase> methods = foreignTargets ??= ForeignTargets();
+                string ours = HarmonyBoot.Harmony.Id;
+                for (int i = 0; i < methods.Count; i++)
+                {
+                    MethodBase m = methods[i];
+                    Patches info = Harmony.GetPatchInfo(m);
+                    if (info == null)
+                    {
+                        continue;
+                    }
+                    foreach (string owner in info.Owners)
+                    {
+                        if (owner != ours)
+                        {
+                            return owner + " on " + m.DeclaringType?.Name + "." + m.Name;
+                        }
+                    }
+                }
+                return null;
+            }
+
+            private static List<MethodBase> ForeignTargets()
+            {
                 var methods = new List<MethodBase>
                 {
                     AccessTools.Method(typeof(Section), nameof(Section.DrawSection)),
@@ -347,27 +384,8 @@ namespace AsAboveSoBelow
                         methods.Add(m);
                     }
                 }
-                string ours = HarmonyBoot.Harmony.Id;
-                foreach (MethodBase m in methods)
-                {
-                    if (m == null)
-                    {
-                        continue;
-                    }
-                    Patches info = Harmony.GetPatchInfo(m);
-                    if (info == null)
-                    {
-                        continue;
-                    }
-                    foreach (string owner in info.Owners)
-                    {
-                        if (owner != ours)
-                        {
-                            return owner + " on " + m.DeclaringType?.Name + "." + m.Name;
-                        }
-                    }
-                }
-                return null;
+                methods.RemoveAll(m => m == null);
+                return methods;
             }
 
             /// <summary>The drops and the sweep, before any floor is drawn this frame (or with
@@ -375,6 +393,12 @@ namespace AsAboveSoBelow
             private static void Housekeep(Map map, int frame)
             {
                 int w = UnityEngine.Screen.width, h = UnityEngine.Screen.height;
+                if (Interlocked.Exchange(ref resetRequested, 0) != 0)
+                {
+                    Forget("game reset");
+                    KeptResets++;
+                    ResetTakeThread = Environment.CurrentManagedThreadId;
+                }
                 if (map != keepMap)
                 {
                     DropKept("map");
@@ -424,9 +448,13 @@ namespace AsAboveSoBelow
                 {
                     marks[i]?.Clear();
                 }
+                KeptSections = 0;
+                LiveSections = 0;
+                KeptUsed = 0;
             }
 
-            /// <summary>Drops everything and forgets the map (game start or load, shutdown).</summary>
+            /// <summary>Drops everything and forgets the map (game start or load, shutdown). Main
+            /// thread, with no frame's floors waiting for capture.</summary>
             public static void Forget(string why)
             {
                 DropKept(why);
@@ -447,16 +475,20 @@ namespace AsAboveSoBelow
                     : foreign != null ? "patched: " + foreign
                     : "";
                 KeepOff = off;
+                KeptSections = 0;
+                LiveSections = 0;
                 if (off.Length != 0)
                 {
                     if (entries.Count > 0)
                     {
                         DropKept(off);
                     }
+                    if (off.StartsWith("patched: ", StringComparison.Ordinal) && warnedOff.Add(foreign))
+                    {
+                        Log.Warning(ABLog.Tag + " stacked rendering: " + foreign + " is patched, so lower floors' section items are drawn again every frame instead of kept.");
+                    }
                     return false;
                 }
-                KeptSections = 0;
-                LiveSections = 0;
                 return true;
             }
 
@@ -668,6 +700,7 @@ namespace AsAboveSoBelow
                     e.sigs = new LayerSig[n];
                     e.layerNames = new string[n];
                 }
+                int hadSubs = e.subCount;
                 e.subCount = 0;
                 Mark(band, MarkKind.Record, e, 0, baseOrder, stride);
                 for (int i = 0; i < n; i++)
@@ -678,6 +711,12 @@ namespace AsAboveSoBelow
                     e.candidate[i] = Plain(layer) && TakeSignature(e, layer, ref e.sigs[i]);
                     Mark(band, MarkKind.RecordLayer, e, i, baseOrder, stride);
                     layer.DrawLayer();
+                }
+                if (hadSubs > e.subCount)
+                {
+                    // Slots past the new signature would keep removed submeshes and their
+                    // materials alive.
+                    Array.Clear(e.subs, e.subCount, hadSubs - e.subCount);
                 }
                 KeptRecords++;
             }
@@ -822,8 +861,10 @@ namespace AsAboveSoBelow
                     MeshDrawCommand c = e.cmds[i];
                     set.seenIndex[i] = c.Mesh.GpuResource.IndexBuffer;
                     // The depth rank is taken again: a remake can be for a new queue or new geometry.
-                    FinalDrawItem item = maker.TryMake(in c, arena, keywords, e.orders[i], null, Feature.Rank(in c));
+                    ushort rank = Feature.Rank(in c);
+                    FinalDrawItem item = maker.TryMake(in c, arena, keywords, e.orders[i], null, rank);
                     set.items[i] = item;
+                    set.ranks[i] = rank;
                     set.pipelines[i] = item != null ? item.Binding.PipelineSortId : 0;
                     if (!probes.TryGetValue(c.Material, out Probe p))
                     {
@@ -839,8 +880,9 @@ namespace AsAboveSoBelow
             }
 
             /// <summary>Whether the kept items still match what the factory would make now:
-            /// same mesh buffers, same material binding, queue and pipeline. The probe also
-            /// refreshes each material's shared binding for this frame, as a draw would.</summary>
+            /// same mesh buffers, same material binding, queue and pipeline, and for see-through
+            /// draws the same depth rank. The probe also refreshes each material's shared binding
+            /// for this frame, as a draw would.</summary>
             public static bool StillGood(Entry e, DrawItemFactory maker, DrawPropertyArena arena, string keywords, int frame)
             {
                 KeptSet set = e.set;
@@ -883,20 +925,28 @@ namespace AsAboveSoBelow
                         {
                             p.keywords = keywords;
                             FinalDrawItem made = maker.TryMake(in c, arena, keywords, 0, null, 0);
-                            if (made == null)
+                            p.binding = made?.Binding;
+                            if (made != null)
                             {
-                                p.binding = null;
-                            }
-                            else
-                            {
-                                p.binding = made.Binding;
-                                p.queue = made.RenderQueue;
-                                p.pipeline = made.Binding.PipelineSortId;
                                 FinalDrawItem.Return(made);
                             }
                         }
                     }
-                    if (!ReferenceEquals(p.binding, it.Binding) || p.queue != it.RenderQueue || p.pipeline != set.pipelines[i])
+                    MaterialBinding now = p.binding;
+                    if (!ReferenceEquals(now, it.Binding))
+                    {
+                        return false;
+                    }
+                    // Read from the binding itself: another draw of the material (the surface's,
+                    // while no lower floor was drawn) may have updated it in place.
+                    int queue = c.RenderQueueOverride > 0 ? c.RenderQueueOverride : now.RenderQueue;
+                    if (queue != it.RenderQueue || now.PipelineSortId != set.pipelines[i])
+                    {
+                        return false;
+                    }
+                    // The rank comes from the mesh and submesh bounds, which can change without
+                    // new buffers (Mesh.bounds).
+                    if (queue > 2500 && Feature.Rank(in c) != set.ranks[i])
                     {
                         return false;
                     }
