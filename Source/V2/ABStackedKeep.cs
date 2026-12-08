@@ -20,12 +20,17 @@ namespace AsAboveSoBelow
     /// A section's kept items are remade when the section regenerates (any of Section's
     /// regenerate paths, including TryUpdate), when a kept layer's visibility, submesh list,
     /// submesh mesh, material, render layer or drawn state changes, when a mesh's GPU buffers
-    /// change, when a material's binding, queue or pipeline changes, when a see-through draw's
-    /// depth rank changes (its mesh or submesh bounds), and when the global keyword set
-    /// changes. All of them are dropped on a map change, a screen resize, a render
+    /// change, and when a material's binding changes. A material's own changes (a colour, a
+    /// texture) reach kept items through its shared binding, which is refreshed once a frame
+    /// as a draw would. All of them are dropped on a map change, a screen resize, a render
     /// target rebuild, a settings save, rendering going off, a game start or load, and graphics
     /// shutdown. Those checks and the sweep of unused entries also run on frames that draw no
     /// lower floor, so nothing from a map is held once it is no longer current.
+    ///
+    /// Anything else a kept item was made from (its queue, its depth rank, its pass) is not
+    /// checked. Instead every kept or live-only section is recorded again from scratch once per
+    /// refresh period (the lowerFloorRefreshSeconds setting), spread over the period, so a
+    /// change no check sees shows within that time.
     ///
     /// Order: every draw of a floor gets a queue order that puts it where 1a's per-frame
     /// order put it. Sections get a fixed slice of the order space by their place in the
@@ -41,6 +46,9 @@ namespace AsAboveSoBelow
         // Counters for tests and measurements.
         public static int KeptEntries, KeptItems, KeptUsed, KeptSetsAlive, KeptSections, LiveSections;
         public static long KeptRecords, KeptRemakes, KeptDrops, KeptOverflows, KeptReturned;
+
+        /// <summary>Records started by the rotating refresh (State.Refresh).</summary>
+        public static long KeptRefreshes;
         public static string KeepOff = "";
         public static long KeepCheckTicks, KeptLiveLayerTicks, KeepValidateTicks;
 
@@ -223,6 +231,10 @@ namespace AsAboveSoBelow
             public int band, generation;
             public bool ready, dirty = true, liveOnly;
             public int lastFrame;
+            /// <summary>Where in the refresh period this entry comes due, in [0, 1), and the
+            /// period and period count it last came due in (State.Refresh).</summary>
+            public float phase, refreshPeriod;
+            public long refreshSlot;
             public int layerCount;
             public bool[] candidate, kept;
             public string[] layerNames;
@@ -242,8 +254,6 @@ namespace AsAboveSoBelow
         {
             public FinalDrawItem[] items;
             public GpuMeshBuffer[] seenIndex;
-            public int[] pipelines;
-            public ushort[] ranks;
             public Probe[] probes;
             private int refs = 1;
 
@@ -251,8 +261,6 @@ namespace AsAboveSoBelow
             {
                 items = new FinalDrawItem[n];
                 seenIndex = new GpuMeshBuffer[n];
-                pipelines = new int[n];
-                ranks = new ushort[n];
                 probes = new Probe[n];
                 Interlocked.Increment(ref KeptSetsAlive);
             }
@@ -282,8 +290,7 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>A material's binding as the factory gave it this frame. The binding is shared
-        /// and updated in place by any draw of the material, so its queue and pipeline are read
-        /// from it each time, not copied.</summary>
+        /// and updated in place by any draw of the material.</summary>
         private sealed class Probe
         {
             public int frame = -1, lastUsed;
@@ -469,7 +476,10 @@ namespace AsAboveSoBelow
                 int frame = UnityEngine.Time.frameCount;
                 lastKeepFrame = frame;
                 Housekeep(map, frame);
+                ABSettings s = ABMod.Settings;
+                refreshPeriod = s == null ? ABSettings.DefaultRefreshSeconds : ABSettings.RefreshSeconds(s.lowerFloorRefreshSeconds);
                 string off = !Keep ? "switched off"
+                    : s != null && !s.cacheLowerFloors ? "off in settings"
                     : !Reflect() ? "section members missing"
                     : DebugViewSettings.drawSectionEdges ? "section edges shown"
                     : foreign != null ? "patched: " + foreign
@@ -490,6 +500,57 @@ namespace AsAboveSoBelow
                     return false;
                 }
                 return true;
+            }
+
+            /// <summary>Seconds in which every kept or live-only section is recorded again; 0 is
+            /// never. Read from the settings each frame.</summary>
+            private static float refreshPeriod;
+
+            /// <summary>The refresh period count this entry is in now. Entries are spread over
+            /// the period by their phase, so about the same number come due each frame.</summary>
+            private static long RefreshSlot(Entry e)
+            {
+                return (long)Math.Floor(UnityEngine.Time.realtimeSinceStartup / refreshPeriod + e.phase);
+            }
+
+            /// <summary>An even spread of phases over a map's sections (golden-ratio steps on the
+            /// section's index), different for each floor.</summary>
+            private static float Phase(Section section, int band)
+            {
+                long index = (long)(section.botLeft.z / Section.Size) * 4096 + section.botLeft.x / Section.Size + band * 7919;
+                double p = index * 0.6180339887498949;
+                return (float)(p - Math.Floor(p));
+            }
+
+            /// <summary>Marks a kept or live-only entry for a fresh recording once per refresh
+            /// period. This catches changes the checks don't follow (a material's queue, a mesh's
+            /// bounds, a layer that can be kept again), at the cost of one recording per section
+            /// per period.</summary>
+            private static void Refresh(Entry e, bool drawnLastFrame)
+            {
+                if (refreshPeriod <= 0f)
+                {
+                    e.refreshPeriod = 0f;
+                    return;
+                }
+                long slot = RefreshSlot(e);
+                if (slot == e.refreshSlot)
+                {
+                    return;
+                }
+                e.refreshSlot = slot;
+                // A new period (the setting changed), or a section coming back into view, starts
+                // counting from now instead of making every such section due at once.
+                if (e.refreshPeriod != refreshPeriod || !drawnLastFrame)
+                {
+                    e.refreshPeriod = refreshPeriod;
+                    return;
+                }
+                if ((e.ready || e.liveOnly) && !e.dirty)
+                {
+                    e.dirty = true;
+                    KeptRefreshes++;
+                }
             }
 
             private static readonly List<Section> sweepScratch = new List<Section>();
@@ -648,11 +709,14 @@ namespace AsAboveSoBelow
                 Entry e = arr[band];
                 if (e == null)
                 {
-                    e = new Entry { section = section, band = band, generation = generation };
+                    e = new Entry { section = section, band = band, generation = generation, phase = Phase(section, band) };
                     arr[band] = e;
                     KeptEntries++;
                 }
-                e.lastFrame = UnityEngine.Time.frameCount;
+                int frame = UnityEngine.Time.frameCount;
+                bool drawnLastFrame = e.lastFrame >= frame - 1;
+                e.lastFrame = frame;
+                Refresh(e, drawnLastFrame);
                 List<SectionLayer> layers = layersRef(section);
                 if (e.liveOnly && !e.dirty && !anyDirtyRef(section))
                 {
@@ -708,7 +772,15 @@ namespace AsAboveSoBelow
                     SectionLayer layer = layers[i];
                     e.layerNames[i] = layer.GetType().Name;
                     e.kept[i] = false;
-                    e.candidate[i] = Plain(layer) && TakeSignature(e, layer, ref e.sigs[i]);
+                    bool plain = Plain(layer);
+                    if (!plain && e.sigs[i] != null)
+                    {
+                        // Its range from the last recording now belongs to later layers;
+                        // ForgetSignature must not clear it.
+                        e.sigs[i].count = 0;
+                        e.sigs[i].layer = null;
+                    }
+                    e.candidate[i] = plain && TakeSignature(e, layer, ref e.sigs[i]);
                     Mark(band, MarkKind.RecordLayer, e, i, baseOrder, stride);
                     layer.DrawLayer();
                 }
@@ -785,6 +857,7 @@ namespace AsAboveSoBelow
                     Array.Clear(e.subs, sig.first, end - sig.first);
                 }
                 sig.count = 0;
+                sig.layer = null;
             }
 
             /// <summary>A section drawn live from now on lets go of everything it recorded.</summary>
@@ -801,6 +874,7 @@ namespace AsAboveSoBelow
                         if (e.sigs[i] != null)
                         {
                             e.sigs[i].count = 0;
+                            e.sigs[i].layer = null;
                         }
                     }
                 }
@@ -850,10 +924,8 @@ namespace AsAboveSoBelow
                         {
                             return false;
                         }
-                        // A shader swap can add passes to the same material; each is its own draw.
                         if (drawn && visible
-                            && (!ReferenceEquals(q.umesh.EngineMesh, q.emesh) || !ReferenceEquals(q.umat.engineMaterial, q.emat)
-                                || q.umat.passCount != 1))
+                            && (!ReferenceEquals(q.umesh.EngineMesh, q.emesh) || !ReferenceEquals(q.umat.engineMaterial, q.emat)))
                         {
                             return false;
                         }
@@ -900,12 +972,8 @@ namespace AsAboveSoBelow
                 {
                     MeshDrawCommand c = e.cmds[i];
                     set.seenIndex[i] = c.Mesh.GpuResource.IndexBuffer;
-                    // The depth rank is taken again: a remake can be for a new queue or new geometry.
-                    ushort rank = Feature.Rank(in c);
-                    FinalDrawItem item = maker.TryMake(in c, arena, keywords, e.orders[i], null, rank);
+                    FinalDrawItem item = maker.TryMake(in c, arena, keywords, e.orders[i], null, Feature.Rank(in c));
                     set.items[i] = item;
-                    set.ranks[i] = rank;
-                    set.pipelines[i] = item != null ? item.Binding.PipelineSortId : 0;
                     if (!probes.TryGetValue(c.Material, out Probe p))
                     {
                         p = new Probe();
@@ -920,9 +988,8 @@ namespace AsAboveSoBelow
             }
 
             /// <summary>Whether the kept items still match what the factory would make now:
-            /// same mesh buffers, same material binding, queue and pipeline, and for see-through
-            /// draws the same depth rank. The probe also refreshes each material's shared binding
-            /// for this frame, as a draw would.</summary>
+            /// same mesh buffers and the same material binding. The probe also refreshes each
+            /// material's shared binding for this frame, as a draw would.</summary>
             public static bool StillGood(Entry e, DrawItemFactory maker, DrawPropertyArena arena, string keywords, int frame)
             {
                 KeptSet set = e.set;
@@ -956,16 +1023,11 @@ namespace AsAboveSoBelow
                         MaterialBinding b = p.binding;
                         Material mat = c.Material;
                         // The factory would hand back this binding unchanged: same material
-                        // version (keywords bump it too), no globals to refresh, same layout,
-                        // same global keyword set, and a shader that reads no arrays. Setting a
-                        // material's float, vector or matrix array doesn't bump its version, so
-                        // a shader with storage buffers or uniform blocks always goes through
-                        // the factory, which refreshes the binding's arrays.
-                        MaterialLayout layout = mat.Shader.MaterialLayout;
-                        bool current = b != null && b.MaterialVersion == mat.Version && !b.UsesGlobals
-                            && !layout.HasStorageBuffers && layout.UniformBlocks.Length == 0
+                        // version (keywords bump it too), no globals or storage arrays to
+                        // refresh, same layout, same global keyword set.
+                        bool current = b != null && b.MaterialVersion == mat.Version && !b.UsesGlobals && b.StorageArrays.Length == 0
                             && b.GlobalRegistrationVersion == GlobalShaderState.RegistrationVersion
-                            && b.MaterialLayout == layout && string.Equals(p.keywords, keywords);
+                            && b.MaterialLayout == mat.Shader.MaterialLayout && string.Equals(p.keywords, keywords);
                         if (!current)
                         {
                             p.keywords = keywords;
@@ -977,27 +1039,7 @@ namespace AsAboveSoBelow
                             }
                         }
                     }
-                    MaterialBinding now = p.binding;
-                    if (!ReferenceEquals(now, it.Binding))
-                    {
-                        return false;
-                    }
-                    // Read from the binding itself: another draw of the material (the surface's,
-                    // while no lower floor was drawn) may have updated it in place. The item's
-                    // queue is raised to its shader's scene-grab queue, as the factory does.
-                    int queue = c.RenderQueueOverride > 0 ? c.RenderQueueOverride : now.RenderQueue;
-                    SceneGrabPoint grab = now.Shader?.SceneGrab;
-                    if (grab != null && queue < grab.Queue)
-                    {
-                        queue = grab.Queue;
-                    }
-                    if (queue != it.RenderQueue || now.PipelineSortId != set.pipelines[i])
-                    {
-                        return false;
-                    }
-                    // The rank comes from the mesh and submesh bounds, which can change without
-                    // new buffers (Mesh.bounds).
-                    if (queue > 2500 && Feature.Rank(in c) != set.ranks[i])
+                    if (!ReferenceEquals(p.binding, it.Binding))
                     {
                         return false;
                     }
