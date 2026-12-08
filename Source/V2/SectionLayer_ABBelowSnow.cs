@@ -52,7 +52,7 @@ namespace AsAboveSoBelow
                 | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowThings;
         }
 
-        public override bool Visible => ABGuard.On(ABGuard.Rendering);
+        public override bool Visible => ABGuard.On(ABGuard.Rendering) && !ABStacked.On;
 
         protected abstract Material Material { get; }
         protected abstract Texture2D PollutedTexture { get; }
@@ -65,6 +65,7 @@ namespace AsAboveSoBelow
             ABBandMap bands = ABBands.CompOf(map);
             if (bands == null || !bands.Banded || !Visible)
             {
+                ClearSubMeshes(MeshParts.All);
                 return;
             }
 

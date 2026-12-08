@@ -447,7 +447,7 @@ namespace AsAboveSoBelow
         {
             get
             {
-                if (!ABGuard.On(ABGuard.Rendering) || !ABV2Debug.DrawBelowWater)
+                if (!ABGuard.On(ABGuard.Rendering) || ABStacked.On || !ABV2Debug.DrawBelowWater)
                 {
                     return false;
                 }
@@ -458,7 +458,7 @@ namespace AsAboveSoBelow
         public override void Regenerate()
         {
             ClearSubMeshes(MeshParts.All);
-            if (!ABGuard.On(ABGuard.Rendering))
+            if (!ABGuard.On(ABGuard.Rendering) || ABStacked.On)
             {
                 return;
             }

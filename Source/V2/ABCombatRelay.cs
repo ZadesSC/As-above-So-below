@@ -463,7 +463,11 @@ namespace AsAboveSoBelow
                     // CASE A: the round is on a level below the one being watched. Draw it
                     // through the column, using the SHARED descent rule so it appears exactly
                     // where the floor below is actually visible - and for any depth, not just
-                    // one band.
+                    // one band. With stacked rendering the round's own floor pass draws it.
+                    if (ABStacked.On)
+                    {
+                        continue;
+                    }
                     IntVec3 projCell = e.proj.Position;
                     IntVec3 above = bands.Translate(projCell, viewBand);
                     if (!above.InBounds(map) || bands.InGutter(above))
@@ -570,6 +574,10 @@ namespace AsAboveSoBelow
         [HarmonyPriority(Priority.Low)]
         private static void Postfix(DynamicDrawManager __instance)
         {
+            if (ABStacked.InBandPass)
+            {
+                return;
+            }
             try
             {
                 ABCombatRelay.Draw(MapRef(__instance));

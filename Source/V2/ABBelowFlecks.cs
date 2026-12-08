@@ -146,6 +146,10 @@ namespace AsAboveSoBelow
                 }
                 if (viewBand > srcBand)
                 {
+                    if (ABStacked.On)
+                    {
+                        return; // stacked rendering draws it in its own floor's image
+                    }
                     // Looking DOWN at it: is this fleck's cell the one the player actually
                     // sees through that column? The shared descent rule answers.
                     if (!ABBands.TryResolveVisibleBelow(map, bands, viewCell,

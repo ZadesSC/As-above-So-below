@@ -42,6 +42,20 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
+                if (ABStacked.On)
+                {
+                    // Stacked rendering keeps vanilla's mask: the floor above's sun shadows
+                    // stay off its open-air cells, which show the floor below.
+                    List<LayerSubMesh> own = __instance.subMeshes;
+                    for (int i = 0; i < own.Count; i++)
+                    {
+                        if (own[i].material == MatBases.ShadowMask)
+                        {
+                            own[i].disabled = false;
+                        }
+                    }
+                    return;
+                }
 
                 Section section = SectionRef(__instance);
                 Map map = section?.map;
@@ -149,7 +163,7 @@ namespace AsAboveSoBelow
         {
             get
             {
-                if (!ABGuard.On(ABGuard.Rendering) || !DebugViewSettings.drawShadows)
+                if (!ABGuard.On(ABGuard.Rendering) || ABStacked.On || !DebugViewSettings.drawShadows)
                 {
                     return false;
                 }
@@ -181,6 +195,11 @@ namespace AsAboveSoBelow
 
         public override void Regenerate()
         {
+            if (ABStacked.On)
+            {
+                ClearSubMeshes(MeshParts.All);
+                return;
+            }
             if (!MatBases.SunShadow.shader.isSupported || !ABGuard.On(ABGuard.Rendering))
             {
                 return;
@@ -486,7 +505,7 @@ namespace AsAboveSoBelow
         {
             get
             {
-                if (!ABGuard.On(ABGuard.Rendering) || !DebugViewSettings.drawShadows)
+                if (!ABGuard.On(ABGuard.Rendering) || ABStacked.On || !DebugViewSettings.drawShadows)
                 {
                     return false;
                 }
@@ -497,7 +516,7 @@ namespace AsAboveSoBelow
         public override void Regenerate()
         {
             ClearSubMeshes(MeshParts.All);
-            if (!ABGuard.On(ABGuard.Rendering))
+            if (!ABGuard.On(ABGuard.Rendering) || ABStacked.On)
             {
                 return;
             }
