@@ -28,9 +28,10 @@ namespace AsAboveSoBelow
     /// lower floor, so nothing from a map is held once it is no longer current.
     ///
     /// Anything else a kept item was made from (its queue, its depth rank, its pass) is not
-    /// checked. Instead every kept or live-only section is recorded again from scratch once per
-    /// refresh period (the lowerFloorRefreshSeconds setting), spread over the period, so a
-    /// change no check sees shows within that time.
+    /// checked. Instead no kept or live-only section is drawn from a recording older than the
+    /// refresh period (the lowerFloorRefreshSeconds setting): sections in view come due spread
+    /// over the period, and one coming back into view after longer is recorded again as it
+    /// comes back. After the period changes, each section comes due within the new period.
     ///
     /// Order: every draw of a floor gets a queue order that puts it where 1a's per-frame
     /// order put it. Sections get a fixed slice of the order space by their place in the
@@ -231,10 +232,10 @@ namespace AsAboveSoBelow
             public int band, generation;
             public bool ready, dirty = true, liveOnly;
             public int lastFrame;
-            /// <summary>Where in the refresh period this entry comes due, in [0, 1), and the
-            /// period and period count it last came due in (State.Refresh).</summary>
-            public float phase, refreshPeriod;
-            public long refreshSlot;
+            /// <summary>Where in the refresh period this entry comes due, in [0, 1); the period
+            /// its due time was set for; and the time it is next due (State.Refresh).</summary>
+            public float phase, duePeriod;
+            public double nextDue;
             public int layerCount;
             public bool[] candidate, kept;
             public string[] layerNames;
@@ -506,11 +507,12 @@ namespace AsAboveSoBelow
             /// never. Read from the settings each frame.</summary>
             private static float refreshPeriod;
 
-            /// <summary>The refresh period count this entry is in now. Entries are spread over
-            /// the period by their phase, so about the same number come due each frame.</summary>
-            private static long RefreshSlot(Entry e)
+            /// <summary>The first time after <paramref name="t"/> at which the entry's phase
+            /// falls, at most one period later. Entries are spread over the period by their phase,
+            /// so about the same number come due each frame.</summary>
+            private static double NextDue(Entry e, double t)
             {
-                return (long)Math.Floor(UnityEngine.Time.realtimeSinceStartup / refreshPeriod + e.phase);
+                return (Math.Floor(t / refreshPeriod + e.phase) + 1 - e.phase) * refreshPeriod;
             }
 
             /// <summary>An even spread of phases over a map's sections (golden-ratio steps on the
@@ -522,30 +524,32 @@ namespace AsAboveSoBelow
                 return (float)(p - Math.Floor(p));
             }
 
-            /// <summary>Marks a kept or live-only entry for a fresh recording once per refresh
-            /// period. This catches changes the checks don't follow (a material's queue, a mesh's
-            /// bounds, a layer that can be kept again), at the cost of one recording per section
-            /// per period.</summary>
-            private static void Refresh(Entry e, bool drawnLastFrame)
+            /// <summary>Marks a kept or live-only entry for a fresh recording once it is due.
+            /// Every recording sets the next due time at most one period later, so a section is
+            /// never drawn from an older recording, however the view moves; one that was out of
+            /// view past its due time is recorded again as it comes back. This catches changes
+            /// the checks don't follow (a material's queue, a mesh's bounds, a layer that can be
+            /// kept again), at the cost of one recording per section per period.</summary>
+            private static void Refresh(Entry e, double now)
             {
                 if (refreshPeriod <= 0f)
                 {
-                    e.refreshPeriod = 0f;
+                    e.duePeriod = 0f;
                     return;
                 }
-                long slot = RefreshSlot(e);
-                if (slot == e.refreshSlot)
+                if (e.duePeriod != refreshPeriod)
+                {
+                    // The setting changed (or was never): due within the new period, spread by
+                    // phase, instead of all at once.
+                    e.duePeriod = refreshPeriod;
+                    e.nextDue = NextDue(e, now);
+                    return;
+                }
+                if (now < e.nextDue)
                 {
                     return;
                 }
-                e.refreshSlot = slot;
-                // A new period (the setting changed), or a section coming back into view, starts
-                // counting from now instead of making every such section due at once.
-                if (e.refreshPeriod != refreshPeriod || !drawnLastFrame)
-                {
-                    e.refreshPeriod = refreshPeriod;
-                    return;
-                }
+                e.nextDue = NextDue(e, now);
                 if ((e.ready || e.liveOnly) && !e.dirty)
                 {
                     e.dirty = true;
@@ -713,10 +717,9 @@ namespace AsAboveSoBelow
                     arr[band] = e;
                     KeptEntries++;
                 }
-                int frame = UnityEngine.Time.frameCount;
-                bool drawnLastFrame = e.lastFrame >= frame - 1;
-                e.lastFrame = frame;
-                Refresh(e, drawnLastFrame);
+                e.lastFrame = UnityEngine.Time.frameCount;
+                double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
+                Refresh(e, now);
                 List<SectionLayer> layers = layersRef(section);
                 if (e.liveOnly && !e.dirty && !anyDirtyRef(section))
                 {
@@ -753,6 +756,11 @@ namespace AsAboveSoBelow
                 Release(e);
                 e.dirty = false;
                 e.liveOnly = false;
+                if (refreshPeriod > 0f)
+                {
+                    e.duePeriod = refreshPeriod;
+                    e.nextDue = NextDue(e, now);
+                }
                 int n = layers.Count;
                 e.layerCount = n;
                 if (e.candidate == null || e.candidate.Length != n)
