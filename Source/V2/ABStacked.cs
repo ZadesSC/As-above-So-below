@@ -19,16 +19,16 @@ namespace AsAboveSoBelow
     /// mod's own render pass (<see cref="ABStackedWaylith"/>). The image is drawn as one quad
     /// under the terrain of the floor above it, so it shows through that floor's open-air
     /// cells. Floors nest, deepest first: floor b's pass draws floor b-1's image.
-    ///
-    /// While this is on, the copy layers and the below-things pass are off (see the
-    /// <see cref="On"/> checks in those files).
     /// </summary>
     [StaticConstructorOnStartup]
     public static class ABStacked
     {
-        /// <summary>True while stacked rendering replaces the copy system.</summary>
-        public static bool On => ABMod.Settings != null && ABMod.Settings.stackedRender
-            && ABGuard.On(ABGuard.Rendering);
+        /// <summary>False once a rendering failure has switched the mod's rendering off
+        /// (ABGuard.Rendering).</summary>
+        public static bool On => ABGuard.On(ABGuard.Rendering);
+
+        /// <summary>Limits and default of the per-level dim (settings depthFalloffPerLevel).</summary>
+        public const float MinFalloff = 0.60f, MaxFalloff = 1f, DefaultFalloff = 0.85f;
 
         /// <summary>Leave the floor above's lighting overlay out over its open-air cells.</summary>
         public static bool LightingHoles = true;
@@ -49,7 +49,6 @@ namespace AsAboveSoBelow
         public static int LastFloors, LastLowest = -1, OuterCaptureSkips, PassFailures;
         public static int SkyOverlayDraws;
         public static int ImagesMade, ImagesReleased;
-        public static int Rebuilds;
 
         /// <summary>Frames an image may go unused before it is released.</summary>
         private const int KeepFrames = 2;
@@ -119,7 +118,7 @@ namespace AsAboveSoBelow
                 {
                     return 1f;
                 }
-                return Mathf.Clamp(s.depthFalloffPerLevel, ABDepthView.MinFalloff, ABDepthView.MaxFalloff);
+                return Mathf.Clamp(s.depthFalloffPerLevel, MinFalloff, MaxFalloff);
             }
         }
 
@@ -207,7 +206,7 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>Main thread, once a frame before it is captured: retires images that are
-        /// no longer drawn (planet view, nothing open in view, another map, stacked off) and
+        /// no longer drawn (planet view, nothing open in view, another map, rendering off) and
         /// releases retired ones once no frame in flight uses them.</summary>
         internal static void Maintain()
         {
@@ -277,7 +276,6 @@ namespace AsAboveSoBelow
 
         /// <summary>Issues the lower floors' draw calls and draws the image of the floor right
         /// below the view. Called once a frame after the viewed floor's own dynamic drawing.</summary>
-
         internal static void DrawLowerFloors(Map map)
         {
             // Calls that are not the frame's own drawing (another map, a pass in progress)
@@ -484,72 +482,6 @@ namespace AsAboveSoBelow
             }
             return sb.ToString();
         }
-
-        /// <summary>Switches between stacked rendering and the copy layers, rebuilding every
-        /// section so the layers that read the switch come back or go away.</summary>
-        public static void Set(bool on)
-        {
-            if (ABMod.Settings == null || ABMod.Settings.stackedRender == on)
-            {
-                return;
-            }
-            ABMod.Settings.SetStackedRender(on);
-            if (ABSettings.CommitStackedMode())
-            {
-                Rebuild();
-            }
-        }
-
-        /// <summary>Rebuilds every map's sections after a mode change. Vanilla's rebuild
-        /// skips hidden layers, and the lighting overlay is hidden in copies mode but carries
-        /// stacked mode's holes, so it is rebuilt directly as well.</summary>
-        public static void Rebuild()
-        {
-            if (Current.ProgramState != ProgramState.Playing)
-            {
-                return;
-            }
-            Rebuilds++;
-            foreach (Map map in Find.Maps)
-            {
-                // Only banded maps have layers that read the mode.
-                MapDrawer drawer = map.mapDrawer;
-                ABBandMap bands = ABBands.CompOf(map);
-                if (drawer == null || bands == null || !bands.Banded)
-                {
-                    continue;
-                }
-                try
-                {
-                    drawer.RegenerateEverythingNow();
-                    Section[,] sections = SectionsRef(drawer);
-                    if (sections == null)
-                    {
-                        continue;
-                    }
-                    foreach (Section section in sections)
-                    {
-                        SectionLayer layer = section?.GetLayer(typeof(SectionLayer_LightingOverlay));
-                        if (layer != null && !layer.Visible)
-                        {
-                            layer.Regenerate();
-                        }
-                    }
-                }
-                catch (Exception e)
-                {
-                    Log.Warning(ABLog.Tag + " could not rebuild " + map + " after the rendering mode changed"
-                        + " (it will refresh as sections dirty): " + e.Message);
-                }
-            }
-        }
-
-        [DebugAction("As above", "AB2: toggle stacked rendering", allowedGameStates = AllowedGameStates.PlayingOnMap)]
-        private static void Toggle()
-        {
-            Set(!ABMod.Settings.stackedRender);
-            Messages.Message("AB2: stacked rendering " + (On ? "on" : "off"), MessageTypeDefOf.TaskCompletion, false);
-        }
     }
 
     /// <summary>Draws the lower floors after the viewed floor's dynamic things.</summary>
@@ -663,7 +595,7 @@ namespace AsAboveSoBelow
                 }
                 // Vanilla builds the triangle list once and later only recolours, so the list
                 // is uploaded only when the holes changed. This also puts the full list back
-                // after stacked is switched off.
+                // after rendering is switched off.
                 if (!Same(tris, sm.tris))
                 {
                     sm.tris.Clear();

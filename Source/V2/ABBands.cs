@@ -253,8 +253,8 @@ namespace AsAboveSoBelow
         ///
         /// Issue #21. A wall stacked on a lower wall stands on AB_WallTop, and ShowsBelow is a
         /// TERRAIN test, so the cell still reads as see-through with the wall standing in it.
-        /// Drawing copes (SectionLayer_ABBelowV2 prints lower levels a hair under the viewing
-        /// level), but pointing descended straight past the stacked wall: hover readouts,
+        /// Drawing copes (the wall is drawn over the floor below), but pointing descended
+        /// straight past the stacked wall: hover readouts,
         /// targeting and right-click orders all landed on the wall below. Kept out of
         /// ShowsBelow on purpose: the START cell of a view keeps drawing the level below (the
         /// stacked wall is drawn over it), so only pointing asks about the start cell.
@@ -392,8 +392,8 @@ namespace AsAboveSoBelow
         /// the gutter at the destination and some at the source.
         ///
         /// ⚠ THAT DRIFT IS NOT COSMETIC - IT IS HOW THE DESCENT BUG KEEPS COMING BACK.
-        /// <c>SectionLayer_ABBelowLighting.SourceIndex</c> wrote its own preamble and then a
-        /// single <c>idx - slot * sizeX</c> step, which is the one-descent bug for the EIGHTH
+        /// A removed lighting layer wrote its own preamble and then a single
+        /// <c>idx - slot * sizeX</c> step, which is the one-descent bug for the EIGHTH
         /// time. It survived the standing `grep '- Slot'` audit for one reason: it was
         /// written as INDEX arithmetic, so it did not contain the string the audit looks for.
         /// A rule enforced by grepping for a syntax only catches that syntax. Enforcing it by

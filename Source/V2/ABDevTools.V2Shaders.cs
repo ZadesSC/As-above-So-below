@@ -19,9 +19,6 @@ namespace AsAboveSoBelow
     /// That silence is what makes this probe necessary. Rather than guess which layer owns
     /// the red area, this walks every material this mod can draw with and reports whether
     /// its shader actually exists and is supported. A broken one names itself.
-    ///
-    /// The existing check in SectionLayer_ABBelowShadows (MatBases.SunShadow.shader
-    /// .isSupported) shows this class of failure has bitten this codebase before.
     /// </summary>
     public static class ABDevToolsV2Shaders
     {
@@ -34,7 +31,7 @@ namespace AsAboveSoBelow
             sb.AppendLine("candidate for a red region on screen.");
             sb.AppendLine();
 
-            Report(sb, "ShaderDatabase.SolidColorBehind (see-below base)", ShaderDatabase.SolidColorBehind);
+            Report(sb, "ShaderDatabase.SolidColorBehind", ShaderDatabase.SolidColorBehind);
             Report(sb, "ShaderDatabase.TerrainHard", ShaderDatabase.TerrainHard);
             Report(sb, "ShaderDatabase.Cutout", ShaderDatabase.Cutout);
             Report(sb, "ShaderDatabase.VertexColor (mountain skirt)", ShaderDatabase.VertexColor);

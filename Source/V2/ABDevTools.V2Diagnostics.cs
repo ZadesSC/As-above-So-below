@@ -75,21 +75,6 @@ namespace AsAboveSoBelow
             Messages.Message("AB2 bisect: space curtain " + (ABBandCurtain.SpaceCurtainOff ? "OFF" : "ON"), MessageTypeDefOf.TaskCompletion, historical: false);
         }
 
-        [DebugAction("As above", "AB2: bisect - cycle space shadow mask", false, false, false, false, false, 0, false, allowedGameStates = AllowedGameStates.PlayingOnMap)]
-        private static void V2CycleSpaceShadowMask()
-        {
-            int num = (Patch_SectionLayer_Terrain_ABUnmaskShadows.SpaceMaskMode = (Patch_SectionLayer_Terrain_ABUnmaskShadows.SpaceMaskMode + 1) % 3);
-            Find.CurrentMap?.mapDrawer?.RegenerateEverythingNow();
-            string text = num switch
-            {
-                1 => "VANILLA (untouched)",
-                0 => "REBUILT for void cells",
-                _ => "OFF",
-            };
-            Messages.Message("AB2 bisect: space shadow mask " + text, MessageTypeDefOf.TaskCompletion, historical: false);
-            Log.Warning("[As above, So below] AB2 bisect: space shadow mask " + text);
-        }
-
         private static void AppendOverlayForensics(Map map, IntVec3 c, StringBuilder sb)
         {
             try
@@ -119,11 +104,7 @@ namespace AsAboveSoBelow
                 Section sec = map.mapDrawer.SectionAt(c);
                 foreach (SectionLayer item in SectionLayersOf(sec))
                 {
-                    if (item is SectionLayer_ABBelowLighting sectionLayer_ABBelowLighting)
-                    {
-                        sb.AppendLine(sectionLayer_ABBelowLighting.ReportAt(c));
-                    }
-                    else if (item is SectionLayer_LightingOverlay sectionLayer_LightingOverlay)
+                    if (item is SectionLayer_LightingOverlay sectionLayer_LightingOverlay)
                     {
                         string text;
                         try
@@ -135,7 +116,7 @@ namespace AsAboveSoBelow
                             text = "(GlowReportAt threw: " + ex.GetType().Name + ")";
                         }
 
-                        sb.AppendLine("  vanilla overlay (invisible, still baked): visible=" + sectionLayer_LightingOverlay.Visible + " " + text);
+                        sb.AppendLine("  vanilla overlay: visible=" + sectionLayer_LightingOverlay.Visible + " " + text);
                     }
                     else
                     {
@@ -149,7 +130,7 @@ namespace AsAboveSoBelow
                             LayerSubMesh layerSubMesh2 = sectionLayer_Terrain.subMeshes[j];
                             if (layerSubMesh2.material == MatBases.ShadowMask)
                             {
-                                sb.AppendLine("  terrain ShadowMask submesh: verts=" + ((layerSubMesh2.mesh != null) ? layerSubMesh2.mesh.vertexCount : (-1)) + " disabled=" + layerSubMesh2.disabled + " finalized=" + layerSubMesh2.finalized + " mode=" + Patch_SectionLayer_Terrain_ABUnmaskShadows.SpaceMaskMode);
+                                sb.AppendLine("  terrain ShadowMask submesh: verts=" + ((layerSubMesh2.mesh != null) ? layerSubMesh2.mesh.vertexCount : (-1)) + " disabled=" + layerSubMesh2.disabled + " finalized=" + layerSubMesh2.finalized);
                             }
                         }
                     }
@@ -159,35 +140,6 @@ namespace AsAboveSoBelow
             {
                 sb.AppendLine("forensics threw: " + ex2);
             }
-        }
-
-        [DebugAction("As above", "AB2: bisect - vanilla lighting instead of ours", false, false, false, false, false, 0, false, allowedGameStates = AllowedGameStates.PlayingOnMap)]
-        private static void V2ToggleVanillaLighting()
-        {
-            bool flag = (Patch_LightingOverlay_ABSuppressOnBanded.LetVanillaDraw = !Patch_LightingOverlay_ABSuppressOnBanded.LetVanillaDraw);
-            ABV2Debug.DrawBelowLighting = !flag;
-            Messages.Message("AB2 bisect: " + (flag ? "VANILLA lighting overlay drawing, ours off" : "ours drawing, vanilla suppressed"), MessageTypeDefOf.TaskCompletion, historical: false);
-            Log.Warning("[As above, So below] AB2 bisect: " + (flag ? "VANILLA lighting overlay drawing, ours off" : "ours drawing, vanilla suppressed"));
-            Find.CurrentMap?.mapDrawer?.RegenerateEverythingNow();
-        }
-
-        [DebugAction("As above", "AB2: bisect - cut overlay over void", false, false, false, false, false, 0, false, allowedGameStates = AllowedGameStates.PlayingOnMap)]
-        private static void V2ToggleOverlayOverVoid()
-        {
-            SectionLayer_ABBelowLighting.VoidCut = !SectionLayer_ABBelowLighting.VoidCut;
-            string text = (SectionLayer_ABBelowLighting.VoidCut ? "CUT (void undimmed)" : "OFF (shipped rule: the void dims with the sky)");
-            Messages.Message("AB2 bisect: overlay over void " + text, MessageTypeDefOf.TaskCompletion, historical: false);
-            Log.Warning("[As above, So below] AB2 bisect: overlay over void " + text);
-            Find.CurrentMap?.mapDrawer?.RegenerateEverythingNow();
-        }
-
-        [DebugAction("As above", "AB2: bisect - zero below lighting colours", false, false, false, false, false, 0, false, allowedGameStates = AllowedGameStates.PlayingOnMap)]
-        private static void V2ToggleZeroBelowLightingColors()
-        {
-            SectionLayer_ABBelowLighting.ZeroColors = !SectionLayer_ABBelowLighting.ZeroColors;
-            Messages.Message("AB2 bisect: below lighting colours " + (SectionLayer_ABBelowLighting.ZeroColors ? "ALL ZERO" : "normal"), MessageTypeDefOf.TaskCompletion, historical: false);
-            Log.Warning("[As above, So below] AB2 bisect: below lighting colours " + (SectionLayer_ABBelowLighting.ZeroColors ? "ALL ZERO" : "normal"));
-            Find.CurrentMap?.mapDrawer?.RegenerateEverythingNow();
         }
 
         private static IntVec3 FindProbeCell(Map map, ABBandMap b)

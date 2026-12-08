@@ -341,8 +341,7 @@ namespace AsAboveSoBelow
                     sb.AppendLine("water materials with _MapSize property: " + withProp
                         + " of " + total);
                 }
-                sb.AppendLine("drawTerrainWater=" + DebugViewSettings.drawTerrainWater
-                    + " belowWaterPass=" + ABV2Debug.DrawBelowWater);
+                sb.AppendLine("drawTerrainWater=" + DebugViewSettings.drawTerrainWater);
                 ABBandMap bands = map != null ? ABBands.CompOf(map) : null;
                 if (bands != null && bands.Banded)
                 {

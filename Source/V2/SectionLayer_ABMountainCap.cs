@@ -615,7 +615,7 @@ namespace AsAboveSoBelow
             // FogOfWar: fogged ore becoming visible ore (and vice versa) changes
             // whether this layer decorates the cell.
             relevantChangeTypes = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings
-                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowThings | (ulong)ABDefOf.AB_StackedRim;
+                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_StackedRim;
         }
 
         public override bool Visible => ABGuard.On(ABGuard.Rendering);

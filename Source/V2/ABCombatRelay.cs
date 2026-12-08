@@ -49,11 +49,8 @@ namespace AsAboveSoBelow
     /// else's coming in. From below that is "you are taking fire through that hole", which a
     /// tracer alone would not say.
     ///
-    /// ⚠ THIS FILE ALSO OWNS EVERY CROSS-BAND PROJECTILE'S DRAW, INCLUDING CASE A. The
-    /// see-below realtime pass is single-band by construction (§5's documented last corner),
-    /// so a shot two levels down was invisible from the top anyway. Handing all four cases
-    /// to one owner is what stops the two passes double-drawing - see the exclusion in
-    /// ABBelowDynamicDraw.DrawBelowRealtimeThings.
+    /// A round on a level below the view (case A) is drawn by that floor's stacked pass, so
+    /// this file draws only rounds above the view.
     /// </summary>
     [StaticConstructorOnStartup]
     public static class ABCombatRelay
@@ -460,30 +457,8 @@ namespace AsAboveSoBelow
                         continue;
                     }
 
-                    // CASE A: the round is on a level below the one being watched. Draw it
-                    // through the column, using the SHARED descent rule so it appears exactly
-                    // where the floor below is actually visible - and for any depth, not just
-                    // one band. With stacked rendering the round's own floor pass draws it.
-                    if (ABStacked.On)
-                    {
-                        continue;
-                    }
-                    IntVec3 projCell = e.proj.Position;
-                    IntVec3 above = bands.Translate(projCell, viewBand);
-                    if (!above.InBounds(map) || bands.InGutter(above))
-                    {
-                        continue;
-                    }
-                    if (!ABBands.TryResolveVisibleBelow(map, bands, above, out IntVec3 seen,
-                            out int drop))
-                    {
-                        continue;
-                    }
-                    if (bands.BandOf(seen) != e.band)
-                    {
-                        continue; // something opaque between us and it
-                    }
-                    DrawAt(e.proj, new Vector3(loc.x, loc.y, loc.z + drop));
+                    // CASE A: the round is on a level below the one being watched. Its own
+                    // floor's stacked pass draws it.
                 }
                 catch (Exception ex)
                 {
@@ -495,10 +470,9 @@ namespace AsAboveSoBelow
             DrawUnregisteredAbove(map, bands, viewBand);
         }
 
-        /// <summary>All three phases, for the reason spelled out in
-        /// ABBelowDynamicDraw.DrawBelowRealtimeThings: a thing culled from the camera's view
-        /// rect never gets EnsureInitialized or ParallelPreDraw from vanilla, yet its cached
-        /// render results stay flagged valid, so skipping a phase is how it draws stale.</summary>
+        /// <summary>All three phases: a thing culled from the camera's view rect never gets
+        /// EnsureInitialized or ParallelPreDraw from vanilla, yet its cached render results
+        /// stay flagged valid, so skipping a phase is how it draws stale.</summary>
         private static void DrawAt(Thing t, Vector3 loc)
         {
             t.DynamicDrawPhaseAt(DrawPhase.EnsureInitialized, loc);

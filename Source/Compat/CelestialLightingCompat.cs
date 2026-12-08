@@ -18,30 +18,13 @@ namespace AsAboveSoBelow
     /// light value, and nothing in this file may change that. Everything below moves vertex
     /// COLOURS on a mesh; no band-resolution result is ever fed back into a grid.
     ///
-    /// THE PROBLEM, IN TWO HALVES.
-    ///
-    /// 1. WE OWN THE LIGHTING OVERLAY AND THEY CANNOT REACH IT.
-    ///    Patch_LightingOverlay_ABSuppressOnBanded turns vanilla's overlay off for the WHOLE
-    ///    banded map, and SectionLayer_ABBelowLighting draws in its place - including on the
-    ///    surface band, since SourceIndex returns the cell itself where nothing shows through.
-    ///    Their two overlay passes are postfixes on SectionLayer_LightingOverlay.Regenerate,
-    ///    and our layer takes its geometry from the static Bake(...), which reaches
-    ///    GenerateLightingOverlay directly and never routes through Regenerate. So on a banded
-    ///    map their indoor occlusion and their lamp shadows were not merely wrong, they were
-    ///    ABSENT EVERYWHERE - painting a canvas nobody draws. We own the mesh, so we invoke
-    ///    them: OverlayPasses.IndoorSkyOcclusion (alpha) then VectorLightFill (rgb), which is
-    ///    their own documented order, folded into the tail of BuildColors.
-    ///
-    /// 2. THEIR OWN LAYERS DRAW, BUT SAMPLE THE SKY BAND.
-    ///    Night desaturation, eave shade and the sun-shadow mesh are not suppressed here, so
-    ///    they render - and resolve glow, roof, edifice and room at the cell they are drawing
-    ///    into. On a see-through cell that is open air: unroofed, empty, no room. Exactly the
-    ///    class of bug BuildColors exists to fix, in three more places.
-    ///
-    /// ONE HOOK FOR BOTH. Their CellResolver takes a cell-to-cell delegate, and every per-cell
-    /// read in all five consumers routes through it, so registering our band mapping once fixes
-    /// the independent layers AND makes the two passes we invoke resolve correctly. Null means
-    /// identity on their side, so an ordinary map is untouched.
+    /// Each floor is lit by vanilla's own lighting overlay (stacked rendering), so their
+    /// postfixes on SectionLayer_LightingOverlay.Regenerate run as on any map
+    /// (<see cref="OverlayExternallyOwned"/> is false). Their independent layers (night
+    /// desaturation, eave shade, sun-shadow mesh) resolve glow, roof, edifice and room through
+    /// their CellResolver, which is given the band mapping here so a cell reads the level that
+    /// shows through it. Untested in game since the copy layers were removed: how their
+    /// layers combine with a lower floor's image on open-air cells is unverified.
     /// </summary>
     [StaticConstructorOnStartup]
     public static class CelestialLightingCompat
@@ -50,12 +33,6 @@ namespace AsAboveSoBelow
 
         private const string ResolverType = "CelestialLighting.CellResolver";
         private const string PassesType = "CelestialLighting.OverlayPasses";
-
-        /// <summary>Their overlay passes, bound once. Null when Celestial Lighting is absent or
-        /// its API has moved.</summary>
-        private static Func<Map, CellRect, Color32[], bool> indoorSkyOcclusion;
-
-        private static Func<Map, CellRect, Color32[], bool> vectorLightFill;
 
         private static bool active;
 
@@ -139,11 +116,6 @@ namespace AsAboveSoBelow
             bandOf.SetValue(null, (Func<Map, IntVec3, int>)BandOf);
             externallyOwned.SetValue(null, (Func<Map, bool>)OverlayExternallyOwned);
 
-            indoorSkyOcclusion = (Func<Map, CellRect, Color32[], bool>)Delegate.CreateDelegate(
-                typeof(Func<Map, CellRect, Color32[], bool>), occlusion);
-            vectorLightFill = (Func<Map, CellRect, Color32[], bool>)Delegate.CreateDelegate(
-                typeof(Func<Map, CellRect, Color32[], bool>), fill);
-
             // Diagnostic reach-ins, best effort.
             Type fillPatch = AccessTools.TypeByName("CelestialLighting.Patch_VectorLightFill");
             logNextField = fillPatch == null ? null : AccessTools.Field(fillPatch, "LogNext");
@@ -151,16 +123,13 @@ namespace AsAboveSoBelow
 
             active = true;
             bindReport = "BOUND";
-            ABLog.Dev("Celestial Lighting compat: BOUND (cell resolver + 2 overlay passes)");
+            ABLog.Dev("Celestial Lighting compat: BOUND (cell resolver)");
         }
 
         /// <summary>
-        /// One-click chain report: did we bind, do we own the overlay here, what does the cell under
-        /// the mouse resolve to, and what do their two passes actually do to it.
-        ///
-        /// Arms their §20 dump and forces a whole-map rebuild so the dump fires on the next
-        /// regenerate - which on a banded map is the only way to see inside a pass that is invoked
-        /// from BuildColors rather than from their own postfix.
+        /// One-click chain report: did we bind, and what does the cell under the mouse resolve
+        /// to. Arms their §20 dump and forces a whole-map rebuild so the dump fires on the next
+        /// regenerate.
         /// </summary>
         [DebugAction("As above", "AB2: celestial lighting report",
             allowedGameStates = AllowedGameStates.PlayingOnMap)]
@@ -197,8 +166,6 @@ namespace AsAboveSoBelow
                     + "  (roofed cells keep full fill regardless of daylight)");
             }
 
-            ProbeSection(map, sb);
-
             if (logNextField != null && forceRebuild != null)
             {
                 logNextField.SetValue(null, true);
@@ -206,95 +173,13 @@ namespace AsAboveSoBelow
                 sb.AppendLine("  ARMED their §20 dump and forced a whole-map rebuild -"
                     + " look for a '[CelestialLighting §20 fill]' line next.");
             }
-            else
-            {
-                sb.AppendLine("  could not arm their §20 dump (logNext=" + (logNextField != null)
-                    + " forceRebuild=" + (forceRebuild != null) + ")");
-            }
 
             Log.Message(sb.ToString());
         }
 
         /// <summary>
-        /// ⚠ THE DECISIVE PROBE. Runs the exact pipeline the drawn mesh runs, on a throwaway copy of
-        /// the mouse cell's section, and prints that cell's centre vertex after each stage.
-        ///
-        /// ALPHA is sky cover: HIGHER = the overlay darkens the cell MORE. RGB is the light colour.
-        /// So "too dark" is a rising alpha or a falling RGB, and this says which stage did it - our
-        /// own colour pass, their §7b occlusion, or their §20 fill (which SUBTRACTS vanilla's
-        /// corner-wrap leak before adding its own fill, and can therefore darken as well as brighten).
-        /// </summary>
-        private static void ProbeSection(Map map, StringBuilder sb)
-        {
-            if (!active)
-            {
-                sb.AppendLine("  probe skipped: compat not bound");
-                return;
-            }
-
-            ABBandMap bands = ABBands.CompOf(map);
-            if (bands == null || !bands.Banded)
-            {
-                sb.AppendLine("  probe skipped: map is not banded");
-                return;
-            }
-
-            IntVec3 c = UI.MouseCell();
-            if (!c.InBounds(map))
-            {
-                sb.AppendLine("  probe skipped: mouse is off the map");
-                return;
-            }
-
-            try
-            {
-                CellRect rect = new CellRect(c.x / 17 * 17, c.z / 17 * 17, 17, 17);
-                rect.ClipInsideMap(map);
-
-                int w = rect.Width;
-                int h = rect.Height;
-                int firstCenterInd = (w + 1) * (h + 1);
-                int vi = firstCenterInd + (c.z - rect.minZ) * w + (c.x - rect.minX);
-
-                Color32[] probe = SectionLayer_ABBelowLighting.BuildColors(map, bands, rect);
-                if (vi < 0 || vi >= probe.Length)
-                {
-                    sb.AppendLine("  probe skipped: vertex index out of range");
-                    return;
-                }
-
-                sb.AppendLine("  PROBE at " + c + " (section " + rect.minX + "," + rect.minZ + ")");
-                sb.AppendLine("    AB colours alone : " + Fmt(probe[vi]));
-
-                bool wroteOcclusion = indoorSkyOcclusion(map, rect, probe);
-                sb.AppendLine("    after their §7b  : " + Fmt(probe[vi])
-                    + "   (wrote=" + wroteOcclusion + ")");
-
-                bool wroteFill = vectorLightFill(map, rect, probe);
-                sb.AppendLine("    after their §20  : " + Fmt(probe[vi])
-                    + "   (wrote=" + wroteFill + ")");
-                sb.AppendLine("    §20 wrote=False means the pass declined; the armed dump below says"
-                    + " which early return it took.");
-            }
-            catch (Exception e)
-            {
-                sb.AppendLine("  probe threw: " + e.Message);
-            }
-        }
-
-        private static string Fmt(Color32 col)
-        {
-            return "r=" + col.r + " g=" + col.g + " b=" + col.b + " a=" + col.a;
-        }
-
-        /// <summary>
         /// Cell -> the cell whose content is actually drawn there.
         ///
-        /// ⚠ MUST STAY IDENTICAL TO SectionLayer_ABBelowLighting.SourceIndex, INCLUDING
-        /// requireUnfogged: FALSE. Their passes write into the same vertex array ours does. If
-        /// this resolved a different cell than the colour underneath it, the lamp fill and the
-        /// glow it is correcting would describe two different levels and the disagreement would
-        /// show up as light that does not match the ground it lands on.
         /// </summary>
         private static IntVec3 ResolveCell(Map map, IntVec3 cell)
         {
@@ -334,53 +219,13 @@ namespace AsAboveSoBelow
             return bands.BandOf(cell);
         }
 
-        /// <summary>
-        /// True when this file will invoke their overlay passes itself, so their postfixes skip
-        /// vanilla's undrawn mesh.
-        ///
-        /// ⚠ ABGuard.Rendering IS PART OF THE PREDICATE ON PURPOSE, AND IT IS MUTABLE. When the
-        /// guard trips, Patch_LightingOverlay_ABSuppressOnBanded stops suppressing and vanilla's
-        /// overlay becomes visible again - so ownership genuinely returns to them and their
-        /// postfixes must resume. This is safe in a way the deleted "skip vanilla's bake" prefix
-        /// was NOT: we never skip the bake, so vanilla's mesh is always fully baked and valid.
-        /// The worst case after a guard trip is a correctly-lit overlay missing their decoration
-        /// until the next section dirty, not the empty mesh that trap produced.
-        /// </summary>
+        /// <summary>Whether this mod draws its own lighting overlay instead of vanilla's, so
+        /// their postfixes should skip vanilla's. Never since stacked rendering: every floor
+        /// uses vanilla's overlay.</summary>
         private static bool OverlayExternallyOwned(Map map)
         {
-            return active && ABGuard.On(ABGuard.Rendering) && ABBands.Banded(map);
+            return false;
         }
 
-        /// <summary>
-        /// Fold their two overlay contributions into our vertex colours. Called from the tail of
-        /// BuildColors with the finished array.
-        ///
-        /// Order is theirs: indoor occlusion (ALPHA only) then vector light fill (RGB only).
-        /// They are channel-disjoint, so the order is documented rather than load-bearing - but
-        /// it is pinned here for the same reason it is pinned there: a future edit to either that
-        /// started touching the other's channel would fail silently and intermittently.
-        ///
-        /// Exceptions are swallowed per call rather than tripping ABGuard.Rendering: a fault in
-        /// a cosmetic third-party pass should cost that pass, not our whole below-view.
-        /// </summary>
-        public static void ApplyOverlayPasses(Map map, CellRect rect, Color32[] colors)
-        {
-            if (!active || map == null || colors == null)
-            {
-                return;
-            }
-            try
-            {
-                indoorSkyOcclusion(map, rect, colors);
-                vectorLightFill(map, rect, colors);
-            }
-            catch (Exception e)
-            {
-                active = false;
-                Log.ErrorOnce(ABLog.Tag + " Celestial Lighting overlay pass threw; their overlay"
-                    + " contributions are disabled for this session. Our lighting is unaffected. "
-                    + e, 762195898);
-            }
-        }
     }
 }

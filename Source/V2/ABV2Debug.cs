@@ -2,32 +2,9 @@ using Verse;
 
 namespace AsAboveSoBelow
 {
-    /// <summary>
-    /// V2 render bisect switches.
-    ///
-    /// The below-shadow geometry is provably present (finalized SunShadowFade submesh, 220
-    /// verts, render queue 3175 - above terrain at ~2340 and plants at 2900) and still does
-    /// not draw. Emission, ordering and bounds are therefore all ruled out, which leaves
-    /// something else in the see-below stack occluding it.
-    ///
-    /// These let the pieces be switched off independently at runtime so one launch
-    /// identifies the occluder instead of another round of theorising.
-    /// </summary>
+    /// <summary>Dev tracing switches.</summary>
     public static class ABV2Debug
     {
-        public static bool DrawBelowTerrain = true;
-
-        public static bool DrawBelowThings = true;
-
-        public static bool DrawBelowAirMask = true;
-
-        public static bool DrawBelowLighting = true;
-
-        /// <summary>The below-band WATER DEPTH pass (SectionLayer_ABBelowWatergen). Off makes
-        /// water seen from an upper level vanish again, which is the confirmation that the
-        /// depth pass - not masking or translation - is what was missing.</summary>
-        public static bool DrawBelowWater = true;
-
         // NOTE: BandWaterGlobals lived here - a toggle for republishing the water shader's
         // _MapSize as one Slot instead of the whole stack. It was DISPROVED in one launch
         // (banding the global is what makes water run north-south; vanilla's value is
@@ -76,7 +53,7 @@ namespace AsAboveSoBelow
 
         public static string StateSummary()
         {
-            return "terrain=" + DrawBelowTerrain + " things=" + DrawBelowThings + " airMask=" + DrawBelowAirMask + " lighting=" + DrawBelowLighting + " belowWater=" + DrawBelowWater + " massFieldFade=" + SectionLayer_ABMountainCap.MassFieldFadeEnabled + " massDepthCut=" + SectionLayer_ABMountainCap.MassDepthCutEnabled + " rockRootFill=" + SectionLayer_ABRockRootFill.Enabled + " ledgeRockTile=" + SectionLayer_ABMountainCap.LedgeRockTile + " cornerFillers=" + SectionLayer_ABMountainCap.CornerFillersEnabled + " stoneBorder=" + SectionLayer_ABMountainCap.StoneBorderRule + " southStretch=" + SectionLayer_ABMountainCap.SouthFillerStretch + " shadowFix=" + SectionLayer_ABRockRootFill.ShadowFixActive;
+            return "massFieldFade=" + SectionLayer_ABMountainCap.MassFieldFadeEnabled + " rockRootFill=" + SectionLayer_ABRockRootFill.Enabled + " ledgeRockTile=" + SectionLayer_ABMountainCap.LedgeRockTile + " cornerFillers=" + SectionLayer_ABMountainCap.CornerFillersEnabled + " stoneBorder=" + SectionLayer_ABMountainCap.StoneBorderRule + " southStretch=" + SectionLayer_ABMountainCap.SouthFillerStretch + " shadowFix=" + SectionLayer_ABRockRootFill.ShadowFixActive;
         }
         internal static bool TracingAllowed => ABMod.Settings != null && ABMod.Settings.verboseLogging;
 

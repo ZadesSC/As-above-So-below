@@ -8,62 +8,21 @@ using Verse;
 namespace AsAboveSoBelow
 {
     /// <summary>
-    /// FLECKS SEEN FROM ABOVE - AND, SINCE WINDOW 4b, FROM BELOW.
+    /// Flecks on a floor above the viewed one (a muzzle flash at an opening, impact sparks,
+    /// smoke from a shot fired overhead) are copied down onto the viewed floor where the
+    /// ceiling between is open air all the way (ABShaft.ColumnOpen, the ballistics rule).
+    /// Flecks below the viewed floor need nothing: stacked rendering draws each floor's
+    /// flecks in that floor's image.
     ///
-    /// ⚠ THE BELOW VIEW HAS THREE EMITTERS, NOT TWO, AND THIS IS THE THIRD.
-    ///   1. the map mesh      -> SectionLayer_ABBelowV2 and friends (static things, terrain)
-    ///   2. dynamic draws     -> ABBelowDynamicDraw (pawns, then realtime things, which was
-    ///                           itself a late discovery - see its own banner)
-    ///   3. FLECKS            -> map.flecks (FleckManager), reached by NEITHER of the above.
-    /// Flecks are not Things. They are lightweight structs owned by FleckSystems and drawn by
-    /// FleckManager's own batch, so they are invisible to the thing-based mirror no matter how
-    /// complete that mirror becomes. Reported as "you can't see horseshoes being thrown from
-    /// upper layers"; `Horseshoe` is a FleckDef, and so are sparks, dust puffs, water splashes,
-    /// smoke and most of what used to be a Mote before 1.3.
+    /// The copy is made at creation, with the spawn position moved by the floors' offset: a
+    /// fleck's draw position is computed inside its system, so there is no seam to move one
+    /// at draw time. The common case (a fleck on the viewed floor) returns after one compare.
     ///
-    /// ⚠ MIRROR AT THE PRODUCER, NOT AT THE DRAW. A fleck's draw position is computed inside
-    /// its system from state we do not own, and the systems batch their meshes - there is no
-    /// seam to offset a single fleck at draw time. Duplicating the CREATION with an offset
-    /// spawn position is the "patch the producer / wrap the data" shape, and it costs one
-    /// extra fleck rather than a second draw pass.
-    ///
-    /// ⚠ AND IT IS GATED ON THE VIEW BAND, WHICH IS WHAT MAKES IT AFFORDABLE. CreateFleck is
-    /// a high-frequency method, and §36e's lesson is that a hot patch's cost is DISPATCH x
-    /// CALL COUNT, not its body. A fleck is only ever worth mirroring if the player is looking
-    /// at a band ABOVE it right now, so the gate is an int compare that rejects the entire
-    /// common case (viewing the band the fleck is on) before touching terrain. Mirroring
-    /// unconditionally to every see-through band above would triple or quadruple every surface
-    /// fleck on a sky stack, permanently, for something nobody is looking at.
-    ///
-    /// ⚠ ONE DESCENT RULE. Whether the fleck is actually visible from the view band is asked
-    /// with ABBands.TryResolveVisibleBelow, never with a hand-rolled `- Slot` step - that
-    /// single-step mistake is documented as having been made eight times, most recently as
-    /// index arithmetic that a grep for "- Slot" could not catch.
-    ///
-    /// The mirror is a SHORT-LIVED COSMETIC COPY: flecks last well under a second, so a level
-    /// switch mid-flight leaves at worst one stale puff, and no state needs reconciling.
-    ///
-    /// ⚠ THE UPWARD HALF (added with cross-level combat, at the user's request): a fleck on a
-    /// band ABOVE the view - a muzzle flash at an opening, impact sparks on a sky-band raider,
-    /// smoke from a shot fired overhead - mirrors DOWN through the holes in the ceiling. The
-    /// predicate is ABShaft.ColumnOpen, the ballistics rule, NOT TryResolveVisibleBelow: that
-    /// method looks DOWN a column and accepts AB_WallTop (seeing a wall top is legitimate),
-    /// but looking UP through your own ceiling requires strict open air the whole way. Same
-    /// pair of rules, same one copy each, as the projectile and skyfaller relays.
-    ///
-    /// ⚠ §95 SEAM MOVE (rule 16 extended): FleckManager.CreateFleck is NOT the only
-    /// creation seam. Owlchemist's SimpleFX family caches the FleckSystem and calls
-    /// system.CreateFleck DIRECTLY (chimney smoke was invisible cross-band). The concrete
-    /// body every path funnels through is FleckSystemBase&lt;TFleck&gt;.CreateFleck - a
-    /// CLOSED-GENERIC method per TFleck struct, so there is no single MethodInfo to patch.
-    /// ABFleckMirrorBoot therefore enumerates every fleckSystemClass in the DefDatabase at
-    /// startup, resolves each class's concrete CreateFleck (walking up to its closed base),
-    /// dedupes by MethodInfo and patches each - vanilla, BloodAnimations, and any modded
-    /// system alike. The manager-level patch is GONE (both seams live = double mirror);
-    /// it survives only as ABFleckMirror.PostfixManager, the rule-33 fallback installed
-    /// when enumeration patches NOTHING. Binding is positional (__0) because
-    /// FleckSystemBase names the parameter "creationData" while the abstract declares
-    /// "fleckData" - and a modded override could pick anything.
+    /// FleckManager.CreateFleck is not the only creation path: SimpleFX caches a FleckSystem
+    /// and calls its CreateFleck directly. Every path ends in FleckSystemBase&lt;TFleck&gt;.CreateFleck,
+    /// a closed generic per fleck struct, so ABFleckMirrorBoot patches each concrete system
+    /// class found on a FleckDef, and falls back to the manager method when that patches
+    /// nothing. The argument is bound by position (__0) because the parameter names differ.
     /// </summary>
     public static class ABFleckMirror
     {
@@ -72,10 +31,10 @@ namespace AsAboveSoBelow
         [ThreadStatic]
         private static bool mirroring;
 
-        /// <summary>Flecks that reached the visibility test (player was looking from above).</summary>
+        /// <summary>Flecks above the viewed floor that reached the visibility test.</summary>
         public static int considered;
 
-        /// <summary>Flecks actually duplicated onto the view band.</summary>
+        /// <summary>Flecks copied onto the viewed floor.</summary>
         public static int mirrored;
 
         [ABGameReset]
@@ -136,6 +95,11 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
+                // A fleck below the view is drawn in its own floor's image.
+                if (viewBand > srcBand)
+                {
+                    return;
+                }
                 considered++;
 
                 int dz = (viewBand - srcBand) * bands.Slot;
@@ -144,28 +108,11 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
-                if (viewBand > srcBand)
+                // Looking up at it: visible only through a strictly open ceiling column.
+                if (bands.InGutter(cell)
+                    || !ABShaft.ColumnOpen(map, bands, cell, srcBand, viewBand))
                 {
-                    if (ABStacked.On)
-                    {
-                        return; // stacked rendering draws it in its own floor's image
-                    }
-                    // Looking DOWN at it: is this fleck's cell the one the player actually
-                    // sees through that column? The shared descent rule answers.
-                    if (!ABBands.TryResolveVisibleBelow(map, bands, viewCell,
-                            out IntVec3 below, out int _) || below != cell)
-                    {
-                        return;
-                    }
-                }
-                else
-                {
-                    // Looking UP at it: visible only through a strictly open ceiling column.
-                    if (bands.InGutter(cell)
-                        || !ABShaft.ColumnOpen(map, bands, cell, srcBand, viewBand))
-                    {
-                        return;
-                    }
+                    return;
                 }
 
                 FleckCreationData d = fleckData;

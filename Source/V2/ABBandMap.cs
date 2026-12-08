@@ -562,7 +562,6 @@ namespace AsAboveSoBelow
             base.MapRemoved();
             Patch_MixedBiome_ABBandBiomeAt.Forget();
             ABBands.ForgetMemo();
-            ABBelowForeignLayers.ReleaseAll(map);
         }
 
         public override void ExposeData()

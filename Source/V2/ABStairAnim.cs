@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Threading;
 using HarmonyLib;
 using RimWorld;
 using UnityEngine;
@@ -209,25 +208,11 @@ namespace AsAboveSoBelow
         // ⚠ A SILENT EARLY-RETURN IS INDISTINGUISHABLE FROM AN UNIMPLEMENTED FEATURE (§14).
         internal static int PopsStarted;
         internal static int CarriesSeen;
-        internal static int AnimFramesApplied;
-        internal static int CacheVetoes;
-
-        internal static void NoteAnimApplied()
-        {
-            Interlocked.Increment(ref AnimFramesApplied);
-        }
-
-        internal static void NoteCacheVeto()
-        {
-            Interlocked.Increment(ref CacheVetoes);
-        }
 
         internal static string CountersLine()
         {
             return "transit clips: started " + PopsStarted
                 + ", carried " + CarriesSeen
-                + ", anim frames " + AnimFramesApplied
-                + ", cache vetoes " + CacheVetoes
                 + ", live " + clips.Count;
         }
 
@@ -519,7 +504,7 @@ namespace AsAboveSoBelow
         /// already at the destination", which gated the see-below pass and the name label.
         /// With the delay un-inverted that state cannot occur: during the entry half the
         /// pawn IS at the origin, and after the carry it IS at the destination. Kept so the
-        /// two call sites in ABBelowDynamicDraw and the label patch need no edit, and named
+        /// label patch needs no edit, and named
         /// here rather than deleted silently so the next reader knows it is answered, not
         /// forgotten (§14).
         /// </summary>

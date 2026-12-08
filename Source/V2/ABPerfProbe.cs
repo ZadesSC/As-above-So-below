@@ -10,7 +10,7 @@ namespace AsAboveSoBelow
 {
     /// <summary>
     /// PERF COUNTERS for the two survey-identified unknowns (§32f request count, §34f flood
-    /// cost) plus the render-side burst axis (mirrored regens, below pawn pass). Everything
+    /// cost) plus render-side counters (overlay pass, layer regenerations). Everything
     /// here is OBSERVE-ONLY: no counter may sit on a decision path, and no patch in this
     /// file targets a per-frame method - only per-regen, per-search and per-request ones.
     ///
@@ -165,38 +165,6 @@ namespace AsAboveSoBelow
 
         // ---- render side -----------------------------------------------------
 
-        // Below dynamic pass (ABBelowDynamicDraw.DrawBelowPawns), fed inline.
-        public static int belowFrames;
-
-        public static long belowTicksTotal;
-
-        public static long belowTicksMax;
-
-        public static long belowConsideredSum;
-
-        public static long belowDrawnSum;
-
-        public static long belowRealtimeSum;
-
-        public static int belowDrawnMaxPerFrame;
-
-        public static void NoteBelowPass(int considered, int drawn, int realtime, long elapsed)
-        {
-            belowFrames++;
-            belowConsideredSum += considered;
-            belowDrawnSum += drawn;
-            belowRealtimeSum += realtime;
-            belowTicksTotal += elapsed;
-            if (elapsed > belowTicksMax)
-            {
-                belowTicksMax = elapsed;
-            }
-            if (drawn > belowDrawnMaxPerFrame)
-            {
-                belowDrawnMaxPerFrame = drawn;
-            }
-        }
-
         // Below overlay pass (Patch_ThingOverlays_ABBelow), fed inline.
         public static int overlayPasses;
 
@@ -217,34 +185,6 @@ namespace AsAboveSoBelow
             }
         }
 
-        // Dirty mirror (Patch_MapDrawer_ABMirrorDirtyUp), fed inline.
-        public static int mirrorCalls;
-
-        public static long mirrorSteps;
-
-        private static int mirrorTick = -1;
-
-        private static int mirrorStepsThisTick;
-
-        public static int mirrorMaxStepsPerTick;
-
-        public static void NoteMirror(int steps)
-        {
-            mirrorCalls++;
-            mirrorSteps += steps;
-            int t = Find.TickManager != null ? Find.TickManager.TicksGame : 0;
-            if (t != mirrorTick)
-            {
-                mirrorTick = t;
-                mirrorStepsThisTick = 0;
-            }
-            mirrorStepsThisTick += steps;
-            if (mirrorStepsThisTick > mirrorMaxStepsPerTick)
-            {
-                mirrorMaxStepsPerTick = mirrorStepsThisTick;
-            }
-        }
-
         // Section layer regenerations, attributed per layer type by the Harmony patch below.
         public const int SlotThingsGeneral = 0;
 
@@ -252,34 +192,19 @@ namespace AsAboveSoBelow
 
         public const int SlotTerrainVanilla = 2;
 
-        public const int SlotBelowV2 = 3;
+        public const int SlotMountainCap = 3;
 
-        public const int SlotMountainCap = 4;
+        public const int SlotRockRootFill = 4;
 
-        public const int SlotLighting = 5;
-
-        public const int SlotShadows = 6;
-
-        public const int SlotEdgeShadows = 7;
-
-        public const int SlotSnow = 8;
-
-        public const int SlotBelowWatergen = 9;
-
-        public const int LayerSlotCount = 10;
+        public const int LayerSlotCount = 5;
 
         public static readonly string[] LayerNames =
         {
             "ThingsGeneral (vanilla atlas)",
             "Things other (vanilla)",
             "Terrain (vanilla, incl. watergen)",
-            "AB BelowV2",
             "AB MountainCap",
-            "AB BelowLighting",
-            "AB BelowShadows",
-            "AB BelowEdgeShadows",
-            "AB BelowSnow",
-            "AB BelowWatergen",
+            "AB RockRootFill",
         };
 
         public static readonly long[] layerRegens = new long[LayerSlotCount];
@@ -306,50 +231,15 @@ namespace AsAboveSoBelow
         {
             var sb = new StringBuilder();
             sb.AppendLine("AB2 RENDER PERF REPORT");
-            sb.AppendLine("  below dynamic pass: " + belowFrames + " frames, "
-                + Ms(belowTicksTotal) + " ms total, avg " + Avg(belowTicksTotal, belowFrames)
-                + ", worst frame " + Ms(belowTicksMax));
-            sb.AppendLine("    pawns below-band considered " + belowConsideredSum
-                + ", drawn " + belowDrawnSum + " (max " + belowDrawnMaxPerFrame
-                + " in one frame), realtime things drawn " + belowRealtimeSum);
-            // ⚠ READ THESE THREE LINES TOGETHER, IN ORDER.
-            //   blitted   = the cache actually fired (measured at the draw call).
-            //   permitted = we allowed it; permitted MINUS blitted is VANILLA's veto share
-            //               (zoom threshold, carrying, crawling, animation, hediff material)
-            //               and is the only way to see whether the 4K zoom gate is binding.
-            //   vetoed    = our own gates, broken out by reason below. None of them are
-            //               failures: gear and stair animation are fidelity decisions, and
-            //               the budget lines are deliberate spike control.
-            long verdicts = ABBelowRenderCache.permittedSum + ABBelowRenderCache.vetoedSum;
-            sb.AppendLine("    below pawn cache: " + ABBelowRenderCache.blittedSum
-                + " blitted, " + ABBelowRenderCache.permittedSum + " permitted, "
-                + ABBelowRenderCache.vetoedSum + " vetoed by us"
-                + (verdicts > 0
-                    ? " (" + ((float)ABBelowRenderCache.blittedSum / verdicts).ToStringPercent()
-                        + " of all below draws blitted)"
-                    : ""));
-            sb.AppendLine("      vanilla vetoes after we permitted: "
-                + Math.Max(0L, ABBelowRenderCache.permittedSum - ABBelowRenderCache.blittedSum)
-                + "  (zoom threshold / carrying / crawling / animation)");
-            sb.AppendLine("      our vetoes: gear " + ABBelowRenderCache.vetoGear
-                + ", non-humanlike " + ABBelowRenderCache.vetoNonHumanlike
-                + ", stair anim " + ABBelowRenderCache.vetoStairAnim
-                + ", cold-fill budget " + ABBelowRenderCache.vetoColdBudget
-                + ", rebake budget " + ABBelowRenderCache.vetoRebakeBudget
-                + ", disabled " + ABBelowRenderCache.vetoOff);
             sb.AppendLine("  below overlay pass: " + overlayPasses + " repaints, scanned "
                 + overlayScannedSum + " overlay things, " + Ms(overlayTicksTotal)
                 + " ms total, worst " + Ms(overlayTicksMax));
-            // The THIRD emitter (ABBelowFlecks). `considered` counts flecks that survived the
-            // view-band gate; `mirrored` counts those actually visible from above. considered
-            // staying 0 while looking DOWN a level means the gate is wrong, not that the map
-            // is quiet - that distinction is the whole reason both numbers are printed.
-            sb.AppendLine("  below flecks: " + ABFleckMirror.mirrored
+            // Flecks from floors above the view (ABBelowFlecks): considered passed the view
+            // gate, mirrored were seen through an open ceiling.
+            sb.AppendLine("  flecks from above: " + ABFleckMirror.mirrored
                 + " mirrored of " + ABFleckMirror.considered
-                + " considered (0/0 = never viewed a band from above)");
-            sb.AppendLine("  dirty mirror: " + mirrorCalls + " mirrored dirties, "
-                + mirrorSteps + " section-cells stepped, max " + mirrorMaxStepsPerTick
-                + " steps in one tick");
+                + " considered (0/0 = never viewed a band from below)");
+            sb.AppendLine("  rim signals: " + Patch_MapDrawer_ABStackedRimSignal.StackedMirrors);
             sb.AppendLine("  steady-effects melt patch (§36e-C1): "
                 + (ABBandSnowPatchLifetime.Installed ? "INSTALLED" : "not installed")
                 + " (installs " + ABBandSnowPatchLifetime.installs
@@ -368,34 +258,10 @@ namespace AsAboveSoBelow
 
         public static void ResetRender()
         {
-            belowFrames = 0;
-            belowTicksTotal = 0;
-            belowTicksMax = 0;
-            belowConsideredSum = 0;
-            belowDrawnSum = 0;
-            belowRealtimeSum = 0;
-            belowDrawnMaxPerFrame = 0;
             overlayPasses = 0;
             overlayTicksTotal = 0;
             overlayTicksMax = 0;
             overlayScannedSum = 0;
-            mirrorCalls = 0;
-            mirrorSteps = 0;
-            mirrorTick = -1;
-            mirrorStepsThisTick = 0;
-            mirrorMaxStepsPerTick = 0;
-            // The cache verdict counters live on ABBelowRenderCache but reset with the rest
-            // of the render side: a split reset is how you end up comparing a fresh blit
-            // count against a cumulative veto count and concluding something false.
-            ABBelowRenderCache.permittedSum = 0;
-            ABBelowRenderCache.blittedSum = 0;
-            ABBelowRenderCache.vetoedSum = 0;
-            ABBelowRenderCache.vetoOff = 0;
-            ABBelowRenderCache.vetoNonHumanlike = 0;
-            ABBelowRenderCache.vetoStairAnim = 0;
-            ABBelowRenderCache.vetoGear = 0;
-            ABBelowRenderCache.vetoColdBudget = 0;
-            ABBelowRenderCache.vetoRebakeBudget = 0;
             for (int i = 0; i < LayerSlotCount; i++)
             {
                 layerRegens[i] = 0;
@@ -489,12 +355,8 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// Times section layer regenerations - vanilla's Things (the 1.6 atlas bake) and
-    /// Terrain, plus every AB below layer. This is the §B1 decision input: how much of the
-    /// regen volume on a banded map is vanilla layers rebuilt by MIRRORED dirties for
-    /// content they cannot render. The stress actions isolate causality (a dirty storm on
-    /// an untouched band means every above-band regen it triggers is mirror-caused); these
-    /// counters supply magnitude.
+    /// Times section layer regenerations on banded maps: vanilla's Things (the atlas bake)
+    /// and Terrain, and the mod's rim art layers.
     ///
     /// ⚠ Regenerate IS NOT A HOT METHOD - it runs per dirty section, not per frame - so a
     /// Harmony prefix/postfix pair here is cheap. Do not extend this pattern to DrawLayer,
@@ -513,26 +375,17 @@ namespace AsAboveSoBelow
             // their base's declared method, so two patches cover the whole family.
             yield return AccessTools.DeclaredMethod(typeof(SectionLayer_Things), "Regenerate");
             yield return AccessTools.DeclaredMethod(typeof(SectionLayer_Terrain), "Regenerate");
-            // The terrain, snow, and sand projections share one regeneration entry point.
+            // SectionLayer_ABRockRootFill regenerates through its base.
             yield return AccessTools.DeclaredMethod(typeof(ABProjectedSectionLayer), "Regenerate");
             yield return AccessTools.DeclaredMethod(typeof(SectionLayer_ABMountainCap), "Regenerate");
-            yield return AccessTools.DeclaredMethod(typeof(SectionLayer_ABBelowLighting), "Regenerate");
-            yield return AccessTools.DeclaredMethod(typeof(SectionLayer_ABBelowShadows), "Regenerate");
-            yield return AccessTools.DeclaredMethod(typeof(SectionLayer_ABBelowEdgeShadows), "Regenerate");
-            yield return AccessTools.DeclaredMethod(typeof(SectionLayer_ABBelowWatergen), "Regenerate");
         }
 
         private static int SlotFor(SectionLayer layer)
         {
             switch (layer)
             {
-                case SectionLayer_ABBelowV2 _: return ABPerfStats.SlotBelowV2;
                 case SectionLayer_ABMountainCap _: return ABPerfStats.SlotMountainCap;
-                case SectionLayer_ABBelowLighting _: return ABPerfStats.SlotLighting;
-                case SectionLayer_ABBelowShadows _: return ABPerfStats.SlotShadows;
-                case SectionLayer_ABBelowEdgeShadows _: return ABPerfStats.SlotEdgeShadows;
-                case SectionLayer_ABBelowSnow _: return ABPerfStats.SlotSnow;
-                case SectionLayer_ABBelowWatergen _: return ABPerfStats.SlotBelowWatergen;
+                case SectionLayer_ABRockRootFill _: return ABPerfStats.SlotRockRootFill;
                 case SectionLayer_ThingsGeneral _: return ABPerfStats.SlotThingsGeneral;
                 case SectionLayer_Things _: return ABPerfStats.SlotThingsOther;
                 case SectionLayer_Terrain _: return ABPerfStats.SlotTerrainVanilla;

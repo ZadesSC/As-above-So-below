@@ -34,7 +34,7 @@ namespace AsAboveSoBelow
     /// under thick roof (deep interior fogged like an unexplored vanilla mountain),
     /// plateau = stone/gravel/soil by noise. Outside the mass: constructed roof below ->
     /// rooftop, natural roof below -> mountain cap, nothing below -> open air (which is
-    /// what SectionLayer_ABBelowV2 renders the level below through).
+    /// what the level below shows through).
     ///
     /// NOT PORTED from V1: outcrop mounts and hidden-valley breaching. Both are additive
     /// polish on top of this classification and can be layered in later.
