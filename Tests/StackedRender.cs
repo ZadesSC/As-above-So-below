@@ -20,12 +20,12 @@ using Verse.AI.Group;
 // "scenario", fixtureContract mirrors StackedFixture.Contract, initialWorldRecipe "finite-no-pawn-v2",
 // progression {"mode": "native-frames-v1", "frameLimit": 100000, "wallSeconds": 590}, and run with --ticks 99000.
 //
-// One scenario, aasb.stacked-render; parameter "set" picks the parts (comma separated), parameter "mode" is
-// "stacked" (default) or "copies" (the old copy layers, for comparison).
+// One scenario, aasb.stacked-render; parameter "set" picks the parts (comma separated).
 //
 //   check     The renderer check passed and the feature sits ahead of the host's map feature. With
 //             expectCheck=fail (the 4985 game) the check must fail, name what is missing, show a message, and
-//             draw nothing below.
+//             draw nothing below. On 4985 the harness stops the run at its startup log review, on the
+//             check's error, before this case runs; that logged error is the evidence.
 //   hidden    A change under a solid upper floor gives no difference from above; the same change under an
 //             opening does. Terrain, paint, pollution (Biotech), building, wall, item, snow, water, plant, pawn,
 //             seen from +1 and +3.
@@ -34,15 +34,19 @@ using Verse.AI.Group;
 //             opened). Every state of each layout must look the same from above.
 //   edits     A change below an opening shows from +1, +2 and +3 on the second frame, and dirties nothing on
 //             the floors above except the rim-art signal.
+//   keep      With section items kept (warmed first), a change below an opening shows from +1, +2 and +3
+//             on the second frame: terrain, wall, item, paint, pollution (Biotech), snow, water, plant.
+//   soak      Many view moves and edits: kept entries, items and item sets stay bounded (counts reported).
 //   inst      Draws issued one by one and as instanced batches show at every depth, including a batch with one
 //             instance in the opening and another far away.
 //   weather   Rain and snow are drawn once (by the viewed floor); no lower floor's image gets a sky overlay,
 //             the band curtain or an image quad.
 //   shadows   Sun shadows on a lower floor seen through an opening match its direct view at 07, 12 and 17 h,
 //             with walls just outside the opening as casters.
-//   switch    (Odyssey) Torrential rain, then copies and back to stacked: the lower floor still shows.
-//   life      Images are released with no opening in view, in planet view, on another map and when stacked is
-//             switched off; a resize replaces them.
+//   switch    (Odyssey) Torrential rain, then a settings save: the lower floor still shows.
+//   life      Images are released with no opening in view, in planet view, on another map and when the
+//             rendering kill switch is tripped; a resize replaces them. Kept section items are dropped on
+//             the map change and the resize.
 //   interact  Click-through, selection, overlays, lift-target highlight, fleck mirror up and not down.
 //   brackets  The selection bracket and the targeting highlight of a thing below an opening draw over it (pixels).
 //   glow      Campfires (day and night), sun lamps (day) and standing lamps (night) below an opening are as
@@ -51,17 +55,21 @@ using Verse.AI.Group;
 //             view: the drop shadow darkens only the edge cell, the dim follows the depth.
 //   paint     Two cells painted the same RGB, one with alpha 0 and one with 1/255, look the same through an
 //             opening as directly (the image's alpha must not drop pixels).
-//   modesave  Switching modes through the settings save while another map is current leaves this map as a
-//             fresh rebuild would, both ways; switching away and back before the save does not rebuild; and
-//             switching away and back with frames drawn in between leaves no floor stale.
+//   settings  A settings save and a paint change while another map is current leave this map as a fresh
+//             rebuild would; the save drops kept section items.
+//   oldsettings A settings file from before 1b (stackedRender, belowPawnCache) loads without errors and keeps
+//             the dim settings.
 //   rim       A +2 ledge's fill follows a ground change seen through +1's open air, and every section within
 //             reach on every floor that can see a change gets the rim signal.
 //   outer     Another caller's capture during the frame keeps its draws and the frame's lower passes.
 //   water     Deep, shallow and moving water and a shore below an opening, against the direct view (reported).
-//   shadowfar Sun shadows from casters in sections only the lower pass's own shadow rect selects. Parameter
-//             nosunpatch=1 removes the rect fix to show the check failing without it.
+//   shadowfar Sun shadows from casters in sections only the lower pass's own shadow rect selects: the query
+//             returns the pass's rect, and the opening matches the direct view. The pixels are also taken
+//             with the fix out (reported; they don't differ, see the step). Parameter nosunpatch=1 removes
+//             the fix for the whole run.
 //   media     Screenshots for review (no checks).
-//   perf      Main-thread cost per frame, stacked against copies, at normal and full zoom-out from +1/+2/+3.
+//   perf      Main-thread cost per frame at normal and full zoom-out from +1/+2/+3, with kept section items
+//             ("kept") and without ("live").
 public sealed class StackedFixture : FixtureProvider
 {
     public override FixtureContract Contract => new FixtureContract
@@ -90,9 +98,6 @@ public sealed class StackedFixture : FixtureProvider
     public override void Setup(Context c)
     {
         var settings = ABMod.Settings;
-        // On a build that fails the renderer check, stay off until the scenario turns stacked
-        // rendering on, so the failure lands inside the case.
-        if (c.Parameter("expectCheck", "pass") == "fail") settings.stackedRender = false;
         bool old = settings.multiLevel;
         settings.multiLevel = false;
         try
@@ -300,6 +305,15 @@ public static class StackedTiming
 {
     public static long mapUpdate, frameCapture, hostCapture;
     static bool installed;
+
+    /// <summary>The speed the perf steps want. The host's frame callback sets Normal after the
+    /// scenario's own callback, so this is reapplied just before the game ticks.</summary>
+    public static TimeSpeed speed = TimeSpeed.Normal;
+
+    static void PreTick(TickManager __instance)
+    {
+        if (speed != TimeSpeed.Normal) __instance.CurTimeSpeed = speed;
+    }
     public static string presentMode = "", notes = "";
 
     public static void Install(Context c)
@@ -309,6 +323,7 @@ public static class StackedTiming
         var h = new Harmony("aasb.stacked-render.timing");
         h.Patch(AccessTools.Method(typeof(Map), nameof(Map.MapUpdate)), prefix: new HarmonyMethod(typeof(StackedTiming), nameof(Pre)),
             postfix: new HarmonyMethod(typeof(StackedTiming), nameof(PostMap)));
+        h.Patch(AccessTools.Method(typeof(TickManager), nameof(TickManager.TickManagerUpdate)), prefix: new HarmonyMethod(typeof(StackedTiming), nameof(PreTick)));
         try
         {
             Type fr = AccessTools.TypeByName("Waylith.Rendering.FrameRenderer");
@@ -410,26 +425,14 @@ public sealed class StackedRender : Rwtf.Scenario
     int index, phase, frame, writeFrames, sampled;
     string writing;
     long tickAbs;
-    bool copies;
 
     IntVec3 Up(IntVec3 p, int k) => p + step * k;
     void Check(string label, bool pass, object data = null) { checks.Add((label, pass, data)); c.Event("stacked-check", new { label, pass, data }); }
     string Shot(string name) => Path.Combine(c.Output, name + ".png");
     void Add(StackedStep s) { steps.Add(s); }
-    // Through the settings save, as the checkbox does. Reflection keeps the adapter runnable on builds
-    // from before SetStackedRender, where the checkbox set the field and the baked-visual flag.
-    void Mode(bool stacked)
-    {
-        ABSettings s = ABMod.Settings;
-        MethodInfo set = AccessTools.Method(typeof(ABSettings), "SetStackedRender");
-        if (set != null) set.Invoke(s, new object[] { stacked });
-        else if (s.stackedRender != stacked)
-        {
-            s.stackedRender = stacked;
-            AccessTools.Field(typeof(ABSettings), "bakedVisualDirty").SetValue(null, true);
-        }
-        LoadedModManager.GetMod<ABMod>().WriteSettings();
-    }
+    /// <summary>Sets the rendering kill switch without the error log and message a trip gives.</summary>
+    internal static void Rendering(bool on) => AccessTools.Field(typeof(ABGuardSwitch), "on").SetValue(ABGuard.Rendering, on);
+    static void Save() => LoadedModManager.GetMod<ABMod>().WriteSettings();
     void Hour(int hour)
     {
         Find.TickManager.gameStartAbsTick = 10 * GenDate.TicksPerDay + hour * GenDate.TicksPerHour - Find.TickManager.TicksGame;
@@ -588,8 +591,7 @@ public sealed class StackedRender : Rwtf.Scenario
         this.c = c;
         Prefs.PauseOnLoad = false;
         FindSites();
-        copies = c.Parameter("mode", "stacked") == "copies";
-        Mode(!copies);
+        Rendering(true);
         string set = c.Parameter("set", "check");
         if (c.Parameter("shade", "1") == "0") ABStacked.DropShadow = false;
         if (c.Parameter("holes", "1") == "0") ABStacked.LightingHoles = false;
@@ -604,6 +606,8 @@ public sealed class StackedRender : Rwtf.Scenario
         if (set.Contains("hidden")) AddHidden();
         if (set.Contains("bugs")) AddBugs();
         if (set.Contains("edits")) AddEdits();
+        if (set.Contains("keep")) AddKeep();
+        if (set.Contains("soak")) AddSoak();
         if (set.Contains("inst")) AddInstanced();
         if (set.Contains("weather")) AddWeather();
         if (set.Contains("shadows")) AddShadows();
@@ -613,7 +617,8 @@ public sealed class StackedRender : Rwtf.Scenario
         if (set.Contains("glow")) AddGlow();
         if (set.Contains("paint")) AddPaint();
         if (set.Contains("colour")) AddColour();
-        if (set.Contains("modesave")) AddModeSave();
+        if (set.Contains("settings")) AddSettingsSave();
+        if (set.Contains("oldsettings")) AddOldSettings();
         if (set.Contains("rim")) AddRim();
         if (set.Contains("outer")) AddOuter();
         if (set.Contains("shadowfar")) AddShadowFar();
@@ -808,7 +813,7 @@ public sealed class StackedRender : Rwtf.Scenario
                     {
                         hiddenShot = img;
                         int n = StackedPixels.Diff(before, img, StackedPixels.Cells(solidHalf(kk)), 2, out int total, out int exact);
-                        c.Event("hidden-diff", new { id, under = "solid", changed = n, exact, total, stacked = ABStacked.On });
+                        c.Event("hidden-diff", new { id, under = "solid", changed = n, exact, total, kept = ABStackedWaylith.KeptSections });
                         Check(id + ": a change under the solid floor does not show", n == 0 && total > 0, new { changed = n, exact, total });
                     },
                 });
@@ -819,7 +824,7 @@ public sealed class StackedRender : Rwtf.Scenario
                     check = img =>
                     {
                         int n = StackedPixels.Diff(hiddenShot, img, StackedPixels.Cells(openSpot(kk)), 2, out int total, out int exact);
-                        c.Event("hidden-diff", new { id, under = "opening", changed = n, exact, total, stacked = ABStacked.On });
+                        c.Event("hidden-diff", new { id, under = "opening", changed = n, exact, total, kept = ABStackedWaylith.KeptSections });
                         if (c.Parameter("readback", "0") == "1")
                         {
                             RenderTexture rt = ABStacked.ImageOf(s0 + kk - 1);
@@ -995,6 +1000,95 @@ public sealed class StackedRender : Rwtf.Scenario
                     int n = StackedPixels.Diff(before, img, StackedPixels.Cells(spot), 2, out int total, out _);
                     Check("edit-up" + kk + ": a change below an opening shows on the second frame", n > total / 4 && total > 0, new { changed = n, total });
                     Check("edit-up" + kk + ": nothing above is dirtied but the rim-art signal", other == 0, new { other, beyond, dirty });
+                },
+            });
+        }
+    }
+
+    // ---- keep --------------------------------------------------------------------------------------------
+
+    // keep: each kind of change below an opening, with the floor's section items kept from earlier frames.
+    void AddKeep()
+    {
+        IntVec3 g = Up(bug, -1);
+        IntVec3 openCell = g + new IntVec3(2, 0, 0);
+        foreach (Change ch in Changes())
+        {
+            if (ch.needsBiotech && !ModsConfig.BiotechActive) continue;
+            if (ch.name == "building" || ch.name == "pawn") continue;
+            for (int k = 1; k <= ups; k++)
+            {
+                Change cc = ch; int kk = k;
+                string id = "keep-" + ch.name + "-up" + k;
+                StackedPixels.Image before = null;
+                int keptBefore = 0;
+                Add(new StackedStep
+                {
+                    name = id + "-warm", band = s0 + kk, centre = Up(bug, kk - 1), size = 11f, settle = 20,
+                    pre = () => Lay((o, lvl) => lvl == 0 ? (cc.soil ? TerrainDefOf.Soil : TerrainDefOf.WoodPlankFloor)
+                        : lvl == 1 ? (o.x <= 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir),
+                    check = img => { before = img; keptBefore = ABStackedWaylith.KeptSections; },
+                });
+                Add(new StackedStep
+                {
+                    // settle 1: the screenshot is of the second frame after the change.
+                    name = id + "-frame2", band = s0 + kk, centre = Up(bug, kk - 1), size = 11f, settle = 1,
+                    pre = () => cc.apply(openCell),
+                    check = img =>
+                    {
+                        CellRect spot = CellRect.SingleCell(openCell).MovedBy(step.ToIntVec2 * kk);
+                        int n = StackedPixels.Diff(before, img, StackedPixels.Cells(spot), 2, out int total, out int exact);
+                        c.Event("keep-edit", new { id, changed = n, exact, total, keptBefore, report = ABStacked.Report() });
+                        Check(id + ": the floor below was drawn from kept items before the change", keptBefore > 0, new { keptBefore });
+                        Check(id + ": the change shows on the second frame", total > 0 && n > total / 4, new { changed = n, total });
+                    },
+                });
+            }
+        }
+    }
+
+    // soak: the camera moves between floors and positions while things are edited below; the kept counts
+    // are sampled throughout and must not grow.
+    void AddSoak()
+    {
+        int cycles = int.Parse(c.Parameter("soakCycles", "60"));
+        IntVec3 g = Up(bug, -1);
+        var samples = new List<(int entries, int items, int sets, long returned)>();
+        var rnd = new System.Random(5);
+        for (int i = 0; i < cycles; i++)
+        {
+            int ii = i, k = 1 + i % ups, dx = (i * 7) % 21 - 10;
+            Add(new StackedStep
+            {
+                name = "soak-" + i, band = s0 + k, centre = Up(at, k) + new IntVec3(dx, 0, 0), size = i % 3 == 0 ? 30f : 13f, settle = 8, shot = false,
+                pre = () =>
+                {
+                    if (ii % 2 == 0)
+                    {
+                        IntVec3 q = Up(at, rnd.Next(0, Math.Max(1, ups))) + new IntVec3(rnd.Next(-8, 9), 0, rnd.Next(-8, 9));
+                        if (q.InBounds(m) && m.terrainGrid.TerrainAt(q) != ABDefOf.AB_OpenAir)
+                            m.terrainGrid.SetTerrain(q, ii % 4 == 0 ? TerrainDefOf.Concrete : TerrainDefOf.WoodPlankFloor);
+                    }
+                },
+                post = () =>
+                {
+                    samples.Add((ABStackedWaylith.KeptEntries, ABStackedWaylith.KeptItems, System.Threading.Volatile.Read(ref ABStackedWaylith.KeptSetsAlive), ABStackedWaylith.KeptReturned));
+                    if (ii % 10 == 9)
+                        c.Event("soak", new { cycle = ii, entries = ABStackedWaylith.KeptEntries, items = ABStackedWaylith.KeptItems,
+                            sets = System.Threading.Volatile.Read(ref ABStackedWaylith.KeptSetsAlive), returned = ABStackedWaylith.KeptReturned, records = ABStackedWaylith.KeptRecords,
+                            remakes = ABStackedWaylith.KeptRemakes, report = ABStacked.Report() });
+                    if (ii == cycles - 1)
+                    {
+                        int third = Math.Max(1, samples.Count / 3);
+                        int firstMax = samples.Take(third).Max(x => x.sets), lastMax = samples.Skip(samples.Count - third).Max(x => x.sets);
+                        int firstItems = samples.Take(third).Max(x => x.items), lastItems = samples.Skip(samples.Count - third).Max(x => x.items);
+                        bool tracked = samples.All(x => x.sets <= x.entries + 8);
+                        c.Event("soak-summary", new { firstMax, lastMax, firstItems, lastItems, tracked, returned = ABStackedWaylith.KeptReturned });
+                        Check("soak: kept item sets do not outgrow the entries that own them", tracked, samples.Select(x => x.sets - x.entries).Max());
+                        Check("soak: kept item sets and items do not grow over the run", lastMax <= firstMax * 1.25 + 4 && lastItems <= firstItems * 1.25 + 200,
+                            new { firstMax, lastMax, firstItems, lastItems });
+                        Check("soak: replaced item sets are returned to the engine's pool", ABStackedWaylith.KeptReturned > 0, ABStackedWaylith.KeptReturned);
+                    }
                 },
             });
         }
@@ -1187,23 +1281,23 @@ public sealed class StackedRender : Rwtf.Scenario
         Add(new StackedStep
         {
             name = "switch-warm", band = s0 + k, centre = Up(at, k), size = 11f, settle = 200, shot = false,
-            pre = () => { c.ReleaseEnvironment(); m.weatherManager.TransitionTo(torrent); m.weatherManager.curWeatherAge = 4000; Mode(true); },
+            pre = () => { c.ReleaseEnvironment(); m.weatherManager.TransitionTo(torrent); m.weatherManager.curWeatherAge = 4000; },
         });
-        foreach (string tag in new[] { "stacked", "copies", "stacked2" })
+        foreach (string tag in new[] { "stacked", "saved" })
         {
             string tg = tag;
             Add(new StackedStep
             {
                 name = "switch-" + tag, band = s0 + k, centre = Up(at, k), size = 11f, settle = 40,
-                pre = () => Mode(tg != "copies"),
+                pre = () => { if (tg == "saved") Save(); },
                 check = img =>
                 {
                     area = StackedPixels.Cells(CellRect.CenteredOn(Up(at, k), 3), 0.3f);
                     double std = StackedPixels.LumaStd(img, area);
                     if (tg == "stacked") std0 = std;
                     c.Event("switch", new { tag = tg, weather = m.weatherManager.curWeather.defName, std, report = ABStacked.Report(), items = ABStackedWaylith.Items });
-                    if (tg == "stacked2")
-                        Check("switch: the floor below still shows in stacked mode after copies under " + torrent?.defName,
+                    if (tg == "saved")
+                        Check("switch: the floor below still shows after a settings save under " + torrent?.defName,
                             ABStacked.LastFloors > 0 && ABStackedWaylith.Items > 0 && std > Math.Max(4, std0 * 0.5), new { std, std0, ABStacked.LastFloors, ABStackedWaylith.Items });
                 },
             });
@@ -1220,6 +1314,7 @@ public sealed class StackedRender : Rwtf.Scenario
     void AddLife()
     {
         int made0 = 0, released0 = 0;
+        long dropsBefore = 0;
         Add(new StackedStep
         {
             name = "life-open", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 20, shot = false,
@@ -1251,6 +1346,7 @@ public sealed class StackedRender : Rwtf.Scenario
             name = "life-other-map", band = -1, settle = 20, shot = false,
             pre = () =>
             {
+                dropsBefore = ABStackedWaylith.KeptDrops;
                 if (StackedFixture.Other == null) return;
                 c.ReleaseForNativeTransition();
                 Current.Game.CurrentMap = StackedFixture.Other;
@@ -1264,26 +1360,35 @@ public sealed class StackedRender : Rwtf.Scenario
                 c.ConfigureEnvironment(new EnvironmentPolicy { Weather = "Clear", Storyteller = false, RandomDiseases = false, RandomMentalStates = false, SuppressWildlife = true });
             },
         });
-        Add(new StackedStep { name = "life-back3", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 12, shot = false });
+        Add(new StackedStep
+        {
+            name = "life-back3", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 12, shot = false,
+            post = () => Check("life: kept section items dropped on the map change", ABStackedWaylith.KeptDrops > dropsBefore && ABStackedWaylith.KeptSections > 0,
+                new { before = dropsBefore, after = ABStackedWaylith.KeptDrops, report = ABStacked.Report() }),
+        });
         int beforeResize = 0;
         Add(new StackedStep
         {
             name = "life-resize", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 30, shot = true,
-            pre = () => { beforeResize = ABStacked.ImagesMade; Screen.SetResolution(1600, 1000, FullScreenMode.Windowed); },
-            check = img => Check("life: a resize replaces the images and draws on", ABStacked.ImagesMade > beforeResize && ABStacked.LastFloors > 0 && ABStackedWaylith.LastError == null,
-                new { report = ABStacked.Report(), screen = Screen.width + "x" + Screen.height, error = ABStackedWaylith.LastError }),
+            pre = () => { beforeResize = ABStacked.ImagesMade; dropsBefore = ABStackedWaylith.KeptDrops; Screen.SetResolution(1600, 1000, FullScreenMode.Windowed); },
+            check = img =>
+            {
+                Check("life: a resize replaces the images and draws on", ABStacked.ImagesMade > beforeResize && ABStacked.LastFloors > 0 && ABStackedWaylith.LastError == null,
+                    new { report = ABStacked.Report(), screen = Screen.width + "x" + Screen.height, error = ABStackedWaylith.LastError });
+                Check("life: kept section items dropped on the resize", ABStackedWaylith.KeptDrops > dropsBefore, new { before = dropsBefore, after = ABStackedWaylith.KeptDrops });
+            },
             post = () => Screen.SetResolution(int.Parse(c.Parameter("screenW", "1920")), int.Parse(c.Parameter("screenH", "1200")), FullScreenMode.Windowed),
         });
         Add(new StackedStep
         {
             name = "life-off", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 12, shot = false,
-            pre = () => Mode(false),
-            post = () => { Check("life: images released with stacked off", ABStacked.LiveImages == 0, ABStacked.Report()); Mode(true); },
+            pre = () => Rendering(false),
+            post = () => { Check("life: images released with rendering off", ABStacked.LiveImages == 0, ABStacked.Report()); Rendering(true); },
         });
         Add(new StackedStep
         {
             name = "life-on", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 20, shot = true,
-            check = img => Check("life: drawing again after stacked is back on, every image released once unused",
+            check = img => Check("life: drawing again after rendering is back on, every image released once unused",
                 ABStacked.LastFloors > 0 && ABStacked.ImagesReleased > released0 && ABStackedWaylith.LastError == null,
                 new { report = ABStacked.Report(), made0, released0 }),
         });
@@ -1356,8 +1461,7 @@ public sealed class StackedRender : Rwtf.Scenario
 
     // ---- fix round 1 (#146) ------------------------------------------------------------------------------
 
-    /// <summary>The rim-art dirty flag, or the older one on a build without it.</summary>
-    static ulong RimFlag => (ulong)(DefDatabase<MapMeshFlagDef>.GetNamedSilentFail("AB_StackedRim") ?? ABDefOf.AB_BelowThings);
+    static ulong RimFlag => (ulong)ABDefOf.AB_StackedRim;
 
     /// <summary>The ground truth for staleness checks: every section of every map rebuilt, hidden lighting
     /// overlays included.</summary>
@@ -1542,22 +1646,40 @@ public sealed class StackedRender : Rwtf.Scenario
         }
     }
 
-    // modesave: switching modes from the settings while another map is current leaves this map as a
-    // fresh rebuild would.
-    void AddModeSave()
+    // settings: a settings save and a paint change while another map is current leave this map as a fresh
+    // rebuild would: kept section items are dropped on the save, and the paint's section regenerates when
+    // the map is back in view.
+    void AddSettingsSave()
     {
         IntVec3 g = Up(bug, -1);
         RectInt area = default;
         StackedPixels.Image seen = null;
-        void Away(bool to) => Add(new StackedStep
+        long dropsBefore = 0;
+        var red = new ColorDef { defName = "AB_TestPaintRed", color = new Color(0.85f, 0.1f, 0.1f, 1f) };
+        Add(new StackedStep
         {
-            name = "modesave-away-" + (to ? "stacked" : "copies"), band = -1, settle = 20, shot = false,
+            name = "settings-build", band = s0 + 1, centre = bug, size = 11f, settle = 20, shot = false,
+            pre = () =>
+            {
+                DimOff(true);
+                Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : lvl == 1 ? (o.x <= 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir);
+                Spawn(m, "Stool", g + new IntVec3(2, 0, 0));
+                Spawn(m, "TorchLamp", g + new IntVec3(3, 0, 2));
+                Hour(21);
+                FullRebuild();
+            },
+        });
+        Add(new StackedStep
+        {
+            name = "settings-away", band = -1, settle = 20, shot = false,
             pre = () =>
             {
                 if (StackedFixture.Other == null) return;
                 c.ReleaseForNativeTransition();
                 Current.Game.CurrentMap = StackedFixture.Other;
-                Mode(to);
+                foreach (IntVec3 q in CellRect.CenteredOn(g, 2)) m.terrainGrid.SetTerrainColor(q, red);
+                dropsBefore = ABStackedWaylith.KeptDrops;
+                Save();
             },
             post = () =>
             {
@@ -1566,113 +1688,61 @@ public sealed class StackedRender : Rwtf.Scenario
                 c.ConfigureEnvironment(new EnvironmentPolicy { Weather = "Clear", Storyteller = false, RandomDiseases = false, RandomMentalStates = false, SuppressWildlife = true });
             },
         });
-        void Pair(string label)
-        {
-            Add(new StackedStep
-            {
-                name = "modesave-" + label, band = s0 + 1, centre = bug, size = 11f, settle = 30,
-                pre = () => DimOff(true),
-                check = img => { seen = img; area = StackedPixels.Cells(CellRect.CenteredOn(bug, 4), 0.2f); },
-            });
-            Add(new StackedStep
-            {
-                name = "modesave-" + label + "-fresh", band = s0 + 1, centre = bug, size = 11f, settle = 30,
-                pre = FullRebuild,
-                check = img =>
-                {
-                    int n = StackedPixels.Diff(seen, img, area, 4, out int total, out int exact);
-                    c.Event("modesave", new { label, changed = n, exact, total, stacked = ABStacked.On });
-                    Check("modesave-" + label + ": this map looks as a fresh rebuild does", total > 0 && n <= total / 200, new { changed = n, exact, total });
-                },
-                post = () => DimOff(false),
-            });
-        }
         Add(new StackedStep
         {
-            name = "modesave-build", band = s0 + 1, centre = bug, size = 11f, settle = 20, shot = false,
-            pre = () =>
+            name = "settings-back", band = s0 + 1, centre = bug, size = 11f, settle = 30,
+            check = img =>
             {
-                Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : lvl == 1 ? (o.x <= 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir);
-                Spawn(m, "Stool", g + new IntVec3(2, 0, 0));
-                Spawn(m, "TorchLamp", g + new IntVec3(3, 0, 2));
-                Hour(21);
-                Mode(true);
-                FullRebuild();
-            },
-        });
-        Away(false);
-        Pair("copies");
-        Away(true);
-        Pair("stacked");
-        // Switching away and back before the save leaves the meshes as they were built: no rebuild.
-        Add(new StackedStep
-        {
-            name = "modesave-noop", band = s0 + 1, centre = bug, settle = 2, shot = false,
-            pre = () =>
-            {
-                FieldInfo count = AccessTools.Field(typeof(ABStacked), "Rebuilds");
-                MethodInfo set = AccessTools.Method(typeof(ABSettings), "SetStackedRender");
-                int before = count == null ? -1 : (int)count.GetValue(null);
-                bool was = ABMod.Settings.stackedRender;
-                set?.Invoke(ABMod.Settings, new object[] { !was });
-                set?.Invoke(ABMod.Settings, new object[] { was });
-                LoadedModManager.GetMod<ABMod>().WriteSettings();
-                int after = count == null ? -1 : (int)count.GetValue(null);
-                c.Event("modesave-noop", new { before, after, stacked = ABMod.Settings.stackedRender });
-                Check("modesave-noop: switching away and back before the save does not rebuild", count != null && set != null && after == before, new { before, after });
-            },
-        });
-        // Switching modes and back in the settings with frames drawn in between: the frames must stay
-        // in the saved mode, so a pending section update in the copies mode is not lost. Ground paint
-        // is changed in copies mode while +1 is out of view, the other mode is chosen and the game
-        // draws from +3, the choice is undone and saved, and +1's first frame must match a rebuild.
-        IntVec3 gp = Up(bug, -1);
-        var red = new ColorDef { defName = "AB_TestPaintRed", color = new Color(0.85f, 0.1f, 0.1f, 1f) };
-        StackedPixels.Image first = null;
-        void Choose(bool to) => AccessTools.Method(typeof(ABSettings), "SetStackedRender")?.Invoke(ABMod.Settings, new object[] { to });
-        Add(new StackedStep
-        {
-            name = "modeflip-build", band = s0 + 3, centre = Up(bug, 2), size = 11f, settle = 20, shot = false,
-            pre = () =>
-            {
-                DimOff(true);
-                Mode(false);
-                Lay((o, lvl) => lvl == 0 ? TerrainDefOf.Concrete : lvl == 1 ? (o.x <= 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir);
-                FullRebuild();
+                seen = img;
+                area = StackedPixels.Cells(CellRect.CenteredOn(bug, 4), 0.2f);
+                Check("settings: the save dropped kept section items, and they are kept again", ABStackedWaylith.KeptDrops > dropsBefore && ABStackedWaylith.KeptSections > 0,
+                    new { before = dropsBefore, after = ABStackedWaylith.KeptDrops, report = ABStacked.Report() });
             },
         });
         Add(new StackedStep
         {
-            name = "modeflip-paint", band = s0 + 3, centre = Up(bug, 2), size = 11f, settle = 20, shot = false,
-            pre = () => { foreach (IntVec3 q in CellRect.CenteredOn(gp, 4)) m.terrainGrid.SetTerrainColor(q, red); },
-        });
-        Add(new StackedStep
-        {
-            name = "modeflip-other", band = s0 + 3, centre = Up(bug, 2), size = 11f, settle = 20, shot = false,
-            pre = () => Choose(true),
-            post = () => c.Event("modeflip-other", new { saved = ABMod.Settings.stackedRender, drawnStacked = ABStacked.On }),
-        });
-        Add(new StackedStep
-        {
-            name = "modeflip-back", band = s0 + 1, centre = bug, size = 11f, settle = 2,
-            pre = () => { Choose(false); LoadedModManager.GetMod<ABMod>().WriteSettings(); },
-            check = img => first = img,
-        });
-        Add(new StackedStep
-        {
-            name = "modeflip-fresh", band = s0 + 1, centre = bug, size = 11f, settle = 30,
+            name = "settings-fresh", band = s0 + 1, centre = bug, size = 11f, settle = 30,
             pre = FullRebuild,
             check = img =>
             {
-                RectInt area = StackedPixels.Cells(CellRect.CenteredOn(bug, 4), 0.2f);
-                int n = StackedPixels.Diff(first, img, area, 4, out int total, out int exact);
-                c.Event("modeflip", new { changed = n, exact, total, stacked = ABStacked.On });
-                Check("modeflip: after switching modes and back with frames drawn between, +1 looks as a fresh rebuild does",
-                    first != null && total > 0 && n <= total / 200, new { changed = n, exact, total });
+                int n = StackedPixels.Diff(seen, img, area, 4, out int total, out int exact);
+                c.Event("settings", new { changed = n, exact, total, other = StackedFixture.Other != null });
+                Check("settings: after a save and a paint change on another map, this map looks as a fresh rebuild does",
+                    StackedFixture.Other != null && seen != null && total > 0 && n <= total / 200, new { changed = n, exact, total });
             },
-            post = () => { Mode(true); DimOff(false); },
+            post = () => { DimOff(false); Hour(12); },
         });
-        Add(new StackedStep { name = "modesave-end", band = s0 + 1, centre = bug, settle = 2, shot = false, pre = () => Hour(12) });
+    }
+
+    // oldsettings: the keys 1b removed are ignored on load.
+    void AddOldSettings()
+    {
+        Add(new StackedStep
+        {
+            name = "oldsettings", band = s0 + 1, centre = bug, size = 11f, settle = 2, shot = false,
+            pre = () =>
+            {
+                string path = Path.Combine(c.Output, "old-settings.xml");
+                File.WriteAllText(path, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<SettingsBlock>\n  <ModSettings Class=\"AsAboveSoBelow.ABSettings\">\n"
+                    + "    <stackedRender>False</stackedRender>\n    <belowPawnCache>True</belowPawnCache>\n"
+                    + "    <depthFalloff>True</depthFalloff>\n    <depthFalloffPerLevel>0.7</depthFalloffPerLevel>\n  </ModSettings>\n</SettingsBlock>\n");
+                int errors0 = Log.Messages.Count(x => x.type == LogMessageType.Error);
+                ABSettings loaded = null;
+                string threw = null;
+                try
+                {
+                    Scribe.loader.InitLoading(path);
+                    try { Scribe_Deep.Look(ref loaded, "ModSettings"); }
+                    finally { Scribe.loader.FinalizeLoading(); }
+                }
+                catch (Exception e) { threw = e.ToString(); }
+                int errors = Log.Messages.Count(x => x.type == LogMessageType.Error) - errors0;
+                c.Event("oldsettings", new { loaded = loaded != null, errors, threw, perLevel = loaded?.depthFalloffPerLevel, dim = loaded?.depthFalloff });
+                Check("oldsettings: a settings file with stackedRender and belowPawnCache loads without errors",
+                    loaded != null && threw == null && errors == 0 && Math.Abs(loaded.depthFalloffPerLevel - 0.7f) < 0.001f && loaded.depthFalloff,
+                    new { errors, threw, perLevel = loaded?.depthFalloffPerLevel });
+            },
+        });
     }
 
     // rim: a ground change seen by a +2 ledge through open air on +1 repaints the ledge's fill, and every
@@ -1840,10 +1910,15 @@ public sealed class StackedRender : Rwtf.Scenario
         bool reaches = false;
         MethodInfo sunRect = AccessTools.Method(AccessTools.TypeByName("Verse.SectionLayer_SunShadows"), "GetSunShadowsViewRect");
         int rectQueries = 0, rectWrong = 0; string lastWrong = null;
+        // Pixels at the hour where the walls' shade reaches the opening most, through it with the rect fix and
+        // with the fix taken out for one step.
+        int bestHour = -1; double bestShade = 0, shadeHole = 0, shadeClear = 0, fixedHole = 0;
+        MethodInfo fixPrefix = AccessTools.Method(typeof(Patch_SunShadows_ABStackedRect), "Prefix");
         foreach (int hour in new[] { 12, 5, 6, 18, 19 })
         {
             int h = hour;
             StackedPixels.Image direct = null;
+            double holeDirect = 0, clearDirect = 0;
             Add(new StackedStep
             {
                 name = "shadowfar-h" + h + "-direct", band = s0 + low, centre = Up(hole, low), size = 11f, settle = 16,
@@ -1855,6 +1930,7 @@ public sealed class StackedRender : Rwtf.Scenario
                     double inHole = StackedPixels.LumaMean(img, Area(low));
                     double clear = StackedPixels.LumaMean(img, StackedPixels.Cells(CellRect.SingleCell(Up(hole, low) + new IntVec3(0, 0, 8)), 0.15f));
                     if (inHole < clear - 5) reaches = true;
+                    holeDirect = inHole; clearDirect = clear;
                     c.Event("shadowfar-direct", new { hour = h, inHole, clear, hole = hole.ToString(), vector = GenCelestial.GetLightSourceInfo(m, GenCelestial.LightType.Shadow).vector.ToString() });
                 },
             });
@@ -1864,7 +1940,12 @@ public sealed class StackedRender : Rwtf.Scenario
                 check = img =>
                 {
                     int n = StackedPixels.Diff(direct, img, Area(top), 8, out int total, out int exact);
-                    c.Event("shadowfar", new { hour = h, changed = n, exact, total, pass = ABStacked.PassRectNow.ToString() });
+                    double upHole = StackedPixels.LumaMean(img, Area(top));
+                    if (clearDirect - holeDirect > bestShade)
+                    {
+                        bestHour = h; bestShade = clearDirect - holeDirect; shadeHole = holeDirect; shadeClear = clearDirect; fixedHole = upHole;
+                    }
+                    c.Event("shadowfar", new { hour = h, changed = n, exact, total, upHole, holeDirect, clearDirect, pass = ABStacked.PassRectNow.ToString() });
                     Check("shadowfar-h" + h + ": the opening shows the floor below as its direct view does", total > 0 && n <= total / 50, new { changed = n, exact, total });
                 },
                 pre = () =>
@@ -1893,6 +1974,33 @@ public sealed class StackedRender : Rwtf.Scenario
                 },
             });
         }
+        Add(new StackedStep
+        {
+            name = "shadowfar-nofix", band = s0 + top, centre = Up(hole, top), size = 11f, settle = 16,
+            pre = () =>
+            {
+                Hour(bestHour < 0 ? 6 : bestHour);
+                DimOff(true);
+                HarmonyBoot.Harmony.Unpatch(sunRect, fixPrefix);
+            },
+            check = img =>
+            {
+                double noFix = StackedPixels.LumaMean(img, Area(top));
+                c.Event("shadowfar-pixels", new { bestHour, bestShade, shadeHole, shadeClear, fixedHole, noFix });
+                Check("shadowfar: through the opening the shade is as in the direct view", Math.Abs(fixedHole - shadeHole) <= 0.5,
+                    new { fixedHole, shadeHole, bestShade });
+                // Reported, not checked: no vanilla sun shadow reaches past the whole sections the pass
+                // draws around what it shows (six cells), so the pixels are the same without the fix. The
+                // fix is checked by its query above.
+                c.Event("shadowfar-nofix", new { noFix, fixedHole, same = Math.Abs(noFix - fixedHole) < 0.01 });
+            },
+            post = () =>
+            {
+                HarmonyBoot.Harmony.Patch(sunRect, prefix: new HarmonyMethod(fixPrefix));
+                DimOff(false);
+                Hour(12);
+            },
+        });
     }
 
     // brackets: the selection bracket and the targeting highlight of a thing below an opening draw over it.
@@ -1993,7 +2101,7 @@ public sealed class StackedRender : Rwtf.Scenario
                 foreach (float size in new[] { 13f, 30f })
                 {
                     int h = hour, kk = k;
-                    Add(new StackedStep { name = "media-h" + h + "-up" + k + "-s" + (int)size + (copies ? "-copies" : ""), band = s0 + kk, centre = Up(at, kk), size = size, settle = 40,
+                    Add(new StackedStep { name = "media-h" + h + "-up" + k + "-s" + (int)size, band = s0 + kk, centre = Up(at, kk), size = size, settle = 40,
                         pre = () => Hour(h), each = Walk });
                 }
         for (int i = 0; i < 24; i++)
@@ -2010,14 +2118,37 @@ public sealed class StackedRender : Rwtf.Scenario
     {
         int frames = int.Parse(c.Parameter("perfFrames", "90"));
         int cycles = int.Parse(c.Parameter("cycles", "3"));
-        string[] cfgs = c.Parameter("cfgs", "copies,stacked").Split(',');
+        string[] cfgs = c.Parameter("cfgs", "kept,live").Split(',');
         string[] views = c.Parameter("views", "s24-up1,s24-up2,s24-up3,s60-up1,s60-up2,s60-up3").Split(',');
+        // speed=ultrafast measures ticks per second under load; normal measures main-thread time.
+        TimeSpeed speed = c.Parameter("speed", "normal") == "ultrafast" ? TimeSpeed.Ultrafast : TimeSpeed.Normal;
         var acc = new Dictionary<string, Dictionary<string, List<double>>>();
-        long ml = 0, fc = 0, hc = 0, ours = 0, pass = 0, sw = 0;
+        long ml = 0, fc = 0, hc = 0, ours = 0, pass = 0, sw = 0, sec = 0, dyn = 0, fl = 0, wk = 0, kc = 0, kl = 0, kv = 0;
+        int ticks0 = 0;
+        // Counters a build may not have read as zero.
+        long Counter(Type t, string name) => AccessTools.Field(t, name)?.GetValue(null) is long v ? v : 0;
+        // The configuration, by reflection so the same set runs on builds with and without each switch:
+        // "copies"/"stacked" (the stackedRender setting, before 1b), "kept"/"live" (ABStackedWaylith.Keep, 1b).
+        void Apply(string cf)
+        {
+            FieldInfo keep = AccessTools.Field(typeof(ABStackedWaylith), "Keep");
+            keep?.SetValue(null, cf != "live");
+            MethodInfo set = AccessTools.Method(typeof(ABSettings), "SetStackedRender");
+            if (set != null && (cf == "copies" || cf == "stacked"))
+            {
+                set.Invoke(ABMod.Settings, new object[] { cf != "copies" });
+                LoadedModManager.GetMod<ABMod>().WriteSettings();
+            }
+        }
         Action<string> start = key =>
         {
             ml = StackedTiming.mapUpdate; fc = StackedTiming.frameCapture; hc = StackedTiming.hostCapture;
             ours = ABStackedWaylith.CaptureTicks; pass = ABStacked.TotalPassTicks; sw = Stopwatch.GetTimestamp();
+            ticks0 = Find.TickManager.TicksGame;
+            sec = ABStacked.SectionTicks; dyn = ABStacked.DynamicTicks;
+            fl = Counter(typeof(ABStackedWaylith), "FloorListTicks"); wk = Counter(typeof(ABStackedWaylith), "WalkTicks");
+            kc = Counter(typeof(ABStackedWaylith), "KeepCheckTicks"); kl = Counter(typeof(ABStackedWaylith), "KeptLiveLayerTicks");
+            kv = Counter(typeof(ABStackedWaylith), "KeepValidateTicks");
         };
         Action<string> sample = key =>
         {
@@ -2033,6 +2164,14 @@ public sealed class StackedRender : Rwtf.Scenario
             Put("ourList", (ABStackedWaylith.CaptureTicks - ours) * f);
             Put("ourPass", (ABStacked.TotalPassTicks - pass) * f);
             Put("mainThread", mu + fcap);
+            Put("ticks", Find.TickManager.TicksGame - ticks0);
+            Put("passSections", (ABStacked.SectionTicks - sec) * f);
+            Put("passDynamic", (ABStacked.DynamicTicks - dyn) * f);
+            Put("listFloors", (Counter(typeof(ABStackedWaylith), "FloorListTicks") - fl) * f);
+            Put("listWalk", (Counter(typeof(ABStackedWaylith), "WalkTicks") - wk) * f);
+            Put("keepCheck", (Counter(typeof(ABStackedWaylith), "KeepCheckTicks") - kc) * f);
+            Put("keptLiveLayers", (Counter(typeof(ABStackedWaylith), "KeptLiveLayerTicks") - kl) * f);
+            Put("keepValidate", (Counter(typeof(ABStackedWaylith), "KeepValidateTicks") - kv) * f);
             start(key);
         };
         Add(new StackedStep { name = "perf-build", band = s0, centre = at, size = 13f, settle = 3, shot = false, pre = () =>
@@ -2068,8 +2207,9 @@ public sealed class StackedRender : Rwtf.Scenario
                     Add(new StackedStep
                     {
                         name = "perf-" + v + "-" + cf + "-" + cy, band = s0 + k, centre = Up(at, k), size = size, settle = 30, sample = frames, shot = false,
-                        pre = () => { Hour(12); Mode(cc != "copies"); },
+                        pre = () => { Hour(12); Apply(cc); StackedTiming.speed = speed; },
                         each = () => { if (phase == 1 && frame == 30) start(key); else if (phase == 1 && frame > 30) sample(key); Walk(); },
+                        post = () => StackedTiming.speed = TimeSpeed.Normal,
                     });
                 }
         Add(new StackedStep
@@ -2080,11 +2220,15 @@ public sealed class StackedRender : Rwtf.Scenario
                 double Med(List<double> l) { var s = l.OrderBy(x => x).ToList(); return s.Count == 0 ? 0 : s[s.Count / 2]; }
                 double P95(List<double> l) { var s = l.OrderBy(x => x).ToList(); return s.Count == 0 ? 0 : s[Math.Min(s.Count - 1, (int)(s.Count * 0.95))]; }
                 foreach (var kv in acc)
-                    c.Event("perf", new { view = kv.Key.Split('|')[0], cfg = kv.Key.Split('|')[1], frames = kv.Value["frame"].Count,
+                    c.Event("perf", new { view = kv.Key.Split('|')[0], cfg = kv.Key.Split('|')[1], frames = kv.Value["frame"].Count, speed = speed.ToString(),
+                        tps = Math.Round(kv.Value["ticks"].Sum() / (kv.Value["frame"].Sum() / 1000.0), 1),
+                        fps = Math.Round(kv.Value["frame"].Count / (kv.Value["frame"].Sum() / 1000.0), 1),
                         median = kv.Value.ToDictionary(x => x.Key, x => Math.Round(Med(x.Value), 3)),
+                        mean = kv.Value.ToDictionary(x => x.Key, x => Math.Round(x.Value.Average(), 3)),
                         p95 = kv.Value.ToDictionary(x => x.Key, x => Math.Round(P95(x.Value), 3)),
                         presentMode = StackedTiming.PresentMode(), screen = Screen.width + "x" + Screen.height, pawns = m.mapPawns.AllPawnsSpawned.Count });
-                Mode(true);
+                c.Event("perf-live-layers", AccessTools.Field(typeof(ABStackedWaylith), "LiveLayerDraws")?.GetValue(null));
+                Apply(cfgs.Contains("live") ? "kept" : "stacked");
             },
         });
     }
