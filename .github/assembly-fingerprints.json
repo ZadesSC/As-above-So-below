@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "8ab8af2aedbc856cf39bd5660ceb8b89c190be577fd32b797b14036fd41b206f",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "72187a96c7758a69c93ba022f806a7725981fbf313e4f213710af89a6673684f",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -72,7 +72,7 @@
     "Source/Core/ABMod.cs": "7d942c11fa5e7a35276a4f326c34160190a1bd14a04a864b1ab1bfd97eba98d7",
     "Source/Core/ABPatchLifecycle.cs": "4aa08ab90e38e9feab7a95a7a6a12e4e626b414a8dbecb823955d44f3ee597c8",
     "Source/Core/ABPawnCooldown.cs": "f2bf85711d8f7a48030cdc7830fc85bae9d81fd1dec74aee1b4637425c4a3b56",
-    "Source/Core/ABSettings.cs": "0a987b25fb1a7320f4983d769ea4a6958d92f9fa000ecd36fc1cab405b6ba6fe",
+    "Source/Core/ABSettings.cs": "2b63b1cc49dbbdb05c1098a4404309ae14deecbb0ae7246e397839fd105742a5",
     "Source/Core/HarmonyBoot.cs": "f34380673fc7fe44cb862f1455ba88c184ab130da8f86a2370a96be0cce23228",
     "Source/ModSource.csproj": "130215d436d8a430ce5325ac7b869b4910120129dd859027c781d29aeae61eb6",
     "Source/V2/ABAirSpawnGuard.cs": "4684e6c8d8d2cdece7c0096792bddd3b4eb7d0922fc06bc7bc4e8f4a1662d76f",
@@ -184,7 +184,7 @@
     "Source/V2/ABSkyfallerRelay.cs": "37ffd29587f8d5de000d92e53f3a04758de013f2571ff1fe57ec2e814542f78e",
     "Source/V2/ABSpaceBackdrop.cs": "0899ac3ac96fdecd531a6fbf2303feb5e00c881f3f6df0943b6a3845f70d53a1",
     "Source/V2/ABStacked.cs": "dfba7c34cbb31c9208a60a0b10faf6873483cabddab00adc8d4ef2456cbec631",
-    "Source/V2/ABStackedKeep.cs": "d45de30ef966d247903144949224e8caef2506730f3d63c7597eb6211efff589",
+    "Source/V2/ABStackedKeep.cs": "614deb6aaaa8a6b44eb944dc1071df0fad754188af2f3df9d5667b7c03778c09",
     "Source/V2/ABStackedReach.cs": "f1c0bebb78b4f0cb830aad0b072a54b43e48c9bd5b25696185ed65330bdd9a47",
     "Source/V2/ABStackedRimSignal.cs": "1a97a1ca5520cfa1adba85cb917032c3afdfc04a7acfe1bf7fac9f0472ff718f",
     "Source/V2/ABStackedWaylith.cs": "990d4e92dadf6f399eb3af84eb42b769cfff9fafae7fb1146fb3fc08336318c6",
