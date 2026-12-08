@@ -246,10 +246,8 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// The render-cache crowd. ARMED vs UNARMED is the controlled variable: the gear
-        /// veto is the one gate that depends on what the pawns are carrying, so running both
-        /// and diffing the veto breakdown separates "the cache does not engage" from "the
-        /// cache correctly refuses to engage".
+        /// A crowd of pawns on the floor below the view, as a render load. Armed or unarmed
+        /// changes how much each pawn draws.
         ///
         /// ⚠ EVERY PAWN IS PARKED ON A WAIT JOB. Spawning 80 pawns that all immediately ask
         /// for a path blows past RimWorld's ~39-entry PawnPath pool and fills the log with
