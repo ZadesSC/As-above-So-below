@@ -534,8 +534,8 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// Runs after the see-below dynamic pass, so a relayed round composes over the level
-    /// below rather than under it.
+    /// Draws the relayed rounds and opening markers after the viewed floor's dynamic things.
+    /// Skipped inside a lower floor's stacked pass.
     /// </summary>
     [HarmonyPatch(typeof(DynamicDrawManager), nameof(DynamicDrawManager.DrawDynamicThings))]
     public static class Patch_DynamicDrawManager_ABCombatRelay
@@ -543,8 +543,8 @@ namespace AsAboveSoBelow
         private static readonly AccessTools.FieldRef<DynamicDrawManager, Map> MapRef =
             AccessTools.FieldRefAccess<DynamicDrawManager, Map>("map");
 
-        /// <summary>Priority below the below-pawn postfix so the ordering above is real and
-        /// not incidental. Harmony orders same-target postfixes by priority, not by file.</summary>
+        /// <summary>Nothing in this mod depends on the low priority since the copy system's
+        /// below-pawn postfix went away.</summary>
         [HarmonyPriority(Priority.Low)]
         private static void Postfix(DynamicDrawManager __instance)
         {
