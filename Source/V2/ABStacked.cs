@@ -212,7 +212,16 @@ namespace AsAboveSoBelow
         {
             Map map = Find.CurrentMap;
             bool drop = !On || map != lastMap;
+            if (map != lastMap)
+            {
+                ABStackedWaylith.DropKept("map");
+            }
             lastMap = map;
+            if (!On)
+            {
+                // Nothing was drawn this frame, so nothing recorded is waiting for the capture.
+                ABStackedWaylith.DropKeptNow("rendering off");
+            }
             int frame = Time.frameCount;
             for (int i = 0; i < images.Length; i++)
             {
@@ -245,6 +254,12 @@ namespace AsAboveSoBelow
                 }
                 ImagesReleased++;
             }
+        }
+
+        /// <summary>Settings were saved: anything kept from earlier frames is dropped.</summary>
+        public static void Invalidate()
+        {
+            ABStackedWaylith.DropKept("settings");
         }
 
         /// <summary>For tests: the image of <paramref name="band"/>, or null.</summary>
@@ -341,6 +356,7 @@ namespace AsAboveSoBelow
             float tint = TintPerLevel;
             // The whole-map plane carries map-wide overlays that belong to the view.
             ABStackedWaylith.ViewOnly(MeshPool.wholeMapPlane);
+            ABStackedWaylith.BeginFrame(map);
             try
             {
                 for (int b = lowest; b < viewBand; b++)
@@ -375,9 +391,10 @@ namespace AsAboveSoBelow
                             DrawImage(images[b - 1], tint, slot);
                         }
                         long t1 = Stopwatch.GetTimestamp();
-                        DrawSections(map, r);
+                        DrawSections(map, bands, b, r);
                         long t2 = Stopwatch.GetTimestamp();
                         SectionTicks += t2 - t1;
+                        ABStackedWaylith.BeginDynamic(b);
                         map.dynamicDrawManager.DrawDynamicThings();
                         DynamicTicks += Stopwatch.GetTimestamp() - t2;
                     }
@@ -416,8 +433,9 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>MapDrawer.DrawMapMesh's section loop for one floor's area. The map-wide
-        /// layers are drawn once, by the viewed floor's own call.</summary>
-        private static void DrawSections(Map map, CellRect view)
+        /// layers are drawn once, by the viewed floor's own call. Each section is numbered by
+        /// its place in the band, which fixes its draws' order (ABStackedKeep).</summary>
+        private static void DrawSections(Map map, ABBandMap bands, int band, CellRect view)
         {
             Section[,] sections = SectionsRef(map.mapDrawer);
             if (sections == null)
@@ -429,6 +447,10 @@ namespace AsAboveSoBelow
             // Sections a row outside the area for their dynamic layers: sun shadows reach in.
             int z0 = Mathf.Max(0, view.minZ / Section.Size - 1), z1 = Mathf.Min(nz - 1, view.maxZ / Section.Size + 1);
             int x0 = Mathf.Max(0, view.minX / Section.Size - 1), x1 = Mathf.Min(nx - 1, view.maxX / Section.Size + 1);
+            CellRect bandRect = bands.RectOfBand(band);
+            int zBase = Mathf.Max(0, (bandRect.minZ - 1) / Section.Size - 1);
+            int rows = Mathf.Min(nz - 1, (bandRect.maxZ + 1) / Section.Size + 1) - zBase + 1;
+            int count = nx * Mathf.Max(1, rows);
             for (int x = x0; x <= x1; x++)
             {
                 for (int z = z0; z <= z1; z++)
@@ -438,14 +460,7 @@ namespace AsAboveSoBelow
                     {
                         continue;
                     }
-                    if (view.Overlaps(section.Bounds))
-                    {
-                        section.DrawSection();
-                    }
-                    else
-                    {
-                        section.DrawDynamicSections(view);
-                    }
+                    ABStackedWaylith.DrawSection(section, band, x * rows + (z - zBase), count, view.Overlaps(section.Bounds), view);
                 }
             }
         }
@@ -470,7 +485,13 @@ namespace AsAboveSoBelow
             sb.Append("stacked on=").Append(On).Append(" installed=").Append(ABStackedWaylith.Installed)
                 .Append(" floors=").Append(LastFloors).Append(" lowest=").Append(LastLowest)
                 .Append(" passMs=").Append((LastPassTicks * 1000.0 / Stopwatch.Frequency).ToString("F3"))
-                .Append(" images=").Append(LiveImages).Append(" made=").Append(ImagesMade).Append(" released=").Append(ImagesReleased);
+                .Append(" images=").Append(LiveImages).Append(" made=").Append(ImagesMade).Append(" released=").Append(ImagesReleased)
+                .Append(" keep=").Append(ABStackedWaylith.Keep).Append(ABStackedWaylith.KeepOff.Length > 0 ? " (" + ABStackedWaylith.KeepOff + ")" : "")
+                .Append(" keptSections=").Append(ABStackedWaylith.KeptSections).Append(" liveSections=").Append(ABStackedWaylith.LiveSections)
+                .Append(" entries=").Append(ABStackedWaylith.KeptEntries).Append(" keptItems=").Append(ABStackedWaylith.KeptItems)
+                .Append(" keptUsed=").Append(ABStackedWaylith.KeptUsed).Append(" sets=").Append(Volatile.Read(ref ABStackedWaylith.KeptSetsAlive))
+                .Append(" records=").Append(ABStackedWaylith.KeptRecords).Append(" remakes=").Append(ABStackedWaylith.KeptRemakes)
+                .Append(" overflows=").Append(ABStackedWaylith.KeptOverflows).Append(" drops=").Append(ABStackedWaylith.KeptDrops);
             for (int i = 0; i < images.Length; i++)
             {
                 Image img = images[i];

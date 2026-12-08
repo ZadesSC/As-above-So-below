@@ -1,0 +1,836 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Threading;
+using HarmonyLib;
+using UnityStubs.Rendering;
+using Verse;
+using Waylith.Graphics.Meshes;
+using Waylith.Rendering;
+
+namespace AsAboveSoBelow
+{
+    /// <summary>
+    /// Kept section items: a lower floor's section layers that draw only their own finished
+    /// submeshes (MapDrawLayer.DrawLayer, or SectionLayer_Things' with its debug and cutscene
+    /// conditions off) are not drawn again while nothing about them changes. Their draw items
+    /// are made once and handed to each frame's pass as persistent draws. Every other layer is
+    /// drawn live, as are sections that don't fit the ordering below.
+    ///
+    /// A section's kept items are remade when the section regenerates (any of Section's
+    /// regenerate paths, including TryUpdate), when a kept layer's visibility, submesh list,
+    /// submesh mesh, material, render layer or drawn state changes, when a mesh's GPU buffers
+    /// change, when a material's binding, queue or pipeline changes, and when the global
+    /// keyword set changes. All of them are dropped on a map change, a screen resize, a render
+    /// target rebuild, a settings save, rendering going off, and graphics shutdown.
+    ///
+    /// Order: every draw of a floor gets a queue order that puts it where 1a's per-frame
+    /// order put it. Sections get a fixed slice of the order space by their place in the
+    /// band, and inside a slice every layer has its own range, so a kept item keeps its place
+    /// between live items without being remade.
+    /// </summary>
+    public static partial class ABStackedWaylith
+    {
+        /// <summary>Keep section items across frames. Off draws every layer every frame, as 1a
+        /// did (measurements compare the two).</summary>
+        public static bool Keep = true;
+
+        // Counters for tests and measurements.
+        public static int KeptEntries, KeptItems, KeptUsed, KeptSetsAlive, KeptSections, LiveSections;
+        public static long KeptRecords, KeptRemakes, KeptDrops, KeptOverflows, KeptReturned;
+        public static string KeepOff = "";
+        public static long KeepCheckTicks, KeptLiveLayerTicks, KeepValidateTicks;
+
+        /// <summary>For tests: the layer types a kept section still draws live, with how many
+        /// draws each gave when the section was recorded.</summary>
+        public static readonly Dictionary<string, int> LiveLayerDraws = new Dictionary<string, int>();
+
+        /// <summary>Whether this frame keeps items. Set once per frame before the floors draw.</summary>
+        internal static bool KeepNow;
+
+        /// <summary>Main thread, before the floors draw: decides whether this frame keeps
+        /// items, and drops what is kept when something everything depends on changed.</summary>
+        internal static void BeginFrame(Map map)
+        {
+            KeepNow = false;
+            if (installed)
+            {
+                KeepNow = State.BeginKeepFrame(map);
+            }
+        }
+
+        /// <summary>Draws one section for a lower floor's pass: kept, recorded, or live.
+        /// <paramref name="index"/> is the section's place among <paramref name="count"/>
+        /// section places of the band.</summary>
+        internal static void DrawSection(Section section, int band, int index, int count, bool whole, CellRect view)
+        {
+            if (!installed)
+            {
+                DrawLive(section, whole, view);
+                return;
+            }
+            State.DrawSection(section, band, index, count, whole, view);
+        }
+
+        /// <summary>The floor's dynamic things follow.</summary>
+        internal static void BeginDynamic(int band)
+        {
+            if (installed)
+            {
+                State.Mark(band, MarkKind.Dynamic, null, 0, 0, 0);
+            }
+        }
+
+        internal static void DrawLive(Section section, bool whole, CellRect view)
+        {
+            if (whole)
+            {
+                section.DrawSection();
+            }
+            else
+            {
+                section.DrawDynamicSections(view);
+            }
+        }
+
+        /// <summary>Drops every kept item before the next frame's floors are drawn. Main
+        /// thread. Deferred, so a frame already drawn keeps what it recorded.</summary>
+        public static void DropKept(string why)
+        {
+            if (installed)
+            {
+                State.dropPending = why;
+            }
+        }
+
+        /// <summary>Drops every kept item now. Only between a frame's capture and the next
+        /// frame's floors, or with no floors drawn this frame.</summary>
+        internal static void DropKeptNow(string why)
+        {
+            if (installed)
+            {
+                State.DropKept(why);
+            }
+        }
+
+        internal static void SectionChanged(Section section)
+        {
+            if (installed)
+            {
+                State.SectionChanged(section);
+            }
+        }
+
+        // Queue order space (19 bits): what a pass draws before its sections (the floor
+        // below's image), then the sections' slices, then dynamic things and the frame's
+        // other draws.
+        private const int PreCap = 16;
+        private const int SectionStart = PreCap;
+        private const int SectionSpace = 0x60000;
+        private const int DynamicStart = SectionStart + SectionSpace;
+        private const int MaxOrder = 0x7FFFF;
+
+        /// <summary>Frames an entry may go unused before it is dropped.</summary>
+        private const int UnusedFrames = 300;
+
+        private enum MarkKind : byte
+        {
+            Pre,
+            Live,
+            Record,
+            RecordLayer,
+            Kept,
+            KeptLayer,
+            Dynamic,
+        }
+
+        /// <summary>Where a run of a floor's captured commands starts and what it is.</summary>
+        private struct Mark
+        {
+            public int start;
+            public MarkKind kind;
+            public Entry entry;
+            public int layer;
+            public int baseOrder;
+            public int cap;
+        }
+
+        /// <summary>What a kept layer looked like when its items were made. Its submeshes are
+        /// <see cref="Entry.subs"/>[first, first + count).</summary>
+        private sealed class LayerSig
+        {
+            public SectionLayer layer;
+            public bool visible, things;
+            public int first, count;
+        }
+
+        /// <summary>One submesh as the layer's draw call would read it.</summary>
+        private struct SubSig
+        {
+            public LayerSubMesh sub;
+            public UnityEngine.Mesh umesh;
+            public UnityEngine.Material umat;
+            public Mesh emesh;
+            public Material emat;
+            public int renderLayer;
+            public bool drawn;
+        }
+
+        /// <summary>One section's kept state for one band.</summary>
+        private sealed class Entry
+        {
+            public Section section;
+            public int band, generation;
+            public bool ready, dirty = true, liveOnly;
+            public int lastFrame;
+            public int layerCount;
+            public bool[] candidate, kept;
+            public string[] layerNames;
+            public int[] offset, slot;
+            public LayerSig[] sigs;
+            public SubSig[] subs = new SubSig[64];
+            public int subCount;
+            public readonly List<MeshDrawCommand> cmds = new List<MeshDrawCommand>();
+            public readonly List<int> orders = new List<int>();
+            public readonly List<ushort> ranks = new List<ushort>();
+            public KeptSet set;
+        }
+
+        /// <summary>A section's kept items. The entry holds one reference and each frame that
+        /// draws them another, released when the frame retires; the items go back to the
+        /// engine's pool when the last is released.</summary>
+        private sealed class KeptSet
+        {
+            public FinalDrawItem[] items;
+            public GpuMeshBuffer[] seenIndex;
+            public int[] pipelines;
+            public Probe[] probes;
+            private int refs = 1;
+
+            public KeptSet(int n)
+            {
+                items = new FinalDrawItem[n];
+                seenIndex = new GpuMeshBuffer[n];
+                pipelines = new int[n];
+                probes = new Probe[n];
+                Interlocked.Increment(ref KeptSetsAlive);
+            }
+
+            public void AddRef()
+            {
+                Interlocked.Increment(ref refs);
+            }
+
+            public void Release()
+            {
+                if (Interlocked.Decrement(ref refs) != 0)
+                {
+                    return;
+                }
+                for (int i = 0; i < items.Length; i++)
+                {
+                    if (items[i] != null)
+                    {
+                        FinalDrawItem.Return(items[i]);
+                        items[i] = null;
+                        Interlocked.Increment(ref KeptReturned);
+                    }
+                }
+                Interlocked.Decrement(ref KeptSetsAlive);
+            }
+        }
+
+        /// <summary>A material's binding as the factory gave it this frame.</summary>
+        private sealed class Probe
+        {
+            public int frame = -1;
+            public string keywords;
+            public MaterialBinding binding;
+            public int queue, pipeline;
+        }
+
+        private static partial class State
+        {
+            public static readonly List<Mark>[] marks = new List<Mark>[MaxFloors];
+            private static readonly Dictionary<Section, Entry[]> entries = new Dictionary<Section, Entry[]>();
+            private static readonly Dictionary<Material, Probe> probes = new Dictionary<Material, Probe>();
+            private static readonly Dictionary<Type, bool> plainTypes = new Dictionary<Type, bool>();
+
+            private static AccessTools.FieldRef<Section, List<SectionLayer>> layersRef;
+            private static AccessTools.FieldRef<Section, bool> anyDirtyRef;
+            private static Action<Section> regenerateDirty;
+            private static bool reflectionTried, reflectionOk;
+
+            private static Map keepMap;
+            private static int screenW, screenH;
+            private static string foreign;
+            public static int rebuildRequested;
+            public static string dropPending;
+            /// <summary>Bumped by every drop; an entry from an older generation is no longer kept.</summary>
+            public static int generation;
+            private static int lastSweep;
+
+            private static bool Reflect()
+            {
+                if (!reflectionTried)
+                {
+                    reflectionTried = true;
+                    try
+                    {
+                        layersRef = AccessTools.FieldRefAccess<Section, List<SectionLayer>>("layers");
+                        anyDirtyRef = AccessTools.FieldRefAccess<Section, bool>("anyLayerDirty");
+                        regenerateDirty = AccessTools.MethodDelegate<Action<Section>>(AccessTools.Method(typeof(Section), "RegenerateDirtyLayers"));
+                        reflectionOk = layersRef != null && anyDirtyRef != null && regenerateDirty != null;
+                    }
+                    catch (Exception e)
+                    {
+                        Log.Warning(ABLog.Tag + " stacked rendering: section items can't be kept on this build, every layer is drawn each frame: " + e.Message);
+                        reflectionOk = false;
+                    }
+                }
+                return reflectionOk;
+            }
+
+            /// <summary>Another mod's patch on the draw path a kept layer skips.</summary>
+            private static string ForeignPatches()
+            {
+                var methods = new List<MethodBase>
+                {
+                    AccessTools.Method(typeof(Section), nameof(Section.DrawSection)),
+                    AccessTools.Method(typeof(MapDrawLayer), nameof(MapDrawLayer.DrawLayer)),
+                    AccessTools.Method(typeof(SectionLayer_Things), nameof(SectionLayer_Things.DrawLayer)),
+                    AccessTools.Method(typeof(UnityEngine.Graphics), nameof(UnityEngine.Graphics.DrawMesh),
+                        new[] { typeof(UnityEngine.Mesh), typeof(UnityEngine.Matrix4x4), typeof(UnityEngine.Material), typeof(int) }),
+                    AccessTools.Method(typeof(UnityEngine.Graphics), "Internal_DrawMesh"),
+                    AccessTools.Method(typeof(UnityEngine.Graphics), "DrawMeshCore"),
+                };
+                foreach (MethodInfo m in typeof(MeshDrawSubmission).GetMethods(BindingFlags.Public | BindingFlags.Static))
+                {
+                    if (m.Name == nameof(MeshDrawSubmission.Enqueue))
+                    {
+                        methods.Add(m);
+                    }
+                }
+                string ours = HarmonyBoot.Harmony.Id;
+                foreach (MethodBase m in methods)
+                {
+                    if (m == null)
+                    {
+                        continue;
+                    }
+                    Patches info = Harmony.GetPatchInfo(m);
+                    if (info == null)
+                    {
+                        continue;
+                    }
+                    foreach (string owner in info.Owners)
+                    {
+                        if (owner != ours)
+                        {
+                            return owner + " on " + m.DeclaringType?.Name + "." + m.Name;
+                        }
+                    }
+                }
+                return null;
+            }
+
+            public static bool BeginKeepFrame(Map map)
+            {
+                int w = UnityEngine.Screen.width, h = UnityEngine.Screen.height;
+                if (map != keepMap)
+                {
+                    DropKept("map");
+                    keepMap = map;
+                    foreign = ForeignPatches();
+                }
+                if (w != screenW || h != screenH)
+                {
+                    DropKept("resize");
+                    screenW = w;
+                    screenH = h;
+                }
+                if (Interlocked.Exchange(ref rebuildRequested, 0) != 0)
+                {
+                    DropKept("render target");
+                }
+                if (dropPending != null)
+                {
+                    DropKept(dropPending);
+                    dropPending = null;
+                }
+                string off = !Keep ? "switched off"
+                    : !Reflect() ? "section members missing"
+                    : DebugViewSettings.drawSectionEdges ? "section edges shown"
+                    : foreign != null ? "patched: " + foreign
+                    : "";
+                KeepOff = off;
+                if (off.Length != 0)
+                {
+                    if (entries.Count > 0)
+                    {
+                        DropKept(off);
+                    }
+                    return false;
+                }
+                int frame = UnityEngine.Time.frameCount;
+                if (frame - lastSweep >= 60)
+                {
+                    lastSweep = frame;
+                    Sweep(frame);
+                }
+                KeptSections = 0;
+                LiveSections = 0;
+                return true;
+            }
+
+            private static readonly List<Section> sweepScratch = new List<Section>();
+
+            private static void Sweep(int frame)
+            {
+                sweepScratch.Clear();
+                foreach (KeyValuePair<Section, Entry[]> kv in entries)
+                {
+                    Entry[] arr = kv.Value;
+                    bool any = false;
+                    for (int i = 0; i < arr.Length; i++)
+                    {
+                        Entry e = arr[i];
+                        if (e == null)
+                        {
+                            continue;
+                        }
+                        if (frame - e.lastFrame > UnusedFrames)
+                        {
+                            Release(e);
+                            arr[i] = null;
+                            KeptEntries--;
+                        }
+                        else
+                        {
+                            any = true;
+                        }
+                    }
+                    if (!any)
+                    {
+                        sweepScratch.Add(kv.Key);
+                    }
+                }
+                for (int i = 0; i < sweepScratch.Count; i++)
+                {
+                    entries.Remove(sweepScratch[i]);
+                }
+                sweepScratch.Clear();
+            }
+
+            private static void Release(Entry e)
+            {
+                if (e.set != null)
+                {
+                    KeptItems -= e.set.items.Length;
+                    e.set.Release();
+                    e.set = null;
+                }
+                e.ready = false;
+            }
+
+            public static void DropKept(string why)
+            {
+                if (entries.Count == 0 && probes.Count == 0)
+                {
+                    return;
+                }
+                foreach (KeyValuePair<Section, Entry[]> kv in entries)
+                {
+                    Entry[] arr = kv.Value;
+                    for (int i = 0; i < arr.Length; i++)
+                    {
+                        if (arr[i] != null)
+                        {
+                            Release(arr[i]);
+                        }
+                    }
+                }
+                entries.Clear();
+                probes.Clear();
+                generation++;
+                KeptEntries = 0;
+                KeptItems = 0;
+                KeptDrops++;
+            }
+
+            public static void SectionChanged(Section section)
+            {
+                if (entries.TryGetValue(section, out Entry[] arr))
+                {
+                    for (int i = 0; i < arr.Length; i++)
+                    {
+                        if (arr[i] != null)
+                        {
+                            arr[i].dirty = true;
+                        }
+                    }
+                }
+            }
+
+            public static void Mark(int band, MarkKind kind, Entry entry, int layer, int baseOrder, int cap)
+            {
+                marks[band].Add(new Mark
+                {
+                    start = lists[band].Count,
+                    kind = kind,
+                    entry = entry,
+                    layer = layer,
+                    baseOrder = baseOrder,
+                    cap = cap,
+                });
+            }
+
+            /// <summary>Whether a layer draws only its own finished submeshes this frame.</summary>
+            private static bool Plain(SectionLayer layer)
+            {
+                Type t = layer.GetType();
+                if (!plainTypes.TryGetValue(t, out bool yes))
+                {
+                    Type declared = t.GetMethod(nameof(MapDrawLayer.DrawLayer), BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null)?.DeclaringType;
+                    yes = declared == typeof(MapDrawLayer) || declared == typeof(SectionLayer_Things);
+                    plainTypes[t] = yes;
+                }
+                if (yes && layer is SectionLayer_Things)
+                {
+                    // SectionLayer_Things.DrawLayer draws nothing with printed things hidden
+                    // and hides some submeshes during a gravship cutscene.
+                    return DebugViewSettings.drawThingsPrinted && !WorldComponent_GravshipController.CutsceneInProgress;
+                }
+                return yes;
+            }
+
+            public static void DrawSection(Section section, int band, int index, int count, bool whole, CellRect view)
+            {
+                int stride = Math.Max(1, SectionSpace / Math.Max(1, count));
+                int baseOrder = SectionStart + Math.Clamp(index, 0, Math.Max(0, count - 1)) * stride;
+                if (!KeepNow || !whole)
+                {
+                    Mark(band, MarkKind.Live, null, 0, baseOrder, stride);
+                    DrawLive(section, whole, view);
+                    return;
+                }
+                if (!entries.TryGetValue(section, out Entry[] arr))
+                {
+                    arr = new Entry[MaxFloors];
+                    entries[section] = arr;
+                }
+                Entry e = arr[band];
+                if (e == null)
+                {
+                    e = new Entry { section = section, band = band, generation = generation };
+                    arr[band] = e;
+                    KeptEntries++;
+                }
+                e.lastFrame = UnityEngine.Time.frameCount;
+                List<SectionLayer> layers = layersRef(section);
+                if (e.liveOnly && !e.dirty && !anyDirtyRef(section))
+                {
+                    Mark(band, MarkKind.Live, null, 0, baseOrder, stride);
+                    section.DrawSection();
+                    LiveSections++;
+                    return;
+                }
+                long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                bool holds = e.ready && !e.dirty && !anyDirtyRef(section) && SignatureHolds(e, layers);
+                long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+                KeepCheckTicks += t1 - t0;
+                if (holds)
+                {
+                    Mark(band, MarkKind.Kept, e, 0, baseOrder, stride);
+                    for (int i = 0; i < layers.Count; i++)
+                    {
+                        if (!e.kept[i])
+                        {
+                            Mark(band, MarkKind.KeptLayer, e, i, baseOrder, stride);
+                            layers[i].DrawLayer();
+                        }
+                    }
+                    KeptLiveLayerTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t1;
+                    KeptSections++;
+                    return;
+                }
+                // Record: regenerate as DrawSection would, then draw every layer, marking where
+                // each starts. The pass decides what is kept.
+                if (anyDirtyRef(section))
+                {
+                    regenerateDirty(section);
+                }
+                Release(e);
+                e.dirty = false;
+                e.liveOnly = false;
+                int n = layers.Count;
+                e.layerCount = n;
+                if (e.candidate == null || e.candidate.Length != n)
+                {
+                    e.candidate = new bool[n];
+                    e.kept = new bool[n];
+                    e.offset = new int[n];
+                    e.slot = new int[n];
+                    e.sigs = new LayerSig[n];
+                    e.layerNames = new string[n];
+                }
+                e.subCount = 0;
+                Mark(band, MarkKind.Record, e, 0, baseOrder, stride);
+                for (int i = 0; i < n; i++)
+                {
+                    SectionLayer layer = layers[i];
+                    e.layerNames[i] = layer.GetType().Name;
+                    e.kept[i] = false;
+                    e.candidate[i] = Plain(layer) && TakeSignature(e, layer, ref e.sigs[i]);
+                    Mark(band, MarkKind.RecordLayer, e, i, baseOrder, stride);
+                    layer.DrawLayer();
+                }
+                KeptRecords++;
+            }
+
+            /// <summary>Snapshots what the layer would draw. False when a submesh can't be kept
+            /// (a material with extra passes).</summary>
+            private static bool TakeSignature(Entry e, SectionLayer layer, ref LayerSig sig)
+            {
+                List<LayerSubMesh> subs = layer.subMeshes;
+                int n = subs.Count;
+                if (sig == null)
+                {
+                    sig = new LayerSig();
+                }
+                sig.layer = layer;
+                sig.things = layer is SectionLayer_Things;
+                sig.visible = layer.Visible;
+                sig.first = e.subCount;
+                sig.count = n;
+                if (e.subs.Length < e.subCount + n)
+                {
+                    Array.Resize(ref e.subs, Math.Max(e.subs.Length * 2, e.subCount + n));
+                }
+                for (int j = 0; j < n; j++)
+                {
+                    LayerSubMesh s = subs[j];
+                    ref SubSig q = ref e.subs[e.subCount++];
+                    bool drawn = s.finalized && !s.disabled && !(s.mesh is null) && !(s.material is null);
+                    q.sub = s;
+                    q.umesh = s.mesh;
+                    q.umat = s.material;
+                    q.renderLayer = s.renderLayer;
+                    q.drawn = drawn;
+                    q.emesh = null;
+                    q.emat = null;
+                    if (drawn && sig.visible)
+                    {
+                        if (s.material.passCount != 1)
+                        {
+                            return false;
+                        }
+                        q.emesh = s.mesh.EngineMesh;
+                        q.emat = s.material.engineMaterial;
+                    }
+                }
+                return true;
+            }
+
+            /// <summary>Whether every kept layer would draw what it drew when kept. Reads each
+            /// drawn submesh's engine mesh and material as the draw call would, which also
+            /// flushes pending mesh edits and resolves deferred materials.</summary>
+            private static bool SignatureHolds(Entry e, List<SectionLayer> layers)
+            {
+                if (layers.Count != e.layerCount)
+                {
+                    return false;
+                }
+                SubSig[] all = e.subs;
+                for (int i = 0; i < e.layerCount; i++)
+                {
+                    if (!e.kept[i])
+                    {
+                        continue;
+                    }
+                    LayerSig sig = e.sigs[i];
+                    SectionLayer layer = layers[i];
+                    // A layer's type doesn't change; only SectionLayer_Things' conditions do.
+                    if (!ReferenceEquals(layer, sig.layer) || (sig.things && !Plain(layer)) || layer.Visible != sig.visible)
+                    {
+                        return false;
+                    }
+                    List<LayerSubMesh> subs = layer.subMeshes;
+                    int n = sig.count;
+                    if (subs.Count != n)
+                    {
+                        return false;
+                    }
+                    bool visible = sig.visible;
+                    for (int j = 0; j < n; j++)
+                    {
+                        LayerSubMesh s = subs[j];
+                        ref SubSig q = ref all[sig.first + j];
+                        if (!ReferenceEquals(s, q.sub) || !ReferenceEquals(s.mesh, q.umesh) || !ReferenceEquals(s.material, q.umat)
+                            || s.renderLayer != q.renderLayer)
+                        {
+                            return false;
+                        }
+                        bool drawn = s.finalized && !s.disabled && !(q.umesh is null) && !(q.umat is null);
+                        if (drawn != q.drawn)
+                        {
+                            return false;
+                        }
+                        if (drawn && visible
+                            && (!ReferenceEquals(q.umesh.EngineMesh, q.emesh) || !ReferenceEquals(q.umat.engineMaterial, q.emat)))
+                        {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }
+
+            private static bool SameBuffers(MeshDrawGeometry geometry, GpuMeshResource gpu)
+            {
+                if (geometry.IndexStream != gpu.IndexBuffer)
+                {
+                    return false;
+                }
+                GpuMeshBuffer[] had = geometry.VertexStreams;
+                ReadOnlySpan<GpuMeshBuffer> now = gpu.VertexStreams;
+                if (had.Length != now.Length)
+                {
+                    return false;
+                }
+                for (int i = 0; i < had.Length; i++)
+                {
+                    if (had[i] != now[i])
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            /// <summary>Makes a fresh set of the entry's items; the old set goes once no frame
+            /// in flight draws it.</summary>
+            public static void Remake(Entry e, DrawItemFactory maker, DrawPropertyArena arena, string keywords)
+            {
+                int n = e.cmds.Count;
+                if (e.set != null)
+                {
+                    KeptItems -= e.set.items.Length;
+                    e.set.Release();
+                }
+                var set = new KeptSet(n);
+                for (int i = 0; i < n; i++)
+                {
+                    MeshDrawCommand c = e.cmds[i];
+                    set.seenIndex[i] = c.Mesh.GpuResource.IndexBuffer;
+                    FinalDrawItem item = maker.TryMake(in c, arena, keywords, e.orders[i], null, e.ranks[i]);
+                    set.items[i] = item;
+                    set.pipelines[i] = item != null ? item.Binding.PipelineSortId : 0;
+                    if (!probes.TryGetValue(c.Material, out Probe p))
+                    {
+                        p = new Probe();
+                        probes[c.Material] = p;
+                    }
+                    set.probes[i] = p;
+                }
+                e.set = set;
+                KeptItems += n;
+            }
+
+            /// <summary>Whether the kept items still match what the factory would make now:
+            /// same mesh buffers, same material binding, queue and pipeline. The probe also
+            /// refreshes each material's shared binding for this frame, as a draw would.</summary>
+            public static bool StillGood(Entry e, DrawItemFactory maker, DrawPropertyArena arena, string keywords, int frame)
+            {
+                KeptSet set = e.set;
+                if (set == null || set.items.Length != e.cmds.Count)
+                {
+                    return false;
+                }
+                for (int i = 0; i < set.items.Length; i++)
+                {
+                    MeshDrawCommand c = e.cmds[i];
+                    FinalDrawItem it = set.items[i];
+                    GpuMeshResource gpu = c.Mesh.GpuResource;
+                    if (it == null)
+                    {
+                        // Not made last time (no buffers yet, say): try again once the buffers change.
+                        if (gpu.IndexBuffer != set.seenIndex[i])
+                        {
+                            return false;
+                        }
+                        continue;
+                    }
+                    if (!SameBuffers(it.Mesh, gpu))
+                    {
+                        return false;
+                    }
+                    Probe p = set.probes[i];
+                    if (p.frame != frame)
+                    {
+                        p.frame = frame;
+                        MaterialBinding b = p.binding;
+                        Material mat = c.Material;
+                        // The factory would hand back this binding unchanged: same material
+                        // version (keywords bump it too), no globals or storage arrays to
+                        // refresh, same layout, same global keyword set.
+                        bool current = b != null && b.MaterialVersion == mat.Version && !b.UsesGlobals && b.StorageArrays.Length == 0
+                            && b.GlobalRegistrationVersion == GlobalShaderState.RegistrationVersion
+                            && b.MaterialLayout == mat.Shader.MaterialLayout && string.Equals(p.keywords, keywords);
+                        if (!current)
+                        {
+                            p.keywords = keywords;
+                            FinalDrawItem made = maker.TryMake(in c, arena, keywords, 0, null, 0);
+                            if (made == null)
+                            {
+                                p.binding = null;
+                            }
+                            else
+                            {
+                                p.binding = made.Binding;
+                                p.queue = made.RenderQueue;
+                                p.pipeline = made.Binding.PipelineSortId;
+                                FinalDrawItem.Return(made);
+                            }
+                        }
+                    }
+                    if (!ReferenceEquals(p.binding, it.Binding) || p.queue != it.RenderQueue || p.pipeline != set.pipelines[i])
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
+    }
+
+    /// <summary>Kept section items go stale when their section regenerates. TryUpdate
+    /// regenerates in-view dirty layers without the other three.</summary>
+    [HarmonyPatch]
+    public static class Patch_Section_ABStackedKeep
+    {
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(Section), nameof(Section.RegenerateAllLayers));
+            yield return AccessTools.Method(typeof(Section), "RegenerateDirtyLayers");
+            yield return AccessTools.Method(typeof(Section), nameof(Section.RegenerateSingleLayer));
+        }
+
+        private static void Postfix(Section __instance)
+        {
+            ABStackedWaylith.SectionChanged(__instance);
+        }
+    }
+
+    [HarmonyPatch(typeof(Section), nameof(Section.TryUpdate))]
+    public static class Patch_Section_ABStackedKeepUpdate
+    {
+        private static void Postfix(Section __instance, bool __result)
+        {
+            if (__result)
+            {
+                ABStackedWaylith.SectionChanged(__instance);
+            }
+        }
+    }
+}

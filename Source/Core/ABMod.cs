@@ -34,6 +34,7 @@ namespace AsAboveSoBelow
             // temperature patch has to do - converge its applied/idle state now rather
             // than waiting for the next sweep.
             ABPatchLifecycle.Recheck("write-settings");
+            ABStacked.Invalidate();
         }
     }
 
