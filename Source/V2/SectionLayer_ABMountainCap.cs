@@ -329,32 +329,6 @@ namespace AsAboveSoBelow
         /// </summary>
         internal static bool MassFieldFadeEnabled = true;
 
-        /// <summary>
-        /// DEV A/B SWITCH (debug action "AB2: toggle mass depth cut") for the multi-level
-        /// descent.
-        ///
-        /// OFF resolves one level per column, the shared descent's own answer. ON keeps
-        /// descending THROUGH mass and stops at the first solid floor, drawing each level
-        /// deepest-first so a mountain reads as one mass continuing down instead of a stack of
-        /// tiers each lying on the next.
-        ///
-        /// ⚠ THIS IS THE ONE TOGGLE WITH A REAL RUNTIME COST. A column over deep mass emits up
-        /// to one fill and one outline PER LEVEL rather than one of each, and section
-        /// regeneration is this mod's documented hot spot (the unit of waste is a section
-        /// regenerate, not a cell). If a mountainous map ever starts stuttering while panning,
-        /// turn this off FIRST - it is the cheapest way to confirm or clear it.
-        /// </summary>
-        /// <summary>⚠ DEFAULTS ON, ACCEPTED ON LOOK ONLY (run #260, `massDepthCut=True` in the
-        /// bisect stamp, three stone types, Mountain+Caves). It briefly defaulted OFF while
-        /// the hole bug was open; that is no longer the shipped state.
-        ///
-        /// ⚠ THE FRAME COST WAS NEVER MEASURED. A column over deep mass emits up to one fill
-        /// and one outline PER LEVEL, and section regeneration is this mod's documented hot
-        /// spot. If a mountainous map stutters while panning, this is the FIRST switch to
-        /// throw - and if it turns out to be the cause, flipping this default back is the
-        /// whole fix.</summary>
-        internal static bool MassDepthCutEnabled = true;
-
         /// <summary>Field clones: the rock's ROUGH TERRAIN material (world-position
         /// sampled - genuinely textured at any scale, where the atlas' fully-linked
         /// mask-15 tile is near-flat; the run-25 lesson relearned the hard way via the
@@ -425,8 +399,7 @@ namespace AsAboveSoBelow
         private static Color32[] fieldColors;
 
         /// <summary>
-        /// THE ROCK FIELD FOR ONE MASS CELL - the single implementation, shared by the cap's
-        /// own in-band pass and by the cross-level emitter, so the two cannot drift.
+        /// The rock field for one mass cell.
         ///
         /// Emitted as a RETRACTING FAN (<see cref="ABNineFan.CoverInterior"/>) rather than a
         /// full-cell quad: the atlas tile drawn on top is transparent outside the rock
@@ -434,17 +407,16 @@ namespace AsAboveSoBelow
         /// turned a stylised silhouette into a square. Eroding the fill to the SAME link
         /// rule the tile's mask uses hides it under the art exactly.
         ///
-        /// The caller passes its own link rule's answers, because the two callers legitimately
-        /// disagree: the cap counts MEADOW ground as linked (so its fill does not retract at a
-        /// plateau boundary, where the meadow fade fans own the transition and no lip is
-        /// drawn), while the cross-level emitter counts only mass.
+        /// The caller passes its link rule's answers: the cap counts meadow ground as linked,
+        /// so its fill does not retract at a plateau boundary, where the meadow fade fans own
+        /// the transition and no lip is drawn.
         ///
         /// An all-linked cell yields a fully covered fan, which is geometrically the same
         /// square the quad drew - so mass interiors are unchanged.
         /// </summary>
         internal static bool EmitFieldAt(MapDrawLayer layer, Map map, IntVec3 at, float y,
             TerrainDef rough, Color32 shadeS, Color32 shadeN,
-            bool n, bool s, bool e, bool w, bool sw, bool nw, bool ne, bool se, int drop = 0)
+            bool n, bool s, bool e, bool w, bool sw, bool nw, bool ne, bool se)
         {
             if (layer == null || map == null || rough == null)
             {
@@ -452,7 +424,7 @@ namespace AsAboveSoBelow
             }
             Material source = map.terrainGrid.GetMaterial(rough, false, null);
             Material mat = MassFieldFadeEnabled ? FieldFadeClone(source) : FieldClone(source);
-            LayerSubMesh sub = ABProjectedSectionLayer.TerrainSubMesh(layer, mat, drop);
+            LayerSubMesh sub = layer.GetSubMesh(mat);
             if (sub == null)
             {
                 return false;
@@ -493,93 +465,6 @@ namespace AsAboveSoBelow
             return new Color32(c.r, c.g, c.b, covered ? byte.MaxValue : (byte)0);
         }
 
-        /// <summary>
-        /// COVERAGE FOR A BELOW CELL'S BASE FILL - and WHICH RULE APPLIES DEPENDS ON WHO
-        /// DRAWS THE OUTLINE OVER IT. Returns false when nothing will, in which case the
-        /// caller must keep its full-cell quad: retracting a fill that nothing covers just
-        /// punches a transparent notch.
-        ///
-        /// ⚠ THE FIRST VERSION OF THIS GATED ON THE DECORATION TEST AND MISSED THE COMMONEST
-        /// CASE. The below-terrain mirror asked "is this cell one I emit mass decoration
-        /// for?", which carries a `drop > slot` condition that exists to stop the CAP and the
-        /// cross-level emitter double-drawing at one level down. That condition belongs to
-        /// the DECORATION, not to the FILL. An undug rock outcrop exactly one level below the
-        /// viewer therefore kept its hard quad while its own sprite - transparent at the
-        /// rounded corners - sat on top, which is the "outcrops still show the floor texture"
-        /// report. Two different questions had been collapsed into one gate again.
-        ///
-        /// A ROCK EDIFICE brings its own outline (the Mineable's sprite, printed by the thing
-        /// loop because reaching this code path already proves the cell is unfogged), and
-        /// vanilla rock links with rock and the MAP EDGE - never with soil. So it retracts on
-        /// the MASS rule. Sky mass and deep mined floors are decorated by our own atlas tile,
-        /// which uses the CAP's rule, where meadow counts as linked and no lip is drawn
-        /// against grass. Matching each fill to its own outline's rule is the whole point;
-        /// using one rule for both would either square off the outcrops or eat the fill at
-        /// every plateau/meadow boundary.
-        /// </summary>
-        internal static bool TryMassFillCoverage(Map map, IntVec3 c, bool decorated, bool[] covered)
-        {
-            if (map == null || covered == null || !c.InBounds(map))
-            {
-                return false;
-            }
-            Building ed = map.edificeGrid[c];
-            if (ed != null
-                && (ed.def.mineable
-                    || (ed.def.building != null && ed.def.building.isNaturalRock)))
-            {
-                bool n = MassLinked(map, c + IntVec3.North);
-                bool s = MassLinked(map, c + IntVec3.South);
-                bool e = MassLinked(map, c + IntVec3.East);
-                bool w = MassLinked(map, c + IntVec3.West);
-                // ⚠ AN ISOLATED ROCK KEEPS ITS FULL QUAD, and this guard is load-bearing.
-                //
-                // Nothing is drawn BEHIND a retracted fill: in an open-air column vanilla's
-                // terrain layer emits nothing (AB_OpenAir is dontRender), so the fill IS the
-                // backdrop and eroding it exposes the map background. On a mass edge that is
-                // harmless and in fact desirable - the gap falls exactly where the atlas
-                // outline lands, which is black anyway. A lone rock with no linked cardinal
-                // erodes to the centre vertex alone, which would ring it with a dark halo
-                // instead of the clean terrain vanilla shows. It also has nothing to square
-                // off AGAINST: its sprite is the isolated tile, outlined on all four sides.
-                if (!(n || s || e || w))
-                {
-                    return false;
-                }
-                ABNineFan.CoverInterior(covered, n, s, e, w,
-                    MassLinked(map, c + IntVec3.South + IntVec3.West),
-                    MassLinked(map, c + IntVec3.North + IntVec3.West),
-                    MassLinked(map, c + IntVec3.North + IntVec3.East),
-                    MassLinked(map, c + IntVec3.South + IntVec3.East));
-                return true;
-            }
-            if (decorated)
-            {
-                MassFanCoverage(map, c, covered);
-                return true;
-            }
-            return false;
-        }
-
-        /// <summary>Retraction coverage for a mass cell under the CAP's link rule, written
-        /// into the caller's scratch. Exposed so the below-terrain mirror can erode its own
-        /// base quad on exactly the cells this class then decorates, without restating the
-        /// rule and letting it drift.</summary>
-        internal static void MassFanCoverage(Map map, IntVec3 source, bool[] covered)
-        {
-            TerrainGrid grid = map.terrainGrid;
-            TerrainDef cap = ABDefOf.AB_MountainTop;
-            ABNineFan.CoverInterior(covered,
-                Linked(map, grid, cap, source + IntVec3.North),
-                Linked(map, grid, cap, source + IntVec3.South),
-                Linked(map, grid, cap, source + IntVec3.East),
-                Linked(map, grid, cap, source + IntVec3.West),
-                Linked(map, grid, cap, source + IntVec3.South + IntVec3.West),
-                Linked(map, grid, cap, source + IntVec3.North + IntVec3.West),
-                Linked(map, grid, cap, source + IntVec3.North + IntVec3.East),
-                Linked(map, grid, cap, source + IntVec3.South + IntVec3.East));
-        }
-
         /// <summary>Terrain-mesh-shaped quad: verts + colors + tris, deliberately NO
         /// uvs - terrain shaders sample world position, and per-quad uvs are the
         /// documented muddy-smear trap. Terrain materials get their own submeshes, so
@@ -615,7 +500,7 @@ namespace AsAboveSoBelow
             // FogOfWar: fogged ore becoming visible ore (and vice versa) changes
             // whether this layer decorates the cell.
             relevantChangeTypes = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings
-                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_BelowThings | (ulong)ABDefOf.AB_StackedRim;
+                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_StackedRim;
         }
 
         public override bool Visible => ABGuard.On(ABGuard.Rendering);
@@ -893,13 +778,12 @@ namespace AsAboveSoBelow
         /// </summary>
         private bool EmitMeadowFade(Map map, TerrainGrid grid, IntVec3 c, float y)
         {
-            return EmitMeadowFadeAt(this, map, grid, c, 0, y, fanCovered, meadowAdj);
+            return EmitMeadowFadeAt(this, map, grid, c, y, fanCovered, meadowAdj);
         }
 
-        /// <summary>Static form, so the see-below view can emit the same fans one or more
-        /// bands up. Scratch arrays come from the caller rather than being allocated per
-        /// cell - this runs for every mass cell of every section bake.</summary>
-        internal static bool EmitMeadowFadeAt(MapDrawLayer layer, Map map, TerrainGrid grid, IntVec3 c, int zOffset, float y, bool[] fanCovered, TerrainDef[] adj)
+        /// <summary>Scratch arrays come from the caller rather than being allocated per cell:
+        /// this runs for every mass cell of every section bake.</summary>
+        private static bool EmitMeadowFadeAt(MapDrawLayer layer, Map map, TerrainGrid grid, IntVec3 c, float y, bool[] fanCovered, TerrainDef[] adj)
         {
             adj[0] = MeadowAt(map, grid, c + IntVec3.North);
             adj[1] = MeadowAt(map, grid, c + IntVec3.South);
@@ -975,7 +859,7 @@ namespace AsAboveSoBelow
                     if (!(material == null))
                     {
                         ABNineFan.Cover(fanCovered, adj[0] == terrainDef2, adj[1] == terrainDef2, adj[2] == terrainDef2, adj[3] == terrainDef2, adj[4] == terrainDef2, adj[5] == terrainDef2, adj[6] == terrainDef2, adj[7] == terrainDef2);
-                        ABNineFan.AddFan(ABProjectedSectionLayer.TerrainSubMesh(layer, material, zOffset),
+                        ABNineFan.AddFan(layer.GetSubMesh(material),
                             c.x, c.z, y + 0.04f, fanCovered, White, ClearWhite);
                         result = true;
                     }
@@ -1018,9 +902,8 @@ namespace AsAboveSoBelow
         /// beside it, which is what makes the plateau read as HIGH ground rather than a
         /// flat texture change. Ledge cells have no edifice, so vanilla's own
         /// EdgeShadows layer emits nothing at the drop; this fan is that missing border.
-        /// EdgeShadow's queue (above the cutout family) also puts it over every below
-        /// print, and the fan shape self-composes without the double-multiply overlaps
-        /// hand-built corner strips would produce.
+        /// The fan shape self-composes without the double-multiply overlaps hand-built
+        /// corner strips would produce.
         /// </summary>
         private bool EmitDropShadowFan(Map map, TerrainGrid grid, TerrainDef cap, IntVec3 c)
         {
@@ -1045,124 +928,6 @@ namespace AsAboveSoBelow
         private static bool MassNeighbor(Map map, TerrainGrid grid, TerrainDef cap, IntVec3 n)
         {
             return n.InBounds(map) && IsMassCell(map, grid, cap, n);
-        }
-
-        /// <summary>
-        /// The mass SILHOUETTE for one cell, emitted into ANOTHER layer at a z offset.
-        ///
-        /// Exists because a mountain on a lower level used to read as flat ground from above.
-        /// The see-below view can reproduce terrain and things, but the thing that makes a
-        /// mass look like a mountain - the atlas edge tile's pale top lip and dark outline,
-        /// plus the corner fillers - is emitted by THIS layer into the mass' own band's
-        /// section mesh, which is invisible from any other level. Diagnosed from a below-
-        /// layer report: the submeshes showed substituted rough stone and no edge material at
-        /// all, so nothing was failing to print - the decoration simply lived elsewhere.
-        ///
-        /// Interior cells (mask 15) return false: their atlas tile is the near-flat one and
-        /// the substituted rough terrain already reads better. Cells holding natural rock
-        /// return false too - their own wall sprite carries the edge, and the below view
-        /// prints that itself.
-        /// </summary>
-        internal static bool EmitMassSilhouetteAt(MapDrawLayer layer, Map map, IntVec3 source, int zOffset, float altitude, bool[] fanScratch, TerrainDef[] adjScratch)
-        {
-            if (layer == null || map == null || !ABGuard.On(ABGuard.Rendering))
-            {
-                return false;
-            }
-
-            ABBandMap aBBandMap = ABBands.CompOf(map);
-            if (aBBandMap == null || !aBBandMap.Banded)
-            {
-                return false;
-            }
-
-            TerrainGrid terrainGrid = map.terrainGrid;
-            TerrainDef aB_MountainTop = ABDefOf.AB_MountainTop;
-            if (!IsMassCell(map, terrainGrid, aB_MountainTop, source))
-            {
-                return false;
-            }
-
-            Building building = map.edificeGrid[source];
-            if (building != null && (building.def.mineable || (building.def.building != null && building.def.building.isNaturalRock)))
-            {
-                return false;
-            }
-
-            EnsureQueue();
-            ThingDef rockDef = GroundRockAt(map, source + new IntVec3(0, 0, -aBBandMap.Slot)) ?? FallbackRock(map);
-            if (!(LiveGraphicFor(rockDef) is Graphic_Linked))
-            {
-                return false;
-            }
-
-            Material material = AtlasBaseFor(rockDef);
-            if (material == null)
-            {
-                return false;
-            }
-
-            bool result = false;
-            if (fanScratch != null && adjScratch != null)
-            {
-                result = EmitMeadowFadeAt(layer, map, terrainGrid, source, zOffset, altitude, fanScratch, adjScratch);
-            }
-
-            bool flag = Linked(map, terrainGrid, aB_MountainTop, source + IntVec3.North);
-            bool flag2 = Linked(map, terrainGrid, aB_MountainTop, source + IntVec3.East);
-            bool flag3 = Linked(map, terrainGrid, aB_MountainTop, source + IntVec3.South);
-            bool flag4 = Linked(map, terrainGrid, aB_MountainTop, source + IntVec3.West);
-            int num = (flag ? 1 : 0) | (flag2 ? 2 : 0) | (flag3 ? 4 : 0) | (flag4 ? 8 : 0);
-            if (num == 15 && !LedgeRockTile)
-            {
-                return result;
-            }
-
-            Material material2 = QueueClone(MaterialAtlasPool.SubMaterialFromAtlas(material, (LinkDirections)num));
-            if (material2 == null)
-            {
-                return false;
-            }
-
-            LayerSubMesh subMesh = layer.GetSubMesh(material2);
-            if (subMesh == null)
-            {
-                return false;
-            }
-
-            int num2 = ((CliffFaceDepth > 0) ? FaceDepthAt(map, aBBandMap, terrainGrid, aB_MountainTop, source, CliffFaceDepth) : (-1));
-            Color32 color = ((num2 >= 0) ? FaceShade(num2, northEdge: false) : White);
-            Color32 color2 = ((num2 >= 0) ? FaceShade(num2, northEdge: true) : White);
-            IntVec3 c = new IntVec3(source.x, source.y, source.z + zOffset);
-            AddQuad(subMesh, c.x, c.z, c.x + 1, c.z + 1, altitude, color, color2);
-            if (CornerFillersEnabled)
-            {
-                bool flag5 = Linked(map, terrainGrid, aB_MountainTop, source + IntVec3.North + IntVec3.West);
-                bool flag6 = Linked(map, terrainGrid, aB_MountainTop, source + IntVec3.North + IntVec3.East);
-                bool flag7 = Linked(map, terrainGrid, aB_MountainTop, source + IntVec3.South + IntVec3.West);
-                bool flag8 = Linked(map, terrainGrid, aB_MountainTop, source + IntVec3.South + IntVec3.East);
-                if (flag7 & flag3 & flag4)
-                {
-                    AddCornerFiller(subMesh, map, c, -1, -1, altitude, color);
-                }
-
-                if (flag5 & flag & flag4)
-                {
-                    AddCornerFiller(subMesh, map, c, -1, 1, altitude, color2);
-                }
-
-                if (flag6 & flag & flag2)
-                {
-                    AddCornerFiller(subMesh, map, c, 1, 1, altitude, color2);
-                }
-
-                if (flag8 & flag3 & flag2)
-                {
-                    AddCornerFiller(subMesh, map, c, 1, -1, altitude, color);
-                }
-            }
-
-            return true;
         }
 
         /// <summary>
@@ -1407,153 +1172,6 @@ namespace AsAboveSoBelow
 
         private static readonly Color32 ClearWhite = new Color32(byte.MaxValue, byte.MaxValue, byte.MaxValue, 0);
 
-        /// <summary>
-        /// THE MASS ITSELF, DRAWN FROM ANY DEPTH. Rock at every level.
-        ///
-        /// <see cref="EmitMassSilhouetteAt"/> adds a LIP to mass the cap is already drawing
-        /// in its own band, and it opens with three guards that are right there and fatal
-        /// here:
-        ///   1. it returns false when the cell has a mineable edifice ("its own sprite draws
-        ///      the edge") - but from two levels up that sprite is FOGGED and never printed;
-        ///   2. it returns false for non-linked graphics ("variant-mode rocks have no lip") -
-        ///      which is every rock once Better Mountains is installed, and is exactly why
-        ///      the reported bug was BM-only;
-        ///   3. it re-derives its rock from one Slot BELOW the cell handed in - correct when
-        ///      the caller passes a sky cell, wrong when it passes an already-descended one.
-        ///
-        /// Routing the first attempt at this fix through that method meant it could never
-        /// fire. This draws the mass rather than its outline, and carries none of those
-        /// three assumptions.
-        ///
-        /// NO FOG TEST, deliberately: the caller has already established the cell is fogged,
-        /// and that is precisely when this is needed. An undug mountain should read as rock
-        /// from EVERY level, not as rock at +1 (where the cap reaches) and grey fog above it.
-        /// </summary>
-        internal static bool EmitMassRepresentationAt(MapDrawLayer layer, Map map,
-            IntVec3 source, int zOffset, float altitude)
-        {
-            if (layer == null || map == null || !ABGuard.On(ABGuard.Rendering))
-            {
-                return false;
-            }
-            ThingDef rock = MassRockAt(map, source);
-            if (rock == null)
-            {
-                return false; // not mass - the fog fan alone is right for open ground
-            }
-            EnsureQueue();
-            IntVec3 at = new IntVec3(source.x, source.y, source.z + zOffset);
-            bool emitted = false;
-
-            // Links first, cardinals AND diagonals. The mask is derived from the GROUND
-            // map's own mass rather than from the cap's per-band grids, which is what lets
-            // this work at an arbitrary depth - and the FIELD is now eroded to the same rule,
-            // so both must read one set of answers.
-            bool n0 = MassLinked(map, source + IntVec3.North);
-            bool e0 = MassLinked(map, source + IntVec3.East);
-            bool s0 = MassLinked(map, source + IntVec3.South);
-            bool w0 = MassLinked(map, source + IntVec3.West);
-            bool nw = MassLinked(map, source + IntVec3.North + IntVec3.West);
-            bool ne = MassLinked(map, source + IntVec3.North + IntVec3.East);
-            bool sw = MassLinked(map, source + IntVec3.South + IntVec3.West);
-            bool se = MassLinked(map, source + IntVec3.South + IntVec3.East);
-            int mask = (n0 ? 1 : 0) | (e0 ? 2 : 0) | (s0 ? 4 : 0) | (w0 ? 8 : 0);
-
-            // The field: the rock's own rough terrain, world-position sampled, exactly what
-            // the cap lays down in its own band.
-            //
-            // ⚠ AN ORE DEF HAS NO naturalTerrain (TerrainDefGenerator_Stone only builds the
-            // _Rough terrains for isNaturalRock && !isResourceRock), and MassRockAt hands
-            // back whatever edifice stands in the cell - ore included. Falling back to the
-            // HOST stone beside it keeps every mass cell floored, which the mask-15 skip
-            // below depends on: skipping the interior tile is only safe when something else
-            // is already covering the cell.
-            TerrainDef rough = rock.building?.naturalTerrain
-                ?? GroundRockAt(map, source)?.building?.naturalTerrain
-                ?? FallbackRock(map)?.building?.naturalTerrain;
-            bool fieldDrawn = EmitFieldAt(layer, map, source, altitude, rough, White, White,
-                n0, s0, e0, w0, sw, nw, ne, se, zOffset);
-            emitted |= fieldDrawn;
-
-            Graphic live = LiveGraphicFor(rock);
-            if (!(live is Graphic_Linked))
-            {
-                // Variant mode (Better Mountains). Same StableCellIndex the cap uses, so a
-                // column does not reshuffle its rocks as the player changes level.
-                Material[] variants = VariantsFor(rock);
-                if (variants != null && variants.Length > 0)
-                {
-                    Material vmat = QueueClone(variants[StableCellIndex(source, variants.Length)]);
-                    LayerSubMesh vsub = vmat != null ? layer.GetSubMesh(vmat) : null;
-                    if (vsub != null)
-                    {
-                        Vector2 ds = live != null ? live.drawSize : Vector2.one;
-                        float hw = Mathf.Max(ds.x, 1f) * 0.5f;
-                        float hh = Mathf.Max(ds.y, 1f) * 0.5f;
-                        AddQuad(vsub, at.x + 0.5f - hw, at.z + 0.5f - hh,
-                            at.x + 0.5f + hw, at.z + 0.5f + hh, altitude + 0.02f, White, White);
-                        emitted = true;
-                    }
-                }
-                return emitted;
-            }
-
-            // Linked mode (vanilla rock): the atlas tile for this cell's neighbour mask. The
-            // mask is derived from the GROUND map's own mass rather than from the cap's
-            // per-band grids, which is what lets this work at an arbitrary depth.
-            //
-            // ⚠ AN ATLAS TILE IS HALF OF VANILLA'S LINKED DRAWER, NOT ALL OF IT. Every tile
-            // in the rock atlas has its four corners ROUNDED AWAY; vanilla covers that with
-            // Graphic_LinkedCornerFiller's quarter-cell fillers, and the cap's own in-band
-            // pass mirrors them. Emitting bare tiles here reproduced the rounding across a
-            // whole mass interior: a grid of pale pillows separated by dark diamonds at
-            // every four-cell junction, reported as "corners on the inner bound, it looks
-            // like holes". BM players never saw it because BM rock returns above, in the
-            // variant branch - which is why the regression shipped with the BM support and
-            // is the exact inverse of the bug that support fixed.
-            Material baseMat = AtlasBaseFor(rock);
-            if (baseMat == null)
-            {
-                return emitted;
-            }
-            if (mask == 15 && fieldDrawn)
-            {
-                // Interior, same rule the cap applies in its own band: the fully-linked tile
-                // is near-flat, adds nothing but a tone seam, and carries the corner rounding
-                // that produced the holes. The rough-stone field alone is the interior.
-                return emitted;
-            }
-            Material tile = QueueClone(
-                MaterialAtlasPool.SubMaterialFromAtlas(baseMat, (LinkDirections)mask));
-            LayerSubMesh tsub = tile != null ? layer.GetSubMesh(tile) : null;
-            if (tsub == null)
-            {
-                return emitted;
-            }
-            AddQuad(tsub, at.x, at.z, at.x + 1, at.z + 1, altitude + 0.02f, White, White);
-            emitted = true;
-            if (CornerFillersEnabled)
-            {
-                if (sw && s0 && w0)
-                {
-                    AddCornerFiller(tsub, map, at, -1, -1, altitude + 0.02f, White);
-                }
-                if (nw && n0 && w0)
-                {
-                    AddCornerFiller(tsub, map, at, -1, 1, altitude + 0.02f, White);
-                }
-                if (ne && n0 && e0)
-                {
-                    AddCornerFiller(tsub, map, at, 1, 1, altitude + 0.02f, White);
-                }
-                if (se && s0 && e0)
-                {
-                    AddCornerFiller(tsub, map, at, 1, -1, altitude + 0.02f, White);
-                }
-            }
-            return emitted;
-        }
-
         /// <summary>The rock def of a MASS cell - one whose edifice is mineable or natural
         /// rock. Null for everything else, which is what keeps this off open ground.
         ///
@@ -1603,27 +1221,6 @@ namespace AsAboveSoBelow
                 return true;
             }
             return MassRockAt(map, c) != null;
-        }
-
-        /// <summary>Cheap "is this cell mass" for neighbour SCANS - the same two
-        /// representations <see cref="MassRockAt"/> resolves (a rock edifice, or sky-band
-        /// AB_MountainTop terrain) without the band lookup and adjacency walk it does in
-        /// order to NAME the stone. Used when hunting for a non-mass neighbour, where the
-        /// yes/no is the whole question and the rock def is not wanted.</summary>
-        internal static bool CarriesMass(Map map, IntVec3 c)
-        {
-            if (map == null || !c.InBounds(map))
-            {
-                return false;
-            }
-            Building ed = map.edificeGrid[c];
-            if (ed != null
-                && (ed.def.mineable
-                    || (ed.def.building != null && ed.def.building.isNaturalRock)))
-            {
-                return true;
-            }
-            return map.terrainGrid.TerrainAt(c) == ABDefOf.AB_MountainTop;
         }
 
         /// <summary>Vanilla Printer_Plane tilts every plane: the north (z+) verts

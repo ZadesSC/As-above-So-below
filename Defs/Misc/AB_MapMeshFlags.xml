@@ -1,14 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Defs>
 
-  <!-- Dirty flag consumed by SectionLayer_ABMountainCap's relevantChangeTypes.
-       Originally introduced for V1's sky-side below-things layer; the mountain cap
-       still lists it so a mirrored below-content change can repaint the cap without
-       dirtying every other layer in the section. -->
-  <MapMeshFlagDef>
-    <defName>AB_BelowThings</defName>
-  </MapMeshFlagDef>
-
   <!-- Dirty flag consumed by SectionLayer_ABStackedShade: a terrain change near a
        section's edge moves the drop shadow in the neighbouring section. -->
   <MapMeshFlagDef>
@@ -16,7 +8,7 @@
   </MapMeshFlagDef>
 
   <!-- With stacked rendering, a change below that the rim art above can see. Sent by
-       MirrorStacked; only SectionLayer_ABMountainCap and SectionLayer_ABRockRootFill listen. -->
+       Patch_MapDrawer_ABStackedRimSignal; only SectionLayer_ABMountainCap and SectionLayer_ABRockRootFill listen. -->
   <MapMeshFlagDef>
     <defName>AB_StackedRim</defName>
   </MapMeshFlagDef>

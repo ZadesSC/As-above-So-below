@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Threading;
 using HarmonyLib;
 using RimWorld;
 using UnityEngine;
@@ -26,7 +25,7 @@ namespace AsAboveSoBelow
     ///
     /// The payoff is that this file gets much smaller and much more honest:
     ///  - NO GHOST. During the entry clip the pawn is genuinely at the origin, so its own
-    ///    ordinary draw plays the clip. DrawGhosts and the hide pose are retired.
+    ///    ordinary draw plays the clip. There is no ghost pass and no hide pose.
     ///  - NO MISMATCH. §73 shipped a known, user-accepted lie: for the whole clip the pawn
     ///    was logically at the destination (hittable there, turret-targetable) while drawn a
     ///    band away. That is gone - body and sprite agree on every tick again.
@@ -209,25 +208,11 @@ namespace AsAboveSoBelow
         // ⚠ A SILENT EARLY-RETURN IS INDISTINGUISHABLE FROM AN UNIMPLEMENTED FEATURE (§14).
         internal static int PopsStarted;
         internal static int CarriesSeen;
-        internal static int AnimFramesApplied;
-        internal static int CacheVetoes;
-
-        internal static void NoteAnimApplied()
-        {
-            Interlocked.Increment(ref AnimFramesApplied);
-        }
-
-        internal static void NoteCacheVeto()
-        {
-            Interlocked.Increment(ref CacheVetoes);
-        }
 
         internal static string CountersLine()
         {
             return "transit clips: started " + PopsStarted
                 + ", carried " + CarriesSeen
-                + ", anim frames " + AnimFramesApplied
-                + ", cache vetoes " + CacheVetoes
                 + ", live " + clips.Count;
         }
 
@@ -512,28 +497,11 @@ namespace AsAboveSoBelow
             return clips.ContainsKey(pawn.thingIDNumber);
         }
 
-        /// <summary>
-        /// RETIRED BY §78 AND DELIBERATELY LEFT AS A CONSTANT FALSE.
-        ///
-        /// It used to mean "this pawn's sprite is at the origin mouth while its body is
-        /// already at the destination", which gated the see-below pass and the name label.
-        /// With the delay un-inverted that state cannot occur: during the entry half the
-        /// pawn IS at the origin, and after the carry it IS at the destination. Kept so the
-        /// two call sites in ABBelowDynamicDraw and the label patch need no edit, and named
-        /// here rather than deleted silently so the next reader knows it is answered, not
-        /// forgotten (§14).
-        /// </summary>
+        /// <summary>Always false: a pawn's sprite and body are on the same floor for the
+        /// whole clip. Nothing in this mod calls it.</summary>
         public static bool IsGhosting(Pawn pawn)
         {
             return false;
-        }
-
-        /// <summary>
-        /// RETIRED BY §78. See IsGhosting. The ghost pass existed only because the pawn had
-        /// already been teleported; there is no longer anything to redraw anywhere.
-        /// </summary>
-        public static void DrawGhosts(Map map)
-        {
         }
 
         /// <summary>

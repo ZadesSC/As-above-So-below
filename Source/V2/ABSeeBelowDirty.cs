@@ -56,9 +56,6 @@ namespace AsAboveSoBelow
                 {
                     continue;
                 }
-                // Mesh invalidation for lower multi-cell things whose print anchor this
-                // moves is the upward mirror's job (DirtyMultiCellFootprints): spawning or
-                // removing the building dirties this cell, and the mirror sees the column.
                 bands?.DirtySeeBelowCache();
                 return;
             }

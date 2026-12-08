@@ -159,42 +159,40 @@ namespace AsAboveSoBelow
 
         // ---- visuals ---------------------------------------------------------
         //
-        // The see-below depth cue, documented in full on ABDepthView. Presentation only:
-        // nothing here changes what generates or what a pawn can reach, so it may be
-        // flipped mid-colony.
-        //
-        // A second cue (camera-anchored Perspective Mode) shipped here briefly and was
-        // removed - see ABDepthView for the reasoning and for what re-adding it would cost.
-        // Its settings keys are simply no longer scribed; an old config file keeps them and
-        // RimWorld ignores unknown keys, so nothing errors on a downgrade.
+        // Presentation only: nothing here changes what generates or what a pawn can reach,
+        // so it may be flipped mid-colony. Settings files from older versions may still hold
+        // keys that are no longer read (stackedRender, belowPawnCache, perspective mode);
+        // RimWorld ignores unknown keys.
 
-        /// <summary>Content on a level below the one being viewed draws smaller, once per
-        /// level of drop. V1 had this and V2 dropped it; restored ON by default because it
-        /// is the cue that makes a three-deep column read as depth rather than as four
-        /// flat maps stacked in a list.</summary>
+        /// <summary>Lower levels seen through an opening are dimmed, once more per level
+        /// down (ABStacked.TintPerLevel). The key keeps its old name, from when this was a
+        /// shrink, so existing settings files keep their choice.</summary>
         public bool depthFalloff = true;
 
-        /// <summary>Shrink applied per level of drop. BAKED INTO THE PRINTED VERTICES, so
-        /// changing it forces a map-mesh regeneration - see ABMod.WriteSettings.</summary>
-        public float depthFalloffPerLevel = ABDepthView.DefaultFalloff;
+        /// <summary>Brightness per level down, read every frame.</summary>
+        public float depthFalloffPerLevel = ABStacked.DefaultFalloff;
 
-        /// <summary>Lower levels are drawn by the game itself into an image per level, shown
-        /// through the openings of the level above (ABStacked). Off goes back to the copy
-        /// layers, kept only to compare the two.</summary>
-        public bool stackedRender = true;
+        /// <summary>Keep lower floors' section draws from frame to frame instead of making
+        /// them again every frame (ABStackedWaylith.State). Off draws them live.</summary>
+        public bool cacheLowerFloors = true;
+
+        /// <summary>Seconds in which every kept lower-floor section is recorded again, so a
+        /// change the cache doesn't follow shows within that time. 0 is never.</summary>
+        public float lowerFloorRefreshSeconds = DefaultRefreshSeconds;
+
+        public const float DefaultRefreshSeconds = 1f, MinRefreshSeconds = 0.25f, MaxRefreshSeconds = 5f;
+
+        /// <summary>The refresh period to use for a stored value: 0 (never) below the
+        /// minimum, otherwise clamped to the range.</summary>
+        public static float RefreshSeconds(float stored)
+        {
+            return stored < MinRefreshSeconds ? 0f : Mathf.Min(stored, MaxRefreshSeconds);
+        }
 
         /// <summary>§73 transit clips: tread-step stairs, peek-and-drop ladders, the
         /// freight elevator, plus the short post-hop hold that gives them time to read.
         /// Off = the old instant hop: no clips, no hold, no stagger.</summary>
         public bool transitAnim = true;
-
-        /// <summary>Whether pawns below the viewed band may render from vanilla's pawn atlas
-        /// (one blit) instead of walking their whole render tree every frame. Off / Auto /
-        /// Aggressive - see ABBelowRenderCache. Auto is lossless by construction: it engages
-        /// only while the atlas holds at least as many pixels per cell as the screen shows,
-        /// which on most displays is every legal zoom. Realtime only, nothing baked, so
-        /// changing it never needs a mesh regeneration.</summary>
-        public int belowPawnCache = ABBelowRenderCache.ModeAuto;
 
         /// <summary>
         /// Whether the camera may zoom out further than the level being viewed can fill.
@@ -359,16 +357,15 @@ namespace AsAboveSoBelow
             Scribe_Values.Look(ref randomFloorMode, "randomFloorMode", ABRandomFloorMode.AllFloors);
             Scribe_Values.Look(ref depthFalloff, "depthFalloff", true);
             Scribe_Values.Look(ref depthFalloffPerLevel, "depthFalloffPerLevel",
-                ABDepthView.DefaultFalloff);
-            Scribe_Values.Look(ref stackedRender, "stackedRender", true);
+                ABStacked.DefaultFalloff);
+            Scribe_Values.Look(ref cacheLowerFloors, "cacheLowerFloors", true);
+            Scribe_Values.Look(ref lowerFloorRefreshSeconds, "lowerFloorRefreshSeconds", DefaultRefreshSeconds);
             Scribe_Values.Look(ref transitAnim, "transitAnim", true);
             Scribe_Values.Look(ref clampZoomToLevel, "clampZoomToLevel", true);
             Scribe_Values.Look(ref progressRendererLevel, "progressRendererLevel", ProgressRendererCompat.LevelTopmost);
             Scribe_Values.Look(ref ioStackTour, "ioStackTour", false);
             Scribe_Values.Look(ref psFreezeAvatarWhilePeeking, "psFreezeAvatarWhilePeeking",
                 true);
-            Scribe_Values.Look(ref belowPawnCache, "belowPawnCache",
-                ABBelowRenderCache.ModeAuto);
             Scribe_Values.Look(ref bandTemperatureOffsets, "bandTemperatureOffsets", true);
             Scribe_Collections.Look(ref skyTempOffsets, "skyTempOffsets", LookMode.Value);
             Scribe_Collections.Look(ref deepTempOffsets, "deepTempOffsets", LookMode.Value);
@@ -604,56 +601,8 @@ namespace AsAboveSoBelow
 
         // ---- visuals tab -----------------------------------------------------
 
-        /// <summary>Set when a setting that is BAKED INTO MESH VERTICES changes, so the map
-        /// mesh can be regenerated once on close rather than on every frame of a slider
-        /// drag. Reading it clears it.</summary>
-        private static bool bakedVisualDirty;
-
-        public static bool ConsumeBakedVisualDirty()
-        {
-            bool was = bakedVisualDirty;
-            bakedVisualDirty = false;
-            return was;
-        }
-
-        /// <summary>The checkbox's choice while it differs from stackedRender, else null.
-        /// Drawing and regeneration read stackedRender only, so a choice changes nothing
-        /// until the settings are saved (CommitStackedMode).</summary>
-        private bool? stackedChoice;
-
-        /// <summary>The mode the checkbox shows: the pending choice, else the active mode.</summary>
-        public bool StackedChoice => stackedChoice ?? stackedRender;
-
-        /// <summary>Records the checkbox's choice. It takes effect when the settings are saved.</summary>
-        public void SetStackedRender(bool on)
-        {
-            stackedChoice = on == stackedRender ? (bool?)null : on;
-        }
-
-        /// <summary>Makes the pending choice the active mode. True when the mode changed, so
-        /// the maps need rebuilding.</summary>
-        public static bool CommitStackedMode()
-        {
-            ABSettings s = ABMod.Settings;
-            if (s?.stackedChoice == null)
-            {
-                return false;
-            }
-            bool changed = s.stackedChoice.Value != s.stackedRender;
-            s.stackedRender = s.stackedChoice.Value;
-            s.stackedChoice = null;
-            return changed;
-        }
-
-        /// <summary>
-        /// The depth cue. Full reasoning lives on ABDepthView; this pane only has to say
-        /// what it costs the player.
-        ///
-        /// The slider is presented as "per level", not as a final size, because the number
-        /// compounds: at 85% a level-3 basement seen from the peak draws at 61%, and a
-        /// player who read the slider as "how big is the level below" would be surprised by
-        /// that. The readout spells the compounded value out.
-        /// </summary>
+        /// <summary>The depth dim compounds per level, so the readout spells out the value
+        /// three levels down.</summary>
         private void DoVisuals(Listing_Standard list)
         {
             Text.Font = GameFont.Medium;
@@ -671,55 +620,31 @@ namespace AsAboveSoBelow
             list.CheckboxLabeled("AB_TransitAnim".Translate(), ref transitAnim,
                 "AB_TransitAnimTip".Translate());
 
-            bool stacked = StackedChoice;
-            list.CheckboxLabeled("AB_StackedRender".Translate(), ref stacked,
-                "AB_StackedRenderTip".Translate());
-            SetStackedRender(stacked);
-
-            // The same setting is a shrink with the copy layers and a dimming tint with
-            // stacked rendering.
-            bool falloffWas = depthFalloff;
-            list.CheckboxLabeled((stacked ? "AB_DepthDim" : "AB_DepthFalloff").Translate(), ref depthFalloff,
-                (stacked ? "AB_DepthDimTip" : "AB_DepthFalloffTip").Translate());
-            if (falloffWas != depthFalloff)
-            {
-                bakedVisualDirty = true;
-            }
+            list.CheckboxLabeled("AB_DepthDim".Translate(), ref depthFalloff,
+                "AB_DepthDimTip".Translate());
             if (depthFalloff)
             {
                 float three = depthFalloffPerLevel * depthFalloffPerLevel * depthFalloffPerLevel;
-                list.Label((stacked ? "AB_DepthDimAmount" : "AB_DepthFalloffAmount").Translate(
+                list.Label("AB_DepthDimAmount".Translate(
                     depthFalloffPerLevel.ToStringPercent(), three.ToStringPercent()));
-                float chosen = list.Slider(depthFalloffPerLevel,
-                    ABDepthView.MinFalloff, ABDepthView.MaxFalloff);
-                if (Mathf.Abs(chosen - depthFalloffPerLevel) > 0.0005f)
-                {
-                    depthFalloffPerLevel = chosen;
-                    bakedVisualDirty = true;
-                }
+                depthFalloffPerLevel = list.Slider(depthFalloffPerLevel,
+                    ABStacked.MinFalloff, ABStacked.MaxFalloff);
             }
 
-            // No bakedVisualDirty on any of these: the pawn cache is a realtime draw path,
-            // nothing about it reaches the printed mesh.
-            list.Gap(10f);
-            list.Label("AB_BelowPawnCache".Translate());
-            if (list.RadioButton("AB_BelowPawnCacheAuto".Translate(),
-                    belowPawnCache == ABBelowRenderCache.ModeAuto, 8f,
-                    "AB_BelowPawnCacheAutoTip".Translate()))
+            list.CheckboxLabeled("AB_CacheLowerFloors".Translate(), ref cacheLowerFloors,
+                "AB_CacheLowerFloorsTip".Translate());
+            if (cacheLowerFloors)
             {
-                belowPawnCache = ABBelowRenderCache.ModeAuto;
-            }
-            if (list.RadioButton("AB_BelowPawnCacheAggressive".Translate(),
-                    belowPawnCache == ABBelowRenderCache.ModeAggressive, 8f,
-                    "AB_BelowPawnCacheAggressiveTip".Translate()))
-            {
-                belowPawnCache = ABBelowRenderCache.ModeAggressive;
-            }
-            if (list.RadioButton("AB_BelowPawnCacheOff".Translate(),
-                    belowPawnCache == ABBelowRenderCache.ModeOff, 8f,
-                    "AB_BelowPawnCacheOffTip".Translate()))
-            {
-                belowPawnCache = ABBelowRenderCache.ModeOff;
+                // The slider's left end is "never"; the rest runs from the minimum to the maximum
+                // in quarter seconds.
+                float refresh = RefreshSeconds(lowerFloorRefreshSeconds);
+                list.Label(refresh <= 0f
+                    ? "AB_LowerFloorRefreshNever".Translate()
+                    : "AB_LowerFloorRefresh".Translate(refresh.ToString("0.##")),
+                    tooltip: "AB_LowerFloorRefreshTip".Translate());
+                float picked = list.Slider(refresh <= 0f ? 0f : refresh, 0f, MaxRefreshSeconds);
+                picked = Mathf.Round(picked * 4f) / 4f;
+                lowerFloorRefreshSeconds = picked < MinRefreshSeconds ? 0f : picked;
             }
 
             list.Gap(10f);

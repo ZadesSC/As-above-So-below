@@ -19,16 +19,16 @@ namespace AsAboveSoBelow
     /// mod's own render pass (<see cref="ABStackedWaylith"/>). The image is drawn as one quad
     /// under the terrain of the floor above it, so it shows through that floor's open-air
     /// cells. Floors nest, deepest first: floor b's pass draws floor b-1's image.
-    ///
-    /// While this is on, the copy layers and the below-things pass are off (see the
-    /// <see cref="On"/> checks in those files).
     /// </summary>
     [StaticConstructorOnStartup]
     public static class ABStacked
     {
-        /// <summary>True while stacked rendering replaces the copy system.</summary>
-        public static bool On => ABMod.Settings != null && ABMod.Settings.stackedRender
-            && ABGuard.On(ABGuard.Rendering);
+        /// <summary>False once a rendering failure has switched the mod's rendering off
+        /// (ABGuard.Rendering).</summary>
+        public static bool On => ABGuard.On(ABGuard.Rendering);
+
+        /// <summary>Limits and default of the per-level dim (settings depthFalloffPerLevel).</summary>
+        public const float MinFalloff = 0.60f, MaxFalloff = 1f, DefaultFalloff = 0.85f;
 
         /// <summary>Leave the floor above's lighting overlay out over its open-air cells.</summary>
         public static bool LightingHoles = true;
@@ -49,7 +49,6 @@ namespace AsAboveSoBelow
         public static int LastFloors, LastLowest = -1, OuterCaptureSkips, PassFailures;
         public static int SkyOverlayDraws;
         public static int ImagesMade, ImagesReleased;
-        public static int Rebuilds;
 
         /// <summary>Frames an image may go unused before it is released.</summary>
         private const int KeepFrames = 2;
@@ -119,7 +118,7 @@ namespace AsAboveSoBelow
                 {
                     return 1f;
                 }
-                return Mathf.Clamp(s.depthFalloffPerLevel, ABDepthView.MinFalloff, ABDepthView.MaxFalloff);
+                return Mathf.Clamp(s.depthFalloffPerLevel, MinFalloff, MaxFalloff);
             }
         }
 
@@ -207,13 +206,26 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>Main thread, once a frame before it is captured: retires images that are
-        /// no longer drawn (planet view, nothing open in view, another map, stacked off) and
+        /// no longer drawn (planet view, nothing open in view, another map, rendering off) and
         /// releases retired ones once no frame in flight uses them.</summary>
         internal static void Maintain()
         {
             Map map = Find.CurrentMap;
             bool drop = !On || map != lastMap;
+            if (map != lastMap)
+            {
+                ABStackedWaylith.DropKept("map");
+                // The reach masks and the sun-shadow rect name the map they were made for; let go
+                // of it (a game start or load, the main menu, another map).
+                ABStackedReach.Forget(null);
+                Patch_SunShadows_ABStackedRect.Forget();
+            }
             lastMap = map;
+            if (!On)
+            {
+                // Nothing was drawn this frame, so nothing recorded is waiting for the capture.
+                ABStackedWaylith.DropKeptNow("rendering off");
+            }
             int frame = Time.frameCount;
             for (int i = 0; i < images.Length; i++)
             {
@@ -246,6 +258,13 @@ namespace AsAboveSoBelow
                 }
                 ImagesReleased++;
             }
+            ABStackedWaylith.Idle(map);
+        }
+
+        /// <summary>Settings were saved: anything kept from earlier frames is dropped.</summary>
+        public static void Invalidate()
+        {
+            ABStackedWaylith.DropKept("settings");
         }
 
         /// <summary>For tests: the image of <paramref name="band"/>, or null.</summary>
@@ -277,7 +296,6 @@ namespace AsAboveSoBelow
 
         /// <summary>Issues the lower floors' draw calls and draws the image of the floor right
         /// below the view. Called once a frame after the viewed floor's own dynamic drawing.</summary>
-
         internal static void DrawLowerFloors(Map map)
         {
             // Calls that are not the frame's own drawing (another map, a pass in progress)
@@ -343,6 +361,7 @@ namespace AsAboveSoBelow
             float tint = TintPerLevel;
             // The whole-map plane carries map-wide overlays that belong to the view.
             ABStackedWaylith.ViewOnly(MeshPool.wholeMapPlane);
+            ABStackedWaylith.BeginFrame(map);
             try
             {
                 for (int b = lowest; b < viewBand; b++)
@@ -377,9 +396,10 @@ namespace AsAboveSoBelow
                             DrawImage(images[b - 1], tint, slot);
                         }
                         long t1 = Stopwatch.GetTimestamp();
-                        DrawSections(map, r);
+                        DrawSections(map, bands, b, r);
                         long t2 = Stopwatch.GetTimestamp();
                         SectionTicks += t2 - t1;
+                        ABStackedWaylith.BeginDynamic(b);
                         map.dynamicDrawManager.DrawDynamicThings();
                         DynamicTicks += Stopwatch.GetTimestamp() - t2;
                     }
@@ -418,8 +438,9 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>MapDrawer.DrawMapMesh's section loop for one floor's area. The map-wide
-        /// layers are drawn once, by the viewed floor's own call.</summary>
-        private static void DrawSections(Map map, CellRect view)
+        /// layers are drawn once, by the viewed floor's own call. Each section is numbered by
+        /// its place in the band, which fixes its draws' order (ABStackedKeep).</summary>
+        private static void DrawSections(Map map, ABBandMap bands, int band, CellRect view)
         {
             Section[,] sections = SectionsRef(map.mapDrawer);
             if (sections == null)
@@ -431,6 +452,10 @@ namespace AsAboveSoBelow
             // Sections a row outside the area for their dynamic layers: sun shadows reach in.
             int z0 = Mathf.Max(0, view.minZ / Section.Size - 1), z1 = Mathf.Min(nz - 1, view.maxZ / Section.Size + 1);
             int x0 = Mathf.Max(0, view.minX / Section.Size - 1), x1 = Mathf.Min(nx - 1, view.maxX / Section.Size + 1);
+            CellRect bandRect = bands.RectOfBand(band);
+            int zBase = Mathf.Max(0, (bandRect.minZ - 1) / Section.Size - 1);
+            int rows = Mathf.Min(nz - 1, (bandRect.maxZ + 1) / Section.Size + 1) - zBase + 1;
+            int count = nx * Mathf.Max(1, rows);
             for (int x = x0; x <= x1; x++)
             {
                 for (int z = z0; z <= z1; z++)
@@ -440,14 +465,7 @@ namespace AsAboveSoBelow
                     {
                         continue;
                     }
-                    if (view.Overlaps(section.Bounds))
-                    {
-                        section.DrawSection();
-                    }
-                    else
-                    {
-                        section.DrawDynamicSections(view);
-                    }
+                    ABStackedWaylith.DrawSection(section, band, x * rows + (z - zBase), count, view.Overlaps(section.Bounds), view);
                 }
             }
         }
@@ -472,7 +490,13 @@ namespace AsAboveSoBelow
             sb.Append("stacked on=").Append(On).Append(" installed=").Append(ABStackedWaylith.Installed)
                 .Append(" floors=").Append(LastFloors).Append(" lowest=").Append(LastLowest)
                 .Append(" passMs=").Append((LastPassTicks * 1000.0 / Stopwatch.Frequency).ToString("F3"))
-                .Append(" images=").Append(LiveImages).Append(" made=").Append(ImagesMade).Append(" released=").Append(ImagesReleased);
+                .Append(" images=").Append(LiveImages).Append(" made=").Append(ImagesMade).Append(" released=").Append(ImagesReleased)
+                .Append(" keep=").Append(ABStackedWaylith.Keep).Append(ABStackedWaylith.KeepOff.Length > 0 ? " (" + ABStackedWaylith.KeepOff + ")" : "")
+                .Append(" keptSections=").Append(ABStackedWaylith.KeptSections).Append(" liveSections=").Append(ABStackedWaylith.LiveSections)
+                .Append(" entries=").Append(ABStackedWaylith.KeptEntries).Append(" keptItems=").Append(ABStackedWaylith.KeptItems)
+                .Append(" keptUsed=").Append(ABStackedWaylith.KeptUsed).Append(" sets=").Append(Volatile.Read(ref ABStackedWaylith.KeptSetsAlive))
+                .Append(" records=").Append(ABStackedWaylith.KeptRecords).Append(" remakes=").Append(ABStackedWaylith.KeptRemakes)
+                .Append(" overflows=").Append(ABStackedWaylith.KeptOverflows).Append(" drops=").Append(ABStackedWaylith.KeptDrops);
             for (int i = 0; i < images.Length; i++)
             {
                 Image img = images[i];
@@ -483,72 +507,6 @@ namespace AsAboveSoBelow
                 }
             }
             return sb.ToString();
-        }
-
-        /// <summary>Switches between stacked rendering and the copy layers, rebuilding every
-        /// section so the layers that read the switch come back or go away.</summary>
-        public static void Set(bool on)
-        {
-            if (ABMod.Settings == null || ABMod.Settings.stackedRender == on)
-            {
-                return;
-            }
-            ABMod.Settings.SetStackedRender(on);
-            if (ABSettings.CommitStackedMode())
-            {
-                Rebuild();
-            }
-        }
-
-        /// <summary>Rebuilds every map's sections after a mode change. Vanilla's rebuild
-        /// skips hidden layers, and the lighting overlay is hidden in copies mode but carries
-        /// stacked mode's holes, so it is rebuilt directly as well.</summary>
-        public static void Rebuild()
-        {
-            if (Current.ProgramState != ProgramState.Playing)
-            {
-                return;
-            }
-            Rebuilds++;
-            foreach (Map map in Find.Maps)
-            {
-                // Only banded maps have layers that read the mode.
-                MapDrawer drawer = map.mapDrawer;
-                ABBandMap bands = ABBands.CompOf(map);
-                if (drawer == null || bands == null || !bands.Banded)
-                {
-                    continue;
-                }
-                try
-                {
-                    drawer.RegenerateEverythingNow();
-                    Section[,] sections = SectionsRef(drawer);
-                    if (sections == null)
-                    {
-                        continue;
-                    }
-                    foreach (Section section in sections)
-                    {
-                        SectionLayer layer = section?.GetLayer(typeof(SectionLayer_LightingOverlay));
-                        if (layer != null && !layer.Visible)
-                        {
-                            layer.Regenerate();
-                        }
-                    }
-                }
-                catch (Exception e)
-                {
-                    Log.Warning(ABLog.Tag + " could not rebuild " + map + " after the rendering mode changed"
-                        + " (it will refresh as sections dirty): " + e.Message);
-                }
-            }
-        }
-
-        [DebugAction("As above", "AB2: toggle stacked rendering", allowedGameStates = AllowedGameStates.PlayingOnMap)]
-        private static void Toggle()
-        {
-            Set(!ABMod.Settings.stackedRender);
-            Messages.Message("AB2: stacked rendering " + (On ? "on" : "off"), MessageTypeDefOf.TaskCompletion, false);
         }
     }
 
@@ -585,6 +543,13 @@ namespace AsAboveSoBelow
         private static System.Reflection.MethodBase TargetMethod()
         {
             return AccessTools.Method(Layer, "GetSunShadowsViewRect");
+        }
+
+        /// <summary>Lets go of the map; the next pass asks again.</summary>
+        internal static void Forget()
+        {
+            lastMap = null;
+            lastRect = default;
         }
 
         private static void Prefix(Map map, CellRect rect)
@@ -663,7 +628,7 @@ namespace AsAboveSoBelow
                 }
                 // Vanilla builds the triangle list once and later only recolours, so the list
                 // is uploaded only when the holes changed. This also puts the full list back
-                // after stacked is switched off.
+                // after rendering is switched off.
                 if (!Same(tris, sm.tris))
                 {
                     sm.tris.Clear();

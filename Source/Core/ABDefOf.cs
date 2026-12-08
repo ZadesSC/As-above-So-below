@@ -35,16 +35,12 @@ namespace AsAboveSoBelow
         /// impassable so it is not a walkway. Maintained by ABSkySync.</summary>
         public static TerrainDef AB_WallTop;
 
-        /// <summary>Dirty flag in SectionLayer_ABMountainCap's relevantChangeTypes, so a
-        /// below-content change can repaint the cap without dirtying every other layer.</summary>
-        public static MapMeshFlagDef AB_BelowThings;
-
         /// <summary>Dirty flag for SectionLayer_ABStackedShade: a terrain change up to three
         /// cells away, in a neighbouring section, moves the drop shadow.</summary>
         public static MapMeshFlagDef AB_StackedShade;
 
         /// <summary>With stacked rendering, a change below that the rim art above can see
-        /// (Patch_MapDrawer_ABMirrorDirtyUp.MirrorStacked). Only the rim layers listen to it.</summary>
+        /// (Patch_MapDrawer_ABStackedRimSignal). Only the rim layers listen to it.</summary>
         public static MapMeshFlagDef AB_StackedRim;
 
         static ABDefOf()

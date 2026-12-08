@@ -51,7 +51,7 @@ namespace AsAboveSoBelow
     /// every member the code below uses, by scanning its IL, before anything else runs; on a
     /// build where one is missing nothing here runs, and the floors below stay blank.
     /// </summary>
-    public static class ABStackedWaylith
+    public static partial class ABStackedWaylith
     {
         public const int MaxFloors = 16;
 
@@ -64,7 +64,7 @@ namespace AsAboveSoBelow
         public static string LastError;
 
         // Counters for tests and measurements.
-        public static long CaptureTicks, RecordTicks;
+        public static long CaptureTicks, RecordTicks, FloorListTicks, WalkTicks;
         public static int Commands, Captured, Made, Items, PassCount, Instanced, Strays, Skipped;
         public static int LiveRenderers, ViewOnlyDropped;
 
@@ -494,7 +494,7 @@ namespace AsAboveSoBelow
 
         // ---- everything below names engine types -------------------------------------
 
-        private static class State
+        private static partial class State
         {
             public static Feature feature;
             public static readonly List<MeshDrawCommand>[] lists = new List<MeshDrawCommand>[MaxFloors];
@@ -545,6 +545,7 @@ namespace AsAboveSoBelow
                 for (int i = 0; i < MaxFloors; i++)
                 {
                     lists[i] = new List<MeshDrawCommand>(1024);
+                    marks[i] = new List<Mark>(256);
                 }
                 Feature made = new Feature(app.GraphicsDevice, app.RenderContext, baker);
                 // Ahead of the map feature, so the images are drawn before the map pass samples them.
@@ -560,15 +561,22 @@ namespace AsAboveSoBelow
 
             public static void BeginFloor(int band)
             {
+                lists[band].Clear();
+                marks[band].Clear();
+                Mark(band, MarkKind.Pre, null, 0, 0, PreCap);
+                Capture(lists[band]);
+            }
+
+            private static void Capture(List<MeshDrawCommand> into)
+            {
                 if (depth++ == 0)
                 {
                     outerTarget = (List<MeshDrawCommand>)captureTargetField.GetValue(null);
                     outerArena = (DrawPropertyArena)captureArenaField.GetValue(null);
                 }
-                lists[band].Clear();
                 // Properties go to the frame's arena, which the snapshot hands to Build.
                 MeshDrawSubmission.UsePropertyArena(null);
-                MeshDrawSubmission.BeginCapture(lists[band]);
+                MeshDrawSubmission.BeginCapture(into);
             }
 
             public static void EndFloor()
@@ -648,6 +656,8 @@ namespace AsAboveSoBelow
         {
             public readonly List<FloorPass> floors = new List<FloorPass>();
             public readonly List<ABStacked.Image> images = new List<ABStacked.Image>();
+            /// <summary>Kept item sets this frame draws.</summary>
+            public readonly List<KeptSet> kept = new List<KeptSet>();
             public int frameNumber;
             private int disposed;
 
@@ -662,6 +672,11 @@ namespace AsAboveSoBelow
                     floors[i].frame?.Dispose();
                 }
                 floors.Clear();
+                for (int i = 0; i < kept.Count; i++)
+                {
+                    kept[i].Release();
+                }
+                kept.Clear();
                 for (int i = 0; i < images.Count; i++)
                 {
                     ABStacked.ReleaseRef(images[i]);
@@ -746,6 +761,7 @@ namespace AsAboveSoBelow
 
             public void OnRenderTargetRebuilt(IRenderTarget renderTarget)
             {
+                Interlocked.Exchange(ref State.rebuildRequested, 1);
                 if (renderTarget is IRenderContext context)
                 {
                     for (int i = 0; i < renderers.Length; i++)
@@ -763,6 +779,8 @@ namespace AsAboveSoBelow
                     return;
                 }
                 shutDown = true;
+                // The cache lets go of its sets now; a frame still in flight holds its own refs.
+                State.Forget("shutdown");
                 gd.WaitIdleAndRun(() =>
                 {
                     for (int i = 0; i < renderers.Length; i++)
@@ -819,6 +837,7 @@ namespace AsAboveSoBelow
             {
                 if (p.floors.Count == 0 && p.images.Count == 0)
                 {
+                    p.Dispose();
                     return null;
                 }
                 return p;
@@ -834,7 +853,7 @@ namespace AsAboveSoBelow
             /// <summary>Depth order among see-through draws, from the height of the draw's sort
             /// point: the passes look straight down, so height is depth. Same sort point and
             /// 1/4096 step as the host's TransparentDepthOrder, as an absolute value.</summary>
-            private static ushort Rank(in MeshDrawCommand c)
+            internal static ushort Rank(in MeshDrawCommand c)
             {
                 int queue = c.RenderQueueOverride > 0 ? c.RenderQueueOverride : c.Material.RenderQueue;
                 if (queue <= 2500)
@@ -968,24 +987,30 @@ namespace AsAboveSoBelow
                 string keywords = UnityEngine.Shader.GlobalKeywordKey;
                 byte water = RenderPassIds.WaterDepth;
                 DrawPropertyArena arena = snap.PropertyArena;
-                int made = 0, captured = 0, instanced = 0, strays = 0, dropped = 0;
+                int made = 0, captured = 0, instanced = 0, strays = 0, dropped = 0, kept = 0;
+                long tFloors = Stopwatch.GetTimestamp();
+                int frame = UnityEngine.Time.frameCount;
                 int[] order = new int[n];
 
-                // Each floor's own draws, in the order they were issued.
+                // Each floor's own draws, in the order the marks give them (see ABStackedKeep).
                 for (int k = 0; k < n; k++)
                 {
-                    List<MeshDrawCommand> list = State.lists[Requests[k].band];
-                    List<FinalDrawItem> items = p.floors[k].items;
+                    int band = Requests[k].band;
+                    List<MeshDrawCommand> list = State.lists[band];
+                    List<Mark> ms = State.marks[band];
+                    FloorPass fp = p.floors[k];
                     int count = list.Count;
                     captured += count;
-                    for (int i = 0; i < count; i++)
+                    int dyn = DynamicStart;
+
+                    void Add(int at, int queueOrder)
                     {
-                        MeshDrawCommand c = list[i];
+                        MeshDrawCommand c = list[at];
                         if (c.PassId == water)
                         {
-                            continue;
+                            return;
                         }
-                        FinalDrawItem item = maker.TryMake(in c, arena, keywords, Math.Min(order[k]++, 0x7FFFF), null, Rank(in c));
+                        FinalDrawItem item = maker.TryMake(in c, arena, keywords, queueOrder, null, Rank(in c));
                         if (item != null)
                         {
                             made++;
@@ -993,12 +1018,190 @@ namespace AsAboveSoBelow
                             {
                                 instanced++;
                             }
-                            items.Add(item);
+                            fp.items.Add(item);
                         }
                     }
+
+                    void AddKept(KeptSet set)
+                    {
+                        set.AddRef();
+                        p.kept.Add(set);
+                        FinalDrawItem[] its = set.items;
+                        for (int i = 0; i < its.Length; i++)
+                        {
+                            if (its[i] != null)
+                            {
+                                fp.persistent.Add(its[i]);
+                                kept++;
+                            }
+                        }
+                    }
+
+                    int End(int at) => at + 1 < ms.Count ? ms[at + 1].start : count;
+
+                    int mi = 0;
+                    while (mi < ms.Count)
+                    {
+                        Mark m = ms[mi];
+                        int end = End(mi);
+                        switch (m.kind)
+                        {
+                            case MarkKind.Pre:
+                                for (int i = m.start; i < end; i++)
+                                {
+                                    Add(i, Math.Min(i - m.start, PreCap - 1));
+                                }
+                                mi++;
+                                break;
+                            case MarkKind.Dynamic:
+                                for (int i = m.start; i < end; i++)
+                                {
+                                    Add(i, Math.Min(dyn++, MaxOrder));
+                                }
+                                mi++;
+                                break;
+                            case MarkKind.Record:
+                            {
+                                Entry e = m.entry;
+                                bool orphan = e.generation != State.generation;
+                                int first = mi + 1, last = first;
+                                while (last < ms.Count && ms[last].kind == MarkKind.RecordLayer && ms[last].entry == e)
+                                {
+                                    last++;
+                                }
+                                int reserved = 0;
+                                bool any = false;
+                                for (int t = first; t < last; t++)
+                                {
+                                    int li = ms[t].layer, s0 = ms[t].start, s1 = End(t), c = s1 - s0;
+                                    bool keep = e.candidate[li];
+                                    for (int q = s0; q < s1 && keep; q++)
+                                    {
+                                        MeshDrawCommand cmd = list[q];
+                                        keep = cmd.PropertyRange.IsEmpty && cmd.Instancing == null && cmd.Storage == null;
+                                    }
+                                    e.kept[li] = keep;
+                                    any |= keep;
+                                    if (!keep)
+                                    {
+                                        State.ForgetSignature(e, li);
+                                        string name = e.layerNames[li];
+                                        LiveLayerDraws.TryGetValue(name, out int had);
+                                        LiveLayerDraws[name] = Math.Max(had, c);
+                                    }
+                                    e.offset[li] = reserved;
+                                    e.slot[li] = keep ? c : c + Math.Max(8, c);
+                                    reserved += e.slot[li];
+                                }
+                                int recEnd = last > first ? End(last - 1) : end;
+                                if (orphan || !any || reserved > m.cap)
+                                {
+                                    // Nothing to keep, or no room for a range per layer: drawn live.
+                                    e.liveOnly = !orphan;
+                                    State.ForgetSignatures(e);
+                                    for (int i = m.start; i < recEnd; i++)
+                                    {
+                                        Add(i, m.baseOrder + Math.Min(i - m.start, m.cap - 1));
+                                    }
+                                    mi = last;
+                                    break;
+                                }
+                                e.cmds.Clear();
+                                e.orders.Clear();
+                                for (int t = first; t < last; t++)
+                                {
+                                    int li = ms[t].layer, s0 = ms[t].start, s1 = End(t);
+                                    int o = m.baseOrder + e.offset[li];
+                                    for (int q = s0; q < s1; q++)
+                                    {
+                                        if (e.kept[li])
+                                        {
+                                            MeshDrawCommand cmd = list[q];
+                                            if (cmd.PassId != water)
+                                            {
+                                                e.cmds.Add(cmd);
+                                                e.orders.Add(o + (q - s0));
+                                            }
+                                        }
+                                        else
+                                        {
+                                            Add(q, o + Math.Min(q - s0, e.slot[li] - 1));
+                                        }
+                                    }
+                                }
+                                State.Remake(e, maker, arena, keywords);
+                                e.ready = true;
+                                AddKept(e.set);
+                                mi = last;
+                                break;
+                            }
+                            case MarkKind.Kept:
+                            {
+                                Entry e = m.entry;
+                                if (e.generation != State.generation || e.set == null)
+                                {
+                                    // Dropped after this frame's floors were drawn: this frame's items
+                                    // are made from the kept commands and go with the frame.
+                                    for (int i = 0; i < e.cmds.Count; i++)
+                                    {
+                                        MeshDrawCommand c = e.cmds[i];
+                                        FinalDrawItem item = maker.TryMake(in c, arena, keywords, e.orders[i], null, Rank(in c));
+                                        if (item != null)
+                                        {
+                                            made++;
+                                            fp.items.Add(item);
+                                        }
+                                    }
+                                }
+                                else
+                                {
+                                    long tv = Stopwatch.GetTimestamp();
+                                    if (!State.StillGood(e, maker, arena, keywords, frame))
+                                    {
+                                        State.Remake(e, maker, arena, keywords);
+                                        KeptRemakes++;
+                                    }
+                                    AddKept(e.set);
+                                    KeepValidateTicks += Stopwatch.GetTimestamp() - tv;
+                                }
+                                int t = mi + 1;
+                                while (t < ms.Count && ms[t].kind == MarkKind.KeptLayer && ms[t].entry == e)
+                                {
+                                    int li = ms[t].layer, s0 = ms[t].start, s1 = End(t), slot = e.slot[li];
+                                    if (s1 - s0 > slot)
+                                    {
+                                        // More draws than the range holds: the extra ones share its
+                                        // last order this frame, and the section is recorded again.
+                                        e.dirty = true;
+                                        KeptOverflows++;
+                                    }
+                                    int o = m.baseOrder + e.offset[li];
+                                    for (int q = s0; q < s1; q++)
+                                    {
+                                        Add(q, o + Math.Min(q - s0, Math.Max(1, slot) - 1));
+                                    }
+                                    t++;
+                                }
+                                mi = t;
+                                break;
+                            }
+                            default:
+                                // Live, and any layer mark without its section's mark.
+                                for (int i = m.start; i < end; i++)
+                                {
+                                    Add(i, m.baseOrder + Math.Min(i - m.start, Math.Max(1, m.cap) - 1));
+                                }
+                                mi++;
+                                break;
+                        }
+                    }
+                    order[k] = dyn;
                     list.Clear();
+                    ms.Clear();
                 }
 
+                long tWalk = Stopwatch.GetTimestamp();
+                FloorListTicks += tWalk - tFloors;
                 // The frame's other draws (issued once for the whole map), picked out by where
                 // they are. Persistent sources are left out: their items are shared with the
                 // map pass and carry state from its renderer.
@@ -1048,11 +1251,13 @@ namespace AsAboveSoBelow
                         }
                     }
                 }
+                WalkTicks += Stopwatch.GetTimestamp() - tWalk;
                 int count2 = 0;
                 for (int k = 0; k < n; k++)
                 {
-                    count2 += p.floors[k].items.Count;
+                    count2 += p.floors[k].items.Count + p.floors[k].persistent.Count;
                 }
+                KeptUsed = kept;
                 Commands = total;
                 Captured = captured;
                 Made = made;
@@ -1221,6 +1426,11 @@ namespace AsAboveSoBelow
                     VkRect2D scissor = f.area;
                     cb.SetViewport(0, new ReadOnlySpan<VkViewport>(in viewport));
                     cb.SetScissor(0, new ReadOnlySpan<VkRect2D>(in scissor));
+                    // Kept items come in the order the floor drew them; the merge wants them sorted.
+                    if (f.persistent.Count > 1)
+                    {
+                        f.persistent.Sort(DrawSortKeyComparer.Instance);
+                    }
                     f.renderer.RecordPass(in fc, f.frame, RenderPassIds.MapMain, null, null, int.MinValue, int.MaxValue, -1, mergeBySortKey: true);
                     cb.EndRenderPass();
                 }

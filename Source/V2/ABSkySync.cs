@@ -43,8 +43,8 @@ namespace AsAboveSoBelow
     ///
     /// ⚠ THAT ONE SWAP HAS THREE VISIBLE CONSEQUENCES, because AB_WallTop is dontRender,
     /// ShowsBelow-true and Impassable while AB_MountainTop is opaque, solid and Standable:
-    ///   * the sky band's mountain mass turns SEE-THROUGH, and SectionLayer_ABBelowV2 paints
-    ///     the surface's fog through it - a mountain-shaped fog blob over open sky ground;
+    ///   * the sky band's mountain mass turns SEE-THROUGH and shows the surface's fog through
+    ///     it - a mountain-shaped fog blob over open sky ground;
     ///   * that same mass silently stops being walkable;
     ///   * §24b's mass rendering has nothing left to draw.
     /// A roof is a continuous surface INCLUDING the walls it rests on, and a mountain is the
