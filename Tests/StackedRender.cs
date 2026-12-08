@@ -74,9 +74,17 @@ using Verse.AI.Group;
 //   stale     A kept submesh's material changes: a render queue change among see-through draws, a shader that
 //             gains a pass, a destroyed material. Each kept picture matches the live one. Replaced materials
 //             leave no probes behind. A draw-path patch added while the map is shown turns keeping off (and
-//             one on the seven-argument Graphics.DrawMesh), and keeping comes back when it is removed.
+//             one on the seven-argument Graphics.DrawMesh) within about a second, logs one warning, reports no
+//             section kept while it is on, and keeping comes back within about a second of its removal.
+//             Submeshes removed from a kept layer are not held by the section's entry.
 //   away      Nothing is kept after 420 frames of surface view or planet view, nothing of the colony map is held
-//             while another map is current, and a game start or load drops everything.
+//             while another map is current, and a game start or load drops everything: on the main thread at
+//             its next frame, including the harness's real save and load at the end of the run. Flipping
+//             between views with and without lower floors, with saves and edits mixed in, fails nothing.
+//   order     A kept see-through draw's place among see-through draws follows its inputs: a mesh rebuilt at
+//             another height, a change to Mesh.bounds only, a render queue changed while the floor is not drawn
+//             (by the surface's own draw of the material, and after the material's probe left the table), a
+//             colour changed while away, a destroyed mesh. Each kept picture matches the live one.
 //   media     Screenshots for review (no checks).
 //   perf      Main-thread cost per frame at normal and full zoom-out from +1/+2/+3, with kept section items
 //             ("kept") and without ("live"). Each view starts with an unmeasured step and the configs take turns
@@ -639,6 +647,7 @@ public sealed class StackedRender : Rwtf.Scenario
         if (set.Contains("probe")) AddProbe();
         if (set.Contains("stale")) AddStale();
         if (set.Contains("away")) AddAway();
+        if (set.Contains("order")) AddOrder();
         if (set.Contains("perf")) AddPerf();
         c.Event("steps", steps.Select(s => s.name).ToArray());
         Screen.SetResolution(int.Parse(c.Parameter("screenW", "1920")), int.Parse(c.Parameter("screenH", "1200")), FullScreenMode.Windowed);
@@ -716,6 +725,27 @@ public sealed class StackedRender : Rwtf.Scenario
         c.Check("all steps ran", index >= steps.Count, new { index, of = steps.Count });
         c.Check("every screenshot was written", missingShots.Count == 0, new { missing = missingShots });
         foreach (var k in checks) c.Check(k.label, k.pass, k.data);
+        resetsBefore = KeptResets();
+        mainThread = Environment.CurrentManagedThreadId;
+    }
+
+    bool reloadAsked;
+    long resetsBefore;
+    int mainThread;
+    // Read by name, so the same tests build against the assembly before these counters existed.
+    static long KeptResets() => AccessTools.Field(typeof(ABStackedWaylith), "KeptResets")?.GetValue(null) is long n ? n : -1;
+    static int ResetAsk() => AccessTools.Field(typeof(ABStackedWaylith), "ResetAskThread")?.GetValue(null) is int n ? n : -1;
+    static int ResetTake() => AccessTools.Field(typeof(ABStackedWaylith), "ResetTakeThread")?.GetValue(null) is int n ? n : -1;
+
+    /// <summary>After the harness's real save and load: the load's reset reached the kept items, asked
+    /// from wherever FinalizeInit ran and taken on the main thread.</summary>
+    public override void AfterReload(Context c)
+    {
+        if (!reloadAsked) return;
+        c.Event("reload-reset", new { resets = KeptResets() - resetsBefore, ask = ResetAsk(), take = ResetTake(), main = mainThread });
+        c.Check("away: the real save load reaches the kept-item reset, taken on the main thread",
+            KeptResets() > resetsBefore && ResetTake() == mainThread,
+            new { resets = KeptResets() - resetsBefore, ask = ResetAsk(), take = ResetTake(), main = mainThread });
     }
 
     public override void Teardown(Context c)
@@ -829,7 +859,8 @@ public sealed class StackedRender : Rwtf.Scenario
                         int n = StackedPixels.Diff(before, img, StackedPixels.Cells(solidHalf(kk)), 2, out int total, out int exact);
                         c.Event("hidden-diff", new { id, under = "solid", changed = n, exact, total, kept = ABStackedWaylith.KeptSections });
                         Check(id + ": a change under the solid floor does not show", n == 0 && total > 0, new { changed = n, exact, total });
-                        Check(id + ": the floor below was drawn from kept items", ABStackedWaylith.KeptSections > 0, new { kept = ABStackedWaylith.KeptSections });
+                        Check(id + ": the floor below was drawn from kept items", ABStackedWaylith.KeptSections > 0 && ABStackedWaylith.KeptUsed > 0 && ABStackedWaylith.KeepOff.Length == 0,
+                            new { kept = ABStackedWaylith.KeptSections, used = ABStackedWaylith.KeptUsed, off = ABStackedWaylith.KeepOff });
                     },
                 });
                 Add(new StackedStep
@@ -2189,7 +2220,7 @@ public sealed class StackedRender : Rwtf.Scenario
                 {
                     name = id + "-kept", band = s0 + kk, centre = Up(bug, kk - 1), size = 11f, settle = p.settle,
                     pre = () => p.apply(),
-                    check = img => { kept = img; keptAt = ABStackedWaylith.KeptSections; off = ABStackedWaylith.KeepOff; },
+                    check = img => { kept = img; keptAt = ABStackedWaylith.KeptUsed > 0 ? ABStackedWaylith.KeptSections : 0; off = ABStackedWaylith.KeepOff; },
                 });
                 Add(new StackedStep
                 {
@@ -2256,7 +2287,7 @@ public sealed class StackedRender : Rwtf.Scenario
             {
                 name = "stale-" + id + "-kept", band = s0 + 1, centre = bug, size = 11f, settle = settle,
                 pre = change,
-                check = img => { kept = img; keptAt = ABStackedWaylith.KeptSections; },
+                check = img => { kept = img; keptAt = ABStackedWaylith.KeptUsed > 0 ? ABStackedWaylith.KeptSections : 0; },
             });
             Add(new StackedStep
             {
@@ -2343,6 +2374,45 @@ public sealed class StackedRender : Rwtf.Scenario
                 Check("stale-probes: probes of replaced materials leave the table", after <= before + 2, new { before, peak, after });
             },
         });
+        // Submeshes removed from a kept layer: the entry's signature must not hold them.
+        var removed = new HashSet<LayerSubMesh>();
+        Section Sec() => SectionsOf(m)[marker.x / Section.Size, marker.z / Section.Size];
+        Add(new StackedStep
+        {
+            name = "stale-tail-add", band = s0 + 1, centre = bug, size = 11f, settle = 24, shot = false,
+            pre = () =>
+            {
+                SectionLayer layer = Sec().GetLayer(typeof(StackedProbeLayer));
+                for (int j = 0; j < 128; j++)
+                {
+                    var s = new LayerSubMesh(top.mesh, new Material(front)) { finalized = true };
+                    layer.subMeshes.Add(s);
+                    removed.Add(s);
+                }
+            },
+        });
+        Add(new StackedStep
+        {
+            name = "stale-tail-removed", band = s0 + 1, centre = bug, size = 11f, settle = 30, shot = false,
+            pre = () => Sec().GetLayer(typeof(StackedProbeLayer)).subMeshes.RemoveAll(s => removed.Contains(s)),
+            post = () =>
+            {
+                int held = 0, slots = 0, used = 0;
+                var arr = (Array)((System.Collections.IDictionary)AccessTools.Field(st, "entries").GetValue(null))[Sec()];
+                foreach (object e in arr ?? Array.Empty<object>())
+                {
+                    if (e == null) continue;
+                    var subs = (Array)AccessTools.Field(e.GetType(), "subs").GetValue(e);
+                    used = (int)AccessTools.Field(e.GetType(), "subCount").GetValue(e);
+                    slots = subs.Length;
+                    foreach (object q in subs)
+                        if (q != null && removed.Contains((LayerSubMesh)AccessTools.Field(q.GetType(), "sub").GetValue(q))) held++;
+                }
+                c.Event("stale-tail", new { held, slots, used, removed = removed.Count, probes = Probes() });
+                Check("stale-tail: removed submeshes are not held by the section's entry", arr != null && used > 0 && held == 0, new { held, slots, used });
+                removed.Clear();
+            },
+        });
         // A draw-path patch added while the map is shown.
         var h = new Harmony("aasb.stacked-render.foreign");
         MethodInfo drawSection = AccessTools.Method(typeof(Section), nameof(Section.DrawSection));
@@ -2350,25 +2420,56 @@ public sealed class StackedRender : Rwtf.Scenario
             new[] { typeof(Mesh), typeof(Matrix4x4), typeof(Material), typeof(int), typeof(Camera), typeof(int), typeof(MaterialPropertyBlock) });
         var count = new HarmonyMethod(AccessTools.Method(typeof(StackedForeign), nameof(StackedForeign.Count)));
         Add(new StackedStep { name = "stale-late-warm", band = s0 + 1, centre = bug, size = 11f, settle = 30, shot = false, pre = () => ABStackedWaylith.Keep = true });
+        int offAt = -1, onAt = -1;
+        int Warnings(string what) => Log.Messages.Count(x => x.text != null && x.text.Contains("is patched, so lower floors") && x.text.Contains(what));
         Add(new StackedStep
         {
             name = "stale-late-patched", band = s0 + 1, centre = bug, size = 11f, settle = 90, shot = false,
-            pre = () => { h.Patch(drawSection, prefix: count); StackedForeign.calls = 0; },
-            each = () => { if (frame == 80) StackedForeign.calls = 0; },
+            pre = () => { h.Patch(drawSection, prefix: count); StackedForeign.calls = 0; offAt = -1; },
+            each = () =>
+            {
+                if (offAt < 0 && ABStackedWaylith.KeepOff.StartsWith("patched")) offAt = frame;
+                if (frame == 80) StackedForeign.calls = 0;
+            },
             post = () =>
             {
-                c.Event("stale-late", new { off = ABStackedWaylith.KeepOff, calls = StackedForeign.calls, kept = ABStackedWaylith.KeptSections });
+                int warnings = Warnings("Section.DrawSection");
+                c.Event("stale-late", new { off = ABStackedWaylith.KeepOff, offAt, calls = StackedForeign.calls, kept = ABStackedWaylith.KeptSections, used = ABStackedWaylith.KeptUsed,
+                    entries = ABStackedWaylith.KeptEntries, warnings });
                 Check("stale-late: a Section.DrawSection patch added while the map is shown turns keeping off, and the patch runs",
                     ABStackedWaylith.KeepOff.StartsWith("patched") && StackedForeign.calls > 0, new { ABStackedWaylith.KeepOff, StackedForeign.calls });
+                Check("stale-late: the patch is seen within 61 frames", offAt >= 0 && offAt <= 62, new { offAt });
+                Check("stale-late: no section is reported kept while the patch is on",
+                    ABStackedWaylith.KeptSections == 0 && ABStackedWaylith.KeptUsed == 0 && ABStackedWaylith.KeptEntries == 0,
+                    new { ABStackedWaylith.KeptSections, ABStackedWaylith.KeptUsed, ABStackedWaylith.KeptEntries });
+                Check("stale-late: one warning names the patch", warnings == 1, new { warnings });
                 h.Unpatch(drawSection, HarmonyPatchType.All, h.Id);
             },
         });
         Add(new StackedStep
         {
             name = "stale-late-removed", band = s0 + 1, centre = bug, size = 11f, settle = 90, shot = false,
-            post = () => Check("stale-late: keeping comes back once the patch is removed", ABStackedWaylith.KeepOff.Length == 0 && ABStackedWaylith.KeptSections > 0,
-                new { ABStackedWaylith.KeepOff, ABStackedWaylith.KeptSections }),
+            pre = () => onAt = -1,
+            each = () => { if (onAt < 0 && ABStackedWaylith.KeepOff.Length == 0 && ABStackedWaylith.KeptSections > 0) onAt = frame; },
+            post = () =>
+            {
+                Check("stale-late: keeping comes back once the patch is removed", ABStackedWaylith.KeepOff.Length == 0 && ABStackedWaylith.KeptSections > 0,
+                    new { ABStackedWaylith.KeepOff, ABStackedWaylith.KeptSections });
+                Check("stale-late: keeping comes back within 61 frames", onAt >= 0 && onAt <= 62, new { onAt });
+            },
         });
+        Add(new StackedStep
+        {
+            name = "stale-late-again", band = s0 + 1, centre = bug, size = 11f, settle = 70, shot = false,
+            pre = () => h.Patch(drawSection, prefix: count),
+            post = () =>
+            {
+                Check("stale-late: the same patch again logs no second warning", ABStackedWaylith.KeepOff.StartsWith("patched") && Warnings("Section.DrawSection") == 1,
+                    new { ABStackedWaylith.KeepOff, warnings = Warnings("Section.DrawSection") });
+                h.Unpatch(drawSection, HarmonyPatchType.All, h.Id);
+            },
+        });
+        Add(new StackedStep { name = "stale-late-back", band = s0 + 1, centre = bug, size = 11f, settle = 70, shot = false });
         Add(new StackedStep
         {
             name = "stale-late-overload", band = s0 + 1, centre = bug, size = 11f, settle = 90, shot = false,
@@ -2379,6 +2480,133 @@ public sealed class StackedRender : Rwtf.Scenario
                 h.Unpatch(sevenArg, HarmonyPatchType.All, h.Id);
             },
         });
+    }
+
+    // ---- order (review 151, round 2) -----------------------------------------------------------------------
+
+    // order: what a kept see-through draw's place among other see-through draws depends on. Each case changes
+    // one input with no section signal, and the kept picture must match the live one.
+    void AddOrder()
+    {
+        IntVec3 marker = Up(bug, -1) + new IntVec3(2, 0, 0);
+        Type st = AccessTools.Inner(typeof(ABStackedWaylith), "State");
+        System.Collections.IDictionary ProbeTable() => (System.Collections.IDictionary)AccessTools.Field(st, "probes").GetValue(null);
+        int Entries() => ((System.Collections.IDictionary)AccessTools.Field(st, "entries").GetValue(null)).Count;
+        LayerSubMesh top = null, low = null;
+        Material front = null;
+        RectInt Spot() => StackedPixels.Cells(CellRect.SingleCell(Up(marker, 1)));
+        // A quad over the marker cell at height y; slope tilts it along x (y - slope to y + slope).
+        void Quad(LayerSubMesh mesh, float y, float slope = 0f)
+        {
+            mesh.Clear(MeshParts.All);
+            Vector3 centre = marker.ToVector3Shifted();
+            foreach (Vector3 o in new[] { new Vector3(-1, 0, -1), new Vector3(-1, 0, 1), new Vector3(1, 0, 1), new Vector3(1, 0, -1) })
+                mesh.verts.Add(new Vector3(centre.x + o.x * 0.45f, y + o.x * slope, centre.z + o.z * 0.45f));
+            mesh.tris.AddRange(new[] { 0, 1, 2, 0, 2, 3 });
+            mesh.uvs.AddRange(new[] { new Vector3(0, 0, 0), new Vector3(0, 1, 0), new Vector3(1, 1, 0), new Vector3(1, 0, 0) });
+            mesh.FinalizeMesh(MeshParts.All);
+        }
+        Material Mat(Color color, int queue)
+        {
+            var mat = new Material(MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, color, queue));
+            mat.renderQueue = queue;
+            return mat;
+        }
+        // Magenta (front) over or under a green see-through quad at height 5, both in a test layer of the
+        // marker's section.
+        void Setup(int queueTop, float yTop, float slope = 0f)
+        {
+            ABStackedWaylith.Keep = true;
+            Section sec = SectionsOf(m)[marker.x / Section.Size, marker.z / Section.Size];
+            SectionLayer layer = sec.GetLayer(typeof(StackedProbeLayer));
+            if (low == null)
+            {
+                Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir);
+                // Without what stale left in the layer.
+                layer.subMeshes.Clear();
+                top = layer.GetSubMesh(Mat(Color.magenta, queueTop));
+                low = layer.GetSubMesh(Mat(Color.green, 3480));
+                Quad(low, 5f);
+            }
+            front = Mat(Color.magenta, queueTop);
+            top.material = front;
+            Quad(top, yTop, slope);
+        }
+        void Compare(string id, StackedPixels.Image before, StackedPixels.Image kept, StackedPixels.Image live, int keptAt, int usedAt, object extra)
+        {
+            int stale = StackedPixels.Diff(kept, live, Spot(), 2, out int total, out int exact);
+            int visible = StackedPixels.Diff(before, live, Spot(), 2, out _, out _);
+            c.Event("order", new { id, stale, visible, total, exact, keptAt, usedAt, extra, err = ABStackedWaylith.LastError, report = ABStacked.Report() });
+            Check("order-" + id + ": the floor below was drawn from kept items", keptAt > 0 && usedAt > 0, new { keptAt, usedAt });
+            Check("order-" + id + ": the change shows in the live picture", visible > 0, new { visible, total });
+            Check("order-" + id + ": the kept picture matches the live one", total > 0 && stale == 0, new { stale, total });
+        }
+        void Pair(string id, Action setup, Action change, Action after = null)
+        {
+            StackedPixels.Image kept = null, before = null;
+            int keptAt = 0, usedAt = 0;
+            Add(new StackedStep { name = "order-" + id + "-warm", band = s0 + 1, centre = bug, size = 11f, settle = 30, pre = setup, check = img => before = img });
+            Add(new StackedStep { name = "order-" + id + "-kept", band = s0 + 1, centre = bug, size = 11f, settle = 12, pre = change,
+                check = img => { kept = img; keptAt = ABStackedWaylith.KeptSections; usedAt = ABStackedWaylith.KeptUsed; } });
+            Add(new StackedStep { name = "order-" + id + "-live", band = s0 + 1, centre = bug, size = 11f, settle = 12, pre = () => ABStackedWaylith.Keep = false,
+                check = img => Compare(id, before, kept, img, keptAt, usedAt, null),
+                post = () => { ABStackedWaylith.Keep = true; after?.Invoke(); } });
+        }
+        // The quad's mesh is rebuilt at another height: new buffers, no section signal.
+        Pair("geom", () => Setup(3480, 6f), () => Quad(top, 4f));
+        // Only Mesh.bounds changes. A sloped quad (4 to 8) is ranked by its lowest point while the whole-mesh
+        // bounds differ from the submesh's (set taller here), and by its middle once they match: it moves
+        // from under the green quad to over it, with the same buffers.
+        Pair("bounds", () =>
+        {
+            Setup(3480, 6f, 2f);
+            Bounds tall = top.mesh.bounds;
+            tall.SetMinMax(new Vector3(tall.min.x, 0f, tall.min.z), new Vector3(tall.max.x, 10f, tall.max.z));
+            top.mesh.bounds = tall;
+        }, () =>
+        {
+            Waylith.Graphics.Meshes.MeshBounds sb = top.mesh.EngineMesh.CpuStorage.SubMeshes[0].Bounds;
+            Bounds b = top.mesh.bounds;
+            b.SetMinMax(new Vector3(sb.MinX, sb.MinY, sb.MinZ), new Vector3(sb.MaxX, sb.MaxY, sb.MaxZ));
+            top.mesh.bounds = b;
+        });
+        // Away from the floor: the material changes while no lower floor is drawn (190 frames, under the
+        // entry's 300), then the floor is seen again.
+        void Away(string id, int queue, bool drawnOnSurface, Action change)
+        {
+            StackedPixels.Image kept = null, before = null;
+            int keptAt = 0, usedAt = 0, entriesAway = 0;
+            bool hadProbe = false, hasProbeAway = true;
+            Add(new StackedStep { name = "order-" + id + "-warm", band = s0 + 1, centre = bug, size = 11f, settle = 30, pre = () => Setup(queue, 6f), check = img => before = img,
+                post = () => hadProbe = ProbeTable().Contains(front.engineMaterial) });
+            Add(new StackedStep
+            {
+                // On the surface over the marker, the surface view draws the same material and updates its
+                // shared binding in place.
+                name = "order-" + id + "-away", band = s0, centre = drawnOnSurface ? marker : at, size = 11f, settle = 190, shot = false,
+                each = () => { if (frame == 150) change(); },
+                post = () => { entriesAway = Entries(); hasProbeAway = ProbeTable().Contains(front.engineMaterial); },
+            });
+            Add(new StackedStep { name = "order-" + id + "-kept", band = s0 + 1, centre = bug, size = 11f, settle = 12,
+                check = img => { kept = img; keptAt = ABStackedWaylith.KeptSections; usedAt = ABStackedWaylith.KeptUsed; } });
+            Add(new StackedStep
+            {
+                name = "order-" + id + "-live", band = s0 + 1, centre = bug, size = 11f, settle = 12, pre = () => ABStackedWaylith.Keep = false,
+                check = img =>
+                {
+                    Compare(id, before, kept, img, keptAt, usedAt, new { hadProbe, hasProbeAway, entriesAway });
+                    Check("order-" + id + ": the entry was still held while away", entriesAway > 0, new { entriesAway });
+                    if (!drawnOnSurface) Check("order-" + id + ": the material's probe left the table while away", hadProbe && !hasProbeAway, new { hadProbe, hasProbeAway });
+                },
+                post = () => ABStackedWaylith.Keep = true,
+            });
+        }
+        Away("shared-queue", 3480, true, () => front.renderQueue = 2400);
+        Away("sweep-colour", 3480, false, () => front.color = Color.cyan);
+        Away("sweep-queue", 2400, false, () => front.renderQueue = 3480);
+        // A destroyed mesh (stale destroys a material).
+        Pair("meshdestroy", () => Setup(3480, 6f), () => UnityEngine.Object.DestroyImmediate(top.mesh),
+            () => { top.mesh = new Mesh(); Quad(top, 6f); });
     }
 
     // ---- away (review 151) ---------------------------------------------------------------------------------
@@ -2441,15 +2669,81 @@ public sealed class StackedRender : Rwtf.Scenario
         Add(new StackedStep
         {
             name = "away-reset", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 2, shot = false,
-            pre = () => { resetDrops = ABStackedWaylith.KeptDrops; AccessTools.Method(typeof(ABStackedWaylith), "ResetKept")?.Invoke(null, null); },
+            pre = () =>
+            {
+                resetDrops = ABStackedWaylith.KeptDrops;
+                // From another thread, as an asynchronous load's FinalizeInit would.
+                var t = new System.Threading.Thread(() => AccessTools.Method(typeof(ABStackedWaylith), "ResetKept")?.Invoke(null, null));
+                t.Start();
+                t.Join();
+            },
             post = () =>
             {
                 bool found = AccessTools.Method(typeof(ABStackedWaylith), "ResetKept") != null;
-                c.Event("away", new { stage = "game reset", found, drops = ABStackedWaylith.KeptDrops - resetDrops });
+                int main = Environment.CurrentManagedThreadId;
+                c.Event("away", new { stage = "game reset", found, drops = ABStackedWaylith.KeptDrops - resetDrops, ask = ResetAsk(), take = ResetTake(), main });
                 Check("away: a game start or load drops everything kept", found && ABStackedWaylith.KeptDrops > resetDrops, new { found, drops = ABStackedWaylith.KeptDrops - resetDrops });
+                Check("away: a reset asked from another thread is taken on the main thread", ResetAsk() != main && ResetTake() == main,
+                    new { ask = ResetAsk(), take = ResetTake(), main });
             },
         });
         Open("away-open5");
+        // Views with and without lower floors every few frames, with settings saves and edits mixed in: the
+        // idle drops and mark clearing against frames in flight.
+        int fails0 = 0, maxSets = 0;
+        long drops0 = 0;
+        Add(new StackedStep
+        {
+            name = "away-flip", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 600, shot = false,
+            pre = () => { fails0 = ABStacked.PassFailures; drops0 = ABStackedWaylith.KeptDrops; ABStackedWaylith.LastError = null; },
+            each = () =>
+            {
+                int ph = frame % 7;
+                ABBandView.SetBand(m, ph < 3 ? s0 + 2 : ph < 5 ? s0 : s0 + 1, false);
+                if (frame % 31 == 5) ABStacked.Invalidate();
+                if (frame % 53 == 9) m.mapDrawer.MapMeshDirty(Up(at, 1), MapMeshFlagDefOf.Terrain);
+                maxSets = Math.Max(maxSets, System.Threading.Volatile.Read(ref ABStackedWaylith.KeptSetsAlive));
+            },
+            post = () =>
+            {
+                c.Event("away-flip", new { passFailures = ABStacked.PassFailures - fails0, drops = ABStackedWaylith.KeptDrops - drops0, maxSets, entries = Entries(),
+                    sets = System.Threading.Volatile.Read(ref ABStackedWaylith.KeptSetsAlive), err = ABStackedWaylith.LastError });
+                Check("away-flip: no pass failure or error while flipping views", ABStacked.PassFailures == fails0 && ABStackedWaylith.LastError == null, new { ABStackedWaylith.LastError });
+            },
+        });
+        Add(new StackedStep
+        {
+            name = "away-flip-settle", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 400, shot = false,
+            post = () =>
+            {
+                int sets = System.Threading.Volatile.Read(ref ABStackedWaylith.KeptSetsAlive);
+                c.Event("away-flip-settle", new { entries = Entries(), keptEntries = ABStackedWaylith.KeptEntries, sets, items = ABStackedWaylith.KeptItems });
+                Check("away-flip: item sets match entries once settled", sets <= ABStackedWaylith.KeptEntries && ABStackedWaylith.KeptEntries > 0, new { sets, ABStackedWaylith.KeptEntries });
+            },
+        });
+        // Cost of the every-frame and once-a-second work (reported).
+        Add(new StackedStep
+        {
+            name = "away-cost-open", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 60, shot = false,
+            post = () =>
+            {
+                var foreign = AccessTools.MethodDelegate<Func<string>>(AccessTools.Method(st, "ForeignPatches"));
+                var sweep = AccessTools.MethodDelegate<Action<int>>(AccessTools.Method(st, "Sweep"));
+                foreign();
+                long a0 = GC.GetAllocatedBytesForCurrentThread();
+                long t0 = Stopwatch.GetTimestamp();
+                for (int i = 0; i < 200; i++) foreign();
+                long t1 = Stopwatch.GetTimestamp();
+                long a1 = GC.GetAllocatedBytesForCurrentThread();
+                int f = Time.frameCount;
+                for (int i = 0; i < 2000; i++) sweep(f);
+                long t2 = Stopwatch.GetTimestamp();
+                double us = 1e6 / Stopwatch.Frequency;
+                c.Event("away-cost", new { what = "open view", entries = Entries(), probes = Probes(), foreignUs = (t1 - t0) * us / 200, foreignBytes = (a1 - a0) / 200, sweepUs = (t2 - t1) * us / 2000 });
+            },
+        });
+        // For the harness's own save and load at the end of the run (AfterReload).
+        reloadAsked = true;
     }
 
     // ---- perf --------------------------------------------------------------------------------------------
