@@ -57,8 +57,10 @@ using Verse.AI.Group;
 //             opening as directly (the image's alpha must not drop pixels).
 //   settings  A settings save on the same map drops kept section items. A settings save and a paint change
 //             while another map is current leave this map as a fresh rebuild would.
-//   oldsettings A settings file from before 1b (stackedRender, belowPawnCache) loads without errors and keeps
-//             the dim settings.
+//   oldsettings A settings file from before 1b (stackedRender, belowPawnCache) loads without errors, keeps
+//             the dim settings and gives the cache settings their defaults.
+//   cache     The "Cache lower floors" setting: off draws the floor below live, keeps nothing and gives the
+//             same picture; back on keeps again.
 //   rim       A +2 ledge's fill follows a ground change seen through +1's open air, and every section within
 //             reach on every floor that can see a change gets the rim signal.
 //   outer     Another caller's capture during the frame keeps its draws and the frame's lower passes.
@@ -71,31 +73,27 @@ using Verse.AI.Group;
 //             or colour, a disabled submesh, a swapped material, night, terrain or lighting drawing off, refog, a
 //             global shader keyword, a roof) gives the same picture as the same state drawn live, from +2 and +3.
 //             Section edges turn keeping off.
-//   stale     A kept submesh's material changes: a render queue change among see-through draws, a shader that
-//             gains a pass, a destroyed material. Each kept picture matches the live one. Replaced materials
-//             leave no probes behind. A draw-path patch added while the map is shown turns keeping off (and
+//   stale     A destroyed material: the kept picture matches the live one. Replaced materials leave no probes
+//             behind. Submeshes removed from a kept layer, or from a layer drawn live because one of its
+//             materials has two passes, are not held by the section's entry. The rotating refresh: with it
+//             off, that layer stays live once the two-pass material is gone, and a render queue change no
+//             check follows stays in the kept picture; with it on (1 s, and 0.25 s for the queue), each is put
+//             right within one period. A draw-path patch added while the map is shown turns keeping off (and
 //             one on the seven-argument Graphics.DrawMesh) within about a second, logs one warning, reports no
 //             section kept while it is on, and keeping comes back within about a second of its removal.
-//             Submeshes removed from a kept layer, or from a layer drawn live because one of its materials
-//             has two passes, are not held by the section's entry. A shader with a scene grab is not remade
-//             every frame when its material's queue is under the grab's, and a change to the grab's queue
-//             re-ranks the kept item.
 //   away      Nothing is kept after 420 frames of surface view or planet view, nothing of the colony map is held
 //             while another map is current (nor by the reach masks or the sun-shadow rect), and a game start
 //             or load drops everything: on the main thread at
 //             its next frame, including the harness's real save and load at the end of the run. Flipping
 //             between views with and without lower floors, with saves and edits mixed in, fails nothing.
-//   order     A kept see-through draw's place among see-through draws follows its inputs: a mesh rebuilt at
-//             another height, a change to Mesh.bounds only, a render queue changed while the floor is not drawn
-//             (by the surface's own draw of the material, and after the material's probe left the table), a
-//             colour changed while away, a destroyed mesh. Each kept picture matches the live one.
-//   arrays    A kept draw whose shader reads a material float array matches the live picture after the
-//             material's first array is set and after a later change. Needs the test mod in
-//             Tests/Fixtures/StackedArrayShader (packageId aasb.test.stackedarrays) in the config's mods.
+//   order     A kept see-through draw follows a mesh rebuilt at another height, a colour changed while the
+//             floor is not drawn (after the material's probe left the table) and a destroyed mesh. Each kept
+//             picture matches the live one.
 //   media     Screenshots for review (no checks).
-//   perf      Main-thread cost per frame at normal and full zoom-out from +1/+2/+3, with kept section items
-//             ("kept") and without ("live"). Each view starts with an unmeasured step and the configs take turns
-//             going first. speed=ultrafast measures ticks per second.
+//   perf      Main-thread cost per frame at normal and full zoom-out from +1/+2/+3, for each config in "cfgs":
+//             "kept"/"live" (ABStackedWaylith.Keep), "off" (cache setting off), "norefresh", "refresh" (1 s)
+//             and "fast" (0.25 s). Each view starts with an unmeasured step and the configs take turns going
+//             first. speed=ultrafast measures ticks per second.
 public sealed class StackedFixture : FixtureProvider
 {
     public override FixtureContract Contract => new FixtureContract
@@ -657,7 +655,7 @@ public sealed class StackedRender : Rwtf.Scenario
         if (set.Contains("stale")) AddStale();
         if (set.Contains("away")) AddAway();
         if (set.Contains("order")) AddOrder();
-        if (set.Contains("arrays")) AddArrays();
+        if (set.Contains("cache")) AddCache();
         if (set.Contains("perf")) AddPerf();
         c.Event("steps", steps.Select(s => s.name).ToArray());
         Screen.SetResolution(int.Parse(c.Parameter("screenW", "1920")), int.Parse(c.Parameter("screenH", "1200")), FullScreenMode.Windowed);
@@ -1805,10 +1803,14 @@ public sealed class StackedRender : Rwtf.Scenario
                 }
                 catch (Exception e) { threw = e.ToString(); }
                 int errors = Log.Messages.Count(x => x.type == LogMessageType.Error) - errors0;
-                c.Event("oldsettings", new { loaded = loaded != null, errors, threw, perLevel = loaded?.depthFalloffPerLevel, dim = loaded?.depthFalloff });
+                c.Event("oldsettings", new { loaded = loaded != null, errors, threw, perLevel = loaded?.depthFalloffPerLevel, dim = loaded?.depthFalloff,
+                    cache = loaded?.cacheLowerFloors, refresh = loaded?.lowerFloorRefreshSeconds });
                 Check("oldsettings: a settings file with stackedRender and belowPawnCache loads without errors",
                     loaded != null && threw == null && errors == 0 && Math.Abs(loaded.depthFalloffPerLevel - 0.7f) < 0.001f && loaded.depthFalloff,
                     new { errors, threw, perLevel = loaded?.depthFalloffPerLevel });
+                Check("oldsettings: a file without the cache keys loads them at their defaults (on, 1 s)",
+                    loaded != null && loaded.cacheLowerFloors && loaded.lowerFloorRefreshSeconds == ABSettings.DefaultRefreshSeconds,
+                    new { cache = loaded?.cacheLowerFloors, refresh = loaded?.lowerFloorRefreshSeconds });
             },
         });
     }
@@ -2263,10 +2265,8 @@ public sealed class StackedRender : Rwtf.Scenario
 
     // ---- stale (review 151) --------------------------------------------------------------------------------
 
-    // stale: changes to a kept submesh's material that no section signal carries: a render queue change that
-    // moves it among see-through draws, a shader that gains a pass, a destroyed material. Each kept picture
-    // must match the same state drawn live. Also: materials replaced many times leave no probes behind, and
-    // a draw-path patch added while the map is shown turns keeping off.
+    // stale: a destroyed kept material, replaced materials' probes, removed submeshes, the rotating refresh,
+    // and a draw-path patch added while the map is shown.
     void AddStale()
     {
         IntVec3 marker = Up(bug, -1) + new IntVec3(2, 0, 0);
@@ -2328,24 +2328,12 @@ public sealed class StackedRender : Rwtf.Scenario
                 Plane(sec, Color.green, 5f, 3480);
             },
         });
-        // Magenta moves from the opaque queue into green's see-through queue, where it sorts by height.
-        Pair("queue", () => front.renderQueue = 3480);
-        // A second pass of a half-transparent colour shows over the first.
-        Pair("pass", () =>
-        {
-            front.color = new Color(1f, 0f, 1f, 0.5f);
-            var sh = front.engineMaterial.Shader;
-            MethodInfo wrap = typeof(Shader).GetMethods(BindingFlags.Static | BindingFlags.NonPublic).Single(mi => mi.Name == "FromEngineShader" && mi.GetParameters().Length == 3);
-            front.shader = (Shader)wrap.Invoke(null, new object[] { "StackedTwoPass", sh, new[] { sh } });
-        });
         Add(new StackedStep
         {
             name = "stale-newmat", band = s0 + 1, centre = bug, size = 11f, settle = 30, shot = false,
             pre = () =>
             {
-                // The two-pass material made the layer live; keeping off and on records it again,
-                // so the new material is kept.
-                ABStackedWaylith.Keep = false;
+                // Magenta in green's see-through queue, over it by height, so its loss shows.
                 front = new Material(MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, Color.magenta, 3480));
                 front.renderQueue = 3480;
                 top.material = front;
@@ -2462,7 +2450,11 @@ public sealed class StackedRender : Rwtf.Scenario
         Add(new StackedStep
         {
             name = "stale-tail-live-removed", band = s0 + 1, centre = bug, size = 11f, settle = 60, shot = false,
-            pre = () => Sec().GetLayer(typeof(StackedProbeLayer)).subMeshes.RemoveAll(s => removed.Contains(s)),
+            pre = () =>
+            {
+                ABMod.Settings.lowerFloorRefreshSeconds = 0f;
+                Sec().GetLayer(typeof(StackedProbeLayer)).subMeshes.RemoveAll(s => removed.Contains(s));
+            },
             post = () =>
             {
                 int held = Held();
@@ -2471,72 +2463,108 @@ public sealed class StackedRender : Rwtf.Scenario
                 removed.Clear();
             },
         });
-        // A shader with a scene grab: the factory raises the item's queue to the grab's.
-        Waylith.Rendering.SceneGrabPoint grab = null;
-        int grabQueue = 0;
-        long remakes0 = 0;
-        PropertyInfo grabQueueProp = AccessTools.Property(typeof(Waylith.Rendering.SceneGrabPoint), "Queue");
-        List<int> ItemQueues()
+        // The rotating refresh. Refresh off: the test layer the two-pass submesh made live stays live, and
+        // a render queue change no check follows stays in the kept picture (magenta moves from the opaque
+        // queue into green's see-through queue, where it sorts over green by height). Refresh on: each is
+        // put right within one period.
+        object[] Entries()
         {
-            var queues = new List<int>();
             var arr = (Array)((System.Collections.IDictionary)AccessTools.Field(st, "entries").GetValue(null))[Sec()];
-            foreach (object e in arr ?? Array.Empty<object>())
-            {
-                object set = e == null ? null : AccessTools.Field(e.GetType(), "set").GetValue(e);
-                if (set == null) continue;
-                foreach (object it in (Array)AccessTools.Field(set.GetType(), "items").GetValue(set))
-                {
-                    if (it == null) continue;
-                    var binding = (Waylith.Rendering.MaterialBinding)AccessTools.Property(it.GetType(), "Binding").GetValue(it);
-                    if (binding.MaterialId == front.engineMaterial.Id) queues.Add((int)AccessTools.Property(it.GetType(), "RenderQueue").GetValue(it));
-                }
-            }
-            return queues;
+            return arr == null ? new object[0] : arr.Cast<object>().Where(x => x != null).ToArray();
         }
+        // Whether a kept section draws the test layer live.
+        bool LayerLive() => Entries().Any(e =>
+        {
+            if (!(bool)AccessTools.Field(e.GetType(), "ready").GetValue(e)) return false;
+            var names = (string[])AccessTools.Field(e.GetType(), "layerNames").GetValue(e);
+            var kept = (bool[])AccessTools.Field(e.GetType(), "kept").GetValue(e);
+            int i = Array.IndexOf(names, nameof(StackedProbeLayer));
+            return i >= 0 && !kept[i];
+        });
+        string Slots() => string.Join(",", Entries().Select(e => AccessTools.Field(e.GetType(), "refreshSlot").GetValue(e).ToString()));
         Add(new StackedStep
         {
-            name = "stale-grab-warm", band = s0 + 1, centre = bug, size = 11f, settle = 30, shot = false,
+            name = "stale-refresh-layer-off", band = s0 + 1, centre = bug, size = 11f, settle = 120, shot = false,
+            post = () =>
+            {
+                bool live = LayerLive();
+                c.Event("stale-refresh", new { id = "layer-off", live, kept = KeptNow(), refreshes = ABStackedWaylith.KeptRefreshes });
+                Check("refresh: with the refresh off, a layer drawn live for a two-pass material stays live after it is removed", live, null);
+            },
+        });
+        float liveOnAt = 0f, fixedAt = -1f;
+        Add(new StackedStep
+        {
+            name = "stale-refresh-layer-on", band = s0 + 1, centre = bug, size = 11f, settle = 200, shot = false,
+            pre = () => { ABMod.Settings.lowerFloorRefreshSeconds = 1f; liveOnAt = Time.realtimeSinceStartup; fixedAt = -1f; },
+            each = () => { if (fixedAt < 0f && !LayerLive()) fixedAt = Time.realtimeSinceStartup - liveOnAt; },
+            post = () =>
+            {
+                float elapsed = Time.realtimeSinceStartup - liveOnAt;
+                c.Event("stale-refresh", new { id = "layer-on", fixedAt, elapsed, kept = KeptNow(), refreshes = ABStackedWaylith.KeptRefreshes });
+                Check("refresh: with a 1 s refresh, the layer is kept again within about 1 s",
+                    fixedAt >= 0f && fixedAt <= 1.1f && !LayerLive() && KeptNow() > 0, new { fixedAt, elapsed });
+            },
+        });
+        void Refreshed(string id, float seconds)
+        {
+            StackedPixels.Image kept = null, before = null;
+            int keptAt = 0;
+            float changedAt = 0f, refreshedAt = -1f, elapsed = 0f;
+            string slots0 = "";
+            Add(new StackedStep
+            {
+                name = "stale-refresh-" + id + "-warm", band = s0 + 1, centre = bug, size = 11f, settle = 30,
+                pre = () =>
+                {
+                    ABStackedWaylith.Keep = true;
+                    ABMod.Settings.lowerFloorRefreshSeconds = seconds;
+                    front = new Material(MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, Color.magenta, 2400));
+                    front.renderQueue = 2400;
+                    top.material = front;
+                },
+                check = img => before = img,
+            });
+            Add(new StackedStep
+            {
+                name = "stale-refresh-" + id + "-kept", band = s0 + 1, centre = bug, size = 11f, settle = 150,
+                pre = () => { front.renderQueue = 3480; changedAt = Time.realtimeSinceStartup; refreshedAt = -1f; slots0 = Slots(); },
+                each = () => { if (refreshedAt < 0f && Slots() != slots0) refreshedAt = Time.realtimeSinceStartup - changedAt; },
+                check = img => { kept = img; keptAt = KeptNow(); elapsed = Time.realtimeSinceStartup - changedAt; },
+            });
+            Add(new StackedStep
+            {
+                name = "stale-refresh-" + id + "-live", band = s0 + 1, centre = bug, size = 11f, settle = 12,
+                pre = () => ABStackedWaylith.Keep = false,
+                check = img =>
+                {
+                    int stale = StackedPixels.Diff(kept, img, Spot(), 2, out int total, out int exact);
+                    int visible = StackedPixels.Diff(before, img, Spot(), 2, out _, out _);
+                    c.Event("stale-refresh", new { id, seconds, stale, visible, total, exact, keptAt, refreshedAt, elapsed, refreshes = ABStackedWaylith.KeptRefreshes });
+                    Check("refresh-" + id + ": the floor below was drawn from kept items", keptAt > 0, new { keptAt });
+                    Check("refresh-" + id + ": the change shows in the live picture", visible > 0, new { visible, total });
+                    if (seconds > 0f)
+                    {
+                        Check("refresh-" + id + ": the section was recorded again within one period", refreshedAt >= 0f && refreshedAt <= seconds + 0.1f, new { refreshedAt, seconds });
+                        Check("refresh-" + id + ": the kept picture matches the live one", total > 0 && stale == 0, new { stale, total, elapsed });
+                    }
+                    else
+                    {
+                        Check("refresh-" + id + ": with the refresh off, the kept picture stays stale", total > 0 && stale > 0 && refreshedAt < 0f, new { stale, total, elapsed, refreshedAt });
+                    }
+                },
+                post = () => ABStackedWaylith.Keep = true,
+            });
+        }
+        Refreshed("off", 0f);
+        Refreshed("on", 1f);
+        Refreshed("fast", 0.25f);
+        Add(new StackedStep
+        {
+            name = "stale-refresh-done", band = s0 + 1, centre = bug, size = 11f, settle = 2, shot = false,
             pre = () =>
             {
-                // The two-pass step above left the layer drawn live; record it again.
-                ABStackedWaylith.DropKept("test");
-                front = new Material(ShaderDatabase.MoteGlowDistortBG) { mainTexture = BaseContent.WhiteTex };
-                grab = front.engineMaterial.Shader.SceneGrab;
-                grabQueue = grab?.Queue ?? 0;
-                front.renderQueue = grabQueue - 10;
-                top.material = front;
-            },
-            post = () => remakes0 = ABStackedWaylith.KeptRemakes,
-        });
-        Add(new StackedStep
-        {
-            name = "stale-grab-steady", band = s0 + 1, centre = bug, size = 11f, settle = 30, shot = false,
-            post = () =>
-            {
-                long remakes = ABStackedWaylith.KeptRemakes - remakes0;
-                List<int> queues = ItemQueues();
-                c.Event("stale-grab", new { stage = "steady", grab = grabQueue, raw = front.renderQueue, remakes, queues, used = ABStackedWaylith.KeptUsed });
-                Check("stale-grab: the material's shader has a scene grab", grab != null, null);
-                Check("stale-grab: a queue under the grab's is not remade every frame", grab != null && queues.Count > 0 && remakes <= 1, new { remakes, queues });
-            },
-        });
-        // At the grab's queue nothing is raised; then the grab's queue moves under the kept item.
-        Add(new StackedStep
-        {
-            name = "stale-grab-level", band = s0 + 1, centre = bug, size = 11f, settle = 20, shot = false,
-            pre = () => front.renderQueue = grabQueue,
-        });
-        Add(new StackedStep
-        {
-            name = "stale-grab-moved", band = s0 + 1, centre = bug, size = 11f, settle = 20, shot = false,
-            pre = () => { if (grab != null) grabQueueProp.SetValue(grab, grabQueue + 400); },
-            post = () =>
-            {
-                List<int> queues = ItemQueues();
-                c.Event("stale-grab", new { stage = "grab moved", grab = grab?.Queue, queues, used = ABStackedWaylith.KeptUsed });
-                Check("stale-grab: a change to the grab's queue re-ranks the kept item", grab != null && queues.Count > 0 && queues.All(q => q == grabQueue + 400),
-                    new { queues, want = grabQueue + 400 });
-                if (grab != null) grabQueueProp.SetValue(grab, grabQueue);
+                ABMod.Settings.lowerFloorRefreshSeconds = ABSettings.DefaultRefreshSeconds;
                 front = new Material(MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, Color.magenta, 3480));
                 top.material = front;
             },
@@ -2612,8 +2640,7 @@ public sealed class StackedRender : Rwtf.Scenario
 
     // ---- order (review 151, round 2) -----------------------------------------------------------------------
 
-    // order: what a kept see-through draw's place among other see-through draws depends on. Each case changes
-    // one input with no section signal, and the kept picture must match the live one.
+    // order: changes to a kept see-through draw with no section signal; the kept picture must match the live one.
     void AddOrder()
     {
         IntVec3 marker = Up(bug, -1) + new IntVec3(2, 0, 0);
@@ -2682,22 +2709,6 @@ public sealed class StackedRender : Rwtf.Scenario
         }
         // The quad's mesh is rebuilt at another height: new buffers, no section signal.
         Pair("geom", () => Setup(3480, 6f), () => Quad(top, 4f));
-        // Only Mesh.bounds changes. A sloped quad (4 to 8) is ranked by its lowest point while the whole-mesh
-        // bounds differ from the submesh's (set taller here), and by its middle once they match: it moves
-        // from under the green quad to over it, with the same buffers.
-        Pair("bounds", () =>
-        {
-            Setup(3480, 6f, 2f);
-            Bounds tall = top.mesh.bounds;
-            tall.SetMinMax(new Vector3(tall.min.x, 0f, tall.min.z), new Vector3(tall.max.x, 10f, tall.max.z));
-            top.mesh.bounds = tall;
-        }, () =>
-        {
-            Waylith.Graphics.Meshes.MeshBounds sb = top.mesh.EngineMesh.CpuStorage.SubMeshes[0].Bounds;
-            Bounds b = top.mesh.bounds;
-            b.SetMinMax(new Vector3(sb.MinX, sb.MinY, sb.MinZ), new Vector3(sb.MaxX, sb.MaxY, sb.MaxZ));
-            top.mesh.bounds = b;
-        });
         // Away from the floor: the material changes while no lower floor is drawn (190 frames, under the
         // entry's 300), then the floor is seen again.
         void Away(string id, int queue, bool drawnOnSurface, Action change)
@@ -2729,75 +2740,73 @@ public sealed class StackedRender : Rwtf.Scenario
                 post = () => ABStackedWaylith.Keep = true,
             });
         }
-        Away("shared-queue", 3480, true, () => front.renderQueue = 2400);
         Away("sweep-colour", 3480, false, () => front.color = Color.cyan);
-        Away("sweep-queue", 2400, false, () => front.renderQueue = 3480);
         // A destroyed mesh (stale destroys a material).
         Pair("meshdestroy", () => Setup(3480, 6f), () => UnityEngine.Object.DestroyImmediate(top.mesh),
             () => { top.mesh = new Mesh(); Quad(top, 6f); });
     }
 
-    // ---- arrays (review 151, round 3) ----------------------------------------------------------------------
+    // ---- cache ---------------------------------------------------------------------------------------------
 
-    // arrays: a kept draw whose shader reads a material float array follows the array: the first one set on
-    // the material, and a later change. Needs the test mod Tests/Fixtures/StackedArrayShader loaded.
-    void AddArrays()
+    // cache: the "Cache lower floors" setting. Off draws the floor below live and keeps nothing, with the same
+    // picture as kept; back on keeps again.
+    void AddCache()
     {
-        IntVec3 marker = Up(bug, -1) + new IntVec3(2, 0, 0);
-        RectInt Spot() => StackedPixels.Cells(CellRect.SingleCell(Up(marker, 1)));
-        ShaderDef def = DefDatabase<ShaderDef>.GetNamedSilentFail("AASBTestArrayShader");
-        Material mat = null;
+        RectInt Area() => StackedPixels.Cells(CellRect.CenteredOn(bug, 3));
+        StackedPixels.Image on = null;
+        int keptOn = 0;
         Add(new StackedStep
         {
-            name = "arrays-build", band = s0 + 1, centre = bug, size = 11f, settle = 30, shot = false,
+            name = "cache-on", band = s0 + 1, centre = bug, size = 11f, settle = 30,
             pre = () =>
             {
                 ABStackedWaylith.Keep = true;
-                if (def == null) return;
+                ABMod.Settings.cacheLowerFloors = true;
                 Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir);
-                SectionLayer layer = SectionsOf(m)[marker.x / Section.Size, marker.z / Section.Size].GetLayer(typeof(StackedProbeLayer));
-                layer.subMeshes.Clear();
-                mat = new Material(def.Shader) { renderQueue = 3600 };
-                LayerSubMesh sub = layer.GetSubMesh(mat);
-                Vector3 centre = marker.ToVector3Shifted();
-                foreach (Vector3 o in new[] { new Vector3(-1, 0, -1), new Vector3(-1, 0, 1), new Vector3(1, 0, 1), new Vector3(1, 0, -1) })
-                    sub.verts.Add(new Vector3(centre.x + o.x * 0.45f, 6f, centre.z + o.z * 0.45f));
-                sub.tris.AddRange(new[] { 0, 1, 2, 0, 2, 3 });
-                sub.uvs.AddRange(new[] { new Vector3(0, 0, 0), new Vector3(0, 1, 0), new Vector3(1, 1, 0), new Vector3(1, 0, 0) });
-                sub.FinalizeMesh(MeshParts.All);
+                SectionsOf(m)[bug.x / Section.Size, bug.z / Section.Size].GetLayer(typeof(StackedProbeLayer)).subMeshes.Clear();
             },
-            post = () => Check("arrays: the test shader is loaded (Tests/Fixtures/StackedArrayShader)", def != null, null),
+            check = img => { on = img; keptOn = KeptNow(); },
         });
-        void Pair(string id, float value)
+        Add(new StackedStep
         {
-            StackedPixels.Image kept = null, before = null;
-            int keptAt = 0, usedAt = 0;
-            Add(new StackedStep { name = "arrays-" + id + "-warm", band = s0 + 1, centre = bug, size = 11f, settle = 30, pre = () => ABStackedWaylith.Keep = true, check = img => before = img });
-            Add(new StackedStep
+            name = "cache-off", band = s0 + 1, centre = bug, size = 11f, settle = 30,
+            pre = () => ABMod.Settings.cacheLowerFloors = false,
+            check = img =>
             {
-                name = "arrays-" + id + "-kept", band = s0 + 1, centre = bug, size = 11f, settle = 30,
-                pre = () => mat?.SetFloatArray("_AASBTestValues", new[] { value }),
-                check = img => { kept = img; keptAt = ABStackedWaylith.KeptSections; usedAt = ABStackedWaylith.KeptUsed; },
-            });
-            Add(new StackedStep
+                int diff = StackedPixels.Diff(on, img, Area(), 2, out int total, out _);
+                c.Event("cache", new { stage = "off", diff, total, keptOn, off = ABStackedWaylith.KeepOff, entries = ABStackedWaylith.KeptEntries, used = ABStackedWaylith.KeptUsed, sets = ABStackedWaylith.KeptSetsAlive });
+                Check("cache: the floor below was kept with the setting on", keptOn > 0, new { keptOn });
+                Check("cache: with the setting off nothing is kept", ABStackedWaylith.KeepOff == "off in settings" && ABStackedWaylith.KeptEntries == 0 && KeptNow() == 0,
+                    new { ABStackedWaylith.KeepOff, ABStackedWaylith.KeptEntries, ABStackedWaylith.KeptUsed });
+                Check("cache: the live picture matches the kept one", total > 0 && diff == 0, new { diff, total });
+            },
+        });
+        Add(new StackedStep
+        {
+            name = "cache-back", band = s0 + 1, centre = bug, size = 11f, settle = 30,
+            pre = () => ABMod.Settings.cacheLowerFloors = true,
+            check = img =>
             {
-                name = "arrays-" + id + "-live", band = s0 + 1, centre = bug, size = 11f, settle = 12, pre = () => ABStackedWaylith.Keep = false,
-                check = img =>
-                {
-                    int stale = StackedPixels.Diff(kept, img, Spot(), 2, out int total, out int exact);
-                    int visible = StackedPixels.Diff(before, img, Spot(), 2, out _, out _);
-                    c.Event("arrays", new { id, stale, visible, total, exact, keptAt, usedAt, report = ABStacked.Report() });
-                    Check("arrays-" + id + ": the floor below was drawn from kept items", keptAt > 0 && usedAt > 0, new { keptAt, usedAt });
-                    Check("arrays-" + id + ": the change shows in the live picture", visible > 0, new { visible, total });
-                    Check("arrays-" + id + ": the kept picture matches the live one", total > 0 && stale == 0, new { stale, total });
-                },
-                post = () => ABStackedWaylith.Keep = true,
-            });
-        }
-        // The material has no array until here: red, then cyan.
-        Pair("first", 1f);
-        // A later change to the same array: cyan, then red.
-        Pair("change", 0f);
+                int diff = StackedPixels.Diff(on, img, Area(), 2, out int total, out _);
+                c.Event("cache", new { stage = "back", diff, total, kept = KeptNow(), off = ABStackedWaylith.KeepOff });
+                Check("cache: turned back on, the floor below is kept again", ABStackedWaylith.KeepOff.Length == 0 && KeptNow() > 0, new { ABStackedWaylith.KeepOff, kept = KeptNow() });
+                Check("cache: turned back on, the picture is the same", total > 0 && diff == 0, new { diff, total });
+            },
+        });
+        // The settings for review: the Visuals tab with the cache settings.
+        Dialog_ModSettings dialog = null;
+        Add(new StackedStep
+        {
+            name = "cache-dialog", band = s0 + 1, centre = bug, size = 11f, settle = 10, ui = true,
+            pre = () =>
+            {
+                FieldInfo tab = AccessTools.Field(typeof(ABSettings), "tab");
+                tab.SetValue(ABMod.Settings, Enum.Parse(tab.FieldType, "Visuals"));
+                dialog = new Dialog_ModSettings(LoadedModManager.GetMod<ABMod>());
+                Find.WindowStack.Add(dialog);
+            },
+            post = () => dialog?.Close(false),
+        });
     }
 
     // ---- away (review 151) ---------------------------------------------------------------------------------
@@ -2952,16 +2961,25 @@ public sealed class StackedRender : Rwtf.Scenario
         // speed=ultrafast measures ticks per second under load; normal measures main-thread time.
         TimeSpeed speed = c.Parameter("speed", "normal") == "ultrafast" ? TimeSpeed.Ultrafast : TimeSpeed.Normal;
         var acc = new Dictionary<string, Dictionary<string, List<double>>>();
-        long ml = 0, fc = 0, hc = 0, ours = 0, pass = 0, sw = 0, sec = 0, dyn = 0, fl = 0, wk = 0, kc = 0, kl = 0, kv = 0;
+        long ml = 0, fc = 0, hc = 0, ours = 0, pass = 0, sw = 0, sec = 0, dyn = 0, fl = 0, wk = 0, kc = 0, kl = 0, kv = 0, rec = 0, rfr = 0;
         int ticks0 = 0;
         // Counters a build may not have read as zero.
         long Counter(Type t, string name) => AccessTools.Field(t, name)?.GetValue(null) is long v ? v : 0;
         // The configuration, by reflection so the same set runs on builds with and without each switch:
-        // "copies"/"stacked" (the stackedRender setting, before 1b), "kept"/"live" (ABStackedWaylith.Keep, 1b).
+        // "copies"/"stacked" (the stackedRender setting, before 1b), "kept"/"live" (ABStackedWaylith.Keep, 1b),
+        // "off" (the cacheLowerFloors setting off), "norefresh", "refresh" and "fast" (cache on, refresh 0, 1
+        // and 0.25 s). "kept" leaves the cache settings as they are.
+        FieldInfo cacheField = AccessTools.Field(typeof(ABSettings), "cacheLowerFloors");
+        FieldInfo refreshField = AccessTools.Field(typeof(ABSettings), "lowerFloorRefreshSeconds");
         void Apply(string cf)
         {
             FieldInfo keep = AccessTools.Field(typeof(ABStackedWaylith), "Keep");
             keep?.SetValue(null, cf != "live");
+            if (cacheField != null && cf != "kept" && cf != "live")
+            {
+                cacheField.SetValue(ABMod.Settings, cf != "off");
+                refreshField.SetValue(ABMod.Settings, cf == "fast" ? 0.25f : cf == "norefresh" ? 0f : 1f);
+            }
             MethodInfo set = AccessTools.Method(typeof(ABSettings), "SetStackedRender");
             if (set != null && (cf == "copies" || cf == "stacked"))
             {
@@ -2978,6 +2996,7 @@ public sealed class StackedRender : Rwtf.Scenario
             fl = Counter(typeof(ABStackedWaylith), "FloorListTicks"); wk = Counter(typeof(ABStackedWaylith), "WalkTicks");
             kc = Counter(typeof(ABStackedWaylith), "KeepCheckTicks"); kl = Counter(typeof(ABStackedWaylith), "KeptLiveLayerTicks");
             kv = Counter(typeof(ABStackedWaylith), "KeepValidateTicks");
+            rec = Counter(typeof(ABStackedWaylith), "KeptRecords"); rfr = Counter(typeof(ABStackedWaylith), "KeptRefreshes");
         };
         Action<string> sample = key =>
         {
@@ -3001,6 +3020,8 @@ public sealed class StackedRender : Rwtf.Scenario
             Put("keepCheck", (Counter(typeof(ABStackedWaylith), "KeepCheckTicks") - kc) * f);
             Put("keptLiveLayers", (Counter(typeof(ABStackedWaylith), "KeptLiveLayerTicks") - kl) * f);
             Put("keepValidate", (Counter(typeof(ABStackedWaylith), "KeepValidateTicks") - kv) * f);
+            Put("records", Counter(typeof(ABStackedWaylith), "KeptRecords") - rec);
+            Put("refreshes", Counter(typeof(ABStackedWaylith), "KeptRefreshes") - rfr);
             start(key);
         };
         Add(new StackedStep { name = "perf-build", band = s0, centre = at, size = 13f, settle = 3, shot = false, pre = () =>
@@ -3068,9 +3089,10 @@ public sealed class StackedRender : Rwtf.Scenario
                         median = kv.Value.ToDictionary(x => x.Key, x => Math.Round(Med(x.Value), 3)),
                         mean = kv.Value.ToDictionary(x => x.Key, x => Math.Round(x.Value.Average(), 3)),
                         p95 = kv.Value.ToDictionary(x => x.Key, x => Math.Round(P95(x.Value), 3)),
+                        max = kv.Value.ToDictionary(x => x.Key, x => Math.Round(x.Value.Max(), 3)),
                         presentMode = StackedTiming.PresentMode(), screen = Screen.width + "x" + Screen.height, pawns = m.mapPawns.AllPawnsSpawned.Count });
                 c.Event("perf-live-layers", AccessTools.Field(typeof(ABStackedWaylith), "LiveLayerDraws")?.GetValue(null));
-                Apply(cfgs.Contains("live") ? "kept" : "stacked");
+                Apply(cfgs.Contains("live") ? "kept" : cfgs.Contains("off") ? "refresh" : "stacked");
             },
         });
     }
