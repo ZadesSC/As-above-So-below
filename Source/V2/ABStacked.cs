@@ -215,6 +215,10 @@ namespace AsAboveSoBelow
             if (map != lastMap)
             {
                 ABStackedWaylith.DropKept("map");
+                // The reach masks and the sun-shadow rect name the map they were made for; let go
+                // of it (a game start or load, the main menu, another map).
+                ABStackedReach.Forget(null);
+                Patch_SunShadows_ABStackedRect.Forget();
             }
             lastMap = map;
             if (!On)
@@ -539,6 +543,13 @@ namespace AsAboveSoBelow
         private static System.Reflection.MethodBase TargetMethod()
         {
             return AccessTools.Method(Layer, "GetSunShadowsViewRect");
+        }
+
+        /// <summary>Lets go of the map; the next pass asks again.</summary>
+        internal static void Forget()
+        {
+            lastMap = null;
+            lastRect = default;
         }
 
         private static void Prefix(Map map, CellRect rect)

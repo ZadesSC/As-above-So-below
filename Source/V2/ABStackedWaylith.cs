@@ -1084,6 +1084,7 @@ namespace AsAboveSoBelow
                                     any |= keep;
                                     if (!keep)
                                     {
+                                        State.ForgetSignature(e, li);
                                         string name = e.layerNames[li];
                                         LiveLayerDraws.TryGetValue(name, out int had);
                                         LiveLayerDraws[name] = Math.Max(had, c);
@@ -1097,6 +1098,7 @@ namespace AsAboveSoBelow
                                 {
                                     // Nothing to keep, or no room for a range per layer: drawn live.
                                     e.liveOnly = !orphan;
+                                    State.ForgetSignatures(e);
                                     for (int i = m.start; i < recEnd; i++)
                                     {
                                         Add(i, m.baseOrder + Math.Min(i - m.start, m.cap - 1));

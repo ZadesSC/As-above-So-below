@@ -757,6 +757,10 @@ namespace AsAboveSoBelow
                     {
                         if (s.material.passCount != 1)
                         {
+                            // Not kept: take back the slots written for this layer.
+                            Array.Clear(e.subs, sig.first, e.subCount - sig.first);
+                            e.subCount = sig.first;
+                            sig.count = 0;
                             return false;
                         }
                         q.emesh = s.mesh.EngineMesh;
@@ -764,6 +768,42 @@ namespace AsAboveSoBelow
                     }
                 }
                 return true;
+            }
+
+            /// <summary>A recorded layer that is drawn live after all: its signature slots are
+            /// never checked, so they let go of its submeshes.</summary>
+            public static void ForgetSignature(Entry e, int layer)
+            {
+                LayerSig sig = e.sigs[layer];
+                if (sig == null)
+                {
+                    return;
+                }
+                int end = Math.Min(sig.first + sig.count, e.subCount);
+                if (end > sig.first)
+                {
+                    Array.Clear(e.subs, sig.first, end - sig.first);
+                }
+                sig.count = 0;
+            }
+
+            /// <summary>A section drawn live from now on lets go of everything it recorded.</summary>
+            public static void ForgetSignatures(Entry e)
+            {
+                Array.Clear(e.subs, 0, e.subCount);
+                e.subCount = 0;
+                e.cmds.Clear();
+                e.orders.Clear();
+                if (e.sigs != null)
+                {
+                    for (int i = 0; i < e.sigs.Length; i++)
+                    {
+                        if (e.sigs[i] != null)
+                        {
+                            e.sigs[i].count = 0;
+                        }
+                    }
+                }
             }
 
             /// <summary>Whether every kept layer would draw what it drew when kept. Reads each
@@ -916,11 +956,16 @@ namespace AsAboveSoBelow
                         MaterialBinding b = p.binding;
                         Material mat = c.Material;
                         // The factory would hand back this binding unchanged: same material
-                        // version (keywords bump it too), no globals or storage arrays to
-                        // refresh, same layout, same global keyword set.
-                        bool current = b != null && b.MaterialVersion == mat.Version && !b.UsesGlobals && b.StorageArrays.Length == 0
+                        // version (keywords bump it too), no globals to refresh, same layout,
+                        // same global keyword set, and a shader that reads no arrays. Setting a
+                        // material's float, vector or matrix array doesn't bump its version, so
+                        // a shader with storage buffers or uniform blocks always goes through
+                        // the factory, which refreshes the binding's arrays.
+                        MaterialLayout layout = mat.Shader.MaterialLayout;
+                        bool current = b != null && b.MaterialVersion == mat.Version && !b.UsesGlobals
+                            && !layout.HasStorageBuffers && layout.UniformBlocks.Length == 0
                             && b.GlobalRegistrationVersion == GlobalShaderState.RegistrationVersion
-                            && b.MaterialLayout == mat.Shader.MaterialLayout && string.Equals(p.keywords, keywords);
+                            && b.MaterialLayout == layout && string.Equals(p.keywords, keywords);
                         if (!current)
                         {
                             p.keywords = keywords;
@@ -938,8 +983,14 @@ namespace AsAboveSoBelow
                         return false;
                     }
                     // Read from the binding itself: another draw of the material (the surface's,
-                    // while no lower floor was drawn) may have updated it in place.
+                    // while no lower floor was drawn) may have updated it in place. The item's
+                    // queue is raised to its shader's scene-grab queue, as the factory does.
                     int queue = c.RenderQueueOverride > 0 ? c.RenderQueueOverride : now.RenderQueue;
+                    SceneGrabPoint grab = now.Shader?.SceneGrab;
+                    if (grab != null && queue < grab.Queue)
+                    {
+                        queue = grab.Queue;
+                    }
                     if (queue != it.RenderQueue || now.PipelineSortId != set.pipelines[i])
                     {
                         return false;
