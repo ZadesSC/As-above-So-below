@@ -254,6 +254,7 @@ namespace AsAboveSoBelow
                 }
                 ImagesReleased++;
             }
+            ABStackedWaylith.Idle(map);
         }
 
         /// <summary>Settings were saved: anything kept from earlier frames is dropped.</summary>

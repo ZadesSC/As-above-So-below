@@ -22,7 +22,9 @@ namespace AsAboveSoBelow
     /// submesh mesh, material, render layer or drawn state changes, when a mesh's GPU buffers
     /// change, when a material's binding, queue or pipeline changes, and when the global
     /// keyword set changes. All of them are dropped on a map change, a screen resize, a render
-    /// target rebuild, a settings save, rendering going off, and graphics shutdown.
+    /// target rebuild, a settings save, rendering going off, a game start or load, and graphics
+    /// shutdown. Those checks and the sweep of unused entries also run on frames that draw no
+    /// lower floor, so nothing from a map is held once it is no longer current.
     ///
     /// Order: every draw of a floor gets a queue order that puts it where 1a's per-frame
     /// order put it. Sections get a fixed slice of the order space by their place in the
@@ -40,6 +42,9 @@ namespace AsAboveSoBelow
         public static long KeptRecords, KeptRemakes, KeptDrops, KeptOverflows, KeptReturned;
         public static string KeepOff = "";
         public static long KeepCheckTicks, KeptLiveLayerTicks, KeepValidateTicks;
+
+        /// <summary>Materials with a shared binding probe (see State.probes).</summary>
+        public static int KeptProbes;
 
         /// <summary>For tests: the layer types a kept section still draws live, with how many
         /// draws each gave when the section was recorded.</summary>
@@ -113,6 +118,25 @@ namespace AsAboveSoBelow
             }
         }
 
+        /// <summary>Main thread, at the frame's capture: the drops and the sweep a frame that
+        /// drew no lower floor would otherwise skip.</summary>
+        internal static void Idle(Map map)
+        {
+            if (installed)
+            {
+                State.Idle(map);
+            }
+        }
+
+        [ABGameReset(0)]
+        private static void ResetKept()
+        {
+            if (installed)
+            {
+                State.Forget("game reset");
+            }
+        }
+
         internal static void SectionChanged(Section section)
         {
             if (installed)
@@ -132,6 +156,13 @@ namespace AsAboveSoBelow
 
         /// <summary>Frames an entry may go unused before it is dropped.</summary>
         private const int UnusedFrames = 300;
+
+        /// <summary>Frames a material's probe may go unused before it leaves the table. A kept
+        /// set still holding it keeps using it; a new set makes a new one.</summary>
+        private const int ProbeFrames = 120;
+
+        /// <summary>Frames between looks for other mods' patches on the skipped draw path.</summary>
+        private const int ForeignCheckFrames = 60;
 
         private enum MarkKind : byte
         {
@@ -192,7 +223,6 @@ namespace AsAboveSoBelow
             public int subCount;
             public readonly List<MeshDrawCommand> cmds = new List<MeshDrawCommand>();
             public readonly List<int> orders = new List<int>();
-            public readonly List<ushort> ranks = new List<ushort>();
             public KeptSet set;
         }
 
@@ -243,7 +273,7 @@ namespace AsAboveSoBelow
         /// <summary>A material's binding as the factory gave it this frame.</summary>
         private sealed class Probe
         {
-            public int frame = -1;
+            public int frame = -1, lastUsed;
             public string keywords;
             public MaterialBinding binding;
             public int queue, pipeline;
@@ -268,7 +298,7 @@ namespace AsAboveSoBelow
             public static string dropPending;
             /// <summary>Bumped by every drop; an entry from an older generation is no longer kept.</summary>
             public static int generation;
-            private static int lastSweep;
+            private static int lastSweep, lastForeignCheck = -ForeignCheckFrames, lastKeepFrame = -1;
 
             private static bool Reflect()
             {
@@ -299,11 +329,17 @@ namespace AsAboveSoBelow
                     AccessTools.Method(typeof(Section), nameof(Section.DrawSection)),
                     AccessTools.Method(typeof(MapDrawLayer), nameof(MapDrawLayer.DrawLayer)),
                     AccessTools.Method(typeof(SectionLayer_Things), nameof(SectionLayer_Things.DrawLayer)),
-                    AccessTools.Method(typeof(UnityEngine.Graphics), nameof(UnityEngine.Graphics.DrawMesh),
-                        new[] { typeof(UnityEngine.Mesh), typeof(UnityEngine.Matrix4x4), typeof(UnityEngine.Material), typeof(int) }),
                     AccessTools.Method(typeof(UnityEngine.Graphics), "Internal_DrawMesh"),
                     AccessTools.Method(typeof(UnityEngine.Graphics), "DrawMeshCore"),
                 };
+                // The four-argument DrawMesh a layer calls goes through the longer overloads.
+                foreach (MethodInfo m in typeof(UnityEngine.Graphics).GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+                {
+                    if (m.Name == nameof(UnityEngine.Graphics.DrawMesh))
+                    {
+                        methods.Add(m);
+                    }
+                }
                 foreach (MethodInfo m in typeof(MeshDrawSubmission).GetMethods(BindingFlags.Public | BindingFlags.Static))
                 {
                     if (m.Name == nameof(MeshDrawSubmission.Enqueue))
@@ -334,14 +370,23 @@ namespace AsAboveSoBelow
                 return null;
             }
 
-            public static bool BeginKeepFrame(Map map)
+            /// <summary>The drops and the sweep, before any floor is drawn this frame (or with
+            /// none drawn this frame).</summary>
+            private static void Housekeep(Map map, int frame)
             {
                 int w = UnityEngine.Screen.width, h = UnityEngine.Screen.height;
                 if (map != keepMap)
                 {
                     DropKept("map");
                     keepMap = map;
-                    foreign = ForeignPatches();
+                    lastForeignCheck = -ForeignCheckFrames;
+                }
+                if (frame - lastForeignCheck >= ForeignCheckFrames)
+                {
+                    // Another mod can patch at any time (a profiler, a setting); about once a
+                    // second is soon enough.
+                    lastForeignCheck = frame;
+                    foreign = map == null ? null : ForeignPatches();
                 }
                 if (w != screenW || h != screenH)
                 {
@@ -358,6 +403,44 @@ namespace AsAboveSoBelow
                     DropKept(dropPending);
                     dropPending = null;
                 }
+                if (frame - lastSweep >= 60)
+                {
+                    lastSweep = frame;
+                    Sweep(frame);
+                }
+            }
+
+            /// <summary>A frame that drew no lower floor: nothing this frame refers to an entry,
+            /// so drops happen now and the marks left from earlier frames are cleared.</summary>
+            public static void Idle(Map map)
+            {
+                int frame = UnityEngine.Time.frameCount;
+                if (lastKeepFrame == frame)
+                {
+                    return;
+                }
+                Housekeep(map, frame);
+                for (int i = 0; i < marks.Length; i++)
+                {
+                    marks[i]?.Clear();
+                }
+            }
+
+            /// <summary>Drops everything and forgets the map (game start or load, shutdown).</summary>
+            public static void Forget(string why)
+            {
+                DropKept(why);
+                dropPending = null;
+                keepMap = null;
+                foreign = null;
+                lastForeignCheck = -ForeignCheckFrames;
+            }
+
+            public static bool BeginKeepFrame(Map map)
+            {
+                int frame = UnityEngine.Time.frameCount;
+                lastKeepFrame = frame;
+                Housekeep(map, frame);
                 string off = !Keep ? "switched off"
                     : !Reflect() ? "section members missing"
                     : DebugViewSettings.drawSectionEdges ? "section edges shown"
@@ -371,12 +454,6 @@ namespace AsAboveSoBelow
                         DropKept(off);
                     }
                     return false;
-                }
-                int frame = UnityEngine.Time.frameCount;
-                if (frame - lastSweep >= 60)
-                {
-                    lastSweep = frame;
-                    Sweep(frame);
                 }
                 KeptSections = 0;
                 LiveSections = 0;
@@ -420,7 +497,23 @@ namespace AsAboveSoBelow
                     entries.Remove(sweepScratch[i]);
                 }
                 sweepScratch.Clear();
+                probeScratch.Clear();
+                foreach (KeyValuePair<Material, Probe> kv in probes)
+                {
+                    if (frame - kv.Value.lastUsed > ProbeFrames)
+                    {
+                        probeScratch.Add(kv.Key);
+                    }
+                }
+                for (int i = 0; i < probeScratch.Count; i++)
+                {
+                    probes.Remove(probeScratch[i]);
+                }
+                probeScratch.Clear();
+                KeptProbes = probes.Count;
             }
+
+            private static readonly List<Material> probeScratch = new List<Material>();
 
             private static void Release(Entry e)
             {
@@ -455,6 +548,7 @@ namespace AsAboveSoBelow
                 generation++;
                 KeptEntries = 0;
                 KeptItems = 0;
+                KeptProbes = 0;
                 KeptDrops++;
             }
 
@@ -611,7 +705,8 @@ namespace AsAboveSoBelow
                 {
                     LayerSubMesh s = subs[j];
                     ref SubSig q = ref e.subs[e.subCount++];
-                    bool drawn = s.finalized && !s.disabled && !(s.mesh is null) && !(s.material is null);
+                    // Unity's null: the draw call skips a destroyed mesh or material too.
+                    bool drawn = s.finalized && !s.disabled && s.mesh != null && s.material != null;
                     q.sub = s;
                     q.umesh = s.mesh;
                     q.umat = s.material;
@@ -671,13 +766,15 @@ namespace AsAboveSoBelow
                         {
                             return false;
                         }
-                        bool drawn = s.finalized && !s.disabled && !(q.umesh is null) && !(q.umat is null);
+                        bool drawn = s.finalized && !s.disabled && q.umesh != null && q.umat != null;
                         if (drawn != q.drawn)
                         {
                             return false;
                         }
+                        // A shader swap can add passes to the same material; each is its own draw.
                         if (drawn && visible
-                            && (!ReferenceEquals(q.umesh.EngineMesh, q.emesh) || !ReferenceEquals(q.umat.engineMaterial, q.emat)))
+                            && (!ReferenceEquals(q.umesh.EngineMesh, q.emesh) || !ReferenceEquals(q.umat.engineMaterial, q.emat)
+                                || q.umat.passCount != 1))
                         {
                             return false;
                         }
@@ -719,11 +816,13 @@ namespace AsAboveSoBelow
                     e.set.Release();
                 }
                 var set = new KeptSet(n);
+                int frame = UnityEngine.Time.frameCount;
                 for (int i = 0; i < n; i++)
                 {
                     MeshDrawCommand c = e.cmds[i];
                     set.seenIndex[i] = c.Mesh.GpuResource.IndexBuffer;
-                    FinalDrawItem item = maker.TryMake(in c, arena, keywords, e.orders[i], null, e.ranks[i]);
+                    // The depth rank is taken again: a remake can be for a new queue or new geometry.
+                    FinalDrawItem item = maker.TryMake(in c, arena, keywords, e.orders[i], null, Feature.Rank(in c));
                     set.items[i] = item;
                     set.pipelines[i] = item != null ? item.Binding.PipelineSortId : 0;
                     if (!probes.TryGetValue(c.Material, out Probe p))
@@ -731,8 +830,10 @@ namespace AsAboveSoBelow
                         p = new Probe();
                         probes[c.Material] = p;
                     }
+                    p.lastUsed = frame;
                     set.probes[i] = p;
                 }
+                KeptProbes = probes.Count;
                 e.set = set;
                 KeptItems += n;
             }
@@ -769,6 +870,7 @@ namespace AsAboveSoBelow
                     if (p.frame != frame)
                     {
                         p.frame = frame;
+                        p.lastUsed = frame;
                         MaterialBinding b = p.binding;
                         Material mat = c.Material;
                         // The factory would hand back this binding unchanged: same material

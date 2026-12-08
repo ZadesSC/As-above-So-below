@@ -779,7 +779,8 @@ namespace AsAboveSoBelow
                     return;
                 }
                 shutDown = true;
-                Interlocked.Exchange(ref State.rebuildRequested, 1);
+                // The cache lets go of its sets now; a frame still in flight holds its own refs.
+                State.Forget("shutdown");
                 gd.WaitIdleAndRun(() =>
                 {
                     for (int i = 0; i < renderers.Length; i++)
@@ -852,7 +853,7 @@ namespace AsAboveSoBelow
             /// <summary>Depth order among see-through draws, from the height of the draw's sort
             /// point: the passes look straight down, so height is depth. Same sort point and
             /// 1/4096 step as the host's TransparentDepthOrder, as an absolute value.</summary>
-            private static ushort Rank(in MeshDrawCommand c)
+            internal static ushort Rank(in MeshDrawCommand c)
             {
                 int queue = c.RenderQueueOverride > 0 ? c.RenderQueueOverride : c.Material.RenderQueue;
                 if (queue <= 2500)
@@ -1105,7 +1106,6 @@ namespace AsAboveSoBelow
                                 }
                                 e.cmds.Clear();
                                 e.orders.Clear();
-                                e.ranks.Clear();
                                 for (int t = first; t < last; t++)
                                 {
                                     int li = ms[t].layer, s0 = ms[t].start, s1 = End(t);
@@ -1119,7 +1119,6 @@ namespace AsAboveSoBelow
                                             {
                                                 e.cmds.Add(cmd);
                                                 e.orders.Add(o + (q - s0));
-                                                e.ranks.Add(Rank(in cmd));
                                             }
                                         }
                                         else
@@ -1144,7 +1143,7 @@ namespace AsAboveSoBelow
                                     for (int i = 0; i < e.cmds.Count; i++)
                                     {
                                         MeshDrawCommand c = e.cmds[i];
-                                        FinalDrawItem item = maker.TryMake(in c, arena, keywords, e.orders[i], null, e.ranks[i]);
+                                        FinalDrawItem item = maker.TryMake(in c, arena, keywords, e.orders[i], null, Rank(in c));
                                         if (item != null)
                                         {
                                             made++;
