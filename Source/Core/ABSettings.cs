@@ -172,6 +172,23 @@ namespace AsAboveSoBelow
         /// <summary>Brightness per level down, read every frame.</summary>
         public float depthFalloffPerLevel = ABStacked.DefaultFalloff;
 
+        /// <summary>Keep lower floors' section draws from frame to frame instead of making
+        /// them again every frame (ABStackedWaylith.State). Off draws them live.</summary>
+        public bool cacheLowerFloors = true;
+
+        /// <summary>Seconds in which every kept lower-floor section is recorded again, so a
+        /// change the cache doesn't follow shows within that time. 0 is never.</summary>
+        public float lowerFloorRefreshSeconds = DefaultRefreshSeconds;
+
+        public const float DefaultRefreshSeconds = 1f, MinRefreshSeconds = 0.25f, MaxRefreshSeconds = 5f;
+
+        /// <summary>The refresh period to use for a stored value: 0 (never) below the
+        /// minimum, otherwise clamped to the range.</summary>
+        public static float RefreshSeconds(float stored)
+        {
+            return stored < MinRefreshSeconds ? 0f : Mathf.Min(stored, MaxRefreshSeconds);
+        }
+
         /// <summary>§73 transit clips: tread-step stairs, peek-and-drop ladders, the
         /// freight elevator, plus the short post-hop hold that gives them time to read.
         /// Off = the old instant hop: no clips, no hold, no stagger.</summary>
@@ -341,6 +358,8 @@ namespace AsAboveSoBelow
             Scribe_Values.Look(ref depthFalloff, "depthFalloff", true);
             Scribe_Values.Look(ref depthFalloffPerLevel, "depthFalloffPerLevel",
                 ABStacked.DefaultFalloff);
+            Scribe_Values.Look(ref cacheLowerFloors, "cacheLowerFloors", true);
+            Scribe_Values.Look(ref lowerFloorRefreshSeconds, "lowerFloorRefreshSeconds", DefaultRefreshSeconds);
             Scribe_Values.Look(ref transitAnim, "transitAnim", true);
             Scribe_Values.Look(ref clampZoomToLevel, "clampZoomToLevel", true);
             Scribe_Values.Look(ref progressRendererLevel, "progressRendererLevel", ProgressRendererCompat.LevelTopmost);
@@ -610,6 +629,22 @@ namespace AsAboveSoBelow
                     depthFalloffPerLevel.ToStringPercent(), three.ToStringPercent()));
                 depthFalloffPerLevel = list.Slider(depthFalloffPerLevel,
                     ABStacked.MinFalloff, ABStacked.MaxFalloff);
+            }
+
+            list.CheckboxLabeled("AB_CacheLowerFloors".Translate(), ref cacheLowerFloors,
+                "AB_CacheLowerFloorsTip".Translate());
+            if (cacheLowerFloors)
+            {
+                // The slider's left end is "never"; the rest runs from the minimum to the maximum
+                // in quarter seconds.
+                float refresh = RefreshSeconds(lowerFloorRefreshSeconds);
+                list.Label(refresh <= 0f
+                    ? "AB_LowerFloorRefreshNever".Translate()
+                    : "AB_LowerFloorRefresh".Translate(refresh.ToString("0.##")),
+                    tooltip: "AB_LowerFloorRefreshTip".Translate());
+                float picked = list.Slider(refresh <= 0f ? 0f : refresh, 0f, MaxRefreshSeconds);
+                picked = Mathf.Round(picked * 4f) / 4f;
+                lowerFloorRefreshSeconds = picked < MinRefreshSeconds ? 0f : picked;
             }
 
             list.Gap(10f);
