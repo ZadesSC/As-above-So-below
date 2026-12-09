@@ -368,27 +368,6 @@ namespace AsAboveSoBelow
             // that regions moved. See the banner in ABBandComponents.
             ABBandComponents.Register(map);
 
-            // REPAIR THE SKY BAND BEFORE ANYTHING LOOKS AT IT.
-            //
-            // Placed here rather than in a load hook because this is the first point at
-            // which the damage for THIS load has already happened: Map.FinalizeLoading
-            // respawns every building first, and every one of those re-registers with the
-            // edifice grid and re-fires ABSkySync (see the load note in that file). Running
-            // earlier would repair a map that is about to be broken again.
-            //
-            // Map.FinalizeInit calls components LAST, after RebuildAllRegionsAndRooms, so
-            // the AB_WallTop -> AB_MountainTop rows change passability after the region
-            // build - TerrainGrid.SetTerrain's own change effects handle that incrementally,
-            // and the queued RegenerateEverythingNow still runs after this.
-            try
-            {
-                ABSkySync.RepairAfterLoad(map, this);
-            }
-            catch (System.Exception e)
-            {
-                Log.Error(ABLog.Tag + " V2: sky-sync repair threw (map left as-is): " + e);
-            }
-
             ABPollutionCount.ClearPollutionFromInvalidTerrain(map);
             ABGLBiomeGridSync.Sync(map, this, "finalize-init");
 

@@ -225,13 +225,6 @@ public sealed class RoofCase : Rwtf.Scenario
         var grid = map.terrainGrid;
         var rooftop = c.Def<TerrainDef>("AB_RoofSurface");
         var wallTop = c.Def<TerrainDef>("AB_WallTop");
-        var repairRoof = Thin + IntVec3.North;
-        var repairUpper = repairRoof + LevelOffset;
-        grid.SetTerrain(repairUpper, wallTop);
-        c.OptionalType("AsAboveSoBelow.ABSkySync").GetMethod("RepairAfterLoad")
-            .Invoke(null, new[] { (object)map, RoofFixture.Bands(c) });
-        c.Check("legacy wall-top repair uses a walkable rooftop over thin rock",
-            map.roofGrid.RoofAt(repairRoof) == RoofDefOf.RoofRockThin && grid.TerrainAt(repairUpper) == rooftop);
 
         var support = Thin + IntVec3.East;
         var supportedUpper = support + LevelOffset;
