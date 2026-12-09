@@ -17,51 +17,11 @@ namespace AsAboveSoBelow
     {
         private static int probeSeenCalls;
 
-        [DebugAction("As above", "AB2: toggle cap corner fillers", false, false, false, false, false, 0, false, allowedGameStates = AllowedGameStates.PlayingOnMap)]
-        private static void V2ToggleCapCornerFillers()
-        {
-            SectionLayer_ABMountainCap.CornerFillersEnabled = !SectionLayer_ABMountainCap.CornerFillersEnabled;
-            Messages.Message("AB2: cap corner fillers " + (SectionLayer_ABMountainCap.CornerFillersEnabled ? "ON" : "OFF"), MessageTypeDefOf.TaskCompletion, historical: false);
-            V2ApplyBisect();
-        }
-
-        [DebugAction("As above", "AB2: toggle stone border rule", false, false, false, false, false, 0, false, allowedGameStates = AllowedGameStates.PlayingOnMap)]
-        private static void V2ToggleStoneBorderRule()
-        {
-            SectionLayer_ABMountainCap.StoneBorderRule = !SectionLayer_ABMountainCap.StoneBorderRule;
-            Messages.Message("AB2: stone border rule " + (SectionLayer_ABMountainCap.StoneBorderRule ? "ON (build 0053)" : "OFF (build 0051 fades)"), MessageTypeDefOf.TaskCompletion, historical: false);
-            V2ApplyBisect();
-        }
-
-        [DebugAction("As above", "AB2: toggle south filler stretch", false, false, false, false, false, 0, false, allowedGameStates = AllowedGameStates.PlayingOnMap)]
-        private static void V2ToggleSouthFillerStretch()
-        {
-            SectionLayer_ABMountainCap.SouthFillerStretch = !SectionLayer_ABMountainCap.SouthFillerStretch;
-            Messages.Message("AB2: south filler stretch " + (SectionLayer_ABMountainCap.SouthFillerStretch ? "ON (build 0053)" : "OFF (vanilla)"), MessageTypeDefOf.TaskCompletion, historical: false);
-            V2ApplyBisect();
-        }
-
-        [DebugAction("As above", "AB2: toggle ledge rock tile", false, false, false, false, false, 0, false, allowedGameStates = AllowedGameStates.PlayingOnMap)]
-        private static void V2ToggleLedgeRockTile()
-        {
-            SectionLayer_ABMountainCap.LedgeRockTile = !SectionLayer_ABMountainCap.LedgeRockTile;
-            Messages.Message("AB2: ledge rock tile " + (SectionLayer_ABMountainCap.LedgeRockTile ? "ON (ground under ledge rock corners)" : "OFF (no ground under ledge rock corners)"), MessageTypeDefOf.TaskCompletion, historical: false);
-            V2ApplyBisect();
-        }
-
         [DebugAction("As above", "AB2: toggle rock root fill", false, false, false, false, false, 0, false, allowedGameStates = AllowedGameStates.PlayingOnMap)]
         private static void V2ToggleRockRootFill()
         {
             SectionLayer_ABRockRootFill.Enabled = !SectionLayer_ABRockRootFill.Enabled;
-            string text;
-            if (SectionLayer_ABRockRootFill.Enabled)
-            {
-                text = "ON";
-            }
-            else
-            {
-                text = (SectionLayer_ABMountainCap.LedgeRockTile ? "OFF (nothing under rock corners: worse than pre-fix while ledge rock tile is on)" : "OFF (pre-fix corners)");
-            }
+            string text = SectionLayer_ABRockRootFill.Enabled ? "ON" : "OFF (nothing under rim and wall corners)";
 
             Messages.Message("AB2: rock root fill " + text, MessageTypeDefOf.TaskCompletion, historical: false);
             Find.CurrentMap?.mapDrawer?.RegenerateEverythingNow();
@@ -678,63 +638,37 @@ namespace AsAboveSoBelow
                 stringBuilder.AppendLine("  edifice=none");
             }
 
-            bool flag2 = SectionLayer_ABMountainCap.IsMassCell(currentMap, terrainGrid, intVec);
             IntVec3 intVec2;
             if (edifice != null && (edifice.def.mineable || (edifice.def.building != null && edifice.def.building.isNaturalRock)))
             {
                 stringBuilder.AppendLine("  cap: wall cell, prints nothing (native sprite)");
             }
-            else if (!flag2)
+            else if (!flag || !SectionLayer_ABMountainCap.CapSurfaceAt(currentMap, aBBandMap, intVec, out var surface))
             {
-                stringBuilder.AppendLine("  cap: not a mass cell");
-            }
-            else if (!flag || aBBandMap.BandOf(intVec) <= aBBandMap.surfaceBand || currentMap.fogGrid.IsFogged(intVec))
-            {
-                stringBuilder.AppendLine("  cap: not drawn here (surface/basement band, or fogged)");
+                stringBuilder.AppendLine("  cap: not drawn here (surface band, gutter, see-through, laid floor or built rooftop, or fogged)");
             }
             else
             {
-                int num2 = 0;
-                if (SectionLayer_ABMountainCap.Linked(currentMap, intVec + IntVec3.North))
+                int num2 = CapMask(currentMap, terrainGrid, intVec);
+                stringBuilder.Append("  cap: ").Append(surface).Append(" cell, terrain drawn by vanilla");
+                if (num2 == 15)
                 {
-                    num2 |= 1;
+                    stringBuilder.Append("; no drop beside it, so no edge tile (the rim's rock fade may reach in)");
                 }
-
-                if (SectionLayer_ABMountainCap.Linked(currentMap, intVec + IntVec3.East))
+                else if (SectionLayer_ABMountainCap.HasAtlasRock(currentMap, intVec))
                 {
-                    num2 |= 2;
+                    stringBuilder.Append("; atlas edge tile ").Append(MaskText(num2)).Append(" in ").Append(SectionLayer_ABMountainCap.CapRockAt(currentMap, intVec)?.defName ?? "null");
                 }
-
-                if (SectionLayer_ABMountainCap.Linked(currentMap, intVec + IntVec3.South))
+                else
                 {
-                    num2 |= 4;
+                    stringBuilder.Append(surface == SectionLayer_ABMountainCap.RimSurface.Mass ? "; variant rock sprite (no atlas)" : "; no lip (rock has no atlas)");
                 }
+                stringBuilder.AppendLine();
 
-                if (SectionLayer_ABMountainCap.Linked(currentMap, intVec + IntVec3.West))
+                if (SectionLayer_ABRockRootFill.TryLedgeGroundUnder(currentMap, aBBandMap, terrainGrid, intVec, out var def, out var sample, out int drop))
                 {
-                    num2 |= 8;
-                }
-
-                bool flag3 = SectionLayer_ABMountainCap.LedgeRockTile && SectionLayer_ABMountainCap.LedgeInteriorTileFor(currentMap, aBBandMap, intVec) != null;
-                stringBuilder.Append("  cap: open mass cell, flat rock field").Append((num2 == 15) ? ", no edge tile (mask 15)" : (" + atlas edge tile " + MaskText(num2))).AppendLine();
-
-                if ((flag && aBBandMap.LevelOf(intVec) > 0) & flag3)
-                {
-                    bool flag4 = SectionLayer_ABRockRootFill.TryPickLedgeGround(currentMap, aBBandMap, terrainGrid, intVec, out var def, out var sample, out int drop);
-                    StringBuilder stringBuilder2 = stringBuilder.Append("  rootFill ledge: ground=");
-                    string value;
-                    if (!flag4)
-                    {
-                        value = "none (no unlinked neighbour, or nothing drawable)";
-                    }
-                    else
-                    {
-                        string defName = def.defName;
-                        intVec2 = sample;
-                        value = defName + " from " + intVec2.ToString() + (drop > 0 ? " (drop tone)" : "");
-                    }
-
-                    stringBuilder2.Append(value).AppendLine();
+                    intVec2 = sample;
+                    stringBuilder.Append("  rootFill under rim: ground=").Append(def.defName).Append(" from ").Append(intVec2.ToString()).Append(drop > 0 ? " (drop tone)" : "").AppendLine();
                 }
             }
 
@@ -749,10 +683,8 @@ namespace AsAboveSoBelow
                     string value2;
                     if (flag6)
                     {
-                        bool ledge = sample2.IsValid && SectionLayer_ABMountainCap.IsCapMassTerrain(terrainGrid.TerrainAt(sample2));
-                        value2 = def2.defName + (!sample2.IsValid ? " (rock's own rough stone)"
-                            : ledge ? " (rock's own rough stone, open ledge " + sample2.ToString() + ")"
-                            : " from " + sample2.ToString()) + (dropBelowRoot > 0 ? " (drop tone)" : "");
+                        value2 = def2.defName + (sample2.IsValid ? " from " + sample2.ToString() : " (fogged sample: clean, unpainted)")
+                            + (dropBelowRoot > 0 ? " (drop tone)" : "");
                     }
                     else
                     {
@@ -805,7 +737,7 @@ namespace AsAboveSoBelow
                 }
             }
 
-            stringBuilder.Append("  flags: ledgeRockTile=").Append(SectionLayer_ABMountainCap.LedgeRockTile).Append(" cornerFillers=").Append(SectionLayer_ABMountainCap.CornerFillersEnabled).Append(" stoneBorder=").Append(SectionLayer_ABMountainCap.StoneBorderRule).Append(" southStretch=").Append(SectionLayer_ABMountainCap.SouthFillerStretch).Append(" rockRootFill=").Append(SectionLayer_ABRockRootFill.Enabled).AppendLine();
+            stringBuilder.Append("  flags: rockRootFill=").Append(SectionLayer_ABRockRootFill.Enabled).AppendLine();
             Log.Warning(stringBuilder.ToString());
             intVec2 = intVec;
             Messages.Message("AB2: rock edge probe logged " + intVec2.ToString(), MessageTypeDefOf.TaskCompletion, historical: false);
