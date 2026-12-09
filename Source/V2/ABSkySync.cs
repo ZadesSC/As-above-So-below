@@ -196,21 +196,6 @@ namespace AsAboveSoBelow
             return map.roofGrid.RoofAt(target) != null || target.GetEdifice(map) != null;
         }
 
-        /// <summary>
-        /// A wall (any floor-covering building) left standing on AB_OpenAir, which no player
-        /// action can produce: saves written under the old load order (#21) hold stacked
-        /// walls like that. SyncAbove re-derives such a cell despite CarriesOwnStructure,
-        /// because re-deriving can only give it ground back, never take any away.
-        ///
-        /// Not links: re-deriving a stair or ramp footprint would resolve it from the link
-        /// below, an unroofed door that holds roof, so AB_WallTop, which is impassable.
-        /// </summary>
-        private static bool StrandedWall(Map map, IntVec3 target, TerrainDef current)
-        {
-            return current == ABDefOf.AB_OpenAir && ABBands.CoveredAt(map, target)
-                && !(target.GetEdifice(map) is Building_ABStairs2);
-        }
-
         // ⚠ THE PROTECTED LANDING APRON IS GONE. THIRD AND FINAL SHRINK, AND THE REASON
         // IS THAT EVERY VERSION OF IT PRODUCED THE SAME FIELD REPORT.
         //
@@ -329,7 +314,7 @@ namespace AsAboveSoBelow
                 return; // generated summit, or a floor laid on ground that is not ours
             }
             TerrainDef want;
-            if (CarriesOwnStructure(map, target) && !StrandedWall(map, target, current))
+            if (CarriesOwnStructure(map, target))
             {
                 // The band's own mass, a built structure, or a link footprint keeps its ground.
                 // One exception: a rooftop under a structure follows the roof below when that
@@ -506,11 +491,7 @@ namespace AsAboveSoBelow
                     + " (generated summit, or a floor laid on ground that is not ours)")
                     .ToString();
             }
-            if (StrandedWall(map, target, current))
-            {
-                sb.Append(" (wall standing on open air: re-derived despite its structure)");
-            }
-            else if (CarriesOwnStructure(map, target))
+            if (CarriesOwnStructure(map, target))
             {
                 sb.Append(" (carries its own structure: roof=")
                     .Append(map.roofGrid.RoofAt(target)?.defName ?? "none")

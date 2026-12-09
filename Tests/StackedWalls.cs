@@ -451,10 +451,6 @@ public sealed class StackedWalls : WallCase
     private bool _effects;
     private readonly List<IntVec3> _stacked = new List<IntVec3>();
     private readonly List<IntVec3> _floored = new List<IntVec3>();
-    private static readonly IntVec3 Legacy = new IntVec3(108, 0, 25 + Up);
-    private string _legacyBeforeSave;
-    private static readonly IntVec3 StairCell = new IntVec3(42, 0, 42 + Up);
-    private Building_ABStairs2 _stairs;
 
     public override string Id => "walls.stacked";
 
@@ -468,14 +464,10 @@ public sealed class StackedWalls : WallCase
     // K x 96..97 z 24..25: lower 2x2 granite block; one wood wall stacked on its corner (97,25). The block's corner
     //   filler (drawn one AltInc above the wall face) must stay under the wood wall.
     // J x 103..109 z 25: lower steel run; wood floor on the empty wall tops x 103..106, steel stacked on x 107..109.
-    //   (108,89) is then forced to open air with sync suspended, as a save from before the load fix would hold.
     // G x 20..34 z 33..48 (open ground): lower granite run z 40 x 22..32, wood stacked on x 22..28; deep snow below,
     //   an oak at (27,39) and a torch at (31,41).
     // H x 50..64 z 33..48 (open ground): lower steel run z 40 x 52..62, wood stacked on all; lower cells north of
     //   the wall fogged, and the lower wall cells themselves fogged under x 52..56.
-    // L (42,106): a staircase down on the upper floor with its lower counterpart unroofed, its upper footprint
-    //   forced to open air as an old broken save might hold it. Load must give it walkable rooftop back, not an
-    //   impassable wall top.
     // I x 70..84 z 33..48 (open ground): lower granite run z 40 x 72..82, wood stacked on all; a lit campfire at
     //   (74,39), a wind turbine at (77,37), and smoke, sparks and fire glow thrown every frame at (78,41).
     protected override void Arrange(Context c)
@@ -630,40 +622,6 @@ public sealed class StackedWalls : WallCase
             solarP != null && solarP.OccupiedRect() == CellRect.FromLimits(101, 33, 104, 36),
             new { rect = solarP?.OccupiedRect().ToString() });
 
-        var down = ThingMaker.MakeThing(DefDatabase<ThingDef>.GetNamed("AB2_StairsDown"), ThingDefOf.WoodLog);
-        down.SetFaction(Faction.OfPlayer);
-        _stairs = (Building_ABStairs2)GenSpawn.Spawn(down, StairCell, map, Rot4.North);
-        var lowerLink = _stairs.Counterparts.FirstOrDefault(x => x != null && x.Spawned);
-        c.Check("staircase pair spawned", lowerLink != null, new { stairs = _stairs.Position.ToString() });
-        if (lowerLink != null)
-        {
-            foreach (var cell in lowerLink.OccupiedRect())
-            {
-                map.roofGrid.SetRoof(cell, null);
-            }
-        }
-
-        // Last: a stacked wall on open air, as saved by builds before the load fix. Written with sync suspended so
-        // nothing repairs it before the runner's save; AfterReload expects the wall top back.
-        var sync = AccessTools.Field(typeof(ABSkySync), "Suspended");
-        sync.SetValue(null, true);
-        try
-        {
-            map.terrainGrid.SetTerrain(Legacy, ABDefOf.AB_OpenAir);
-            foreach (var cell in _stairs.OccupiedRect())
-            {
-                map.terrainGrid.SetTerrain(cell, ABDefOf.AB_OpenAir);
-            }
-        }
-        finally
-        {
-            sync.SetValue(null, false);
-        }
-
-        _stacked.Remove(Legacy);
-        c.Check("legacy stacked wall set up on open air", map.terrainGrid.TerrainAt(Legacy) == ABDefOf.AB_OpenAir
-            && Legacy.GetEdifice(map)?.def == ThingDefOf.Wall);
-
         Step(() => View(new IntVec3(92, 0, 25 + Up), 6f));
         Step(() =>
         {
@@ -774,8 +732,6 @@ public sealed class StackedWalls : WallCase
     protected override void Verify(Context c)
     {
         c.Check("screenshots taken", Shots.Count == 12, new { shots = Shots });
-        _legacyBeforeSave = c.Map.terrainGrid.TerrainAt(Legacy)?.defName;
-        c.Event("legacy-before-save", new { terrain = _legacyBeforeSave });
     }
 
     public override void AfterReload(Context c)
@@ -790,15 +746,6 @@ public sealed class StackedWalls : WallCase
                 || map.terrainGrid.UnderTerrainAt(cell) != ABDefOf.AB_WallTop)
             .Select(cell => cell + " " + map.terrainGrid.TerrainAt(cell)?.defName).ToList();
         c.Check("floors on empty wall tops survive reload", lostFloors.Count == 0, new { lostFloors });
-        var stairs = map.listerThings.AllThings.OfType<Building_ABStairs2>()
-            .FirstOrDefault(x => x.Position == StairCell);
-        var footprint = stairs == null ? new List<string>() : stairs.OccupiedRect().Cells
-            .Select(cell => map.terrainGrid.TerrainAt(cell)?.defName).ToList();
-        c.Check("a staircase saved on open air gets walkable rooftop back, not a wall top",
-            stairs != null && footprint.All(t => t == "AB_RoofSurface"), new { footprint });
-        c.Check("a stacked wall saved on open air gets its wall top back on load",
-            map.terrainGrid.TerrainAt(Legacy) == ABDefOf.AB_WallTop && Legacy.GetEdifice(map)?.def == ThingDefOf.Wall,
-            new { before = _legacyBeforeSave, after = map.terrainGrid.TerrainAt(Legacy)?.defName });
     }
 }
 

@@ -293,10 +293,10 @@ namespace AsAboveSoBelow
         /// Anything standing in a seam is moved to the surface.
         ///
         /// This is the net UNDER the net: the spawn patch below stops the known routes, but
-        /// a pawn can also be put into a cell by teleports, psycasts, another mod's spawner,
-        /// or a save written before this fix existed. A pawn in the gutter is not merely in
-        /// an odd spot - it is in a cell with no region, so it cannot path, cannot be
-        /// reached, and cannot be rescued by any ordinary game mechanism.
+        /// a pawn can also be put into a cell by teleports, psycasts or another mod's spawner.
+        /// A pawn in the gutter is not merely in an odd spot - it is in a cell with no
+        /// region, so it cannot path, cannot be reached, and cannot be rescued by any
+        /// ordinary game mechanism.
         ///
         /// Position + Notify_Teleported is the vanilla teleport idiom: the Position setter
         /// does the thingGrid / map-mesh bookkeeping when the thing is spawned, and the
