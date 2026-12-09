@@ -532,9 +532,9 @@ namespace AsAboveSoBelow
             }
 
             /// <summary>Marks a kept or live-only entry for a fresh recording once it is due.
-            /// Every recording sets the next due time at most one period later, so a section is
-            /// never drawn from an older recording, however the view moves; one that was out of
-            /// view past its due time is recorded again as it comes back. This catches changes
+            /// Each refresh sets the next due time at most one period later, so a section is
+            /// never drawn from a recording older than about one period, however the view moves;
+            /// one that was out of view past its due time is recorded again as it comes back. This catches changes
             /// the checks don't follow (a material's queue, a mesh's bounds, a layer that can be
             /// kept again), at the cost of one recording per section per period.</summary>
             private static void Refresh(Entry e, double now)
@@ -763,11 +763,6 @@ namespace AsAboveSoBelow
                 Release(e);
                 e.dirty = false;
                 e.liveOnly = false;
-                if (refreshPeriod > 0f)
-                {
-                    e.duePeriod = refreshPeriod;
-                    e.nextDue = NextDue(e, now);
-                }
                 int n = layers.Count;
                 e.layerCount = n;
                 if (e.candidate == null || e.candidate.Length != n)

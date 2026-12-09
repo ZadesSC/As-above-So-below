@@ -92,11 +92,23 @@ using Verse.AI.Group;
 //   order     A kept see-through draw follows a mesh rebuilt at another height, a colour changed while the
 //             floor is not drawn (after the material's probe left the table) and a destroyed mesh. Each kept
 //             picture matches the live one. Run with the refresh off, as is probe, so they test the checks.
+//   light     Each floor lit by its own lighting: stacked walls and overhangs at 23 h, lamps on one floor
+//             only, every floor through openings against its direct view at 12 and 23 h.
+//   review    A queue 3101 draw, opaque art with alpha 0.25 on a solid cell, the planet-backdrop frame.
+//   bake      A pawn-cache bake while lower floors show.        postfx  Saturation 1, 0, 1 on both floors.
+//   deep      A marker at the bottom of a shaft shows from every floor up to six above (lower=3).
+//   grabs     0 to 9 scene grab points in one frame read the layered picture over an opening and solid ground.
+//   overlap   A portrait bake while the render thread is held in the coverage scope keeps its blend and pixels.
+//   resize    Each frame slot has its own viewed image at every window size, and every slot is composited.
+//   invis     Real psychic invisibility at a ledge and on solid ground, at 23 h with a lamp on each floor.
+//   frames    A captured lower-floor draw reaches the render thread with the texture, rectangle and tint it
+//             was captured with, while panning and while switching between landings with different lowest
+//             floors, with and without the render thread held while the next frame is captured.
 //   media     Screenshots for review (no checks).
 //   perf      Main-thread cost per frame at normal and full zoom-out from +1/+2/+3, for each config in "cfgs":
 //             "kept"/"live" (ABStackedWaylith.Keep), "off" (cache setting off), "norefresh", "refresh" (1 s)
 //             and "fast" (0.25 s). Each view starts with an unmeasured step and the configs take turns going
-//             first. speed=ultrafast measures ticks per second.
+//             first. speed=ultrafast measures ticks per second; perfGrabs=N draws N scene grab effects.
 public sealed class StackedFixture : FixtureProvider
 {
     public override FixtureContract Contract => new FixtureContract
@@ -121,6 +133,7 @@ public sealed class StackedFixture : FixtureProvider
     static int Width(Context c) => int.Parse(c.Parameter("width", "126"));
 
     internal static int Upper(Context c) => int.Parse(c.Parameter("upper", "3"));
+    internal static int Lower(Context c) => int.Parse(c.Parameter("lower", "1"));
 
     public override void Setup(Context c)
     {
@@ -138,7 +151,7 @@ public sealed class StackedFixture : FixtureProvider
         Map placeholder = c.Map;
         settings.multiLevel = true;
         settings.upperLevels = Upper(c);
-        settings.lowerLevels = 1;
+        settings.lowerLevels = Lower(c);
         var biome = c.Def<BiomeDef>(c.Parameter("biome", "TemperateForest"));
         var wanted = (Hilliness)Enum.Parse(typeof(Hilliness), c.Parameter("hilliness", "Mountainous"));
         int tile = int.Parse(c.Parameter("tile", "-1"));
@@ -201,8 +214,8 @@ public sealed class StackedFixture : FixtureProvider
     public override void Validate(Context c, string stage)
     {
         var bands = ABBands.CompOf(c.Map);
-        bool pass = c.Map.Size.x == Width(c) && bands != null && bands.Banded && bands.bandCount == 2 + Upper(c)
-                    && bands.surfaceBand == 1;
+        bool pass = c.Map.Size.x == Width(c) && bands != null && bands.Banded && bands.bandCount == 1 + Lower(c) + Upper(c)
+                    && bands.surfaceBand == Lower(c);
         c.Check("banded generation fixture " + stage, pass);
         c.Event("fixture-validation", new { stage, supported = true, passed = pass, invariants = Contract.Invariants });
     }
@@ -416,6 +429,22 @@ public static class StackedDraws
     static void AfterMap(Map __instance) { if (__instance == Find.CurrentMap) afterMap?.Invoke(); }
 }
 
+public static class StackedBake
+{
+    public static Action extra;
+    static bool installed;
+
+    public static void Install()
+    {
+        if (installed) return;
+        installed = true;
+        new Harmony("aasb.stacked-render.bake").Patch(AccessTools.Method(typeof(PawnCacheRenderer), nameof(PawnCacheRenderer.OnPostRender)),
+            postfix: new HarmonyMethod(typeof(StackedBake), nameof(Post)));
+    }
+
+    static void Post() => extra?.Invoke();
+}
+
 public sealed class StackedStep
 {
     public string name;
@@ -453,6 +482,9 @@ public sealed class StackedRender : Rwtf.Scenario
     readonly List<Pawn> walkers = new List<Pawn>();
     int index, phase, frame, writeFrames, sampled;
     string writing;
+    /// <summary>When the last screenshot was asked for: real time and frame.</summary>
+    double shotAskedAt;
+    int shotAskedFrame;
     long tickAbs;
 
     IntVec3 Up(IntVec3 p, int k) => p + step * k;
@@ -625,7 +657,6 @@ public sealed class StackedRender : Rwtf.Scenario
         Rendering(true);
         string set = c.Parameter("set", "check");
         if (c.Parameter("shade", "1") == "0") ABStacked.DropShadow = false;
-        if (c.Parameter("holes", "1") == "0") ABStacked.LightingHoles = false;
         if (c.Parameter("nosunpatch", "0") == "1")
         {
             // Shows the shadow-rect checks fail without the fix.
@@ -656,6 +687,16 @@ public sealed class StackedRender : Rwtf.Scenario
         if (set.Contains("brackets")) AddBrackets();
         if (set.Contains("water")) AddWater();
         if (set.Contains("media")) AddMedia();
+        if (set.Contains("light")) AddLight();
+        if (set.Contains("review")) AddReview();
+        if (set.Contains("deep")) AddDeepReview();
+        if (set.Contains("bake")) AddBake();
+        if (set.Contains("grabs")) AddGrabs();
+        if (set.Contains("overlap")) AddOverlap();
+        if (set.Contains("frames")) AddFrames();
+        if (set.Contains("resize")) AddResize();
+        if (set.Contains("invis")) AddRealInvisible();
+        if (set.Contains("postfx")) AddPostFx();
         if (set.Contains("probe")) AddProbe();
         if (set.Contains("stale")) AddStale();
         if (set.Contains("away")) AddAway();
@@ -698,6 +739,8 @@ public sealed class StackedRender : Rwtf.Scenario
                 writing = Shot(s.name);
                 if (File.Exists(writing)) File.Delete(writing);
                 ScreenCapture.CaptureScreenshot(writing);
+                shotAskedAt = Time.realtimeSinceStartupAsDouble;
+                shotAskedFrame = Time.frameCount;
                 c.Event("shot", new { s.name, band = s.band, centre = s.centre.ToString(), s.size, stacked = ABStacked.On, report = ABStacked.Report() });
                 phase = 2; writeFrames = 0;
                 return false;
@@ -2166,6 +2209,1000 @@ public sealed class StackedRender : Rwtf.Scenario
         }
     }
 
+
+    // ---- light (1c spike) --------------------------------------------------------------------------------
+
+    // ---- review probes (after Astra's review of the B spike) --------------------------
+
+    static object Counter(string name) => AccessTools.Field(typeof(ABStackedWaylith), name)?.GetValue(null);
+
+    // deep: a shaft through every floor; the bottom marker must show from every floor above.
+    void AddDeepReview()
+    {
+        var bottom = Up(bug, -s0 - 1);
+        Material marker = MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, Color.magenta, 3000);
+        StackedDraws.Install();
+        foreach (int k in Enumerable.Range(0, b.bandCount))
+        {
+            int floor = k;
+            Add(new StackedStep { name = "deep-" + k, band = k, centre = Up(bottom, k), size = 11f, settle = 30,
+                pre = () => {
+                    if (floor == 0) {
+                        Hour(12); DimOff(true);
+                        for (int n = 0; n < b.bandCount; n++) foreach (var p in CellRect.CenteredOn(Up(bottom, n), 7)) {
+                            foreach (var t in p.GetThingList(m).ToList()) if (!t.Destroyed && t.def.destroyable) t.Destroy(DestroyMode.Vanish);
+                            m.terrainGrid.SetTerrain(p, n == 0 ? TerrainDefOf.Concrete : ABDefOf.AB_OpenAir);
+                            m.fogGrid.Unfog(p); m.roofGrid.SetRoof(p, null);
+                        }
+                        m.mapDrawer.RegenerateEverythingNow();
+                        StackedDraws.inDynamic = () => Graphics.DrawMesh(MeshPool.plane10, Matrix4x4.TRS(bottom.ToVector3ShiftedWithAltitude(AltitudeLayer.MoteOverhead), Quaternion.identity, Vector3.one * 2), marker, 0);
+                    }
+                },
+                check = img => {
+                    var v = Up(bottom, floor);
+                    var rgb = Rgb(img, StackedPixels.ScreenRect(v.x + 0.2f, v.z + 0.2f, v.x + 0.8f, v.z + 0.8f));
+                    c.Event("deep-review", new { floor, bands = b.bandCount, lowest = ABStacked.LastLowest, count = ABStacked.LastFloors, rgb });
+                    if (floor >= s0) Check("deep: the bottom marker shows from " + floor + " floors up", rgb[0] > 200 && rgb[1] < 60 && rgb[2] > 200, new { rgb, count = ABStacked.LastFloors });
+                },
+                post = () => { if (floor == b.bandCount - 1) { StackedDraws.inDynamic = null; DimOff(false); } }
+            });
+        }
+    }
+
+    // review: markers at queues 3100/3101/3102, opaque quads with alpha 1 and 0.25 over the opening and
+    // over solid ground, the game's invisibility material over both, mining designations on both floors,
+    // and the planet backdrop.
+    void AddReview()
+    {
+        IntVec3 upper = bug;
+        Material Opaque(float a) => MaterialPool.MatFrom(BaseContent.WhiteTex, DefDatabase<ShaderDef>.GetNamed("ReviewOpaque").Shader, new Color(0.6f, 0.12f, 0.08f, a));
+        var invis = InvisibilityMatPool.GetInvisibleMat(MaterialPool.MatFrom(BaseContent.BlackTex, ShaderDatabase.Cutout, Color.white));
+        var full = Opaque(1); var quarter = Opaque(0.25f);
+        Material Mark(int queue) => MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, Color.magenta, queue);
+        var q0 = Mark(3100); var q1 = Mark(3101); var q2 = Mark(3102);
+        StackedDraws.Install();
+        void Draw(Material mat, int dx, int dz, float scale = 1.4f)
+        {
+            var pos = (upper + new IntVec3(dx, 0, dz)).ToVector3ShiftedWithAltitude(AltitudeLayer.MoteOverhead);
+            Graphics.DrawMesh(MeshPool.plane10, Matrix4x4.TRS(pos, Quaternion.identity, Vector3.one * scale), mat, 0);
+        }
+        RectInt Spot(int x, int z) => StackedPixels.ScreenRect(upper.x + x + 0.2f, upper.z + z + 0.2f, upper.x + x + 0.8f, upper.z + z + 0.8f);
+        Action draw = () => { Draw(full, -3, 2); Draw(quarter, 0, 2); Draw(full, -3, -2); Draw(quarter, 0, -2); Draw(q0, -3, 0); Draw(q1, 0, 0); Draw(q2, 3, 0); Draw(invis, -5, 3); Draw(invis, -5, -3); };
+        Designation du = null, dl = null;
+        bool oldworld = m.generatorDef.renderWorld;
+        Pawn ghost = null;
+        double[] plain = null;
+        foreach (string variant in new[] { "normal", "marks", "designation", "backdrop", "recovered", "pawn-seen", "pawn-invisible" })
+        {
+            string v = variant;
+            Add(new StackedStep { name = "review-" + v, band = s0 + 1, centre = bug, size = v.StartsWith("pawn") ? 11f : 11f, settle = v == "designation" ? 220 : 50, ui = !v.StartsWith("pawn"),
+                pre = () => {
+                    if (v == "normal") {
+                        Hour(12); DimOff(true);
+                        LayWide(7, (o, k) => k == 0 || (k == 1 && o.z <= -1) ? TerrainDefOf.Concrete : ABDefOf.AB_OpenAir);
+                        // A lamp-free pattern below, so refraction over the opening has something to bend.
+                        for (int x = -7; x <= 7; x++) for (int z = 0; z <= 7; z++) if ((x + z) % 2 == 0) m.terrainGrid.SetTerrain(Up(upper, -1) + new IntVec3(x, 0, z), TerrainDefOf.WoodPlankFloor);
+                        for (int x = -7; x <= 7; x++) for (int z = -7; z <= -4; z++) if ((x + z) % 2 == 0) m.terrainGrid.SetTerrain(upper + new IntVec3(x, 0, z), TerrainDefOf.WoodPlankFloor);
+                        Spawn(m, "MineableSteel", upper + new IntVec3(3, 0, -2)); Spawn(m, "MineableSteel", Up(upper, -1) + new IntVec3(3, 0, 2));
+                        m.mapDrawer.RegenerateEverythingNow();
+                    }
+                    if (v == "marks") StackedDraws.inDynamic = draw;
+                    if (v == "designation") {
+                        du = new Designation(upper + new IntVec3(3, 0, -2), DesignationDefOf.Mine);
+                        dl = new Designation(Up(upper, -1) + new IntVec3(3, 0, 2), DesignationDefOf.Mine);
+                        m.designationManager.AddDesignation(du); m.designationManager.AddDesignation(dl);
+                    }
+                    if (v == "backdrop") { m.generatorDef.renderWorld = true; }
+                    if (v == "recovered") { m.generatorDef.renderWorld = oldworld; du.Delete(); dl.Delete(); }
+                    if (v == "pawn-seen") {
+                        StackedDraws.inDynamic = null;
+                        // Two pawns standing still: one over the opening's edge strip is not possible (no
+                        // floor), so the invisible material is drawn as the pawn renderer draws it, as big
+                        // quads with a body texture, over the opening and over solid ground.
+                        ghost = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer, canGeneratePawnRelations: false, forceGenerateNewPawn: true));
+                        GenSpawn.Spawn(ghost, upper + new IntVec3(5, 0, -5), m);
+                        ghost.drafter.Drafted = true;
+                    }
+                    if (v == "pawn-invisible") {
+                        Material body = MaterialPool.MatFrom("Things/Pawn/Humanlike/Bodies/Naked_Male_south", ShaderDatabase.Cutout, Color.white);
+                        Material ib = InvisibilityMatPool.GetInvisibleMat(body);
+                        StackedDraws.inDynamic = () => { Draw(ib, -5, 3, 3f); Draw(ib, -5, -5, 3f); Draw(ib, 4, 3, 3f); };
+                    }
+                },
+                check = img => {
+                    var d = new { v, invisAir = Rgb(img, Spot(-5, 3)), invisSolid = Rgb(img, Spot(-5, -3)), fullAir = Rgb(img, Spot(-3, 2)), quarterAir = Rgb(img, Spot(0, 2)), fullSolid = Rgb(img, Spot(-3, -2)), quarterSolid = Rgb(img, Spot(0, -2)), queue3100 = Rgb(img, Spot(-3, 0)), queue3101 = Rgb(img, Spot(0, 0)), queue3102 = Rgb(img, Spot(3, 0)), aboveDes = Rgb(img, Spot(3, -2)), belowDes = Rgb(img, Spot(3, 2)),
+                        backdropFrames = Counter("BackdropFrames"), redirected = Counter("RedirectedFrames"), scoped = Counter("ScopedPipelines") };
+                    c.Event("review-probe", d);
+                    bool Magenta(double[] a) => a[0] > 240 && a[1] < 15 && a[2] > 240;
+                    if (v == "normal") plain = d.queue3101;
+                    if (v == "marks") {
+                        Check("review: a draw at queue 3101 survives, like 3100 and 3102", Magenta(d.queue3100) && Magenta(d.queue3101) && Magenta(d.queue3102), new { d.queue3100, d.queue3101, d.queue3102 });
+                        Check("review: an opaque draw with alpha 0.25 on a solid cell hides what is under it", MaxDiff(d.quarterSolid, d.fullSolid) < 2, new { d.quarterSolid, d.fullSolid });
+                        c.Event("review-opaque-air", new { d.quarterAir, d.fullAir, diff = MaxDiff(d.quarterAir, d.fullAir) });
+                        c.Event("review-invisible", new { d.invisAir, d.invisSolid });
+                    }
+                    if (v == "backdrop") Check("review: the lower floor shows on a planet-backdrop frame", plain != null && MaxDiff(d.queue3101, new double[] { 255, 0, 255 }) < 15 && Luma(d.belowDes) > 60, new { d.belowDes, d.queue3101, d.backdropFrames });
+                },
+                post = () => { if (v == "pawn-invisible") { StackedDraws.inDynamic = null; if (ghost != null && !ghost.Destroyed) ghost.Destroy(); DimOff(false); } }
+            });
+        }
+    }
+
+    // bake: an off-screen camera render (the pawn cache camera) with an alpha, an additive and a multiply
+    // quad, read back with its alpha while the stacked view is on. The mod must not change it.
+    void AddBake()
+    {
+        RenderTexture rt = null;
+        Pawn model = null;
+        Material alpha = new Material(MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, new Color(1f, 0f, 0f, 0.5f)));
+        Material glow = new Material(MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.MoteGlow, new Color(0f, 1f, 0f, 0.5f)));
+        Material mult = new Material(MatBases.EdgeShadow) { color = new Color(0.5f, 0.5f, 0.5f, 0.5f) };
+        Material lightOverlay = new Material(MatBases.LightOverlay);
+        StackedBake.extra = () =>
+        {
+            // The pawn is drawn at the origin with DrawMeshNow; so are these.
+            Vector3 p = new Vector3(0f, 0.5f, 0f);
+            void Q(Material mat, float dx, float dz, float sc = 0.5f) { mat.SetPass(0); Graphics.DrawMeshNow(MeshPool.plane10, Matrix4x4.TRS(p + new Vector3(dx, 0, dz), Quaternion.identity, Vector3.one * sc)); }
+            Q(alpha, -0.5f, 0.5f); Q(glow, 0.5f, 0.5f); Q(alpha, -0.5f, -0.5f); Q(mult, -0.5f, -0.5f, 0.3f); Q(alpha, 0.5f, -0.5f); Q(lightOverlay, 0.5f, -0.5f, 0.3f);
+        };
+        Add(new StackedStep { name = "bake", band = s0 + 1, centre = Up(at, 0), size = 11f, settle = 40,
+            pre = () => {
+                StackedBake.Install();
+                Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir);
+                model = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer, canGeneratePawnRelations: false, forceGenerateNewPawn: true));
+                GenSpawn.Spawn(model, Up(at, -1) + new IntVec3(3, 0, 0), m);
+                rt = new RenderTexture(128, 128, 24, RenderTextureFormat.ARGB32);
+                rt.Create();
+            },
+            each = () => { if (rt != null && model != null) Find.PawnCacheRenderer.RenderPawn(model, rt, Vector3.zero, 1f, 0f, Rot4.South); },
+            check = img => {
+                var baker = UnityStubs.Rendering.CameraTextureRenderer.Current as RimWorldWaylith.Rendering.CameraTextureBaker;
+                bool ok = baker != null && baker.TryReadPixels(rt, out byte[] px);
+                if (!ok) { Check("bake: the off-screen image can be read", false); return; }
+                baker.TryReadPixels(rt, out byte[] data);
+                int[] At(float u, float v) { int x = (int)(u * rt.width), y = (int)(v * rt.height); int i = (y * rt.width + x) * 4; return new[] { (int)data[i], data[i + 1], data[i + 2], data[i + 3] }; }
+                long sum = 0; foreach (byte q in data) sum += q;
+                var quads = new { alphaQuad = At(0.25f, 0.25f), glowQuad = At(0.75f, 0.25f), multQuad = At(0.25f, 0.75f), overlayQuad = At(0.75f, 0.75f), alphaQuadB = At(0.25f, 0.75f - 0.2f), centre = At(0.5f, 0.5f), corner = At(0.02f, 0.02f),
+                    flipped = new { a = At(0.25f, 0.75f), g = At(0.75f, 0.75f), m = At(0.25f, 0.25f), o = At(0.75f, 0.25f) } };
+                c.Event("bake", new { sum, bytes = data.Length, quads, stacked = ABStacked.LastFloors, redirected = Counter("RedirectedFrames"), scoped = Counter("ScopedPipelines") });
+                File.WriteAllBytes(Path.Combine(c.Output, "bake.rgba"), data);
+                Check("bake: drawn while lower floors show", ABStacked.LastFloors > 0, ABStacked.LastFloors);
+            },
+            post = () => { StackedBake.extra = null; if (model != null && !model.Destroyed) model.Destroy(); },
+        });
+    }
+
+    // ---- 1c production checks ------------------------------------------------------------------------------
+
+    // Read by name, so these tests also build against the integration head and the spikes.
+    static int CounterInt(string name) => Counter(name) is int n ? n : -1;
+    static int[] SlotComposites() => (int[])AccessTools.Field(typeof(ABStackedWaylith), "SlotComposites")?.GetValue(null) ?? new int[0];
+    static int ViewSlots() => AccessTools.Property(typeof(ABStackedWaylith), "ViewSlots")?.GetValue(null) is int n ? n : 0;
+
+    static object ViewState() => AccessTools.Field(AccessTools.Inner(typeof(ABStackedWaylith), "State"), "view")?.GetValue(null);
+
+    /// <summary>Renderer buffers: the engine's dynamic-draw, uniform and storage totals, the live
+    /// renderers, and the mod's own renderers with their per-frame rings (1c, the B and A spikes and the
+    /// integration head name them differently).</summary>
+    static object Memory()
+    {
+        var cats = Waylith.Graphics.GpuMemoryTracker.Snapshot()
+            .Where(x => x.Category.ToString() == "DynamicDraw" || x.Category.ToString() == "UniformBuffer" || x.Category.ToString() == "ComputeBuffer" || x.Category.ToString() == "RenderTarget")
+            .ToDictionary(x => x.Category.ToString(), x => new { mib = Math.Round(x.Bytes / 1048576.0, 3), x.Count });
+        var live = (System.Collections.IList)AccessTools.Field(typeof(Waylith.Rendering.MeshBatchRenderer), "LiveRenderers").GetValue(null);
+        int Rings(object r)
+        {
+            if (r == null) return 0;
+            object e = AccessTools.Field(r.GetType(), "vkDrawEncoder").GetValue(r);
+            return ((Array)AccessTools.Field(e.GetType(), "frameStates").GetValue(e)).Length;
+        }
+        var ours = new List<object>();
+        object view = ViewState();
+        if (view != null)
+        {
+            foreach (string f in new[] { "compositor", "renderer" })
+                if (AccessTools.Field(view.GetType(), f)?.GetValue(view) is object r) ours.Add(r);
+            if (AccessTools.Field(view.GetType(), "grabRenderers")?.GetValue(view) is Array g) foreach (object r in g) if (r != null) ours.Add(r);
+        }
+        int viewRenderers = ours.Count;
+        object feature = AccessTools.Field(AccessTools.Inner(typeof(ABStackedWaylith), "State"), "feature")?.GetValue(null);
+        if (feature != null && AccessTools.Field(feature.GetType(), "renderers")?.GetValue(feature) is Array fr) foreach (object r in fr) if (r != null) ours.Add(r);
+        return new { cats, liveRenderers = live?.Count ?? -1, viewRenderers, floorRenderers = ours.Count - viewRenderers, rings = ours.Select(Rings).ToArray(), ringSum = ours.Sum(Rings) };
+    }
+
+    // grabs: 0, 1, 2, 6, 8 and 9 distinct scene grab points on the viewed floor in one frame. The last
+    // one's effect (the grab at half brightness) covers a magenta marker on the floor below, seen through an
+    // opening, and the same marker on the viewed floor's solid ground; the others are small quads elsewhere.
+    // At every count both must read the same, and darker than the bare marker.
+    void AddGrabs()
+    {
+        var effects = Enumerable.Range(1, 9).Select(i => DefDatabase<ShaderDef>.GetNamedSilentFail("StackedGrab" + i)).ToArray();
+        if (effects.Any(e => e == null)) { Add(new StackedStep { name = "grabs-defs", shot = false, post = () => Check("grabs: the test grab shaders are loaded (Tests/TestDefs)", false) }); return; }
+        var mats = effects.Select(e => new Material(e.Shader)).ToArray();
+        Material pink = MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, Color.magenta, 3000);
+        StackedDraws.Install();
+        void Q(IntVec3 p, Material mat, float size) => Graphics.DrawMesh(MeshPool.plane10, Matrix4x4.TRS(p.ToVector3ShiftedWithAltitude(AltitudeLayer.MoteOverhead), Quaternion.identity, Vector3.one * size), mat, 0);
+        double[] R(StackedPixels.Image img, int z) => Rgb(img, StackedPixels.ScreenRect(bug.x + .2f, bug.z + z + .2f, bug.x + .8f, bug.z + z + .8f));
+        int grabs0 = 0;
+        foreach (int number in new[] { 0, 1, 2, 6, 8, 9 })
+        {
+            int count = number;
+            Add(new StackedStep
+            {
+                name = "grabs-" + count, band = s0 + 1, centre = bug, size = 11f, settle = 60,
+                pre = () =>
+                {
+                    if (count == 0)
+                    {
+                        DimOff(true); Hour(12);
+                        LayWide(7, (o, k) => k == 0 || (k == 1 && o.z < 0) ? TerrainDefOf.Concrete : ABDefOf.AB_OpenAir);
+                        m.mapDrawer.RegenerateEverythingNow();
+                    }
+                    StackedDraws.inDynamic = () =>
+                    {
+                        Q(Up(bug, -1) + IntVec3.North * 3, pink, 2);
+                        Q(bug + IntVec3.South * 3, pink, 2);
+                        for (int j = 0; j < count - 1; j++) Q(bug + IntVec3.East * 4 + IntVec3.South * (4 - j % 3) + IntVec3.West * (j / 3), mats[j], .3f);
+                        if (count > 0) { Q(bug + IntVec3.North * 3, mats[count - 1], 2); Q(bug + IntVec3.South * 3, mats[count - 1], 2); }
+                    };
+                    grabs0 = CounterInt("LayeredGrabCount");
+                },
+                check = img =>
+                {
+                    double[] air = R(img, 3), solid = R(img, -3);
+                    int frames = Math.Max(1, frame);
+                    c.Event("grabs", new { count, air, solid, grabsPerFrame = Math.Round((CounterInt("LayeredGrabCount") - grabs0) / (double)frames, 2), memory = Memory(), report = ABStacked.Report() });
+                    double[] full = { 255, 0, 255 };
+                    if (count == 0)
+                    {
+                        Check("grabs-0: the lower marker shows through the opening", MaxDiff(air, full) <= 6, new { air });
+                        Check("grabs-0: the marker on solid ground shows", MaxDiff(solid, full) <= 6, new { solid });
+                    }
+                    else
+                    {
+                        Check("grabs-" + count + ": the effect over the opening reads the lower floor as the effect on solid ground reads the viewed floor",
+                            MaxDiff(air, solid) <= 4 && air[0] < 220 && air[0] > 60 && air[1] < 20, new { air, solid });
+                    }
+                },
+                post = () => { if (count == 9) { StackedDraws.inDynamic = null; DimOff(false); } },
+            });
+        }
+    }
+
+    // Every refresh the cache's scheduler makes (State.Refresh marking an entry for a new recording):
+    // the entry, the frame and the time.
+    static class RefreshLog
+    {
+        static readonly List<(object entry, int frame, double at)> log = new List<(object, int, double)>();
+        static bool installed;
+        [ThreadStatic] static long before;
+        public static int Count => log.Count;
+        public static void Install(Type state)
+        {
+            if (installed) return;
+            installed = true;
+            new Harmony("aasb.test.refreshlog").Patch(AccessTools.Method(state, "Refresh"),
+                prefix: new HarmonyMethod(typeof(RefreshLog), nameof(Pre)), postfix: new HarmonyMethod(typeof(RefreshLog), nameof(Post)));
+        }
+        static void Pre() => before = ABStackedWaylith.KeptRefreshes;
+        static void Post(object e)
+        {
+            if (ABStackedWaylith.KeptRefreshes != before) log.Add((e, Time.frameCount, Time.realtimeSinceStartupAsDouble));
+        }
+        public static bool Find(object e, int from, out int frame, out double at)
+        {
+            for (int i = from; i < log.Count; i++)
+                if (ReferenceEquals(log[i].entry, e)) { frame = log[i].frame; at = log[i].at; return true; }
+            frame = -1; at = 0; return false;
+        }
+        public static List<(int frame, double at)> Of(object e) => log.Where(x => ReferenceEquals(x.entry, e)).Select(x => (x.frame, x.at)).ToList();
+    }
+
+    // overlap: a pawn-cache bake on the main thread while the render thread is held inside the map pass's
+    // coverage scope (Astra's repro of the spike's process-wide scope). The bake's pipelines and pixels must
+    // be the host's.
+    static class OverlapProbe
+    {
+        [ThreadStatic] public static bool baking;
+        public static int mainTid, lookups, inWindow, changed, waits, meets, timedOut, completed;
+        public static volatile bool armed;
+        public static readonly System.Threading.ManualResetEventSlim inside = new System.Threading.ManualResetEventSlim(false);
+        public static readonly System.Threading.ManualResetEventSlim done = new System.Threading.ManualResetEventSlim(false);
+        static bool installed;
+        static Func<bool> inScope;
+        /// <summary>The render thread is inside a coverage scope: 1c's per-thread scope, or the A
+        /// spike's process-wide count.</summary>
+        static bool InScope() => inScope();
+
+        public static void Install()
+        {
+            if (installed) return;
+            installed = true;
+            var prop = AccessTools.Property(typeof(ABStackedWaylith), "InCoverageScope");
+            var field = AccessTools.Field(AccessTools.Inner(typeof(ABStackedWaylith), "State"), "scope");
+            inScope = prop != null ? (Func<bool>)(() => (bool)prop.GetValue(null)) : field != null && !field.IsDefined(typeof(ThreadStaticAttribute), false) ? () => (int)field.GetValue(null) > 0 : (Func<bool>)(() => false);
+            mainTid = Environment.CurrentManagedThreadId;
+            var h = new Harmony("aasb.stacked-render.overlap");
+            Type self = typeof(OverlapProbe);
+            h.Patch(AccessTools.Method(typeof(Waylith.Rendering.MeshBatchRenderer), "RecordBatch"), prefix: new HarmonyMethod(self, nameof(BeginBake)), postfix: new HarmonyMethod(self, nameof(EndBake)));
+            h.Patch(AccessTools.Method(typeof(Waylith.Rendering.MeshPipelineCache), "GetOrCreatePipeline"), prefix: new HarmonyMethod(self, nameof(Pause)) { priority = Priority.First });
+            h.Patch(AccessTools.Method(typeof(Waylith.Rendering.MeshPipelineCache), "GetOrCreatePipeline"), prefix: new HarmonyMethod(self, nameof(Look)) { priority = Priority.Last, after = new[] { "astryl.asabovesobelow.stackedview" } });
+        }
+
+        /// <summary>Render thread, inside the scope: wait (bounded) for one bake to run.</summary>
+        static void Pause()
+        {
+            if (!armed || baking || Environment.CurrentManagedThreadId == mainTid || !InScope()) return;
+            if (System.Threading.Interlocked.CompareExchange(ref waits, 1, 0) != 0) return;
+            inside.Set();
+            if (done.Wait(150)) completed++; else timedOut++;
+        }
+
+        static void BeginBake() { baking = true; }
+        static void EndBake() { baking = false; if (inside.IsSet && !done.IsSet) { meets++; done.Set(); } }
+
+        static void Look(Waylith.Rendering.MaterialBinding mat, ref Waylith.Rendering.PipelineState pipelineState, byte passId)
+        {
+            if (!baking) return;
+            lookups++;
+            if (inside.IsSet && !done.IsSet) inWindow++;
+            if (passId == RimWorldWaylith.Rendering.RenderPassIds.MapMain && !pipelineState.Blend.Equals(mat.PipelineState.Blend)) changed++;
+        }
+    }
+
+    void AddOverlap()
+    {
+        RenderTexture rt = null;
+        Pawn model = null;
+        byte[] plain = null;
+        Material alpha = new Material(MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, new Color(1f, 0f, 0f, 0.5f)));
+        Material glow = new Material(MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.MoteGlow, new Color(0f, 1f, 0f, 0.5f)));
+        Material mult = new Material(MatBases.EdgeShadow) { color = new Color(0.5f, 0.5f, 0.5f, 0.5f) };
+        int calls = 0, heldCall = -1;
+        byte[] held = null;
+        byte[] Read()
+        {
+            var baker = UnityStubs.Rendering.CameraTextureRenderer.Current as RimWorldWaylith.Rendering.CameraTextureBaker;
+            return baker != null && baker.TryReadPixels(rt, out byte[] data) ? data : null;
+        }
+        int[] At(byte[] data, float u, float v) { int x = (int)(u * rt.width), y = (int)(v * rt.height); int i = (y * rt.width + x) * 4; return new[] { (int)data[i], data[i + 1], data[i + 2], data[i + 3] }; }
+        object Quads(byte[] d) => d == null ? null : new { alpha = At(d, 0.25f, 0.25f), glow = At(d, 0.75f, 0.25f), mult = At(d, 0.25f, 0.75f) };
+        foreach (string variant in new[] { "plain", "held" })
+        {
+            string v = variant;
+            Add(new StackedStep
+            {
+                name = "overlap-" + v, band = s0 + 1, centre = Up(at, 0), size = 11f, settle = v == "held" ? 360 : 40, shot = false,
+                pre = () =>
+                {
+                    StackedBake.Install();
+                    OverlapProbe.Install();
+                    if (v == "plain")
+                    {
+                        StackedBake.extra = () =>
+                        {
+                            Vector3 p = new Vector3(0f, 0.5f, 0f);
+                            void Q(Material mat, float dx, float dz) { mat.SetPass(0); Graphics.DrawMeshNow(MeshPool.plane10, Matrix4x4.TRS(p + new Vector3(dx, 0, dz), Quaternion.identity, Vector3.one * 0.5f)); }
+                            Q(alpha, -0.5f, 0.5f); Q(glow, 0.5f, 0.5f); Q(mult, -0.5f, -0.5f);
+                        };
+                        Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir);
+                        Rand.PushState(891);
+                        try { model = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer, canGeneratePawnRelations: false, forceGenerateNewPawn: true)); }
+                        finally { Rand.PopState(); }
+                        GenSpawn.Spawn(model, Up(at, -1) + new IntVec3(3, 0, 0), m);
+                        rt = new RenderTexture(128, 128, 24, RenderTextureFormat.ARGB32);
+                        rt.Create();
+                    }
+                    calls = 0; heldCall = -1; held = null;
+                },
+                each = () =>
+                {
+                    if (rt == null || model == null) return;
+                    calls++;
+                    if (v == "held" && calls >= 5 && OverlapProbe.waits == 0)
+                    {
+                        OverlapProbe.armed = true;
+                        OverlapProbe.inside.Wait(22);
+                    }
+                    int meets0 = OverlapProbe.meets;
+                    Find.PawnCacheRenderer.RenderPawn(model, rt, Vector3.zero, 1f, 0f, Rot4.South);
+                    // The bake that released the held render thread: read it before the next one.
+                    if (v == "held" && held == null && OverlapProbe.meets > meets0) { held = Read(); heldCall = calls; }
+                },
+                until = v == "held" ? () => held != null || calls > 200 : (Func<bool>)null,
+                post = () =>
+                {
+                    byte[] data = Read();
+                    if (v == "plain") { plain = data; c.Event("overlap-plain", new { quads = Quads(data), stacked = ABStacked.LastFloors }); return; }
+                    OverlapProbe.armed = false;
+                    c.Event("overlap", new { OverlapProbe.waits, OverlapProbe.meets, OverlapProbe.completed, OverlapProbe.timedOut, OverlapProbe.lookups, OverlapProbe.inWindow, OverlapProbe.changed, heldCall, quads = Quads(held), plainQuads = Quads(plain), later = Quads(data), stacked = ABStacked.LastFloors });
+                    Check("overlap: a bake ran while the render thread was held inside the coverage scope, and released it in time",
+                        OverlapProbe.meets == 1 && OverlapProbe.completed == 1 && OverlapProbe.timedOut == 0 && OverlapProbe.inWindow > 0 && held != null && ABStacked.LastFloors > 0,
+                        new { OverlapProbe.meets, OverlapProbe.completed, OverlapProbe.timedOut, OverlapProbe.inWindow, heldCall, ABStacked.LastFloors });
+                    Check("overlap: the bake's map pipelines keep the host's blend", OverlapProbe.changed == 0, new { OverlapProbe.changed, OverlapProbe.lookups, OverlapProbe.inWindow });
+                    bool same = held != null && plain != null && new[] { (0.25f, 0.25f), (0.75f, 0.25f), (0.25f, 0.75f) }.All(q => At(held, q.Item1, q.Item2).SequenceEqual(At(plain, q.Item1, q.Item2)));
+                    Check("overlap: the overlapping bake's glow, alpha and multiply pixels match a bake without the overlap", same, new { held = Quads(held), plain = Quads(plain) });
+                    StackedBake.extra = null;
+                    if (model != null && !model.Destroyed) model.Destroy();
+                },
+            });
+        }
+    }
+
+    // frames: the payload of the first lower-floor draw (queue 3000, ABStackedWaylith.LayerQueue) when captured and when the render
+    // thread draws it. Holding the render thread 55 ms (ten times) lets the next frame be captured first.
+    static class FrameProbe
+    {
+        sealed class Snap { public Waylith.Rendering.MaterialUniformBytes uniforms; public Waylith.Rendering.Texture texture; }
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Waylith.Rendering.MeshDrawFrame, Snap> captured = new System.Runtime.CompilerServices.ConditionalWeakTable<Waylith.Rendering.MeshDrawFrame, Snap>();
+        public static readonly System.Collections.Concurrent.ConcurrentQueue<object> samples = new System.Collections.Concurrent.ConcurrentQueue<object>();
+        public static readonly HashSet<string> capturedTextures = new HashSet<string>();
+        public static volatile bool watch, hold;
+        public static int observations, mismatches, textureMismatches, delayed;
+        static bool installed;
+        public static void Install()
+        {
+            if (installed) return;
+            installed = true;
+            Type v = AccessTools.Inner(typeof(ABStackedWaylith), "ViewFeature");
+            var h = new Harmony("aasb.stacked-render.frames");
+            h.Patch(AccessTools.Method(v, "CaptureFrame"), postfix: new HarmonyMethod(typeof(FrameProbe), nameof(Captured)));
+            h.Patch(AccessTools.Method(v, "DrawLayers"), prefix: new HarmonyMethod(typeof(FrameProbe), nameof(Drawn)));
+        }
+        public static void Reset(bool held)
+        {
+            observations = mismatches = textureMismatches = delayed = 0;
+            while (samples.TryDequeue(out _)) { }
+            lock (capturedTextures) capturedTextures.Clear();
+            hold = held; watch = true;
+        }
+        static Waylith.Rendering.FinalDrawItem First(Waylith.Rendering.MeshDrawFrame f) => f.Draws.FirstOrDefault(i => i.RenderQueue == 3000);
+        static void Captured(object __result)
+        {
+            if (!watch || __result == null) return;
+            var f = (Waylith.Rendering.MeshDrawFrame)AccessTools.Field(__result.GetType(), "frame").GetValue(__result);
+            var i = f == null ? null : First(f);
+            if (i == null) return;
+            captured.AddOrUpdate(f, new Snap { uniforms = i.Uniforms, texture = i.Resources[0] });
+            lock (capturedTextures) capturedTextures.Add(i.Resources[0]?.Name ?? "null");
+        }
+        static void Drawn(Waylith.Rendering.MeshDrawFrame frame)
+        {
+            if (!watch || !captured.TryGetValue(frame, out Snap before)) return;
+            if (hold && delayed < 10) { delayed++; System.Threading.Thread.Sleep(55); }
+            var i = First(frame);
+            if (i == null) return;
+            observations++;
+            bool texture = !ReferenceEquals(before.texture, i.Resources[0]);
+            if (texture) textureMismatches++;
+            if (texture || !before.uniforms.Equals(i.Uniforms))
+            {
+                mismatches++;
+                if (samples.Count < 20) samples.Enqueue(new { frame = frame.FrameNumber, hasOverride = i.HasOverride, rectBefore = before.uniforms.ReadVector4(0).ToString(), rectDraw = i.Uniforms.ReadVector4(0).ToString(),
+                    textureBefore = before.texture?.Name, textureDraw = i.Resources[0]?.Name });
+            }
+        }
+    }
+
+    void AddFrames()
+    {
+        // Patched before any stacked frame is drawn: once the render thread's caller is compiled,
+        // DrawLayers may be inlined into it and a later patch would never run.
+        FrameProbe.Install();
+        IntVec3 centre = IntVec3.Invalid;
+        foreach (string mode in new[] { "pan", "switch" })
+            foreach (bool held in new[] { false, true })
+            {
+                string md = mode; bool hd = held; string name = "frames-" + md + (hd ? "-held" : "-free");
+                Add(new StackedStep
+                {
+                    name = name, band = s0 + 1, centre = bug, size = 9f, settle = 150, shot = false,
+                    pre = () =>
+                    {
+                        if (!centre.IsValid)
+                        {
+                            // From +1 west of the middle, a hole down to the ground floor; from +2 east of it,
+                            // open air down to +1 only: the two views' lowest floors differ.
+                            Hour(12);
+                            centre = b.RectOfBand(s0 + 1).CenterCell;
+                            for (int dx = -34; dx <= 34; dx++)
+                                for (int dz = -20; dz <= 20; dz++)
+                                    for (int j = -1; j <= 1; j++)
+                                    {
+                                        IntVec3 q = Up(centre, j) + new IntVec3(dx, 0, dz);
+                                        foreach (Thing t in q.GetThingList(m).ToList()) if (!t.Destroyed && (t.def.destroyable || t is Pawn)) t.Destroy(DestroyMode.Vanish);
+                                        m.terrainGrid.SetTerrain(q, j < 0 || (j == 0 && (dx > -13 || dx < -17 || Math.Abs(dz) > 3)) ? TerrainDefOf.Concrete : ABDefOf.AB_OpenAir);
+                                        m.fogGrid.Unfog(q); m.roofGrid.SetRoof(q, null);
+                                    }
+                            m.mapDrawer.RegenerateEverythingNow();
+                        }
+                        FrameProbe.Reset(hd);
+                    },
+                    each = () =>
+                    {
+                        if (md == "pan")
+                        {
+                            ABBandView.SetBand(m, s0 + 1, false);
+                            IntVec3 p = centre + IntVec3.West * 15 + IntVec3.East * (frame % 4 * 2);
+                            Find.CameraDriver.SetRootPosAndSize(p.ToVector3Shifted(), 9f);
+                        }
+                        else
+                        {
+                            bool west = frame % 8 < 4;
+                            ABBandView.SetBand(m, west ? s0 + 1 : s0 + 2, false);
+                            IntVec3 p = west ? centre + IntVec3.West * 15 : Up(centre, 1) + IntVec3.East * 15;
+                            Find.CameraDriver.SetRootPosAndSize(p.ToVector3Shifted(), 7f);
+                        }
+                    },
+                    post = () =>
+                    {
+                        FrameProbe.watch = false;
+                        int textures; lock (FrameProbe.capturedTextures) textures = FrameProbe.capturedTextures.Count;
+                        c.Event("frame-integrity", new { mode = md, held = hd, FrameProbe.observations, FrameProbe.mismatches, FrameProbe.textureMismatches, FrameProbe.delayed, capturedTextures = textures, samples = FrameProbe.samples.ToArray() });
+                        if (hd) Check(name + ": the render thread was held ten times", FrameProbe.delayed == 10, new { FrameProbe.delayed });
+                        if (md == "switch") Check(name + ": the lowest floor's image changes between the two views", textures >= 2, new { textures });
+                        Check(name + ": every lower-floor draw is drawn with the texture, rectangle and tint it was captured with",
+                            FrameProbe.observations >= 20 && FrameProbe.mismatches == 0, new { FrameProbe.observations, FrameProbe.mismatches, FrameProbe.textureMismatches, samples = FrameProbe.samples.ToArray() });
+                    },
+                });
+            }
+    }
+
+    // resize: the window at three sizes and back. Each frame slot has its own viewed image at the window's
+    // size, every slot is composited, and the lower marker shows through the opening at every size.
+    void AddResize()
+    {
+        Material marker = MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, Color.magenta, 3000);
+        StackedDraws.Install();
+        int[] before = null;
+        int[] widths = { 1920, 1280, 1600, 2400, 1920 };
+        for (int k = 0; k < widths.Length; k++)
+        {
+            int w = widths[k];
+            bool first = k == 0, last = k == widths.Length - 1;
+            Add(new StackedStep
+            {
+                name = "resize-" + k + "-" + w, band = s0 + 1, centre = bug, size = 11f, settle = 120,
+                pre = () =>
+                {
+                    if (first)
+                    {
+                        Hour(12); DimOff(true);
+                        LayWide(7, (o, k) => k == 0 ? TerrainDefOf.Concrete : ABDefOf.AB_OpenAir);
+                        m.mapDrawer.RegenerateEverythingNow();
+                        StackedDraws.inDynamic = () => Graphics.DrawMesh(MeshPool.plane10, Matrix4x4.TRS(Up(bug, -1).ToVector3ShiftedWithAltitude(AltitudeLayer.MoteOverhead), Quaternion.identity, Vector3.one * 2), marker, 0);
+                    }
+                    Screen.SetResolution(w, w * 5 / 8, FullScreenMode.Windowed);
+                    before = (int[])SlotComposites().Clone();
+                },
+                check = img =>
+                {
+                    var rgb = Rgb(img, StackedPixels.ScreenRect(bug.x + .2f, bug.z + .2f, bug.x + .8f, bug.z + .8f));
+                    object view = ViewState();
+                    var mine = (RimWorldWaylith.Rendering.SceneColorTargets)AccessTools.Field(view.GetType(), "mine").GetValue(view);
+                    var textures = (Waylith.Rendering.Texture2D[])AccessTools.Field(view.GetType(), "textures").GetValue(view);
+                    int slots = ViewSlots();
+                    var images = Enumerable.Range(0, slots).Select(i => mine.Current(i)).ToArray();
+                    var handles = images.Select(t => t.Color).ToArray();
+                    bool bound = Enumerable.Range(0, slots).All(i => ReferenceEquals(textures[i].GpuResource, images[i].Color));
+                    var used = Enumerable.Range(0, slots).Select(i => SlotComposites()[i] - before[i]).ToArray();
+                    c.Event("resize", new { requested = w, shot = new[] { img?.w ?? 0, img?.h ?? 0 }, screen = new[] { Screen.width, Screen.height }, rgb, slots, distinct = handles.Distinct().Count(),
+                        sizes = images.Select(t => t.Width + "x" + t.Height).ToArray(), bound, used });
+                    Check("resize " + w + ": the lower marker shows through the opening", rgb[0] > 200 && rgb[1] < 70 && rgb[2] > 200, new { rgb });
+                    Check("resize " + w + ": each frame slot has its own viewed image at the window's size", slots >= 1 && handles.Distinct().Count() == slots && bound
+                        && images.All(t => t.Width == img.w && t.Height == img.h), new { distinct = handles.Distinct().Count(), bound, sizes = images.Select(t => t.Width + "x" + t.Height).ToArray(), shot = new[] { img.w, img.h } });
+                    Check("resize " + w + ": every frame slot was composited", used.All(x => x > 0), new { used });
+                },
+                post = () => { if (last) { StackedDraws.inDynamic = null; DimOff(false); } },
+            });
+        }
+    }
+
+    // invis: a real drafted colonist given psychic invisibility, standing on the edge of a ledge at 23 h (a
+    // lamp on each floor) so its upper half is over the opening, and a second one in the middle of solid ground. Bare, seen,
+    // invisible and recovered pictures for media; the shimmer must change the pawn's pixels on both.
+    void AddRealInvisible()
+    {
+        Pawn edge = null, ground = null;
+        IntVec3 ledge = bug, solid = bug + IntVec3.South * 4;
+        StackedPixels.Image bare = null, seen = null;
+        foreach (string label in new[] { "bare", "seen", "invisible", "recovered" })
+        {
+            string v = label;
+            Add(new StackedStep
+            {
+                name = "invis-" + v, band = s0 + 1, centre = bug + IntVec3.South * 2, size = float.Parse(c.Parameter("invSize", "7")), settle = v == "bare" ? 300 : 60,
+                pre = () =>
+                {
+                    if (v == "bare")
+                    {
+                        DimOff(true); Hour(int.Parse(c.Parameter("invHour", "23")));
+                        LayWide(7, (o, k) => k == 0 ? ((o.x + o.z) % 2 == 0 ? TerrainDefOf.WoodPlankFloor : TerrainDefOf.Concrete) : (k == 1 && o.z <= 0 ? TerrainDefOf.Concrete : ABDefOf.AB_OpenAir));
+                        // A lamp on each floor, so the night picture has something for the shimmer to bend.
+                        Lamp(Up(bug, -1) + new IntVec3(4, 0, 3));
+                        Lamp(bug + new IntVec3(4, 0, -3));
+                        m.mapDrawer.RegenerateEverythingNow();
+                    }
+                    if (v == "seen")
+                    {
+                        Pawn Make(IntVec3 p, int seed)
+                        {
+                            Rand.PushState(seed);
+                            try
+                            {
+                                Pawn pawn = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer, canGeneratePawnRelations: false, forceGenerateNewPawn: true));
+                                GenSpawn.Spawn(pawn, p, m);
+                                pawn.drafter.Drafted = true;
+                                pawn.Rotation = Rot4.North;
+                                return pawn;
+                            }
+                            finally { Rand.PopState(); }
+                        }
+                        edge = Make(ledge, 62218);
+                        ground = Make(solid, 62218);
+                    }
+                    if (v == "invisible")
+                        foreach (Pawn p in new[] { edge, ground })
+                            p.health.AddHediff(DefDatabase<HediffDef>.GetNamed("PsychicInvisibility")).TryGetComp<HediffComp_Disappears>().ticksToDisappear = 60000;
+                    if (v == "recovered")
+                        foreach (Pawn p in new[] { edge, ground })
+                            p.health.RemoveHediff(p.health.hediffSet.GetFirstHediffOfDef(DefDatabase<HediffDef>.GetNamed("PsychicInvisibility")));
+                },
+                check = img =>
+                {
+                    if (v == "bare") bare = img;
+                    if (v == "seen") seen = img;
+                    RectInt Around(IntVec3 p, float z0, float z1) => StackedPixels.ScreenRect(p.x - .6f, p.z + z0, p.x + 1.6f, p.z + z1);
+                    int D(StackedPixels.Image other, RectInt r) => other == null ? -1 : StackedPixels.Diff(other, img, r, 3, out _, out _);
+                    var d = new
+                    {
+                        v,
+                        invisible = edge?.IsPsychologicallyInvisible(),
+                        edgeAirVsBare = D(bare, Around(ledge, 1, 2)), edgeSolidVsBare = D(bare, Around(ledge, -.4f, 1)), groundVsBare = D(bare, Around(solid, -.4f, 2)),
+                        edgeAirVsSeen = D(seen, Around(ledge, 1, 2)), edgeSolidVsSeen = D(seen, Around(ledge, -.4f, 1)), groundVsSeen = D(seen, Around(solid, -.4f, 2)),
+                        grabs = CounterInt("LayeredGrabCount"),
+                    };
+                    c.Event("invis", d);
+                    c.Event("invis-state", new { redirected = CounterInt("RedirectedFrames"), skips = CounterInt("ViewSkips"), report = ABStacked.Report(), cam = Find.CameraDriver.RootSize, frame = Time.frameCount });
+                    if (v == "invisible")
+                    {
+                        Check("invis: the pawns are invisible", edge.IsPsychologicallyInvisible() && ground.IsPsychologicallyInvisible());
+                        Check("invis: the shimmer changes the pawn's pixels over the opening and on solid ground", d.edgeAirVsSeen > 20 && d.groundVsSeen > 20, d);
+                        Check("invis: the shimmer is drawn (the pawn differs from the bare floor over the opening)", d.edgeAirVsBare > 20, d);
+                    }
+                },
+                post = () => { if (v == "recovered") { edge.Destroy(); ground.Destroy(); DimOff(false); } },
+            });
+        }
+    }
+
+    // postfx: the colour grade runs on the whole composed picture. Saturation 1, 0, 1 turns a magenta marker
+    // on the floor below (through an opening) and a cyan one on the viewed floor grey, then back.
+    static class SaturationProbe
+    {
+        public static float value = -1f;
+        static bool installed;
+        public static void Install()
+        {
+            if (installed) return;
+            installed = true;
+            new Harmony("aasb.stacked-render.postfx").Patch(AccessTools.Method(typeof(SkyManager), "SkyManagerUpdate"), postfix: new HarmonyMethod(typeof(SaturationProbe), nameof(Post)));
+        }
+        static void Post() { if (value >= 0f && Find.CameraColor != null) Find.CameraColor.saturation = value; }
+    }
+
+    void AddPostFx()
+    {
+        Material pink = MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, Color.magenta, 2999);
+        Material cyan = MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, Color.cyan, 2999);
+        StackedDraws.Install();
+        SaturationProbe.Install();
+        double[] R(StackedPixels.Image img, int z) => Rgb(img, StackedPixels.ScreenRect(bug.x + .2f, bug.z + z + .2f, bug.x + .8f, bug.z + z + .8f));
+        int[] values = { 1, 0, 1 };
+        for (int k = 0; k < values.Length; k++)
+        {
+            int value = values[k], kk = k;
+            Add(new StackedStep
+            {
+                name = "postfx-" + k + "-" + value, band = s0 + 1, centre = bug, size = 11f, settle = 35,
+                pre = () =>
+                {
+                    if (kk == 0)
+                    {
+                        Hour(12); DimOff(true);
+                        LayWide(7, (o, lvl) => lvl == 0 || (lvl == 1 && o.z < 0) ? TerrainDefOf.Concrete : ABDefOf.AB_OpenAir);
+                        m.mapDrawer.RegenerateEverythingNow();
+                        void Draw(IntVec3 pos, Material mat) => Graphics.DrawMesh(MeshPool.plane10, Matrix4x4.TRS(pos.ToVector3ShiftedWithAltitude(AltitudeLayer.MoteOverhead), Quaternion.identity, Vector3.one * 2), mat, 0);
+                        StackedDraws.inDynamic = () => { Draw(Up(bug, -1) + IntVec3.North * 3, pink); Draw(bug + IntVec3.South * 3, cyan); };
+                    }
+                    SaturationProbe.value = value;
+                },
+                check = img =>
+                {
+                    double[] air = R(img, 3), solid = R(img, -3);
+                    c.Event("postfx", new { value, air, solid });
+                    bool grey(double[] a) => a.Max() - a.Min() < 3;
+                    Check("postfx " + k + ": saturation " + value + (value == 0 ? " turns both markers grey" : " shows both markers in colour"),
+                        value == 0 ? grey(air) && grey(solid) : air[0] > 210 && air[1] < 25 && solid[0] < 25 && solid[1] > 210, new { air, solid });
+                },
+                post = () => { if (kk == values.Length - 1) { StackedDraws.inDynamic = null; SaturationProbe.value = -1f; DimOff(false); } },
+            });
+        }
+    }
+
+    static double[] Rgb(StackedPixels.Image a, RectInt area)
+    {
+        if (a == null) return new double[] { -1, -1, -1 };
+        float sx = a.w / (float)Screen.width, sy = a.h / (float)Screen.height;
+        int x0 = (int)(area.xMin * sx), x1 = (int)(area.xMax * sx), y0 = (int)(area.yMin * sy), y1 = (int)(area.yMax * sy);
+        double r = 0, g = 0, b = 0; int n = 0;
+        for (int y = Math.Max(0, y0); y < Math.Min(a.h, y1); y++)
+            for (int x = Math.Max(0, x0); x < Math.Min(a.w, x1); x++)
+            {
+                Color32 p = a.px[y * a.w + x];
+                r += p.r; g += p.g; b += p.b; n++;
+            }
+        if (n == 0) return new double[] { -1, -1, -1 };
+        return new[] { Math.Round(r / n, 2), Math.Round(g / n, 2), Math.Round(b / n, 2) };
+    }
+
+    static double MaxDiff(double[] a, double[] b) => Math.Max(Math.Abs(a[0] - b[0]), Math.Max(Math.Abs(a[1] - b[1]), Math.Abs(a[2] - b[2])));
+    static double Luma(double[] a) => 0.299 * a[0] + 0.587 * a[1] + 0.114 * a[2];
+
+    /// <summary>Lay with a radius: floors 0 (the surface) to the top around the bug site.</summary>
+    void LayWide(int rad, Func<IntVec3, int, TerrainDef> terrain)
+    {
+        foreach (IntVec3 p in CellRect.CenteredOn(bug, rad))
+            for (int k = -1; k < ups; k++)
+            {
+                IntVec3 q = Up(p, k);
+                foreach (Thing t in q.GetThingList(m).ToList()) if (!t.Destroyed && (t.def.destroyable || t is Pawn)) t.Destroy(DestroyMode.Vanish);
+                if (m.snowGrid.GetDepth(q) > 0f) m.snowGrid.SetDepth(q, 0);
+                m.roofGrid.SetRoof(q, null);
+            }
+        foreach (IntVec3 p in CellRect.CenteredOn(bug, rad))
+            for (int k = -1; k < ups; k++)
+            {
+                IntVec3 q = Up(p, k);
+                TerrainDef want = terrain(p - bug, k + 1) ?? ABDefOf.AB_OpenAir;
+                if (m.terrainGrid.TerrainAt(q) != want) m.terrainGrid.SetTerrain(q, want);
+                m.terrainGrid.SetTerrainColor(q, null);
+                m.fogGrid.Unfog(q);
+            }
+    }
+
+    /// <summary>A standing lamp with its own charged battery.</summary>
+    Thing Lamp(IntVec3 p)
+    {
+        Thing bat = Spawn(m, "Battery", p + new IntVec3(-3, 0, 0));
+        bat?.TryGetComp<CompPowerBattery>()?.SetStoredEnergyPct(1f);
+        Spawn(m, "PowerConduit", p + new IntVec3(-2, 0, 0)); Spawn(m, "PowerConduit", p + new IntVec3(-1, 0, 0));
+        return Spawn(m, "StandingLamp", p);
+    }
+
+    // light: each floor is lit by its own lighting only.
+    //   floors   A lamp, a campfire and a dark corner on floor t, seen directly and through the openings of
+    //            every floor above, at 12 h and 23 h: mean RGB per region against the direct view.
+    //   wall     A wall on a wall top against the same wall on the same floor's ground.
+    //   over     A tree canopy and a soft soil edge over an opening, against the same floor's solid part,
+    //            with the floors below hidden (night/noon ratio) and in the normal picture.
+    //   lamps    A lamp only below and a lamp only above, each on and off.
+    void AddLight()
+    {
+        IntVec3 g = Up(bug, -1);
+        const int rad = 9;
+        string parts = c.Parameter("light", "floors,wall,over,lamps,cov");
+        RectInt Reg(int x0, int z0, int x1, int z1, int v) => StackedPixels.Cells(CellRect.FromLimits(g.x + x0, g.z + z0, g.x + x1, g.z + z1).MovedBy(step.ToIntVec2 * v), 0.15f);
+        bool Near(double[] a, double[] d) => MaxDiff(a, d) <= 3 + 0.04 * Math.Max(d[0], Math.Max(d[1], d[2]));
+
+        if (parts.Contains("floors"))
+            for (int t = 0; t < ups; t++)
+                foreach (int hour in new[] { 12, 23 })
+                {
+                    int tt = t, h = hour;
+                    var direct = new Dictionary<string, double[]>();
+                    for (int v = t; v <= ups; v++)
+                    {
+                        int vv = v;
+                        bool first = vv == tt && h == 12;
+                        Add(new StackedStep
+                        {
+                            name = "light-floor" + tt + "-h" + h + "-v" + vv, band = s0 + vv, centre = Up(g, vv), size = 11f, settle = first ? 300 : 40,
+                            pre = () =>
+                            {
+                                DimOff(true);
+                                if (first)
+                                {
+                                    LayWide(rad, (o, lvl) => lvl <= tt ? TerrainDefOf.Concrete : ABDefOf.AB_OpenAir);
+                                    Lamp(Up(g, tt) + new IntVec3(-6, 0, -6));
+                                    Spawn(m, "Campfire", Up(g, tt) + new IntVec3(6, 0, -6));
+                                    m.mapDrawer.RegenerateEverythingNow();
+                                }
+                                Hour(h);
+                            },
+                            check = img =>
+                            {
+                                var now = new Dictionary<string, double[]>
+                                {
+                                    { "lamp", Rgb(img, Reg(-7, -4, -5, -3, vv)) },
+                                    { "fire", Rgb(img, Reg(5, -4, 7, -3, vv)) },
+                                    { "dark", Rgb(img, Reg(-1, 7, 1, 8, vv)) },
+                                };
+                                if (vv == tt) { foreach (var kv in now) direct[kv.Key] = kv.Value; c.Event("light-floors", new { floor = tt, hour = h, view = vv, now }); return; }
+                                c.Event("light-floors", new { floor = tt, hour = h, view = vv, now, direct, diff = now.ToDictionary(x => x.Key, x => Math.Round(MaxDiff(x.Value, direct[x.Key]), 2)) });
+                                foreach (var kv in now)
+                                    Check("light-floors: floor " + tt + " from +" + vv + " at " + h + " h: " + kv.Key + " area as in the direct view",
+                                        direct.ContainsKey(kv.Key) && Near(kv.Value, direct[kv.Key]), new { now = kv.Value, direct = direct[kv.Key] });
+                            },
+                            post = () => DimOff(false),
+                        });
+                    }
+                }
+
+        if (parts.Contains("wall"))
+            foreach (int hour in new[] { 12, 23 })
+                for (int v = 1; v <= ups; v++)
+                {
+                    int vv = v, h = hour;
+                    bool first = vv == 1 && h == 12;
+                    Add(new StackedStep
+                    {
+                        name = "light-wall-h" + h + "-v" + vv, band = s0 + vv, centre = Up(g, vv), size = 11f, settle = first ? 300 : 40,
+                        pre = () =>
+                        {
+                            DimOff(true);
+                            if (first)
+                            {
+                                LayWide(rad, (o, lvl) => lvl == 0 || (lvl == 1 && o.x >= 0) ? TerrainDefOf.Concrete : ABDefOf.AB_OpenAir);
+                                for (int dz = -1; dz <= 1; dz++) Spawn(m, "Wall", g + new IntVec3(-4, 0, dz), ThingDefOf.Steel);
+                                Lamp(g + new IntVec3(-4, 0, 4));
+                                var tops = Enumerable.Range(-1, 3).Select(dz => m.terrainGrid.TerrainAt(Up(g, 1) + new IntVec3(-4, 0, dz))?.defName).ToArray();
+                                for (int dz = -1; dz <= 1; dz++)
+                                {
+                                    GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), Up(g, 1) + new IntVec3(-4, 0, dz), m).SetFaction(Faction.OfPlayer);
+                                    Spawn(m, "Wall", Up(g, 1) + new IntVec3(4, 0, dz), ThingDefOf.Steel);
+                                }
+                                c.Event("light-wall-layout", new { tops, after = Enumerable.Range(-1, 3).Select(dz => m.terrainGrid.TerrainAt(Up(g, 1) + new IntVec3(-4, 0, dz))?.defName).ToArray(),
+                                    stacked = Enumerable.Range(-1, 3).Select(dz => (Up(g, 1) + new IntVec3(-4, 0, dz)).GetEdifice(m)?.def.defName).ToArray() });
+                                m.mapDrawer.RegenerateEverythingNow();
+                            }
+                            Hour(h);
+                        },
+                        check = img =>
+                        {
+                            // Views above +1 see the +1 walls through their own open air, one floor further up the screen.
+                            RectInt W(int x) => StackedPixels.Cells(CellRect.FromLimits(g.x + x, g.z - 1, g.x + x, g.z + 1).MovedBy(step.ToIntVec2 * vv), 0.3f);
+                            double[] stacked = Rgb(img, W(-4)), ground = Rgb(img, W(4)), lampFloor = Rgb(img, Reg(-6, 3, -5, 3, vv));
+                            c.Event("light-wall", new { hour = h, view = vv, stacked, ground, lampFloor, diff = Math.Round(MaxDiff(stacked, ground), 2) });
+                            Check("light-wall: from +" + vv + " at " + h + " h the wall on the wall top is lit as the wall on the ground", Near(stacked, ground), new { stacked, ground });
+                        },
+                        post = () => DimOff(false),
+                    });
+                }
+
+        if (parts.Contains("over"))
+        {
+            var seen = new Dictionary<string, double[]>();
+            foreach (int hour in new[] { 12, 23 })
+                    foreach (int v in new[] { 1, 2 })
+                    {
+                        int vv = v, h = hour;
+                        if (vv > ups) continue;
+                        bool first = vv == 1 && h == 12;
+                        Add(new StackedStep
+                        {
+                            name = "light-over-h" + h + "-v" + vv, band = s0 + vv, centre = Up(g, vv), size = 11f, settle = first ? 300 : 40,
+                            pre = () =>
+                            {
+                                DimOff(true);
+                                if (first)
+                                {
+                                    LayWide(rad, (o, lvl) => lvl == 0 ? TerrainDefOf.Concrete : lvl == 1 && o.x <= 0 ? TerrainDefOf.Soil : ABDefOf.AB_OpenAir);
+                                    if (Spawn(m, "Plant_TreeOak", Up(g, 1)) is Plant pl) pl.Growth = 1f;
+                                    m.mapDrawer.RegenerateEverythingNow();
+                                }
+                                Hour(h);
+                            },
+                            check = img =>
+                            {
+                                if (vv != 1) return;
+                                RectInt Strip(float x0, float x1, int z0, int z1) => StackedPixels.ScreenRect(g.x + x0, g.z + z0 + b.Slot, g.x + x1, g.z + z1 + 1 + b.Slot);
+                                var now = new Dictionary<string, double[]>
+                                {
+                                    // The oak's sprite stands over its root cell and the cells around it.
+                                    { "canopyOver", Rgb(img, Strip(1.05f, 1.6f, 0, 1)) },
+                                    { "canopyOwn", Rgb(img, Strip(-0.6f, -0.05f, 0, 1)) },
+                                    { "edgeOver", Rgb(img, Strip(1.02f, 1.2f, -7, -4)) },
+                                    { "edgeOwn", Rgb(img, Strip(0.5f, 0.9f, -7, -4)) },
+                                    { "below", Rgb(img, Strip(3f, 6f, -7, -5)) },
+                                };
+                                foreach (var kv in now) seen[h + "/" + kv.Key] = kv.Value;
+                                c.Event("light-over", new { hour = h, now });
+                                if (h != 23) return;
+                                // The floor below has no lamp: its own overlay darkens it by the same
+                                // ratio, so what shows through the art's soft edges keeps the ratio.
+                                foreach (string what in new[] { "canopy", "edge" })
+                                {
+                                    double over = Luma(seen["23/" + what + "Over"]) / Math.Max(1, Luma(seen["12/" + what + "Over"]));
+                                    double own = Luma(seen["23/" + what + "Own"]) / Math.Max(1, Luma(seen["12/" + what + "Own"]));
+                                    c.Event("light-over-ratio", new { what, over, own });
+                                    Check("light-over: the " + what + " over the opening darkens at night as on its own floor", Math.Abs(over - own) <= 0.08, new { over, own });
+                                }
+                            },
+                            post = () => DimOff(false),
+                        });
+                    }
+        }
+
+        if (parts.Contains("lamps"))
+        {
+            Thing below = null, above = null;
+            var states = new[] { (false, false), (true, false), (false, true), (true, true) };
+            var seen = new Dictionary<string, double[]>();
+            foreach (var (lo, hi) in states)
+                foreach (int v in new[] { 1, 2 })
+                {
+                    bool on0 = lo, on1 = hi; int vv = v;
+                    if (vv > ups) continue;
+                    bool first = !on0 && !on1 && vv == 1;
+                    Add(new StackedStep
+                    {
+                        name = "light-lamps-" + (on0 ? "b1" : "b0") + (on1 ? "a1" : "a0") + "-v" + vv, band = s0 + vv, centre = Up(g, vv), size = 11f, settle = first ? 300 : 90,
+                        pre = () =>
+                        {
+                            DimOff(true);
+                            if (first)
+                            {
+                                LayWide(rad, (o, lvl) => lvl == 0 || (lvl == 1 && o.x < 0) ? TerrainDefOf.Concrete : ABDefOf.AB_OpenAir);
+                                below = Lamp(g + new IntVec3(5, 0, 0));
+                                above = Lamp(Up(g, 1) + new IntVec3(-4, 0, 0));
+                                m.mapDrawer.RegenerateEverythingNow();
+                            }
+                            Hour(23);
+                            // The switch, and the power state the net would only set some ticks later.
+                            if (below?.TryGetComp<CompFlickable>() is CompFlickable f0) f0.SwitchIsOn = on0;
+                            if (above?.TryGetComp<CompFlickable>() is CompFlickable f1) f1.SwitchIsOn = on1;
+                            if (below?.TryGetComp<CompPowerTrader>() is CompPowerTrader p0) p0.PowerOn = on0;
+                            if (above?.TryGetComp<CompPowerTrader>() is CompPowerTrader p1) p1.PowerOn = on1;
+                        },
+                        check = img =>
+                        {
+                            var now = new Dictionary<string, double[]>
+                            {
+                                { "belowNearItsLamp", Rgb(img, Reg(4, 2, 6, 3, vv)) },
+                                { "belowAtEdge", Rgb(img, Reg(0, 2, 1, 3, vv)) },
+                                { "aboveNearItsLamp", Rgb(img, Reg(-5, 2, -3, 3, vv)) },
+                                { "aboveAtEdge", Rgb(img, Reg(-2, 2, -1, 3, vv)) },
+                            };
+                            string key = (on0 ? "1" : "0") + (on1 ? "1" : "0") + "/" + vv + "/";
+                            foreach (var kv in now) seen[key + kv.Key] = kv.Value;
+                            c.Event("light-lamps", new { below = on0, above = on1, view = vv, now });
+                            if (!on0 || !on1) return;
+                            double L(string st, string r) => Luma(seen[st + "/" + vv + "/" + r]);
+                            Check("light-lamps: from +" + vv + " the lamp below lights the floor below", L("10", "belowNearItsLamp") > L("00", "belowNearItsLamp") + 20, new { on = L("10", "belowNearItsLamp"), off = L("00", "belowNearItsLamp") });
+                            Check("light-lamps: from +" + vv + " the lamp below leaves the floor above alone", Math.Abs(L("10", "aboveNearItsLamp") - L("00", "aboveNearItsLamp")) <= 3 && Math.Abs(L("10", "aboveAtEdge") - L("00", "aboveAtEdge")) <= 3,
+                                new { near = new[] { L("10", "aboveNearItsLamp"), L("00", "aboveNearItsLamp") }, edge = new[] { L("10", "aboveAtEdge"), L("00", "aboveAtEdge") } });
+                            Check("light-lamps: from +" + vv + " the lamp above lights the floor above", L("01", "aboveNearItsLamp") > L("00", "aboveNearItsLamp") + 20, new { on = L("01", "aboveNearItsLamp"), off = L("00", "aboveNearItsLamp") });
+                            Check("light-lamps: from +" + vv + " the lamp above leaves the floor below alone", Math.Abs(L("01", "belowNearItsLamp") - L("00", "belowNearItsLamp")) <= 3 && Math.Abs(L("01", "belowAtEdge") - L("00", "belowAtEdge")) <= 3,
+                                new { near = new[] { L("01", "belowNearItsLamp"), L("00", "belowNearItsLamp") }, edge = new[] { L("01", "belowAtEdge"), L("00", "belowAtEdge") } });
+                        },
+                        post = () => DimOff(false),
+                    });
+                }
+        }
+
+        if (parts.Contains("cov"))
+        {
+            Add(new StackedStep { name = "light-cov-build", band = s0, centre = at, size = 13f, settle = 3, shot = false, pre = () => { if (walkers.Count == 0) BuildCourt(); } });
+            foreach (int hour in new[] { 12, 23 })
+                for (int k = 1; k <= ups; k++)
+                {
+                    int h = hour, kk = k;
+                    Add(new StackedStep { name = "light-cov-h" + h + "-up" + kk, band = s0 + kk, centre = Up(at, kk), size = 13f, settle = 40, pre = () => Hour(h) });
+                }
+        }
+    }
+
     // ---- media -------------------------------------------------------------------------------------------
 
     void AddMedia()
@@ -2226,12 +3263,19 @@ public sealed class StackedRender : Rwtf.Scenario
                 string id = "probe-" + p.name + "-up" + k;
                 StackedPixels.Image kept = null;
                 int keptBefore = 0, keptAt = 0; string off = "";
-                CellRect area = CellRect.FromLimits(bug.x + 1, bug.z - 4, bug.x + 4, bug.z + 4).MovedBy(step.ToIntVec2 * (kk - 1));
+                // One cell inside the laid square: plants just outside it sway into its edge cells.
+                CellRect area = CellRect.FromLimits(bug.x + 1, bug.z - 3, bug.x + 3, bug.z + 3).MovedBy(step.ToIntVec2 * (kk - 1));
                 Add(new StackedStep
                 {
                     name = id + "-warm", band = s0 + kk, centre = Up(bug, kk - 1), size = 11f, settle = Math.Max(20, p.settle), shot = false,
                     // The refresh off: these test the checks, not the refresh.
-                    pre = () => { ABStackedWaylith.Keep = true; ABMod.Settings.lowerFloorRefreshSeconds = 0f; Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : lvl == 1 ? (o.x <= 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir); },
+                    pre = () =>
+                    {
+                        ABStackedWaylith.Keep = true; ABMod.Settings.lowerFloorRefreshSeconds = 0f;
+                        Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : lvl == 1 ? (o.x <= 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir);
+                        // Wild animals would wander through the sampled cells between the two pictures.
+                        foreach (Pawn a in m.mapPawns.AllPawnsSpawned.Where(a => a.Faction == null && a.RaceProps.Animal).ToList()) a.Destroy(DestroyMode.Vanish);
+                    },
                     post = () => keptBefore = KeptNow(),
                 });
                 Add(new StackedStep
@@ -2278,6 +3322,8 @@ public sealed class StackedRender : Rwtf.Scenario
     {
         IntVec3 marker = Up(bug, -1) + new IntVec3(2, 0, 0);
         Type st = AccessTools.Inner(typeof(ABStackedWaylith), "State");
+        // Patched before any frame of the set: once compiled, a caller may inline Refresh.
+        RefreshLog.Install(st);
         int Probes() => ((System.Collections.IDictionary)AccessTools.Field(st, "probes").GetValue(null)).Count;
         LayerSubMesh top = null;
         Material front = null;
@@ -2540,8 +3586,9 @@ public sealed class StackedRender : Rwtf.Scenario
         void Refreshed(string id, float seconds)
         {
             StackedPixels.Image kept = null, before = null;
-            int keptAt = 0;
+            int keptAt = 0, changedFrame = 0;
             double changedAt = 0, shotAt = 0;
+            long refreshes0 = 0, refreshes1 = 0;
             Add(new StackedStep
             {
                 name = "stale-refresh-" + id + "-warm", band = s0 + 1, centre = bug, size = 11f, settle = 30,
@@ -2553,25 +3600,59 @@ public sealed class StackedRender : Rwtf.Scenario
                 },
                 check = img => before = img,
             });
+            object entryAtChange = null;
+            int syncFrom = 0, syncRefreshFrame = -1, keptShotFrame = 0;
+            if (seconds > 0f)
+            {
+                // The change lands two frames after a refresh of the marker's entry (so after the
+                // recording that refresh asked for), and a refresh of that entry must come by the
+                // deadline one period later: a refresh one period late misses it.
+                Add(new StackedStep
+                {
+                    name = "stale-refresh-" + id + "-sync", band = s0 + 1, centre = bug, size = 11f, settle = 600, shot = false,
+                    pre = () => { syncFrom = RefreshLog.Count; syncRefreshFrame = -1; },
+                    until = () =>
+                    {
+                        if (syncRefreshFrame < 0 && Target() is object t && RefreshLog.Find(t, syncFrom, out int f, out _)) syncRefreshFrame = f;
+                        return syncRefreshFrame >= 0 && Time.frameCount >= syncRefreshFrame + 2;
+                    },
+                    post = () => { entryAtChange = Target(); front.renderQueue = 3480; changedAt = Now(); changedFrame = Time.frameCount; },
+                });
+            }
             Add(new StackedStep
             {
-                // With the refresh on, the picture is taken at the deadline: one period after the change.
+                // With the refresh on, the picture is asked for at the deadline: one period after the change.
                 name = "stale-refresh-" + id + "-kept", band = s0 + 1, centre = bug, size = 11f, settle = seconds > 0f ? 600 : 150,
-                pre = () => { front.renderQueue = 3480; changedAt = Now(); },
+                pre = () =>
+                {
+                    if (seconds <= 0f) { front.renderQueue = 3480; changedAt = Now(); changedFrame = Time.frameCount; }
+                    refreshes0 = ABStackedWaylith.KeptRefreshes;
+                },
                 until = seconds > 0f ? () => Now() - changedAt >= seconds + 0.02 : (Func<bool>)null,
-                check = img => { kept = img; keptAt = KeptNow(); shotAt = Now() - changedAt; },
+                check = img => { kept = img; keptAt = KeptNow(); shotAt = shotAskedAt - changedAt; keptShotFrame = shotAskedFrame; refreshes1 = ABStackedWaylith.KeptRefreshes; },
             });
             Live(id, img =>
             {
                 int stale = StackedPixels.Diff(kept, img, Spot(), 2, out int total, out int exact);
                 int visible = StackedPixels.Diff(before, img, Spot(), 2, out _, out _);
-                c.Event("stale-refresh", new { id, seconds, stale, visible, total, exact, keptAt, shotAt, refreshes = ABStackedWaylith.KeptRefreshes });
+                long refreshed = refreshes1 - refreshes0;
+                // The marker entry's refreshes after the change and before the kept picture was asked for.
+                var after = seconds > 0f && entryAtChange != null ? RefreshLog.Of(entryAtChange).Where(r => r.frame > changedFrame && r.frame <= keptShotFrame).ToList() : new List<(int frame, double at)>();
+                double firstAfter = after.Count > 0 ? after[0].at - changedAt : -1;
+                c.Event("stale-refresh", new { id, seconds, stale, visible, total, exact, keptAt, shotAt, shotFrames = keptShotFrame - changedFrame, refreshed,
+                    syncRefreshFrame, changedFrame, entryRefreshesAfter = after.Count, firstAfter, refreshes = ABStackedWaylith.KeptRefreshes });
                 Check("refresh-" + id + ": the floor below was drawn from kept items", keptAt > 0, new { keptAt });
                 Check("refresh-" + id + ": the change shows in the live picture", visible > 0, new { visible, total });
                 if (seconds > 0f)
-                    Check("refresh-" + id + ": one period after the change, the kept picture matches the live one", total > 0 && stale == 0, new { stale, total, shotAt });
+                {
+                    Check("refresh-" + id + ": the marker's entry was refreshed after the change and by the deadline",
+                        syncRefreshFrame >= 0 && after.Count > 0 && firstAfter <= seconds + 0.02, new { syncRefreshFrame, changedFrame, firstAfter, entryRefreshesAfter = after.Count, shotFrames = keptShotFrame - changedFrame });
+                    Check("refresh-" + id + ": one period after the change, the kept picture matches the live one", total > 0 && stale == 0 && shotAt <= seconds + 0.1, new { stale, total, shotAt });
+                }
                 else
-                    Check("refresh-" + id + ": with the refresh off, the kept picture stays stale", total > 0 && stale > 0, new { stale, total, shotAt });
+                    // Other recordings (an ordinary regeneration) may also catch the change; the
+                    // refresh itself must not have run.
+                    Check("refresh-" + id + ": with the refresh off, no refresh runs", refreshed == 0, new { refreshed, stale, total, shotAt });
             });
         }
         Refreshed("off", 0f);
@@ -2602,7 +3683,9 @@ public sealed class StackedRender : Rwtf.Scenario
         });
         // Panning in stretches shorter than the period: at 1 s, the view leaves the marker across each of
         // its section's due times and comes back between them (about 0.75 s on, 0.25 s away), three times.
-        IntVec3 away = Up(at, 1);
+        // Away: 45 cells across on the same floor, so neither the view nor its one-cell margin reaches
+        // the marker's section (the sites differ from run to run).
+        IntVec3 away = new IntVec3(bug.x < m.Size.x / 2 ? bug.x + 45 : bug.x - 45, 0, bug.z);
         var visits = new List<StackedPixels.Image>();
         var visitAt = new List<double>();
         var awayDrawn = new List<bool>();
@@ -2665,7 +3748,7 @@ public sealed class StackedRender : Rwtf.Scenario
             name = "stale-refresh-reenable-on", band = s0 + 1, centre = bug, size = 11f, settle = 600,
             pre = () => { ABMod.Settings.lowerFloorRefreshSeconds = 1f; reOn = Now(); },
             until = () => Now() - reOn >= 1.02,
-            check = img => { reKept = img; reShot = Now() - reOn; },
+            check = img => { reKept = img; reShot = shotAskedAt - reOn; },
         });
         Live("reenable", img =>
         {
@@ -3057,6 +4140,9 @@ public sealed class StackedRender : Rwtf.Scenario
         Add(new StackedStep
         {
             name = "away-flip-settle", band = s0 + 2, centre = Up(at, 2), size = 13f, settle = 400, shot = false,
+            // A refresh in flight holds a set or two over the entry count for a frame or so: the
+            // check waits for a frame without one (a leak never gets there).
+            until = () => frame >= 60 && System.Threading.Volatile.Read(ref ABStackedWaylith.KeptSetsAlive) <= ABStackedWaylith.KeptEntries,
             post = () =>
             {
                 int sets = System.Threading.Volatile.Read(ref ABStackedWaylith.KeptSetsAlive);
@@ -3183,6 +4269,22 @@ public sealed class StackedRender : Rwtf.Scenario
                 }
             }
             StackedTiming.Install(c);
+            // perfGrabs=N: N distinct scene grab effects (Tests/TestDefs) drawn around the camera every frame.
+            int perfGrabs = int.Parse(c.Parameter("perfGrabs", "0"));
+            if (perfGrabs > 0)
+            {
+                var gm = Enumerable.Range(1, perfGrabs).Select(i => DefDatabase<ShaderDef>.GetNamedSilentFail("StackedGrab" + i)).Where(e => e != null).Select(e => new Material(e.Shader)).ToArray();
+                StackedDraws.Install();
+                StackedDraws.inDynamic = () =>
+                {
+                    IntVec3 cam = Find.CameraDriver.MapPosition;
+                    for (int j = 0; j < gm.Length; j++)
+                        Graphics.DrawMesh(MeshPool.plane10, Matrix4x4.TRS((cam + new IntVec3(j * 3 - 8, 0, 2)).ToVector3ShiftedWithAltitude(AltitudeLayer.MoteOverhead), Quaternion.identity, Vector3.one * 2f), gm[j], 0);
+                };
+                c.Event("perf-grabs", new { asked = perfGrabs, made = gm.Length });
+            }
+            // uncap=1: no frame rate cap, so the frame time shows the whole frame's cost.
+            if (c.Parameter("uncap", "0") == "1") Application.targetFrameRate = 0;
         } });
         // Each view starts with an unmeasured step, and the configs take turns going first: the first
         // step after a camera move pays for things coming into view.
@@ -3232,6 +4334,7 @@ public sealed class StackedRender : Rwtf.Scenario
                         p99 = kv.Value.ToDictionary(x => x.Key, x => Math.Round(P99(x.Value), 3)),
                         max = kv.Value.ToDictionary(x => x.Key, x => Math.Round(x.Value.Max(), 3)),
                         presentMode = StackedTiming.PresentMode(), screen = Screen.width + "x" + Screen.height, pawns = m.mapPawns.AllPawnsSpawned.Count });
+                c.Event("perf-memory", Memory());
                 c.Event("perf-live-layers", AccessTools.Field(typeof(ABStackedWaylith), "LiveLayerDraws")?.GetValue(null));
                 Apply(cfgs.Contains("live") ? "kept" : cfgs.Contains("off") ? "refresh" : "stacked");
             },

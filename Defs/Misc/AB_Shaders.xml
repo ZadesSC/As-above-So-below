@@ -1,12 +1,63 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Defs>
-  <!-- Stacked rendering: a lower floor's image, drawn opaque under the floor above. -->
+  <!-- Stacked rendering: one lower floor's image, drawn onto the scene image by the mod's
+       own pass (ABStackedView.cs). Premultiplied colour over what is there. -->
   <ShaderDef>
-    <defName>AB_StackedImage</defName>
+    <defName>AB_StackedLayer</defName>
     <shaderProgram>
-      <fragmentShaderFileName>AB_StackedImage.frag.glsl</fragmentShaderFileName>
-      <depthWrite>true</depthWrite>
-      <renderQueue>2000</renderQueue>
+      <fragmentShaderFileName>AB_StackedLayer.frag.glsl</fragmentShaderFileName>
+      <blendMode>Custom</blendMode>
+      <blendSrcFactor>One</blendSrcFactor>
+      <blendDstFactor>OneMinusSrcAlpha</blendDstFactor>
+      <depthTest>false</depthTest>
+      <depthWrite>false</depthWrite>
+      <cullMode>None</cullMode>
+      <renderQueue>3000</renderQueue>
+    </shaderProgram>
+  </ShaderDef>
+
+  <!-- Stacked rendering: the viewed floor's image, on top of the lower floors. -->
+  <ShaderDef>
+    <defName>AB_StackedView</defName>
+    <shaderProgram>
+      <fragmentShaderFileName>AB_StackedView.frag.glsl</fragmentShaderFileName>
+      <blendMode>Custom</blendMode>
+      <blendSrcFactor>One</blendSrcFactor>
+      <blendDstFactor>OneMinusSrcAlpha</blendDstFactor>
+      <depthTest>false</depthTest>
+      <depthWrite>false</depthWrite>
+      <cullMode>None</cullMode>
+      <renderQueue>3900</renderQueue>
+    </shaderProgram>
+  </ShaderDef>
+
+  <!-- Stacked rendering: the drop shadow at a floor's edges, as alpha-blended black. -->
+  <ShaderDef>
+    <defName>AB_StackedShade</defName>
+    <shaderProgram>
+      <fragmentShaderFileName>AB_StackedShade.frag.glsl</fragmentShaderFileName>
+      <useTexture>false</useTexture>
+      <transparent>true</transparent>
+      <depthWrite>false</depthWrite>
+      <renderQueue>2950</renderQueue>
+    </shaderProgram>
+  </ShaderDef>
+
+  <!-- Stacked rendering: sets the alpha to 1 over a floor's solid cells and keeps the colour,
+       after everything else, so a draw there that wrote a lower alpha cannot let the floor
+       below through. Drawn only into the mod's images; the pipeline patch gives it its blend. -->
+  <ShaderDef>
+    <defName>AB_StackedSolid</defName>
+    <shaderProgram>
+      <fragmentShaderFileName>AB_StackedSolid.frag.glsl</fragmentShaderFileName>
+      <useTexture>false</useTexture>
+      <blendMode>Custom</blendMode>
+      <blendSrcFactor>Zero</blendSrcFactor>
+      <blendDstFactor>One</blendDstFactor>
+      <depthTest>false</depthTest>
+      <depthWrite>false</depthWrite>
+      <cullMode>None</cullMode>
+      <renderQueue>4990</renderQueue>
     </shaderProgram>
   </ShaderDef>
 </Defs>

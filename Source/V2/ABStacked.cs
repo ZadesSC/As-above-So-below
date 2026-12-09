@@ -16,9 +16,12 @@ namespace AsAboveSoBelow
     ///
     /// Each lower floor the view can see is drawn by vanilla itself (its section meshes and
     /// its per-frame drawing) at its own place on the map, into an off-screen image, by the
-    /// mod's own render pass (<see cref="ABStackedWaylith"/>). The image is drawn as one quad
-    /// under the terrain of the floor above it, so it shows through that floor's open-air
-    /// cells. Floors nest, deepest first: floor b's pass draws floor b-1's image.
+    /// mod's own render pass (<see cref="ABStackedWaylith"/>). The image
+    /// holds that floor alone, lit by its own lighting overlay, on a clear of (0,0,0,0), so its
+    /// alpha is the floor's coverage. On such a frame the game's own map pass draws the viewed
+    /// floor the same way, into an image of the mod's, and the layers are then drawn onto the
+    /// screen: the lower images, deepest first, and the viewed floor's on top
+    /// (ABStackedView.cs). No floor's overlay touches another floor's pixels.
     /// </summary>
     [StaticConstructorOnStartup]
     public static class ABStacked
@@ -30,8 +33,9 @@ namespace AsAboveSoBelow
         /// <summary>Limits and default of the per-level dim (settings depthFalloffPerLevel).</summary>
         public const float MinFalloff = 0.60f, MaxFalloff = 1f, DefaultFalloff = 0.85f;
 
-        /// <summary>Leave the floor above's lighting overlay out over its open-air cells.</summary>
-        public static bool LightingHoles = true;
+        /// <summary>The frame the layers were issued for, and what is behind them.</summary>
+        public static int CompositeFrame = -1;
+        public static Color CompositeBackground;
 
         /// <summary>Draw the drop shadow at upper-floor edges (SectionLayer_ABStackedShade).</summary>
         public static bool DropShadow = true;
@@ -53,19 +57,47 @@ namespace AsAboveSoBelow
         /// <summary>Frames an image may go unused before it is released.</summary>
         private const int KeepFrames = 2;
 
-        private const float QuadY = -0.05f;
+        public const string LayerShaderName = "AB_StackedLayer";
+        public const string ViewShaderName = "AB_StackedView";
+        public const string ShadeShaderName = "AB_StackedShade";
+        public const string SolidShaderName = "AB_StackedSolid";
 
-        public const string ImageShaderName = "AB_StackedImage";
+        private static readonly Material[] layerMats = new Material[ABStackedWaylith.MaxFloors];
+        private static readonly Material[] viewMats = new Material[ABStackedWaylith.MaxSlots];
+        /// <summary>Each layer draw's texture, rectangle and tint, copied into the frame with the
+        /// draw. Set on the shared material instead, a draw still waiting for the render thread
+        /// would pick up the next frame's values.</summary>
+        private static readonly MaterialPropertyBlock layerProps = new MaterialPropertyBlock();
+        private static Material shadeMat;
 
-        /// <summary>One floor's image and the material that draws it.</summary>
+        private static Material solidMat;
+
+        /// <summary>The solid cells' coverage material (SectionLayer_ABStackedSolid).</summary>
+        internal static Material SolidMat
+        {
+            get
+            {
+                if (solidMat == null)
+                {
+                    // The name tells the pipeline patch to give it the alpha-setting blend.
+                    solidMat = new Material(DefDatabase<ShaderDef>.GetNamed(SolidShaderName).Shader) { name = ABStackedWaylith.SolidMaterialName };
+                }
+                return solidMat;
+            }
+        }
+
+        /// <summary>The drop shadow's material (SectionLayer_ABStackedShade).</summary>
+        internal static Material ShadeMat => shadeMat ?? (shadeMat =
+            new Material(DefDatabase<ShaderDef>.GetNamed(ShadeShaderName).Shader) { name = "ABStackedShade" });
+
+        /// <summary>One floor's image.</summary>
         public sealed class Image
         {
             public int band;
             public RenderTexture rt;
-            public Material mat;
+            /// <summary>The part drawn this frame, in 0..1 from the bottom left.</summary>
+            public Vector4 drawn;
             public int width, height;
-            /// <summary>The world rectangle the image shows: the view moved to its floor.</summary>
-            public float centreX, centreZ, halfW, halfH;
             public int lastUsed = -100;
             /// <summary>Frames in flight that use the image. Taken on the main thread when a
             /// frame is captured, dropped on the render thread when the frame retires.</summary>
@@ -107,8 +139,8 @@ namespace AsAboveSoBelow
             }
         }
 
-        /// <summary>Brightness of a floor's image as drawn into the floor above it. Images
-        /// nest, so a floor k levels down ends up at this to the power k.</summary>
+        /// <summary>Brightness per level down: a floor k levels below the viewed one is drawn
+        /// at this to the power k.</summary>
         public static float TintPerLevel
         {
             get
@@ -145,16 +177,6 @@ namespace AsAboveSoBelow
                 wrapMode = TextureWrapMode.Clamp,
             };
             img.rt.Create();
-            // The image's alpha is not coverage (glow, the lighting overlay and some terrain
-            // leave it below 1, even 0), so the shader writes its RGB opaque with no discard.
-            img.mat = new Material(DefDatabase<ShaderDef>.GetNamed(ImageShaderName).Shader)
-            {
-                name = "ABStackedImage" + band,
-                mainTexture = img.rt,
-                // Before every terrain mesh, so the floor above draws over it.
-                renderQueue = 1000,
-            };
-            ABStackedWaylith.Composition(img.mat, true);
             images[band] = img;
             ImagesMade++;
             return img;
@@ -243,18 +265,12 @@ namespace AsAboveSoBelow
                     continue;
                 }
                 retired.RemoveAt(i);
-                ABStackedWaylith.Composition(img.mat, false);
                 ABStackedWaylith.Forget(img);
                 if (img.rt != null)
                 {
                     img.rt.Release();
                     UnityEngine.Object.Destroy(img.rt);
                     img.rt = null;
-                }
-                if (img.mat != null)
-                {
-                    UnityEngine.Object.Destroy(img.mat);
-                    img.mat = null;
                 }
                 ImagesReleased++;
             }
@@ -356,8 +372,8 @@ namespace AsAboveSoBelow
             float halfH = main.orthographicSize;
             float halfW = halfH * main.aspect;
             ABStackedWaylith.SnapView(main);
-            Color clear = map.skyManager.CurSky.colors.sky * new Color(0.13f, 0.13f, 0.13f, 1f);
-            clear.a = 1f;
+            Color background = map.skyManager.CurSky.colors.sky * new Color(0.13f, 0.13f, 0.13f, 1f);
+            background.a = 1f;
             float tint = TintPerLevel;
             // The whole-map plane carries map-wide overlays that belong to the view.
             ABStackedWaylith.ViewOnly(MeshPool.wholeMapPlane);
@@ -380,21 +396,11 @@ namespace AsAboveSoBelow
                     CellRect wide = reach.ExpandedBy(4);
                     wide.ClipInsideRect(r);
                     r = wide;
-                    img.centreX = camPos.x;
-                    img.centreZ = camPos.z + dz;
-                    img.halfW = halfW;
-                    img.halfH = halfH;
                     PassRect = r;
                     InBandPass = true;
                     ABStackedWaylith.BeginFloor(b);
                     try
                     {
-                        // The floor under this one first, so this floor's pass shows it
-                        // through this floor's open-air cells.
-                        if (b > lowest)
-                        {
-                            DrawImage(images[b - 1], tint, slot);
-                        }
                         long t1 = Stopwatch.GetTimestamp();
                         DrawSections(map, bands, b, r);
                         long t2 = Stopwatch.GetTimestamp();
@@ -409,12 +415,14 @@ namespace AsAboveSoBelow
                         ABStackedWaylith.EndFloor();
                     }
                     MarkUsed(img);
+                    img.drawn = new Vector4(u0, v0, u1, v1);
                     ABStackedWaylith.Requests.Add(new ABStackedRequest
                     {
                         band = b,
                         dz = dz,
                         image = img,
-                        clear = clear,
+                        // Transparent black: what the floor draws is premultiplied by its coverage.
+                        clear = Color.clear,
                         minX = r.minX - 2f, maxX = r.maxX + 3f, minZ = r.minZ - 2f, maxZ = r.maxZ + 3f,
                         u0 = u0, v0 = v0, u1 = u1, v1 = v1,
                     });
@@ -422,8 +430,7 @@ namespace AsAboveSoBelow
                 }
                 ABStackedWaylith.RequestFrame = Time.frameCount;
                 LastLowest = lowest;
-                // The floor right below the view, under the viewed floor's terrain.
-                DrawImage(images[viewBand - 1], tint, slot);
+                DrawComposite(viewBand, lowest, tint, background, camPos, halfW, halfH);
             }
             catch (Exception e)
             {
@@ -470,18 +477,66 @@ namespace AsAboveSoBelow
             }
         }
 
-        /// <summary>Draws a floor's image one floor up from where it was drawn.</summary>
-        private static void DrawImage(Image img, float tint, int slot)
+        /// <summary>The layers, for the view feature: one quad per lower floor, deepest first,
+        /// then one per frame slot for the viewed floor's image (the view feature draws the one
+        /// for the slot the frame is recorded in). The lower quads cover the view the images
+        /// were drawn from; the viewed floor's quads are three views wide and read their image
+        /// by screen position.</summary>
+        private static void DrawComposite(int viewBand, int lowest, float tint, Color background, Vector3 camPos, float halfW, float halfH)
         {
-            if (img?.rt == null || img.mat == null)
+            if (!ABStackedWaylith.BeginComposite())
             {
                 return;
             }
-            img.mat.color = new Color(tint, tint, tint, 1f);
-            Matrix4x4 m = Matrix4x4.TRS(new Vector3(img.centreX, QuadY, img.centreZ + slot), Quaternion.identity,
-                new Vector3(img.halfW * 2f, 1f, img.halfH * 2f));
-            Graphics.DrawMesh(Quad, m, img.mat, 0);
-            MarkUsed(img);
+            try
+            {
+                // Below everything, so a camera zoomed in closer than vanilla allows (its height drops
+                // with the zoom) never clips the quads. They draw in queue order with no depth test.
+                const float y = -0.05f;
+                Matrix4x4 m = Matrix4x4.TRS(new Vector3(camPos.x, y, camPos.z), Quaternion.identity, new Vector3(halfW * 2f, 1f, halfH * 2f));
+                int n = 0;
+                for (int band = Mathf.Max(0, lowest); band < viewBand; band++)
+                {
+                    Image img = images[band];
+                    if (img?.rt == null || n >= layerMats.Length)
+                    {
+                        continue;
+                    }
+                    Material mat = layerMats[n];
+                    if (mat == null)
+                    {
+                        mat = layerMats[n] = new Material(DefDatabase<ShaderDef>.GetNamed(LayerShaderName).Shader) { name = "ABStackedLayer" + n };
+                        mat.renderQueue = ABStackedWaylith.LayerQueue + n;
+                        // Only a default: each draw brings its own (layerProps).
+                        mat.SetTexture("_MainTex", BaseContent.ClearTex);
+                    }
+                    n++;
+                    layerProps.Clear();
+                    layerProps.SetTexture("_MainTex", img.rt);
+                    layerProps.SetVector("_Rect", img.drawn);
+                    layerProps.SetFloat("_Tint", Mathf.Pow(tint, viewBand - band));
+                    Graphics.DrawMesh(Quad, m, mat, 0, null, 0, layerProps);
+                    MarkUsed(img);
+                }
+                Matrix4x4 wide = Matrix4x4.TRS(new Vector3(camPos.x, y, camPos.z), Quaternion.identity, new Vector3(halfW * 6f, 1f, halfH * 6f));
+                for (int slot = 0; slot < ABStackedWaylith.ViewSlots; slot++)
+                {
+                    Material mat = viewMats[slot];
+                    if (mat == null)
+                    {
+                        mat = viewMats[slot] = new Material(DefDatabase<ShaderDef>.GetNamed(ViewShaderName).Shader) { name = "ABStackedView" + slot };
+                        mat.renderQueue = ABStackedWaylith.ViewQueue + slot;
+                        mat.SetFloat("_Slot", slot);
+                    }
+                    Graphics.DrawMesh(Quad, wide, mat, 0);
+                }
+            }
+            finally
+            {
+                ABStackedWaylith.EndComposite();
+            }
+            CompositeBackground = background;
+            CompositeFrame = Time.frameCount;
         }
 
         public static string Report()
@@ -563,106 +618,8 @@ namespace AsAboveSoBelow
         }
     }
 
-    /// <summary>Each floor is lit by its own lighting overlay, in its own image. The floor
-    /// above's overlay leaves out its open-air cells, so the floor below is not darkened
-    /// again by the floor above's light.
-    ///
-    /// Rewrites the triangle list of vanilla's overlay mesh after vanilla builds it: one
-    /// cell's four triangles are dropped. Vanilla's vertex layout is checked first (corner
-    /// grid, then one centre per cell); a mesh of any other shape is left alone.</summary>
-    [HarmonyPatch(typeof(SectionLayer_LightingOverlay), nameof(SectionLayer_LightingOverlay.Regenerate))]
-    public static class Patch_LightingOverlay_ABStackedHoles
-    {
-        private static readonly AccessTools.FieldRef<SectionLayer, Section> SectionRef =
-            AccessTools.FieldRefAccess<SectionLayer, Section>("section");
-
-        private static readonly List<int> tris = new List<int>();
-        public static int Holes, Skipped;
-
-        private static void Postfix(SectionLayer_LightingOverlay __instance)
-        {
-            try
-            {
-                Section section = SectionRef(__instance);
-                Map map = section?.map;
-                ABBandMap bands = map != null ? ABBands.CompOf(map) : null;
-                if (bands == null || !bands.Banded)
-                {
-                    return;
-                }
-                LayerSubMesh sm = __instance.GetSubMesh(MatBases.LightOverlay);
-                if (sm == null || sm.mesh == null)
-                {
-                    return;
-                }
-                CellRect rect = section.CellRect;
-                int w = rect.Width, h = rect.Height;
-                int firstCentre = (w + 1) * (h + 1);
-                if (sm.verts.Count != firstCentre + w * h)
-                {
-                    Skipped++;
-                    return;
-                }
-                TerrainGrid grid = map.terrainGrid;
-                bool on = ABStacked.On && ABStacked.LightingHoles;
-                tris.Clear();
-                int holes = 0;
-                for (int z = rect.minZ; z <= rect.maxZ; z++)
-                {
-                    for (int x = rect.minX; x <= rect.maxX; x++)
-                    {
-                        IntVec3 c = new IntVec3(x, 0, z);
-                        if (on && bands.BandOf(c) > 0 && !bands.InGutter(c) && ABBands.ShowsBelow(grid.TerrainAt(c)))
-                        {
-                            holes++;
-                            continue;
-                        }
-                        int nx = x - rect.minX, nz = z - rect.minZ;
-                        int bl = nz * (w + 1) + nx, tl = (nz + 1) * (w + 1) + nx;
-                        int tr = tl + 1, br = bl + 1, ce = firstCentre + nz * w + nx;
-                        tris.Add(bl); tris.Add(ce); tris.Add(br);
-                        tris.Add(bl); tris.Add(tl); tris.Add(ce);
-                        tris.Add(tl); tris.Add(tr); tris.Add(ce);
-                        tris.Add(tr); tris.Add(br); tris.Add(ce);
-                    }
-                }
-                // Vanilla builds the triangle list once and later only recolours, so the list
-                // is uploaded only when the holes changed. This also puts the full list back
-                // after rendering is switched off.
-                if (!Same(tris, sm.tris))
-                {
-                    sm.tris.Clear();
-                    sm.tris.AddRange(tris);
-                    sm.mesh.SetTriangles(sm.tris, 0);
-                    Holes += holes;
-                }
-            }
-            catch (Exception e)
-            {
-                Log.ErrorOnce(ABLog.Tag + " stacked lighting holes threw: " + e, 762195990);
-            }
-        }
-
-        private static bool Same(List<int> a, List<int> b)
-        {
-            if (a.Count != b.Count)
-            {
-                return false;
-            }
-            for (int i = 0; i < a.Count; i++)
-            {
-                if (a[i] != b[i])
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-    }
-
     /// <summary>Keeps the reach masks in step with terrain, one cell at a time, and dirties
-    /// the drop shadow of neighbouring sections a changed cell can reach and the cell's
-    /// lighting overlay.</summary>
+    /// the drop shadow of neighbouring sections a changed cell can reach.</summary>
     [HarmonyPatch(typeof(TerrainGrid), "DoTerrainChangedEffects")]
     public static class Patch_TerrainGrid_ABStackedCell
     {
@@ -672,16 +629,6 @@ namespace AsAboveSoBelow
             if (ABStacked.On && Current.ProgramState == ProgramState.Playing)
             {
                 SectionLayer_ABStackedShade.DirtyAround(___map, c);
-                // The lighting overlay's holes follow terrain (Patch_LightingOverlay_ABStackedHoles),
-                // but vanilla's overlay does not listen for terrain changes.
-                if (ABBands.CompOf(___map)?.Banded == true && c.InBounds(___map))
-                {
-                    SectionLayer layer = ___map.mapDrawer.SectionAt(c)?.GetLayer(typeof(SectionLayer_LightingOverlay));
-                    if (layer != null)
-                    {
-                        layer.Dirty = true;
-                    }
-                }
             }
         }
     }
