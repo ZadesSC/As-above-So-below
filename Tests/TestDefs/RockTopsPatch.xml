@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Test only (Tests/MountainRim.cs, aasb.rock-tops with patchProbe=1): copy this file into Patches/ of the mod folder
+     under test. It sets two fields our XML leaves false on both generic tops; the per-rock defs must pick them up.
+     Never ship it. -->
+<Patch>
+  <Operation Class="PatchOperationAdd">
+    <xpath>Defs/TerrainDef[defName="AB_ThinRockRooftop" or defName="AB_MountainTop"]</xpath>
+    <value>
+      <isPaintable>true</isPaintable>
+      <takeFootprints>true</takeFootprints>
+    </value>
+  </Operation>
+</Patch>

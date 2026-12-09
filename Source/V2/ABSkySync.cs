@@ -25,8 +25,11 @@ namespace AsAboveSoBelow
     /// guard. False comments outlive their truth window; date them or delete them.)
     ///
     /// THE RULE, in precedence order, applied to the cell one Slot above `below`:
-    ///   1. constructed or thin rock roof below -> AB_RoofSurface (buildable AND walkable)
-    ///   2. natural roof below        -> AB_MountainTop (mountain mass)
+    ///   1. constructed or thin rock roof below -> a rooftop (buildable AND walkable):
+    ///      a thin rock rooftop over thin rock, AB_RoofSurface over a built roof (#68)
+    ///   2. natural roof below        -> a mountain top (mountain mass)
+    ///   Thin rock rooftops and mountain tops are per-rock (ABRockTops): the rock is picked
+    ///   from the column below when the cell is written and never changes after.
     ///   3. roof-holding edifice below -> AB_WallTop    (buildable, NOT walkable): walls,
     ///      doors, columns, natural rock - things a structure can stand on
     ///   4. otherwise                 -> AB_OpenAir
@@ -119,7 +122,7 @@ namespace AsAboveSoBelow
         {
             return t != null
                 && (t == ABDefOf.AB_OpenAir
-                    || t == ABDefOf.AB_RoofSurface
+                    || ABBands.IsRooftop(t)
                     || t == ABDefOf.AB_WallTop);
         }
 
@@ -199,11 +202,8 @@ namespace AsAboveSoBelow
         /// walls like that. SyncAbove re-derives such a cell despite CarriesOwnStructure,
         /// because re-deriving can only give it ground back, never take any away.
         ///
-        /// ⚠ NOT LINKS. A stair or ramp footprint on open air has its own repair
-        /// (RepairAfterLoad restores it to AB_RoofSurface). Re-deriving it here first would
-        /// resolve it from the link below - an unroofed door that holds roof, so AB_WallTop,
-        /// which is impassable - and the landing repair, which only touches open air, would
-        /// then leave the staircase standing on ground nobody can walk on.
+        /// Not links: re-deriving a stair or ramp footprint would resolve it from the link
+        /// below, an unroofed door that holds roof, so AB_WallTop, which is impassable.
         /// </summary>
         private static bool StrandedWall(Map map, IntVec3 target, TerrainDef current)
         {
@@ -328,11 +328,25 @@ namespace AsAboveSoBelow
             {
                 return; // generated summit, or a floor laid on ground that is not ours
             }
+            TerrainDef want;
             if (CarriesOwnStructure(map, target) && !StrandedWall(map, target, current))
             {
-                return; // the band's own mass, a built structure, or a link footprint
+                // The band's own mass, a built structure, or a link footprint keeps its ground.
+                // One exception: a rooftop under a structure follows the roof below when that
+                // roof changes kind (a collapsed thin rock roof rebuilt as a constructed roof),
+                // since both kinds are walkable ground. Not on a link footprint.
+                if (!ABBands.IsRooftop(current) || target.GetEdifice(map) is Building_ABStairs2)
+                {
+                    return;
+                }
+                want = Resolve(map, below, current);
+                if (ABBands.IsRooftop(want) && want != current)
+                {
+                    WriteDerived(map, target, want);
+                }
+                return;
             }
-            TerrainDef want = Resolve(map, below);
+            want = Resolve(map, below, current);
             if (want == null || want == current)
             {
                 return;
@@ -375,13 +389,29 @@ namespace AsAboveSoBelow
             return roof != null && (!roof.isNatural || roof == RoofDefOf.RoofRockThin);
         }
 
-        private static TerrainDef Resolve(Map map, IntVec3 below)
+        /// <param name="current">The derived layer now at the target, so a thin rock rooftop
+        /// already there keeps its rock.</param>
+        private static TerrainDef Resolve(Map map, IntVec3 below, TerrainDef current)
         {
             RoofDef roofDef = map.roofGrid.RoofAt(below);
             bool flag = ABOrbitRules.ProjectsUpperLevel(map, below);
             if (IsRooftopRoof(roofDef))
             {
-                return flag ? ABDefOf.AB_RoofSurface : ABDefOf.AB_OpenAir;
+                if (!flag)
+                {
+                    return ABDefOf.AB_OpenAir;
+                }
+                if (roofDef != RoofDefOf.RoofRockThin)
+                {
+                    return ABDefOf.AB_RoofSurface;
+                }
+                // The rock is chosen once, when the rooftop is written. Mining or building in
+                // the column below fires this sync too and must not change it.
+                if (ABRockTops.IsThinRockRooftop(current))
+                {
+                    return current;
+                }
+                return ABBands.RooftopFor(roofDef, LiveRock(map, below));
             }
 
             if (roofDef != null)
@@ -391,7 +421,7 @@ namespace AsAboveSoBelow
                     return ABDefOf.AB_RoofSurface;
                 }
 
-                return ABDefOf.AB_MountainTop;
+                return ABRockTops.MountainTopOf(LiveRock(map, below));
             }
 
             // ⚠ ROOF-HOLDING ONLY, NOT EVERY IMPASSABLE BUILDING (#21 follow-up). Any
@@ -408,6 +438,13 @@ namespace AsAboveSoBelow
             return ABDefOf.AB_OpenAir;
         }
 
+        /// <summary>The rock of a top written in play: the rock in the column below, else the
+        /// map's default rock.</summary>
+        private static ThingDef LiveRock(Map map, IntVec3 below)
+        {
+            return ABRockTops.RockBelow(map, below) ?? ABRockTops.DefaultRock(map);
+        }
+
         /// <summary>Every cell a multi-cell building covers.</summary>
         public static void SyncAbove(Map map, CellRect rect)
         {
@@ -421,10 +458,8 @@ namespace AsAboveSoBelow
         /// Probe support: replays SyncAbove's gates over <paramref name="below"/> WITHOUT
         /// acting, and names the one that decided the outcome.
         ///
-        /// Same rationale as SectionLayer_ABMountainCap.DebugCapFillInfo: when a report says
-        /// "the floor above did not change", the answer is one of eight gates and guessing
-        /// which costs a test cycle each time. Mirrors SyncAbove line for line - if that
-        /// method gains a gate, this one must too, or the probe starts lying.
+        /// When a report says "the floor above did not change", this names the gate that
+        /// stopped it. Mirrors SyncAbove; a gate added there must be added here.
         /// </summary>
         internal static string DebugSyncInfo(Map map, IntVec3 below)
         {
@@ -477,13 +512,25 @@ namespace AsAboveSoBelow
             }
             else if (CarriesOwnStructure(map, target))
             {
-                return sb.Append(" -> STOP: target carries its own structure (roof=")
+                sb.Append(" (carries its own structure: roof=")
                     .Append(map.roofGrid.RoofAt(target)?.defName ?? "none")
                     .Append(" edifice=")
-                    .Append(target.GetEdifice(map)?.def?.defName ?? "none").Append(")")
-                    .ToString();
+                    .Append(target.GetEdifice(map)?.def?.defName ?? "none").Append(")");
+                if (!ABBands.IsRooftop(current) || target.GetEdifice(map) is Building_ABStairs2)
+                {
+                    return sb.Append(" -> STOP: target carries its own structure").ToString();
+                }
+                TerrainDef swap = Resolve(map, below, current);
+                sb.Append(" want=").Append(swap != null ? swap.defName : "null");
+                if (!ABBands.IsRooftop(swap) || swap == current)
+                {
+                    return sb.Append(" -> STOP: rooftop under a structure only follows a change of rooftop kind")
+                        .ToString();
+                }
+                return sb.Append(" -> WOULD WRITE ").Append(swap.defName)
+                    .Append(" (rooftop under a structure follows the roof below)").ToString();
             }
-            TerrainDef want = Resolve(map, below);
+            TerrainDef want = Resolve(map, below, current);
             sb.Append(" want=").Append(want != null ? want.defName : "null");
             if (want == null || want == current)
             {
@@ -497,151 +544,6 @@ namespace AsAboveSoBelow
             return sb.Append(" -> WOULD WRITE ").Append(want.defName).ToString();
         }
 
-        /// <summary>
-        /// REPAIR, once per map load, for damage the pre-fix resolver already baked in.
-        ///
-        /// The resolver fix stops the map getting worse; it cannot undo what is already in
-        /// the saved terrain grid, and the damage compounded on every load. A colony that
-        /// has been reloaded a few times has its sky mass already rewritten to AB_WallTop
-        /// and its stair landings already dissolved, so without this the fix reads as "no
-        /// change" to the only people who reported the bug.
-        ///
-        /// ⚠ DELIBERATELY TWO NARROW TRANSITIONS, NOT A RE-DERIVE. Re-running Resolve over
-        /// the whole band would be the obvious sweep and it is the wrong one: it cannot tell
-        /// generated summit from derived, it would happily rewrite terrain the player laid,
-        /// and any future disagreement between the two resolvers would then be applied to
-        /// every existing save at once. These two rules can only ever move a cell back to a
-        /// state the generator itself produces:
-        ///
-        ///   1. AB_WallTop whose cell one Slot below has a natural roof -> roof-derived terrain.
-        ///      A player's wall never has a natural roof over it, so player-made wall tops
-        ///      are outside the rule by construction.
-        ///   2. AB_OpenAir on or beside a link in a sky band -> AB_RoofSurface, over exactly
-        ///      the rect CarveLanding carved.
-        ///
-        /// Idempotent, so running it on every load (including a brand new colony, where it
-        /// finds nothing) is safe. Returns the number of cells repaired.
-        /// </summary>
-        public static int RepairAfterLoad(Map map, ABBandMap bands)
-        {
-            if (map == null || bands == null || !bands.Banded)
-            {
-                return 0;
-            }
-            TerrainGrid grid = map.terrainGrid;
-            RoofGrid roofs = map.roofGrid;
-            int slot = bands.Slot;
-            int mass = 0;
-            int landing = 0;
-            int backfilled = 0;
-
-            // ---- 1. the band's own mass, turned see-through by the old precedence -------
-            for (int band = bands.surfaceBand + 1; band < bands.bandCount; band++)
-            {
-                foreach (IntVec3 c in bands.RectOfBand(band))
-                {
-                    if (!c.InBounds(map) || grid.TerrainAt(c) != ABDefOf.AB_WallTop)
-                    {
-                        continue;
-                    }
-                    IntVec3 below = new IntVec3(c.x, c.y, c.z - slot);
-                    if (!below.InBounds(map) || bands.InGutter(below))
-                    {
-                        continue;
-                    }
-                    RoofDef roof = roofs.RoofAt(below);
-                    if (roof == null || !roof.isNatural)
-                        continue;
-
-                    if (roof == RoofDefOf.RoofRockThin)
-                    {
-                        if (!ABOrbitRules.ProjectsUpperLevel(map, below))
-                            continue;
-
-                        grid.SetTerrain(c, ABDefOf.AB_RoofSurface);
-                    }
-                    else
-                    {
-                        grid.SetTerrain(c, ABDefOf.AB_MountainTop);
-                    }
-                    mass++;
-                }
-            }
-
-            // ---- 2. stair landings dissolved out from under their own link -------------
-            // Walked from the LINKS, not by sweeping cells: a landing is defined by the
-            // building that carved it, and there are a handful of links against ~180k cells.
-            List<Thing> buildings =
-                map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial);
-            for (int i = 0; i < buildings.Count; i++)
-            {
-                if (!(buildings[i] is Building_ABStairs2 link) || !link.Spawned)
-                {
-                    continue;
-                }
-                int band = bands.BandOf(link.Position);
-                if (band <= bands.surfaceBand)
-                {
-                    continue; // only sky landings are AB_RoofSurface; basements got Gravel
-                }
-                CellRect bandRect = bands.RectOfBand(band);
-                // ⚠ THE LINK'S OWN FOOTPRINT AND NOT ONE CELL MORE, AND THIS LINE IS THE
-                // PERSISTENT HALF OF THE "UNREMOVABLE LANDING" REPORT. While this restored
-                // an expanded core, trimming the ring worked - until the next load, which
-                // silently put it back. A repair pass that re-creates what the player just
-                // deliberately removed is indistinguishable from the removal not working,
-                // and it is worse than the live protection it mirrored because no in-game
-                // action can outlast it.
-                //
-                // Restoring the footprint itself is still right: a link standing in open air
-                // is a genuinely broken state that no player action can produce or repair,
-                // and CarriesOwnStructure already refuses to dissolve those same cells, so
-                // the repair and the live rule now agree exactly.
-                CellRect core = link.OccupiedRect().ClipInsideMap(map);
-                foreach (IntVec3 c in core)
-                {
-                    if (c.InBounds(map) && bandRect.Contains(c)
-                        && grid.TerrainAt(c) == ABDefOf.AB_OpenAir)
-                    {
-                        grid.SetTerrain(c, ABDefOf.AB_RoofSurface);
-                        landing++;
-                    }
-                }
-
-                // ---- 3. roof-backing for landings that predate §45 ---------------------
-                // Legacy platforms were terrain magic with NO roof beneath - unremovable by
-                // any player tool. Laying RoofConstructed under every standing platform
-                // cell converts an old save to the roof-backed model in one idempotent
-                // pass; from then on the sync derives the platform from the roof and the
-                // no-roof designator below is the remove tool. SetRoof fires the sync
-                // postfix, which re-derives the cell to the platform it already is.
-                CellRect apron = Building_ABStairs2.LandingApron(map, link.OccupiedRect(), link.def);
-                foreach (IntVec3 c in apron)
-                {
-                    if (!c.InBounds(map) || !bandRect.Contains(c)
-                        || grid.TerrainAt(c) != ABDefOf.AB_RoofSurface)
-                    {
-                        continue;
-                    }
-                    IntVec3 below = new IntVec3(c.x, c.y, c.z - slot);
-                    if (below.InBounds(map) && !bands.InGutter(below)
-                        && roofs.RoofAt(below) == null)
-                    {
-                        roofs.SetRoof(below, RoofDefOf.RoofConstructed);
-                        backfilled++;
-                    }
-                }
-            }
-
-            if (mass > 0 || landing > 0 || backfilled > 0)
-            {
-                Log.Message(ABLog.Tag + " V2: sky-sync repair on map " + map.uniqueID + " - "
-                    + mass + " wall tops repaired, " + landing
-                    + " landing cell(s) restored to rooftop, " + backfilled
-                    + " landing roof(s) backfilled below platforms.");
-            }
-            return mass + landing + backfilled;
-        }
         internal static CellRect SyncRectFor(Building ed)
         {
             CellRect result = ed.OccupiedRect();

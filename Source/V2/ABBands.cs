@@ -247,6 +247,24 @@ namespace AsAboveSoBelow
             return t != null && (t == ABDefOf.AB_OpenAir || t == ABDefOf.AB_WallTop);
         }
 
+        /// <summary>A rooftop: the walkable top of a roof on the level below, built
+        /// (AB_RoofSurface) or thin rock (generic or per-rock thin rock rooftop). Use this, not
+        /// a comparison with one def, wherever any rooftop is meant.</summary>
+        public static bool IsRooftop(TerrainDef t)
+        {
+            return t != null && (t == ABDefOf.AB_RoofSurface || ABRockTops.IsThinRockRooftop(t));
+        }
+
+        /// <summary>The rooftop terrain for a roof below: the thin rock rooftop of
+        /// <paramref name="rock"/> over thin rock (generic when the rock is null), AB_RoofSurface
+        /// over anything else.</summary>
+        public static TerrainDef RooftopFor(RoofDef roofBelow, ThingDef rock)
+        {
+            return roofBelow == RimWorld.RoofDefOf.RoofRockThin
+                ? ABRockTops.ThinRockRooftopOf(rock)
+                : ABDefOf.AB_RoofSurface;
+        }
+
         /// <summary>
         /// True when the cell holds its own floor-covering building (a wall, say), so the
         /// cursor should point at that building and not through it at the level below.

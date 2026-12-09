@@ -35,7 +35,7 @@ namespace AsAboveSoBelow
     /// cell is open air the whole way to the viewed band - ABShaft.ColumnOpen, the same
     /// predicate the ballistics use, one copy (§14). Over a wide gap that is the full flight
     /// in real time; where the ceiling is solid the round is hidden, which is true. Roofs
-    /// come free: a roof on a lower level writes AB_RoofSurface into the band above it, so
+    /// come free: a roof on a lower level writes a rooftop terrain into the band above it, so
     /// the open-air test already refuses to see through them.
     ///
     /// (The first version drew case C only within the opening's mouth, on the argument that

@@ -215,4 +215,10 @@ You can turn this back off at any time; existing colonies keep the size they wer
   <!-- Transit clips: stairs / ladder / elevator crossing animations. -->
   <AB_TransitAnim>Transit animations</AB_TransitAnim>
   <AB_TransitAnimTip>Pawns take a moment to cross between levels instead of blinking across. They walk into the stairwell and sink out of sight, then climb out of the matching stairwell on the far level, facing the way they are travelling. Stairs take about 1.3 seconds, a grand staircase 1.5, a ladder 1.9, and an elevator longer the further it rides. Off: the instant hop, with no clip and no delay.</AB_TransitAnimTip>
+
+  <!-- Per-rock mountain tops and thin rock rooftops. {0} is the rock's label. -->
+  <AB_MountainTopRockLabel>{0} mountain top</AB_MountainTopRockLabel>
+  <AB_MountainTopRockDesc>The unbroken {0} top of the mountain mass below. Nothing grows up here, but floors can be laid over it.</AB_MountainTopRockDesc>
+  <AB_ThinRockRooftopRockLabel>thin {0} rooftop</AB_ThinRockRooftopRockLabel>
+  <AB_ThinRockRooftopRockDesc>The bare {0} top of a thin rock roof on the level below. Sturdy enough to walk on and build on.</AB_ThinRockRooftopRockDesc>
 </LanguageData>

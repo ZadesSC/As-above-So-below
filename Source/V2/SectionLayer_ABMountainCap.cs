@@ -32,8 +32,8 @@ namespace AsAboveSoBelow
     ///    into the atlas' near-untextured mask-15 tile - "square gray instead
     ///    of rock" - because the interior tile only reads as rock next to its
     ///    edge tiles.
-    ///  - Per-cell rock type: mined floors via their leave-terrain -> rock def map;
-    ///    bare cells from the nearest standing rock wall; map-rock fallback.
+    ///  - Per-cell rock type: a per-rock mountain top's own rock (ABRockTops), a mined
+    ///    floor's rock, else the map's default rock (a generic mountain top).
     ///
     /// Historical: fog-material fills, solid color fills, and rim decal tiling all
     /// preceded this and were overruled by playtest reference photos (runs 12-17).
@@ -67,6 +67,7 @@ namespace AsAboveSoBelow
             int terrain = 0;
             terrain = MaxQ(terrain, TerrainDefOf.Soil?.graphic?.MatSingle);
             terrain = MaxQ(terrain, ABDefOf.AB_RoofSurface?.graphic?.MatSingle);
+            terrain = MaxQ(terrain, ABDefOf.AB_ThinRockRooftop?.graphic?.MatSingle);
             terrain = MaxQ(terrain, ABDefOf.AB_MountainTop?.graphic?.MatSingle);
             terrain = MaxQ(terrain, TerrainDefOf.MetalTile?.graphic?.MatSingle);
             terrain = MaxQ(terrain, TerrainDefOf.WoodPlankFloor?.graphic?.MatSingle);
@@ -99,60 +100,6 @@ namespace AsAboveSoBelow
                 q = m.shader.renderQueue;
             }
             return q >= 500 ? Mathf.Max(current, q) : current;
-        }
-
-        /// <summary>Probe support: names the fill branch and material the cap
-        /// layer would use at one cell, plus the queue relationship against
-        /// the cap terrain underlay - so a "wrong look" report pins the
-        /// failing stage (branch choice, variant harvest, tint, or queue
-        /// inversion) without guesswork.</summary>
-        internal static string DebugCapFillInfo(Map sky, Map ground, IntVec3 c)
-        {
-            try
-            {
-                EnsureQueue();
-                ThingDef rock = GroundRockAt(ground, c) ?? FallbackRock(sky);
-                Graphic g = LiveGraphicFor(rock);
-                System.Text.StringBuilder sb = new System.Text.StringBuilder();
-                sb.Append("fill: rock=").Append(rock?.defName ?? "null")
-                    .Append(" graphic=").Append(g?.GetType().Name ?? "null")
-                    .Append(" drawSize=").Append(g != null ? g.drawSize.ToString() : "-");
-                if (g is Graphic_Linked)
-                {
-                    Material baseMat = AtlasBaseFor(rock);
-                    sb.Append(" branch=atlas baseMat=")
-                        .Append(baseMat != null ? baseMat.name : "NULL");
-                }
-                else
-                {
-                    Material[] variants = VariantsFor(rock);
-                    if (variants != null)
-                    {
-                        Material chosen = variants[StableCellIndex(c, variants.Length)];
-                        Material clone = QueueClone(chosen);
-                        sb.Append(" branch=variant count=").Append(variants.Length)
-                            .Append(" mat=").Append(chosen != null ? chosen.name : "NULL")
-                            .Append(" shader=").Append(chosen != null && chosen.shader != null ? chosen.shader.name : "-")
-                            .Append(" color=").Append(chosen != null ? chosen.color.ToString() : "-")
-                            .Append(" cloneQueue=").Append(clone != null ? clone.renderQueue : -1);
-                    }
-                    else
-                    {
-                        Material flat = AtlasBaseFor(rock);
-                        sb.Append(" branch=FALLBACK-FLAT mat=")
-                            .Append(flat != null ? flat.name : "NULL");
-                    }
-                }
-                Material capMat = ABDefOf.AB_MountainTop?.graphic?.MatSingle;
-                sb.Append(" lowQueue=").Append(lowQueue)
-                    .Append(" capTerrainQueue=").Append(capMat != null ? capMat.renderQueue : -1)
-                    .Append(" guard=").Append(ABGuard.On(ABGuard.Rendering) ? "on" : "OFF");
-                return sb.ToString();
-            }
-            catch (System.Exception e)
-            {
-                return "fill probe failed: " + e.Message;
-            }
         }
 
         private static readonly AccessTools.FieldRef<Graphic_Linked, Graphic> SubGraphicRef =
@@ -518,17 +465,14 @@ namespace AsAboveSoBelow
             {
                 EnsureQueue();
                 TerrainGrid terrainGrid = map.terrainGrid;
-                TerrainDef aB_MountainTop = ABDefOf.AB_MountainTop;
                 ABBandMap aBBandMap = ABBands.CompOf(map);
                 if (aBBandMap == null || !aBBandMap.Banded)
                 {
                     return;
                 }
 
-                Map ground = map;
-                IntVec3 intVec = new IntVec3(0, 0, -aBBandMap.Slot);
                 int surfaceBand = aBBandMap.surfaceBand;
-                ThingDef thingDef = FallbackRock(map);
+                ThingDef thingDef = ABRockTops.DefaultRock(map);
                 float y = AltitudeLayer.FloorEmplacement.AltitudeFor();
                 bool flag = false;
                 foreach (IntVec3 item in section.CellRect)
@@ -541,12 +485,12 @@ namespace AsAboveSoBelow
                     TerrainDef terrainDef = terrainGrid.TerrainAt(item);
                     if (ABBands.ShowsBelow(terrainDef))
                     {
-                        flag |= EmitDropShadowFan(map, terrainGrid, aB_MountainTop, item);
+                        flag |= EmitDropShadowFan(map, terrainGrid, item);
                         continue;
                     }
 
                     bool flag2 = ABMinedRockLookup.TryGetMinedRockDef(terrainDef, out var _);
-                    if (terrainDef != aB_MountainTop && !flag2)
+                    if (!ABRockTops.IsMountainTop(terrainDef) && !flag2)
                     {
                         continue;
                     }
@@ -557,24 +501,24 @@ namespace AsAboveSoBelow
                         continue;
                     }
 
-                    ThingDef thingDef2 = GroundRockAt(ground, item + intVec) ?? thingDef;
-                    int num = ((CliffFaceDepth > 0) ? FaceDepthAt(map, aBBandMap, terrainGrid, aB_MountainTop, item, CliffFaceDepth) : (-1));
+                    ThingDef thingDef2 = ABRockTops.DrawRock(map, terrainDef);
+                    int num = ((CliffFaceDepth > 0) ? FaceDepthAt(map, aBBandMap, terrainGrid, item, CliffFaceDepth) : (-1));
                     Color32 color = ((num >= 0) ? FaceShade(num, northEdge: false) : White);
                     Color32 color2 = ((num >= 0) ? FaceShade(num, northEdge: true) : White);
-                    bool flag3 = Linked(map, terrainGrid, aB_MountainTop, item + IntVec3.North);
-                    bool flag4 = Linked(map, terrainGrid, aB_MountainTop, item + IntVec3.East);
-                    bool flag5 = Linked(map, terrainGrid, aB_MountainTop, item + IntVec3.South);
-                    bool flag6 = Linked(map, terrainGrid, aB_MountainTop, item + IntVec3.West);
-                    bool flag7 = Linked(map, terrainGrid, aB_MountainTop, item + IntVec3.North + IntVec3.West);
-                    bool flag8 = Linked(map, terrainGrid, aB_MountainTop, item + IntVec3.North + IntVec3.East);
-                    bool flag9 = Linked(map, terrainGrid, aB_MountainTop, item + IntVec3.South + IntVec3.West);
-                    bool flag10 = Linked(map, terrainGrid, aB_MountainTop, item + IntVec3.South + IntVec3.East);
+                    bool flag3 = Linked(map, terrainGrid, item + IntVec3.North);
+                    bool flag4 = Linked(map, terrainGrid, item + IntVec3.East);
+                    bool flag5 = Linked(map, terrainGrid, item + IntVec3.South);
+                    bool flag6 = Linked(map, terrainGrid, item + IntVec3.West);
+                    bool flag7 = Linked(map, terrainGrid, item + IntVec3.North + IntVec3.West);
+                    bool flag8 = Linked(map, terrainGrid, item + IntVec3.North + IntVec3.East);
+                    bool flag9 = Linked(map, terrainGrid, item + IntVec3.South + IntVec3.West);
+                    bool flag10 = Linked(map, terrainGrid, item + IntVec3.South + IntVec3.East);
                     Graphic graphic = LiveGraphicFor(thingDef2);
                     bool flag11 = LedgeRockTile && graphic is Graphic_Linked && AtlasBaseFor(thingDef2) != null;
                     bool flag12 = !flag11 || !CornerFillersEnabled;
                     if (flag11 && !(flag3 & flag4 & flag5 & flag6 & flag7 & flag8 & flag9 & flag10))
                     {
-                        flag12 = !SectionLayer_ABRockRootFill.Enabled || !SectionLayer_ABRockRootFill.TryPickLedgeGround(map, aBBandMap, terrainGrid, aB_MountainTop, item, out var _, out var _, out var _);
+                        flag12 = !SectionLayer_ABRockRootFill.Enabled || !SectionLayer_ABRockRootFill.TryPickLedgeGround(map, aBBandMap, terrainGrid, item, out var _, out var _, out var _);
                     }
 
                     if (flag12)
@@ -665,13 +609,13 @@ namespace AsAboveSoBelow
         /// stops the atlas from drawing its wall lip + black outline toward the
         /// plateau (run-44 "reads like a wall" feedback); the meadow fade fan
         /// supplies the soft transition instead.</summary>
-        internal static bool Linked(Map map, TerrainGrid grid, TerrainDef cap, IntVec3 c)
+        internal static bool Linked(Map map, TerrainGrid grid, IntVec3 c)
         {
             if (!c.InBounds(map))
             {
                 return true;
             }
-            if (IsMassCell(map, grid, cap, c))
+            if (IsMassCell(map, grid, c))
             {
                 return true;
             }
@@ -699,11 +643,11 @@ namespace AsAboveSoBelow
             {
                 return true;
             }
-            // Rooftops abut the mass where a constructed roof below meets the mountain:
+            // Rooftops abut the mass where a built or thin rock roof below meets the mountain:
             // the roof tile fades into the ledge (Hard-edged, so its fade clone gets a
             // TerrainFadeRough shader swap in FadeCloneFor) instead of ending in a hard
             // line + atlas lip.
-            if (t == ABDefOf.AB_RoofSurface)
+            if (ABBands.IsRooftop(t))
             {
                 return true;
             }
@@ -809,17 +753,16 @@ namespace AsAboveSoBelow
                 return false;
             }
 
-            TerrainDef aB_MountainTop = ABDefOf.AB_MountainTop;
             bool flag2 = false;
             bool flag3 = false;
             bool flag4 = false;
             for (int j = 0; j < 8; j++)
             {
                 IntVec3 c2 = c + GenAdj.AdjacentCells[j];
-                if (c2.InBounds(map) && !IsMassCell(map, grid, aB_MountainTop, c2))
+                if (c2.InBounds(map) && !IsMassCell(map, grid, c2))
                 {
                     TerrainDef terrainDef = grid.TerrainAt(c2);
-                    if (terrainDef == ABDefOf.AB_RoofSurface)
+                    if (ABBands.IsRooftop(terrainDef))
                     {
                         flag3 = true;
                     }
@@ -853,7 +796,7 @@ namespace AsAboveSoBelow
                     }
                 }
 
-                if (!flag5 && (!StoneBorderRule || !((terrainDef2 == ABDefOf.AB_RoofSurface) ? (flag4 | flag2) : (flag2 | flag3))))
+                if (!flag5 && (!StoneBorderRule || !(ABBands.IsRooftop(terrainDef2) ? (flag4 | flag2) : (flag2 | flag3))))
                 {
                     Material material = FadeClone(map.terrainGrid.GetMaterial(terrainDef2, polluted: false, null));
                     if (!(material == null))
@@ -905,16 +848,16 @@ namespace AsAboveSoBelow
         /// The fan shape self-composes without the double-multiply overlaps hand-built
         /// corner strips would produce.
         /// </summary>
-        private bool EmitDropShadowFan(Map map, TerrainGrid grid, TerrainDef cap, IntVec3 c)
+        private bool EmitDropShadowFan(Map map, TerrainGrid grid, IntVec3 c)
         {
-            bool n = MassNeighbor(map, grid, cap, c + IntVec3.North);
-            bool s = MassNeighbor(map, grid, cap, c + IntVec3.South);
-            bool e = MassNeighbor(map, grid, cap, c + IntVec3.East);
-            bool w = MassNeighbor(map, grid, cap, c + IntVec3.West);
-            bool sw = MassNeighbor(map, grid, cap, c + IntVec3.South + IntVec3.West);
-            bool nw = MassNeighbor(map, grid, cap, c + IntVec3.North + IntVec3.West);
-            bool ne = MassNeighbor(map, grid, cap, c + IntVec3.North + IntVec3.East);
-            bool se = MassNeighbor(map, grid, cap, c + IntVec3.South + IntVec3.East);
+            bool n = MassNeighbor(map, grid, c + IntVec3.North);
+            bool s = MassNeighbor(map, grid, c + IntVec3.South);
+            bool e = MassNeighbor(map, grid, c + IntVec3.East);
+            bool w = MassNeighbor(map, grid, c + IntVec3.West);
+            bool sw = MassNeighbor(map, grid, c + IntVec3.South + IntVec3.West);
+            bool nw = MassNeighbor(map, grid, c + IntVec3.North + IntVec3.West);
+            bool ne = MassNeighbor(map, grid, c + IntVec3.North + IntVec3.East);
+            bool se = MassNeighbor(map, grid, c + IntVec3.South + IntVec3.East);
             if (!(n | s | e | w | sw | nw | ne | se))
             {
                 return false;
@@ -925,9 +868,9 @@ namespace AsAboveSoBelow
             return true;
         }
 
-        private static bool MassNeighbor(Map map, TerrainGrid grid, TerrainDef cap, IntVec3 n)
+        private static bool MassNeighbor(Map map, TerrainGrid grid, IntVec3 n)
         {
-            return n.InBounds(map) && IsMassCell(map, grid, cap, n);
+            return n.InBounds(map) && IsMassCell(map, grid, n);
         }
 
         /// <summary>
@@ -969,7 +912,7 @@ namespace AsAboveSoBelow
         /// not part of a face band. Gutter cells never count as a drop, so no phantom
         /// face appears along the band seam.</summary>
         private static int FaceDepthAt(Map map, ABBandMap bands, TerrainGrid grid,
-            TerrainDef cap, IntVec3 c, int maxDepth)
+            IntVec3 c, int maxDepth)
         {
             for (int d = 0; d < maxDepth; d++)
             {
@@ -982,7 +925,7 @@ namespace AsAboveSoBelow
                 {
                     return d;
                 }
-                if (!IsMassCell(map, grid, cap, probe))
+                if (!IsMassCell(map, grid, probe))
                 {
                     return -1;
                 }
@@ -992,7 +935,7 @@ namespace AsAboveSoBelow
 
         /// <summary>A cell continues the mass when it holds natural rock (wall) or is
         /// itself an open mass cell (cap terrain or mined floor).</summary>
-        internal static bool IsMassCell(Map map, TerrainGrid grid, TerrainDef cap, IntVec3 c)
+        internal static bool IsMassCell(Map map, TerrainGrid grid, IntVec3 c)
         {
             Building ed = map.edificeGrid[c];
             if (ed != null
@@ -1001,81 +944,7 @@ namespace AsAboveSoBelow
                 return true;
             }
             TerrainDef t = grid.TerrainAt(c);
-            return t == cap || ABMinedRockLookup.TryGetMinedRockDef(t, out _);
-        }
-
-        /// <summary>The GROUND map's rock def at (or beside) the column: the standing
-        /// mountain rock below, else the nearest one within a cardinal step, else the
-        /// leave-terrain of a mined ground cell. Regen-time reads only.</summary>
-        private static ThingDef GroundRockAt(Map ground, IntVec3 c)
-        {
-            if (ground == null || ground.Disposed || !c.InBounds(ground))
-            {
-                return null;
-            }
-            Building ed = ground.edificeGrid[c];
-            if (IsHostStone(ed?.def))
-            {
-                return ed.def;
-            }
-            if (ABMinedRockLookup.TryGetMinedRockDef(ground.terrainGrid.TerrainAt(c), out ThingDef mined))
-            {
-                return mined;
-            }
-            IntVec3[] adj = GenAdj.AdjacentCells;
-            for (int i = 0; i < adj.Length; i++)
-            {
-                IntVec3 n = c + adj[i];
-                if (!n.InBounds(ground))
-                {
-                    continue;
-                }
-                Building nEd = ground.edificeGrid[n];
-                if (IsHostStone(nEd?.def))
-                {
-                    return nEd.def;
-                }
-            }
-            return null;
-        }
-
-        /// <summary>
-        /// Host STONE only - never an ore, and never a rock without generated rough
-        /// terrain.
-        ///
-        /// Ore is embedded IN stone: the mountain top above a vein is that host stone,
-        /// not the vein. More importantly `TerrainDefGenerator_Stone.ImpliedTerrainDefs`
-        /// only builds the `_Rough` / `_RoughHewn` terrains for
-        /// `isNaturalRock &amp;&amp; !isResourceRock`, so **ore defs have a null
-        /// `building.naturalTerrain`**. Typing a cell from an ore therefore left the
-        /// field underlay with no terrain material to draw and fell through to an atlas
-        /// fallback that rendered the whole sheet per cell - the "compacted steel looks
-        /// like text" report. Requiring naturalTerrain here makes that unrepresentable
-        /// rather than merely unlikely.
-        /// </summary>
-        private static bool IsHostStone(ThingDef def)
-        {
-            return def != null && def.mineable && def.building != null
-                && !def.building.isResourceRock && def.building.naturalTerrain != null;
-        }
-
-        private static ThingDef FallbackRock(Map map)
-        {
-            try
-            {
-                // §99.A: every rock that can appear on ANY band, not just the tile's list.
-                // Once bands carry their own stone, a band rock missing from this set would
-                // render the cap with no material at all (rule 34).
-                foreach (ThingDef rock in ABBandRocks.AllRocksOnMap(map))
-                {
-                    return rock;
-                }
-            }
-            catch
-            {
-                // world data unavailable mid-gen
-            }
-            return ThingDefOf.Granite;
+            return ABRockTops.IsMountainTop(t) || ABMinedRockLookup.TryGetMinedRockDef(t, out _);
         }
 
         /// <summary>Dev A/B switch (debug action "AB: toggle cap corner fillers"):
@@ -1172,57 +1041,6 @@ namespace AsAboveSoBelow
 
         private static readonly Color32 ClearWhite = new Color32(byte.MaxValue, byte.MaxValue, byte.MaxValue, 0);
 
-        /// <summary>The rock def of a MASS cell - one whose edifice is mineable or natural
-        /// rock. Null for everything else, which is what keeps this off open ground.
-        ///
-        /// Deliberately NOT <c>ABMinedRockLookup</c>: that maps a mined FLOOR back to the
-        /// rock that produced it, and an undug mass cell has no mined floor to map.</summary>
-        private static ThingDef MassRockAt(Map map, IntVec3 c)
-        {
-            if (map == null || !c.InBounds(map))
-            {
-                return null;
-            }
-            ThingDef d = map.edificeGrid[c]?.def;
-            if (d != null && (d.mineable || (d.building != null && d.building.isNaturalRock)))
-            {
-                return d; // undug ground mountain: the rock wall itself
-            }
-            // ⚠ SKY-BAND MASS HAS NO EDIFICE AT ALL.
-            //
-            // A carved sky level's mountain is AB_MountainTop TERRAIN; there is no rock wall
-            // to find, because the rock LOOK is supplied entirely by the cap drawing into
-            // that band's own mesh. An edifice-only test therefore returns null for exactly
-            // the cells that produced "+2 does not show the rock ledge of +1".
-            //
-            // Type it the way the cap itself does - from the band one Slot below - so the
-            // stone matches what the level beneath is made of and a column stays consistent
-            // as the player climbs.
-            if (map.terrainGrid.TerrainAt(c) == ABDefOf.AB_MountainTop)
-            {
-                ABBandMap bands = ABBands.CompOf(map);
-                if (bands != null && bands.Banded && bands.Slot > 0)
-                {
-                    return GroundRockAt(map, c + new IntVec3(0, 0, -bands.Slot))
-                        ?? FallbackRock(map);
-                }
-            }
-            return null;
-        }
-
-        /// <summary>Does the mass CONTINUE into this cell, in the link-mask sense? Off-map
-        /// counts as linked - vanilla rock carries the MapEdge link flag and the cap's own
-        /// <see cref="Linked"/> says the same - so a mountain running off the map edge does
-        /// not draw a phantom lip along it.</summary>
-        private static bool MassLinked(Map map, IntVec3 c)
-        {
-            if (map == null || !c.InBounds(map))
-            {
-                return true;
-            }
-            return MassRockAt(map, c) != null;
-        }
-
         /// <summary>Vanilla Printer_Plane tilts every plane: the north (z+) verts
         /// sit +0.01 higher, giving deterministic overlap at row seams. Without it,
         /// horizontal seam dashes appear at cell bottoms (run-19).</summary>
@@ -1251,11 +1069,6 @@ namespace AsAboveSoBelow
             sub.tris.Add(vi + 2);
             sub.tris.Add(vi + 3);
         }
-        internal static int MassMaskForProbe(Map map, IntVec3 c)
-        {
-            return (MassLinked(map, c + IntVec3.North) ? 1 : 0) | (MassLinked(map, c + IntVec3.East) ? 2 : 0) | (MassLinked(map, c + IntVec3.South) ? 4 : 0) | (MassLinked(map, c + IntVec3.West) ? 8 : 0);
-        }
-
         internal static void AddInteriorTileWithFillers(LayerSubMesh sub, Map map, IntVec3 c, float y, Color32 color)
         {
             if (sub == null || map == null)
@@ -1282,7 +1095,7 @@ namespace AsAboveSoBelow
                 return null;
             }
 
-            ThingDef rockDef = GroundRockAt(map, ledge + new IntVec3(0, 0, -bands.Slot)) ?? FallbackRock(map);
+            ThingDef rockDef = ABRockTops.DrawRock(map, map.terrainGrid.TerrainAt(ledge));
             if (!(LiveGraphicFor(rockDef) is Graphic_Linked))
             {
                 return null;

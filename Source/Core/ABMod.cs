@@ -18,6 +18,7 @@ namespace AsAboveSoBelow
             // Before defs load (HarmonyBoot runs only after startup): the planned-landing defs for each landing
             // size are generated alongside vanilla's implied defs.
             ABPlannedLandingDefs.Register();
+            ABRockTopsBoot.Register();
         }
 
         public override string SettingsCategory() => "As above, So below";
