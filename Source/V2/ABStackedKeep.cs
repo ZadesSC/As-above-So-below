@@ -763,11 +763,6 @@ namespace AsAboveSoBelow
                 Release(e);
                 e.dirty = false;
                 e.liveOnly = false;
-                if (refreshPeriod > 0f)
-                {
-                    e.duePeriod = refreshPeriod;
-                    e.nextDue = NextDue(e, now);
-                }
                 int n = layers.Count;
                 e.layerCount = n;
                 if (e.candidate == null || e.candidate.Length != n)
