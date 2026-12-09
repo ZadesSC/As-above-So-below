@@ -94,8 +94,6 @@ namespace AsAboveSoBelow
             /// <summary>The part drawn this frame, in 0..1 from the bottom left.</summary>
             public Vector4 drawn;
             public int width, height;
-            /// <summary>The world rectangle the image shows: the view moved to its floor.</summary>
-            public float centreX, centreZ, halfW, halfH;
             public int lastUsed = -100;
             /// <summary>Frames in flight that use the image. Taken on the main thread when a
             /// frame is captured, dropped on the render thread when the frame retires.</summary>
@@ -137,8 +135,8 @@ namespace AsAboveSoBelow
             }
         }
 
-        /// <summary>Brightness of a floor's image as drawn into the floor above it. Images
-        /// nest, so a floor k levels down ends up at this to the power k.</summary>
+        /// <summary>Brightness per level down: a floor k levels below the viewed one is drawn
+        /// at this to the power k.</summary>
         public static float TintPerLevel
         {
             get
@@ -394,10 +392,6 @@ namespace AsAboveSoBelow
                     CellRect wide = reach.ExpandedBy(4);
                     wide.ClipInsideRect(r);
                     r = wide;
-                    img.centreX = camPos.x;
-                    img.centreZ = camPos.z + dz;
-                    img.halfW = halfW;
-                    img.halfH = halfH;
                     PassRect = r;
                     InBandPass = true;
                     ABStackedWaylith.BeginFloor(b);

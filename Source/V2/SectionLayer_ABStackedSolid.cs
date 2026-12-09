@@ -9,8 +9,9 @@ namespace AsAboveSoBelow
     /// Stacked rendering's coverage for solid cells. Floors are layered by the alpha their
     /// draws leave, and terrain drawn with blending off writes whatever alpha its texture and
     /// colour give, which can be under 1. This layer sets the alpha to 1 over every cell that
-    /// does not show the floor below, and leaves the colour alone (AB_StackedSolid). Open-air
-    /// cells and wall tops get nothing, so what overhangs them keeps its own coverage.
+    /// does not show the floor below, and leaves the colour alone (AB_StackedSolid). Gutter
+    /// cells and cells whose terrain shows the floor below (ABBands.ShowsBelow) get nothing,
+    /// so what overhangs them keeps its own coverage.
     ///
     /// One quad per run of solid cells in a row. Built from this floor's own terrain only.
     /// </summary>

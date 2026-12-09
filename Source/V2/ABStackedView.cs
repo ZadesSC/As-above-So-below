@@ -553,8 +553,9 @@ namespace AsAboveSoBelow
             }
 
             /// <summary>Under the size lock: one image per frame slot, each pointed to by its
-            /// texture. A resize replaces the images; the old ones are released by the engine
-            /// once the frames using them are done.</summary>
+            /// texture. A resize frees the old images at once (RenderTexture.Resize), as the host
+            /// frees its own scene targets in the same rebuild, which the window runs with the
+            /// device idle.</summary>
             private void Size(int w, int h)
             {
                 mine.EnsureSized(slots, w, h);
