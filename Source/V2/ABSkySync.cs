@@ -25,7 +25,8 @@ namespace AsAboveSoBelow
     /// guard. False comments outlive their truth window; date them or delete them.)
     ///
     /// THE RULE, in precedence order, applied to the cell one Slot above `below`:
-    ///   1. constructed or thin rock roof below -> AB_RoofSurface (buildable AND walkable)
+    ///   1. constructed or thin rock roof below -> a rooftop (buildable AND walkable):
+    ///      AB_ThinRockRooftop over thin rock, AB_RoofSurface over a built roof (#68)
     ///   2. natural roof below        -> AB_MountainTop (mountain mass)
     ///   3. roof-holding edifice below -> AB_WallTop    (buildable, NOT walkable): walls,
     ///      doors, columns, natural rock - things a structure can stand on
@@ -119,7 +120,7 @@ namespace AsAboveSoBelow
         {
             return t != null
                 && (t == ABDefOf.AB_OpenAir
-                    || t == ABDefOf.AB_RoofSurface
+                    || ABBands.IsRooftop(t)
                     || t == ABDefOf.AB_WallTop);
         }
 
@@ -378,7 +379,7 @@ namespace AsAboveSoBelow
             bool flag = ABOrbitRules.ProjectsUpperLevel(map, below);
             if (IsRooftopRoof(roofDef))
             {
-                return flag ? ABDefOf.AB_RoofSurface : ABDefOf.AB_OpenAir;
+                return flag ? ABBands.RooftopFor(roofDef) : ABDefOf.AB_OpenAir;
             }
 
             if (roofDef != null)

@@ -101,7 +101,8 @@ namespace AsAboveSoBelow
             ABBandScope.terrainRefusedOutOfBand = 0;
             ABBandScope.terrainRefusedVoid = 0;
             ABBandScope.terrainRefusedWaterAtDrop = 0;
-            ABBandScope.terrainRefusedCapOrRoof = 0;
+            ABBandScope.terrainRefusedMountainTopOrRooftop = 0;
+            ABBandBiomeTerrain.Reset();
             ABBandMutators.workersRun = 0;
             if (map == null || bands == null || !bands.Banded)
             {
@@ -157,7 +158,7 @@ namespace AsAboveSoBelow
                     }
                 }
 
-                lastSummary = stepsRun + " genstep run(s), " + ABBandMutators.workersRun + " mutator run(s), " + ABBandBiomeTerrain.cellsPainted + " biome terrain cell(s) on " + ABBandBiomeTerrain.bandsPainted + " band(s), " + thingsPlaced + " thing(s), " + plantsPlaced + " plant(s), " + ABBandScope.airRejections + " open-air cell(s) refused, " + ABBandScope.roofRejections + " rooftop spawn(s) refused, terrain writes refused: " + ABBandScope.terrainRefusedVoid + " void / " + ABBandScope.terrainRefusedOutOfBand + " out-of-band / " + ABBandScope.terrainRefusedWaterAtDrop + " water-at-drop / " + ABBandScope.terrainRefusedCapOrRoof + " mountain top or rooftop";
+                lastSummary = stepsRun + " genstep run(s), " + ABBandMutators.workersRun + " mutator run(s), " + ABBandBiomeTerrain.cellsPainted + " biome terrain cell(s) on " + ABBandBiomeTerrain.bandsPainted + " band(s), " + thingsPlaced + " thing(s), " + plantsPlaced + " plant(s), " + ABBandScope.airRejections + " open-air cell(s) refused, " + ABBandScope.roofRejections + " rooftop spawn(s) refused, terrain writes refused: " + ABBandScope.terrainRefusedVoid + " void / " + ABBandScope.terrainRefusedOutOfBand + " out-of-band / " + ABBandScope.terrainRefusedWaterAtDrop + " water-at-drop / " + ABBandScope.terrainRefusedMountainTopOrRooftop + " mountain top or rooftop";
                 ABLog.Dev("Band dressing complete: " + lastSummary + ".");
                 ABGroundOnly.AuditBands(map, bands);
             }
