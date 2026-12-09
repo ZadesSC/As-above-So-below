@@ -260,9 +260,13 @@ namespace AsAboveSoBelow
 
         /// <summary>Every TerrainDef field of the generic def as it stands after XML patches, so a
         /// patch on the generic def reaches the per-rock ones. Lists are copied, not shared.
-        /// Identity, load state and caches are reset; the caller sets the per-rock identity.</summary>
-        private static void CopyFrom(TerrainDef template, ABRockTopTerrainDef d)
+        /// Load state and caches are reset; the caller sets the per-rock identity.
+        /// shortHash, index and debugRandomId are reset only on a new def: a def reused on hot
+        /// reload keeps them, as vanilla's hot reload does, since nothing assigns them again and
+        /// saves key terrain by short hash.</summary>
+        private static void CopyFrom(TerrainDef template, ABRockTopTerrainDef d, bool reused)
         {
+            ushort shortHash = d.shortHash, index = d.index, debugRandomId = d.debugRandomId;
             for (System.Type t = typeof(TerrainDef); t != null && t != typeof(object); t = t.BaseType)
             {
                 foreach (FieldInfo f in t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
@@ -280,11 +284,20 @@ namespace AsAboveSoBelow
                     f.SetValue(d, value);
                 }
             }
-            d.shortHash = 0;
-            d.index = ushort.MaxValue;
+            if (reused)
+            {
+                d.shortHash = shortHash;
+                d.index = index;
+                d.debugRandomId = debugRandomId;
+            }
+            else
+            {
+                d.shortHash = 0;
+                d.index = ushort.MaxValue;
+                d.debugRandomId = (ushort)Rand.RangeInclusive(0, 65535);
+            }
             d.generated = false;
             d.fileName = null;
-            d.debugRandomId = (ushort)Rand.RangeInclusive(0, 65535);
             d.blueprintDef = null;
             d.installBlueprintDef = null;
             d.frameDef = null;
@@ -306,10 +319,11 @@ namespace AsAboveSoBelow
             string prefix, string labelKey, string descKey, bool hotReload)
         {
             string defName = prefix + rock.defName;
-            ABRockTopTerrainDef d = hotReload
-                ? DefDatabase<TerrainDef>.GetNamedSilentFail(defName) as ABRockTopTerrainDef ?? new ABRockTopTerrainDef()
-                : new ABRockTopTerrainDef();
-            CopyFrom(template, d);
+            ABRockTopTerrainDef existing = hotReload
+                ? DefDatabase<TerrainDef>.GetNamedSilentFail(defName) as ABRockTopTerrainDef
+                : null;
+            ABRockTopTerrainDef d = existing ?? new ABRockTopTerrainDef();
+            CopyFrom(template, d, existing != null);
             d.defName = defName;
             d.topKind = kind;
             d.rock = rock;
