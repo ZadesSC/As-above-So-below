@@ -1054,10 +1054,10 @@ public sealed class ThinRoofRebuildScenario : Rwtf.Scenario
 //
 //   aasb.rock-tops-hot-reload  In Setup, on the generated map, records every per-rock top's short hash and how many
 //                              cells of each are on the map, then queues PlayDataLoader.HotReloadDefs() (the API
-//                              behind the dev action). The framework waits for queued long events before warm-up, so
-//                              the hot reload finishes before Assert and before the framework writes its save. Assert
-//                              checks the hot reload ran and the hashes are unchanged, nonzero and unique among
-//                              terrain defs; the save then happens after the hot reload. After the reload the same
+//                              behind the dev action). The hot reload runs a few frames into warm-up, long before
+//                              Assert and the framework's save. Assert's marker check proves it has run; Assert
+//                              also checks the hashes are unchanged, nonzero and unique among terrain defs, so the
+//                              save that follows is written after a completed hot reload. After the reload the same
 //                              hashes and the count of each per-rock top on the map must hold. Saves key terrain by
 //                              short hash, so a reset hash breaks the save. Same fixture and parameters as
 //                              aasb.mountain-rim.
