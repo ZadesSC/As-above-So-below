@@ -606,6 +606,11 @@ public sealed class StackedRender : Rwtf.Scenario
     /// snow, pollution and roofs.</summary>
     void Lay(Func<IntVec3, int, TerrainDef> terrain)
     {
+        // Roofs go first: destroying a wall under a roof marks that roof to collapse, and the collapse would
+        // take the roof the next layout sets on the same cell.
+        foreach (IntVec3 p in CellRect.CenteredOn(bug, 4))
+            for (int k = -1; k < ups; k++)
+                m.roofGrid.SetRoof(Up(p, k), null);
         foreach (IntVec3 p in CellRect.CenteredOn(bug, 4))
             for (int k = -1; k < ups; k++)
             {
@@ -613,7 +618,6 @@ public sealed class StackedRender : Rwtf.Scenario
                 foreach (Thing t in q.GetThingList(m).ToList()) if (!t.Destroyed && (t.def.destroyable || t is Pawn)) t.Destroy(DestroyMode.Vanish);
                 if (m.snowGrid.GetDepth(q) > 0f) m.snowGrid.SetDepth(q, 0);
                 if (ModsConfig.BiotechActive && q.IsPolluted(m)) m.pollutionGrid.SetPolluted(q, false, silent: true);
-                m.roofGrid.SetRoof(q, null);
             }
         foreach (IntVec3 p in CellRect.CenteredOn(bug, 4))
             for (int k = -1; k < ups; k++)
@@ -1013,7 +1017,7 @@ public sealed class StackedRender : Rwtf.Scenario
     void AddBugs()
     {
         if (ups < 3) return;
-        // Dev has no thin rock rooftop terrain (edges-stack adds AB_ThinRockRooftop); its rock top is AB_MountainTop.
+        // Before #68 there is no thin rock rooftop terrain and the rock top is AB_MountainTop.
         TerrainDef thin = DefDatabase<TerrainDef>.GetNamedSilentFail("AB_ThinRockRooftop") ?? ABDefOf.AB_MountainTop, top = ABDefOf.AB_MountainTop, air = ABDefOf.AB_OpenAir, soil = TerrainDefOf.Soil;
         var paints = DefDatabase<ColorDef>.AllDefs.Where(d => d.colorType == ColorType.Structure).OrderBy(d => d.color.r - d.color.b).ToList();
         IntVec3 g = Up(bug, -1), one = bug, two = Up(bug, 1), three = Up(bug, 2);
