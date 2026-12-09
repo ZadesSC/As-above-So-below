@@ -328,11 +328,25 @@ namespace AsAboveSoBelow
             {
                 return; // generated summit, or a floor laid on ground that is not ours
             }
+            TerrainDef want;
             if (CarriesOwnStructure(map, target) && !StrandedWall(map, target, current))
             {
-                return; // the band's own mass, a built structure, or a link footprint
+                // The band's own mass, a built structure, or a link footprint keeps its ground.
+                // One exception: a rooftop under a structure follows the roof below when that
+                // roof changes kind (a collapsed thin rock roof rebuilt as a constructed roof),
+                // since both kinds are walkable ground. Not on a link footprint.
+                if (!ABBands.IsRooftop(current) || target.GetEdifice(map) is Building_ABStairs2)
+                {
+                    return;
+                }
+                want = Resolve(map, below, current);
+                if (ABBands.IsRooftop(want) && want != current)
+                {
+                    WriteDerived(map, target, want);
+                }
+                return;
             }
-            TerrainDef want = Resolve(map, below, current);
+            want = Resolve(map, below, current);
             if (want == null || want == current)
             {
                 return;
