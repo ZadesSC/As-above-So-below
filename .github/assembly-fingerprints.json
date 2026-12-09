@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "a058d26e8d732f16b6b06171a18260e1c175cd6b030a5f81dba052af6bbb2925",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "28d9acbbb4978cd8828701d89495ddbb3b6797434b3103a70eb2319900fc87fa",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -97,7 +97,7 @@
     "Source/V2/ABBandScope.cs": "54b56c3b6dccd4a05544233ea4b3fd2a11f37e5e26af798bf690acf7d41146fe",
     "Source/V2/ABBandSectionBiome.cs": "38443df6114d703c9e82062c1f8de192b0e0bbe28464fc2cc9b88c84afc2b282",
     "Source/V2/ABBandSenses.cs": "a32243806e4483078988b30012c60717f438f25a992c3f5eccb36fa51f1b4638",
-    "Source/V2/ABBandView.cs": "920653b93c75c18196b9b6712ff3ab7e69a37a0a0c510746f67348d584e3bc28",
+    "Source/V2/ABBandView.cs": "a462f6f37f90fa57f54cbce517dae8ffb9637e6b1e27c0470f2389738407b7ae",
     "Source/V2/ABBandWander.cs": "33442e8d304f568e5fe2974ca7fb52eeeb89e1650cefd2b9025d1ec923e602ed",
     "Source/V2/ABBandWeather.cs": "d0787e43432f30a9a9f8b7d64fe82ce6c3186919217da7d98de80443d0cee767",
     "Source/V2/ABBandedGeneration.cs": "ae8269b5188add770362047c8daa5855587470081e24b223d8c1e2280f7b21e7",
