@@ -3096,12 +3096,19 @@ public sealed class StackedRender : Rwtf.Scenario
                 string id = "probe-" + p.name + "-up" + k;
                 StackedPixels.Image kept = null;
                 int keptBefore = 0, keptAt = 0; string off = "";
-                CellRect area = CellRect.FromLimits(bug.x + 1, bug.z - 4, bug.x + 4, bug.z + 4).MovedBy(step.ToIntVec2 * (kk - 1));
+                // One cell inside the laid square: plants just outside it sway into its edge cells.
+                CellRect area = CellRect.FromLimits(bug.x + 1, bug.z - 3, bug.x + 3, bug.z + 3).MovedBy(step.ToIntVec2 * (kk - 1));
                 Add(new StackedStep
                 {
                     name = id + "-warm", band = s0 + kk, centre = Up(bug, kk - 1), size = 11f, settle = Math.Max(20, p.settle), shot = false,
                     // The refresh off: these test the checks, not the refresh.
-                    pre = () => { ABStackedWaylith.Keep = true; ABMod.Settings.lowerFloorRefreshSeconds = 0f; Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : lvl == 1 ? (o.x <= 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir); },
+                    pre = () =>
+                    {
+                        ABStackedWaylith.Keep = true; ABMod.Settings.lowerFloorRefreshSeconds = 0f;
+                        Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : lvl == 1 ? (o.x <= 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir);
+                        // Wild animals would wander through the sampled cells between the two pictures.
+                        foreach (Pawn a in m.mapPawns.AllPawnsSpawned.Where(a => a.Faction == null && a.RaceProps.Animal).ToList()) a.Destroy(DestroyMode.Vanish);
+                    },
                     post = () => keptBefore = KeptNow(),
                 });
                 Add(new StackedStep
@@ -3493,7 +3500,9 @@ public sealed class StackedRender : Rwtf.Scenario
         });
         // Panning in stretches shorter than the period: at 1 s, the view leaves the marker across each of
         // its section's due times and comes back between them (about 0.75 s on, 0.25 s away), three times.
-        IntVec3 away = Up(at, 1);
+        // Away: 45 cells across on the same floor, so neither the view nor its one-cell margin reaches
+        // the marker's section (the sites differ from run to run).
+        IntVec3 away = new IntVec3(bug.x < m.Size.x / 2 ? bug.x + 45 : bug.x - 45, 0, bug.z);
         var visits = new List<StackedPixels.Image>();
         var visitAt = new List<double>();
         var awayDrawn = new List<bool>();
