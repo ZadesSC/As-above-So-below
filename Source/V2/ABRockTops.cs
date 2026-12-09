@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using RimWorld;
 using Verse;
@@ -257,6 +258,50 @@ namespace AsAboveSoBelow
             ABLog.Dev("Per-rock tops: " + rocks.Count + " rock(s), " + (rocks.Count * 2) + " terrain def(s).");
         }
 
+        /// <summary>Every TerrainDef field of the generic def as it stands after XML patches, so a
+        /// patch on the generic def reaches the per-rock ones. Lists are copied, not shared.
+        /// Identity, load state and caches are reset; the caller sets the per-rock identity.</summary>
+        private static void CopyFrom(TerrainDef template, ABRockTopTerrainDef d)
+        {
+            for (System.Type t = typeof(TerrainDef); t != null && t != typeof(object); t = t.BaseType)
+            {
+                foreach (FieldInfo f in t.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                {
+                    if (f.IsInitOnly)
+                    {
+                        continue;
+                    }
+                    object value = f.GetValue(template);
+                    if (value is System.Collections.IList list && value.GetType().IsGenericType
+                        && value.GetType().GetGenericTypeDefinition() == typeof(List<>))
+                    {
+                        value = System.Activator.CreateInstance(value.GetType(), list);
+                    }
+                    f.SetValue(d, value);
+                }
+            }
+            d.shortHash = 0;
+            d.index = ushort.MaxValue;
+            d.generated = false;
+            d.fileName = null;
+            d.debugRandomId = (ushort)Rand.RangeInclusive(0, 65535);
+            d.blueprintDef = null;
+            d.installBlueprintDef = null;
+            d.frameDef = null;
+            d.graphic = BaseContent.BadGraphic;
+            d.graphicPolluted = BaseContent.BadGraphic;
+            d.uiIcon = BaseContent.BadTex;
+            d.uiIconMaterial = null;
+            d.stuffUiIcons = null;
+            d.waterDepthMaterial = null;
+            d.bridgePropsLoopGraphic = BaseContent.BadGraphic;
+            d.bridgePropsRightGraphic = BaseContent.BadGraphic;
+            d.spaceBridgePropsLoopGraphic = BaseContent.BadGraphic;
+            d.spaceBridgePropsRightGraphic = BaseContent.BadGraphic;
+            typeof(BuildableDef).GetField("placeWorkersInstantiatedInt", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(d, null);
+            typeof(Def).GetField("cachedLabelCap", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(d, default(TaggedString));
+        }
+
         private static ABRockTopTerrainDef Make(TerrainDef template, ABRockTopKind kind, ThingDef rock,
             string prefix, string labelKey, string descKey, bool hotReload)
         {
@@ -264,38 +309,13 @@ namespace AsAboveSoBelow
             ABRockTopTerrainDef d = hotReload
                 ? DefDatabase<TerrainDef>.GetNamedSilentFail(defName) as ABRockTopTerrainDef ?? new ABRockTopTerrainDef()
                 : new ABRockTopTerrainDef();
+            CopyFrom(template, d);
             d.defName = defName;
             d.topKind = kind;
             d.rock = rock;
             d.label = labelKey.Translate(rock.label).Resolve();
             d.description = descKey.Translate(rock.label).Resolve();
             d.modContentPack = ABMod.ModContent ?? template.modContentPack;
-            // Everything else comes from the generic def, after XML patches.
-            d.texturePath = template.texturePath;
-            d.color = template.color;
-            d.edgeType = template.edgeType;
-            d.renderPrecedence = template.renderPrecedence;
-            d.layerable = template.layerable;
-            d.passability = template.passability;
-            d.pathCost = template.pathCost;
-            d.fertility = template.fertility;
-            d.affordances = template.affordances != null ? new List<TerrainAffordanceDef>(template.affordances) : null;
-            d.statBases = template.statBases != null ? new List<StatModifier>(template.statBases) : null;
-            d.tags = template.tags != null ? new List<string>(template.tags) : null;
-            d.modExtensions = template.modExtensions != null ? new List<DefModExtension>(template.modExtensions) : null;
-            d.holdSnowOrSand = template.holdSnowOrSand;
-            d.natural = template.natural;
-            d.categoryType = template.categoryType;
-            d.avoidWander = template.avoidWander;
-            d.dontRender = template.dontRender;
-            d.supportsRock = template.supportsRock;
-            d.changeable = template.changeable;
-            d.filthAcceptanceMask = template.filthAcceptanceMask;
-            d.canBePolluted = template.canBePolluted;
-            d.pollutedTexturePath = template.pollutedTexturePath;
-            d.pollutionOverlayTexturePath = template.pollutionOverlayTexturePath;
-            d.pollutionShaderType = template.pollutionShaderType;
-            d.pollutionColor = template.pollutionColor;
             // Pinned to TerrainDef: inferred from the subclass it would land in a database
             // nothing reads.
             DefGenerator.AddImpliedDef<TerrainDef>(d, hotReload);
