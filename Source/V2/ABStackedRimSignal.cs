@@ -6,12 +6,12 @@ using Verse;
 namespace AsAboveSoBelow
 {
     /// <summary>
-    /// Each floor is drawn from its own sections, so a change on a floor repaints nothing on
-    /// the floors above, except the rim art (SectionLayer_ABMountainCap,
-    /// SectionLayer_ABRockRootFill). That art reads the cells next to its own and the floor
-    /// below them, so a terrain, building, fog or roof change is sent up to every floor that
-    /// can see it, to every section within <see cref="RimReach"/> cells of the column, with a
-    /// flag (AB_StackedRim) only that art listens to.
+    /// The rim art (SectionLayer_ABMountainCap, SectionLayer_ABRockRootFill) reads cells up to
+    /// <see cref="RimReach"/> away on its own floor, and the floor below them. Vanilla dirties
+    /// only the sections of a changed cell and its neighbours, so a terrain, building, fog or
+    /// roof change is sent, with a flag (AB_StackedRim) only that art listens to, to every
+    /// section within reach of the cell on its own floor and of its column on every floor above
+    /// that can see it.
     /// </summary>
     [HarmonyPatch(typeof(MapDrawer), nameof(MapDrawer.MapMeshDirty),
         new Type[] { typeof(IntVec3), typeof(ulong), typeof(bool), typeof(bool) })]
@@ -22,8 +22,9 @@ namespace AsAboveSoBelow
 
         private static bool sending;
 
-        /// <summary>How far from a column the rim art reads: a ledge cell samples its eight
-        /// neighbours' columns, and the mountain cap's rock lookup their neighbours.</summary>
+        /// <summary>How far from a cell the rim art reads: a ledge cell samples its eight
+        /// neighbours' columns, and the rim's fades ask whether a neighbour is a rim tile, which
+        /// reads that neighbour's neighbours.</summary>
         private const int RimReach = 2;
 
         public static int StackedMirrors;
@@ -65,10 +66,13 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            ulong flag = (ulong)ABDefOf.AB_StackedRim;
             sending = true;
             try
             {
+                if (fromBand > bands.surfaceBand)
+                {
+                    DirtyAround(map, bands, loc, fromBand);
+                }
                 for (int b = fromBand + 1; b < bands.bandCount; b++)
                 {
                     IntVec3 above = bands.Translate(loc, b);
@@ -76,13 +80,7 @@ namespace AsAboveSoBelow
                     {
                         break;
                     }
-                    // A custom flag dirties only the cell's own section, so each section the
-                    // reach touches is named: the rect's corners cover them all.
-                    CellRect r = CellRect.CenteredOn(above, RimReach).ClipInsideMap(map).ClipInsideRect(bands.RectOfBand(b));
-                    map.mapDrawer.MapMeshDirty(new IntVec3(r.minX, 0, r.minZ), flag);
-                    map.mapDrawer.MapMeshDirty(new IntVec3(r.minX, 0, r.maxZ), flag);
-                    map.mapDrawer.MapMeshDirty(new IntVec3(r.maxX, 0, r.minZ), flag);
-                    map.mapDrawer.MapMeshDirty(new IntVec3(r.maxX, 0, r.maxZ), flag);
+                    DirtyAround(map, bands, above, b);
                     StackedMirrors++;
                     // Floors further up see this cell only through open air here.
                     if (!AnyOpenAround(map, bands, above))
@@ -95,6 +93,19 @@ namespace AsAboveSoBelow
             {
                 sending = false;
             }
+        }
+
+        /// <summary>Every section within <see cref="RimReach"/> of <paramref name="c"/> on its
+        /// floor. A custom flag dirties only the cell's own section, so each section the reach
+        /// touches is named: the rect's corners cover them all.</summary>
+        private static void DirtyAround(Map map, ABBandMap bands, IntVec3 c, int band)
+        {
+            ulong flag = (ulong)ABDefOf.AB_StackedRim;
+            CellRect r = CellRect.CenteredOn(c, RimReach).ClipInsideMap(map).ClipInsideRect(bands.RectOfBand(band));
+            map.mapDrawer.MapMeshDirty(new IntVec3(r.minX, 0, r.minZ), flag);
+            map.mapDrawer.MapMeshDirty(new IntVec3(r.minX, 0, r.maxZ), flag);
+            map.mapDrawer.MapMeshDirty(new IntVec3(r.maxX, 0, r.minZ), flag);
+            map.mapDrawer.MapMeshDirty(new IntVec3(r.maxX, 0, r.maxZ), flag);
         }
 
         /// <summary>Whether any cell of the 3x3 around <paramref name="c"/> shows the floor
