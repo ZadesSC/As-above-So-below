@@ -341,7 +341,8 @@ namespace AsAboveSoBelow
                 int ticks = pod.ticksToImpact - 1;
                 if (flight.nextUpperBand < 0)
                 {
-                    // Saves from before the flight cursor use the current flight time.
+                    // A pod spawned before play started (the game's starting drop pods) has no cursor yet;
+                    // start it from the time left.
                     int levelsRemaining = Math.Max(0, ticks - LandingRoofTicks) / ABSkyfallerRelay.PassThroughTicksPerLevel;
                     flight.nextUpperBand = Math.Min(bands.bandCount - 1, landing + levelsRemaining + 1);
                 }
