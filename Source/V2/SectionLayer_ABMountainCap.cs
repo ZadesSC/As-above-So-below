@@ -265,6 +265,37 @@ namespace AsAboveSoBelow
 
         private readonly bool[] fanCovered = new bool[9];
 
+        /// <summary><see cref="IsDropSide"/> for the section and two cells around it, filled once per
+        /// regeneration.</summary>
+        private bool[] drops;
+
+        private CellRect dropRect;
+
+        private void FillDrops(Map map)
+        {
+            dropRect = section.CellRect.ExpandedBy(2);
+            int size = dropRect.Width * dropRect.Height;
+            if (drops == null || drops.Length < size)
+            {
+                drops = new bool[size];
+            }
+            int i = 0;
+            for (int z = dropRect.minZ; z <= dropRect.maxZ; z++)
+            {
+                for (int x = dropRect.minX; x <= dropRect.maxX; x++)
+                {
+                    drops[i++] = IsDropSide(map, new IntVec3(x, 0, z));
+                }
+            }
+        }
+
+        private bool DropAt(Map map, IntVec3 c)
+        {
+            return dropRect.Contains(c)
+                ? drops[(c.z - dropRect.minZ) * dropRect.Width + (c.x - dropRect.minX)]
+                : IsDropSide(map, c);
+        }
+
         public override void Regenerate()
         {
             ClearSubMeshes(MeshParts.All);
@@ -285,16 +316,17 @@ namespace AsAboveSoBelow
                 TerrainGrid grid = map.terrainGrid;
                 float y = Altitude;
                 bool emitted = false;
+                FillDrops(map);
                 foreach (IntVec3 cell in section.CellRect)
                 {
                     if (!CapSurfaceAt(map, bands, cell, out RimSurface surface))
                     {
                         continue;
                     }
-                    bool n = Linked(map, cell + IntVec3.North);
-                    bool e = Linked(map, cell + IntVec3.East);
-                    bool s = Linked(map, cell + IntVec3.South);
-                    bool w = Linked(map, cell + IntVec3.West);
+                    bool n = !DropAt(map, cell + IntVec3.North);
+                    bool e = !DropAt(map, cell + IntVec3.East);
+                    bool s = !DropAt(map, cell + IntVec3.South);
+                    bool w = !DropAt(map, cell + IntVec3.West);
                     int mask = (n ? 1 : 0) | (e ? 2 : 0) | (s ? 4 : 0) | (w ? 8 : 0);
                     if (mask == 15)
                     {
@@ -323,10 +355,10 @@ namespace AsAboveSoBelow
                     {
                         continue;
                     }
-                    bool nw = Linked(map, cell + IntVec3.North + IntVec3.West);
-                    bool ne = Linked(map, cell + IntVec3.North + IntVec3.East);
-                    bool sw = Linked(map, cell + IntVec3.South + IntVec3.West);
-                    bool se = Linked(map, cell + IntVec3.South + IntVec3.East);
+                    bool nw = !DropAt(map, cell + IntVec3.North + IntVec3.West);
+                    bool ne = !DropAt(map, cell + IntVec3.North + IntVec3.East);
+                    bool sw = !DropAt(map, cell + IntVec3.South + IntVec3.West);
+                    bool se = !DropAt(map, cell + IntVec3.South + IntVec3.East);
                     LayerSubMesh tileMesh = GetSubMesh(tile);
                     AddQuad(tileMesh, cell.x, cell.z, cell.x + 1, cell.z + 1, y);
                     emitted = true;
@@ -711,6 +743,19 @@ namespace AsAboveSoBelow
         /// </summary>
         private bool EmitRimRockFade(Map map, ABBandMap bands, IntVec3 c, float y)
         {
+            // A rim tile beside c needs a drop beside it, so within two cells of c.
+            bool near = false;
+            for (int dx = -2; dx <= 2 && !near; dx++)
+            {
+                for (int dz = -2; dz <= 2 && !near; dz++)
+                {
+                    near = DropAt(map, new IntVec3(c.x + dx, 0, c.z + dz));
+                }
+            }
+            if (!near)
+            {
+                return false;
+            }
             bool[] rim = rimNeighbours ?? (rimNeighbours = new bool[8]);
             bool[] polluted = rimNeighboursPolluted ?? (rimNeighboursPolluted = new bool[8]);
             bool[] group = rimGroup ?? (rimGroup = new bool[8]);
@@ -719,7 +764,8 @@ namespace AsAboveSoBelow
             for (int k = 0; k < 8; k++)
             {
                 IntVec3 n = c + FadeOffsets[k];
-                rim[k] = IsRimTileCell(map, bands, n);
+                rim[k] = (DropAt(map, n + IntVec3.North) || DropAt(map, n + IntVec3.East) || DropAt(map, n + IntVec3.South)
+                    || DropAt(map, n + IntVec3.West)) && IsRimTileCell(map, bands, n);
                 rocks[k] = null;
                 polluted[k] = false;
                 if (!rim[k])
