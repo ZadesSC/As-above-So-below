@@ -644,6 +644,35 @@ public sealed class RockTopsScenario : Rwtf.Scenario
         if (!RT.PerRock)
             return;
 
+        // The per-rock defs carry the generic def's settings as patched. With patchProbe=1 the mod under test also
+        // holds Tests/TestDefs/RockTopsPatch.xml in its Patches folder, which sets isPaintable and takeFootprints on
+        // both generic defs (both false in our XML).
+        bool probe = c.Parameter("patchProbe", "0") == "1";
+        var mismatch = new List<string>();
+        int perRock = 0;
+        foreach (TerrainDef t in DefDatabase<TerrainDef>.AllDefs)
+        {
+            if (RT.IsGeneric(t) || !(RT.IsMountainTop(t) || RT.IsThin(t)))
+                continue;
+            perRock++;
+            TerrainDef g = RT.Named(RT.IsThin(t) ? "AB_ThinRockRooftop" : "AB_MountainTop");
+            if (t.isPaintable != g.isPaintable || t.takeFootprints != g.takeFootprints || t.passability != g.passability
+                || t.pathCost != g.pathCost || t.renderPrecedence != g.renderPrecedence || t.texturePath != g.texturePath
+                || !t.affordances.SequenceEqual(g.affordances) || t.affordances == g.affordances)
+                mismatch.Add(t.defName);
+        }
+        c.Event("rock-tops-template", new { probe, perRock, mismatch,
+            genericPaintable = new[] { RT.Named("AB_MountainTop").isPaintable, RT.Named("AB_ThinRockRooftop").isPaintable },
+            genericFootprints = new[] { RT.Named("AB_MountainTop").takeFootprints, RT.Named("AB_ThinRockRooftop").takeFootprints } });
+        c.Check("every per-rock top carries its generic def's settings (own list copies)", perRock > 0 && mismatch.Count == 0,
+            new { perRock, mismatch = mismatch.Take(12).ToArray() });
+        if (probe)
+            c.Check("the test patch reached the generic defs and every per-rock top",
+                RT.Named("AB_MountainTop").isPaintable && RT.Named("AB_ThinRockRooftop").isPaintable
+                && RT.Named("AB_MountainTop").takeFootprints && RT.Named("AB_ThinRockRooftop").takeFootprints
+                && DefDatabase<TerrainDef>.AllDefs.Where(t => !RT.IsGeneric(t) && (RT.IsMountainTop(t) || RT.IsThin(t)))
+                    .All(t => t.isPaintable && t.takeFootprints));
+
         // ---- generation census ----
         int tops = 0, generic = 0, wallOk = 0, wallBad = 0, belowOk = 0, belowBad = 0, bandPick = 0, oreWall = 0;
         var rocks = new SortedDictionary<string, int>(StringComparer.Ordinal);
@@ -743,16 +772,21 @@ public sealed class RockTopsScenario : Rwtf.Scenario
                 if (!(t is Pawn)) t.Destroy();
             tg.SetTerrain(x, TerrainDefOf.Soil);
         }
-        ThingDef granite = ThingDefOf.Granite;
-        ThingDef other = DefDatabase<ThingDef>.AllDefs.FirstOrDefault(d => d != granite && d.mineable && d.building != null
-            && d.building.isNaturalRock && !d.building.isResourceRock && d.building.naturalTerrain != null
-            && !RT.IsGeneric(RT.ThinOf(d)));
+        // The plot's rock differs from the map's default rock, so a rooftop that wrongly re-picked its rock
+        // after the rock is mined (soil left, no rock near) would show the default rock instead.
+        ThingDef dfltRock = RT.DefaultRock(map);
+        var topRocks = DefDatabase<ThingDef>.AllDefs.Where(d => d.mineable && d.building != null && d.building.isNaturalRock
+            && !d.building.isResourceRock && d.building.naturalTerrain != null && !RT.IsGeneric(RT.ThinOf(d)))
+            .OrderBy(d => d.defName, StringComparer.Ordinal).ToList();
+        ThingDef granite = topRocks.First(d => d != dfltRock);
+        ThingDef other = topRocks.First(d => d != granite && d != dfltRock);
+        c.Event("rock-tops-live-rocks", new { plot = granite.defName, other = other.defName, dflt = dfltRock?.defName });
         IntVec3 rockCell = new IntVec3(origin.x + 2, 0, origin.z + 2);
         CellRect thinPlot = CellRect.CenteredOn(rockCell, 1);
         GenSpawn.Spawn(granite, rockCell, map);
         foreach (IntVec3 x in thinPlot) map.roofGrid.SetRoof(x, RoofDefOf.RoofRockThin);
         TerrainDef thinG = RT.ThinOf(granite);
-        c.Check("a thin rock roof over granite writes the granite thin rock rooftop",
+        c.Check("a thin rock roof over the plot rock writes that rock's thin rock rooftop",
             thinPlot.Cells.All(x => tg.TerrainAt(Up(x)) == thinG), thinPlot.Cells.Select(x => RT.Name(tg.TerrainAt(Up(x)))).Distinct().ToArray());
 
         // The column below changes; the rooftop keeps its rock.
@@ -764,7 +798,7 @@ public sealed class RockTopsScenario : Rwtf.Scenario
         GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), wallBelow, map).SetFaction(Faction.OfPlayer);
         tg.SetTerrain(rockCell + IntVec3.West, TerrainDefOf.WoodPlankFloor);
         ABSkySync.SyncAbove(map, rockCell + IntVec3.West);
-        c.Check("mining the granite, putting another rock there, building and flooring below keep the granite rooftop",
+        c.Check("mining the plot rock (soil left, default rock differs), putting another rock there, building and flooring below keep its rooftop",
             afterMine == thinG.defName && afterOther == thinG.defName && tg.TerrainAt(Up(wallBelow)) == thinG
             && tg.TerrainAt(Up(rockCell + IntVec3.West)) == thinG,
             new { afterMine, afterOther, other = other?.defName, wall = RT.Name(tg.TerrainAt(Up(wallBelow))),
@@ -794,9 +828,117 @@ public sealed class RockTopsScenario : Rwtf.Scenario
             RT.DrawRock(map, RT.Named("AB_MountainTop")) == dflt && RT.DrawRock(map, RT.Named("AB_ThinRockRooftop")) == dflt
             && RT.DrawRock(map, thinG) == granite);
 
+        FixedPlot(c, map, slot, Up, topRocks, dfltRock, origin);
+
         kept.Clear();
         foreach (IntVec3 x in thinPlot.Cells.Concat(new[] { thinSoil, thickSoil }))
             kept[Up(x)] = RT.Name(tg.TerrainAt(Up(x)));
+    }
+
+    // A fixed plot of known rocks, so the expected defs are named here rather than taken from the lookup under
+    // test. Five columns on the floor below, 4 cells apart:
+    //   smooth   floor of rock A smoothed, rock B next to it         -> A
+    //   hewn     floor of rock A rough-hewn, rock B next to it       -> A
+    //   soil     soil, rock B next to it                             -> B
+    //   wall     rock C standing on smoothed A, rock B next to it    -> C
+    //   none     soil, no rock within one cell                       -> generation: the band's pick (rock F);
+    //                                                                   live: the map's default rock
+    // Generation is checked through ABSkyBandGen.TopRock / TopRockIfThin (what the band generator writes for ledge,
+    // natural-roof and thin cells, with a one-rock band pick of F); live writes through a thin and a thick roof.
+    static void FixedPlot(Context c, Map map, int slot, Func<IntVec3, IntVec3> Up, List<ThingDef> topRocks, ThingDef dflt,
+        IntVec3 avoid)
+    {
+        var bands = ABBands.CompOf(map);
+        TerrainGrid tg = map.terrainGrid;
+        TerrainDef air = RT.Named("AB_OpenAir");
+        CellRect ground = bands.RectOfBand(bands.surfaceBand);
+        var picks = topRocks.Where(r => r != dflt).ToList();
+        c.Check("the fixed plot has four rocks other than the map's default", picks.Count >= 4,
+            picks.Select(r => r.defName).ToArray());
+        if (picks.Count < 4)
+            return;
+        ThingDef A = picks[0], B = picks[1], C = picks[2], F = picks[3];
+        IntVec3 o = IntVec3.Invalid;
+        foreach (IntVec3 q in ground.Cells)
+        {
+            CellRect r = new CellRect(q.x, q.z, 19, 3);
+            if (r.minX < ground.minX + 2 || r.maxX > ground.maxX - 2 || r.minZ < ground.minZ + 2 || r.maxZ > ground.maxZ - 2)
+                continue;
+            if (r.ExpandedBy(2).Overlaps(new CellRect(avoid.x, avoid.z, 13, 5).ExpandedBy(2)))
+                continue;
+            if (r.ExpandedBy(2).Cells.All(x => x.GetFirstBuilding(map) == null && map.roofGrid.RoofAt(x) == null
+                    && !tg.TerrainAt(x).IsWater && !map.fogGrid.IsFogged(x) && tg.TerrainAt(Up(x)) == air
+                    && Up(x).GetFirstThing<Thing>(map) == null))
+            {
+                o = q;
+                break;
+            }
+        }
+        c.Check("an open 19x3 ground area with open air above exists for the fixed plot", o.IsValid);
+        if (!o.IsValid)
+            return;
+        foreach (IntVec3 x in new CellRect(o.x, o.z, 19, 3).ExpandedBy(1))
+        {
+            foreach (Thing t in x.GetThingList(map).ToList())
+                if (!(t is Pawn) && t.def.destroyable) t.Destroy();
+            tg.SetTerrain(x, TerrainDefOf.Soil);
+        }
+        TerrainDef smoothA = A.building.naturalTerrain.smoothedTerrain, hewnA = A.building.leaveTerrain;
+        int z = o.z + 1;
+        var cols = new[]
+        {
+            (name: "smooth", cell: new IntVec3(o.x + 1, 0, z), want: A),
+            (name: "hewn", cell: new IntVec3(o.x + 5, 0, z), want: A),
+            (name: "soil", cell: new IntVec3(o.x + 9, 0, z), want: B),
+            (name: "wall", cell: new IntVec3(o.x + 13, 0, z), want: C),
+            (name: "none", cell: new IntVec3(o.x + 17, 0, z), want: (ThingDef)null),
+        };
+        tg.SetTerrain(cols[0].cell, smoothA);
+        tg.SetTerrain(cols[1].cell, hewnA);
+        tg.SetTerrain(cols[3].cell, smoothA);
+        GenSpawn.Spawn(C, cols[3].cell, map);
+        foreach (var col in cols.Take(4))
+            GenSpawn.Spawn(B, col.cell + IntVec3.East, map);
+
+        // Generation.
+        Type gen = AccessTools.TypeByName("AsAboveSoBelow.ABSkyBandGen");
+        MethodInfo topRock = AccessTools.Method(gen, "TopRock");
+        MethodInfo topRockIfThin = AccessTools.Method(gen, "TopRockIfThin");
+        var bandRocks = new List<ThingDef> { F };
+        var noises = new List<Verse.Noise.Perlin> { new Verse.Noise.Perlin(0.005, 2.0, 0.5, 6, 1, Verse.Noise.QualityMode.Medium) };
+        var genRows = new List<object>();
+        bool haveGen = topRock != null && topRockIfThin != null, genOk = haveGen;
+        foreach (var col in cols)
+        {
+            ThingDef rockWant = col.want ?? F;
+            string wantTop = "AB_MountainTop_" + rockWant.defName, wantThin = "AB_ThinRockRooftop_" + rockWant.defName;
+            string top = haveGen ? RT.Name(RT.MountainTopOf((ThingDef)topRock.Invoke(null, new object[] { map, Up(col.cell), slot, bandRocks, noises }))) : "missing";
+            string thin = haveGen ? RT.Name(RT.ThinOf((ThingDef)topRockIfThin.Invoke(null, new object[] { map, Up(col.cell), slot, RoofDefOf.RoofRockThin, bandRocks, noises }))) : "missing";
+            genRows.Add(new { col.name, top, thin, wantTop, wantThin });
+            genOk &= top == wantTop && thin == wantThin;
+        }
+        c.Check("generation picks the named rock for each fixed column (floor over neighbour, wall over floor, band pick when none)",
+            genOk, new { A = A.defName, B = B.defName, C = C.defName, F = F.defName, rows = genRows });
+
+        // Live writes: a thin roof over each column, then a thick roof over the 'none' column's neighbour cell
+        // (also no rock within one cell).
+        foreach (var col in cols)
+            map.roofGrid.SetRoof(col.cell, RoofDefOf.RoofRockThin);
+        IntVec3 thick = cols[4].cell + IntVec3.North;
+        map.roofGrid.SetRoof(thick, RoofDefOf.RoofRockThick);
+        var liveRows = new List<object>();
+        bool liveOk = true;
+        foreach (var col in cols)
+        {
+            string want = "AB_ThinRockRooftop_" + (col.want ?? dflt).defName, got = RT.Name(tg.TerrainAt(Up(col.cell)));
+            liveRows.Add(new { col.name, got, want });
+            liveOk &= got == want;
+        }
+        string thickGot = RT.Name(tg.TerrainAt(Up(thick))), thickWant = "AB_MountainTop_" + dflt.defName;
+        liveRows.Add(new { name = "none-thick", got = thickGot, want = thickWant });
+        liveOk &= thickGot == thickWant;
+        c.Check("live writes give the named rooftop for each fixed column (default rock when none)", liveOk,
+            new { dflt = dflt.defName, rows = liveRows });
     }
 
     public override void AfterReload(Context c)
