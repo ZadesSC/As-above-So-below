@@ -259,7 +259,8 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>Every TerrainDef field of the generic def as it stands after XML patches, so a
-        /// patch on the generic def reaches the per-rock ones. Lists are copied, not shared.
+        /// patch on the generic def reaches the per-rock ones (the rock's look then replaces
+        /// the look fields, <see cref="CopyRockLook"/>). Lists are copied, not shared.
         /// Load state and caches are reset; the caller sets the per-rock identity.
         /// shortHash, index and debugRandomId are reset only on a new def: a def reused on hot
         /// reload keeps them, as vanilla's hot reload does, since nothing assigns them again and
@@ -315,6 +316,30 @@ namespace AsAboveSoBelow
             typeof(Def).GetField("cachedLabelCap", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(d, default(TaggedString));
         }
 
+        /// <summary>The rock's rough stone look (owner decision, 2026-12-09): texture, colour, edge
+        /// fade, render precedence, scatter, paint and pollution, from its natural floor as
+        /// vanilla's stone floor generator or a rock mod set it. Vanilla's terrain layer then
+        /// draws the top as that rough stone, fading between rocks and taking snow, sand,
+        /// pollution and paint as rough stone does. Everything else (path cost, affordances,
+        /// label) stays the generic def's.</summary>
+        private static void CopyRockLook(TerrainDef rough, ABRockTopTerrainDef d)
+        {
+            d.texturePath = rough.texturePath;
+            d.color = rough.color;
+            d.edgeType = rough.edgeType;
+            d.renderPrecedence = rough.renderPrecedence;
+            d.scatterType = rough.scatterType;
+            d.isPaintable = rough.isPaintable;
+            d.pollutedTexturePath = rough.pollutedTexturePath;
+            d.pollutionOverlayTexturePath = rough.pollutionOverlayTexturePath;
+            d.pollutionShaderType = rough.pollutionShaderType;
+            d.pollutionColor = rough.pollutionColor;
+            d.pollutionOverlayScale = rough.pollutionOverlayScale;
+            d.pollutionOverlayScrollSpeed = rough.pollutionOverlayScrollSpeed;
+            d.pollutionTintColor = rough.pollutionTintColor;
+            d.pollutionCloudColor = rough.pollutionCloudColor;
+        }
+
         private static ABRockTopTerrainDef Make(TerrainDef template, ABRockTopKind kind, ThingDef rock,
             string prefix, string labelKey, string descKey, bool hotReload)
         {
@@ -330,6 +355,7 @@ namespace AsAboveSoBelow
             d.label = labelKey.Translate(rock.label).Resolve();
             d.description = descKey.Translate(rock.label).Resolve();
             d.modContentPack = ABMod.ModContent ?? template.modContentPack;
+            CopyRockLook(rock.building.naturalTerrain, d);
             // Pinned to TerrainDef: inferred from the subclass it would land in a database
             // nothing reads.
             DefGenerator.AddImpliedDef<TerrainDef>(d, hotReload);

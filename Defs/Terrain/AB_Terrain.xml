@@ -44,15 +44,21 @@
   <!-- Above a thin rock roof (#68). Same walkability, buildability and affordances as
        AB_RoofSurface. It reuses the mountain top texture until it gets its own (#119).
        Generic: ABRockTops generates a per-rock copy (AB_ThinRockRooftop_<rock>) from this
-       def for every natural rock. A cell holding the generic def shows the map's default rock. -->
+       def for every natural rock, with that rock's rough stone look. This def's own look is
+       plain grey rough stone. -->
   <TerrainDef Class="AsAboveSoBelow.ABRockTopTerrainDef">
     <defName>AB_ThinRockRooftop</defName>
     <topKind>ThinRockRooftop</topKind>
     <label>thin rock rooftop</label>
     <description>The bare stone top of a thin rock roof on the level below. Sturdy enough to walk on and build on.</description>
-    <texturePath>Terrain/AB_MountainTop</texturePath>
-    <edgeType>Hard</edgeType>
+    <texturePath>Terrain/Surfaces/RoughStone</texturePath>
+    <color>(0.5, 0.5, 0.5)</color>
+    <edgeType>FadeRough</edgeType>
     <renderPrecedence>229</renderPrecedence>
+    <scatterType>Rocky</scatterType>
+    <pollutedTexturePath>Terrain/Surfaces/RoughStonePolluted</pollutedTexturePath>
+    <pollutionOverlayTexturePath>Terrain/Surfaces/RoughStonePollutionOverlay</pollutionOverlayTexturePath>
+    <pollutionShaderType>TerrainFadeRoughLinearAdd</pollutionShaderType>
     <layerable>false</layerable>
     <passability>Standable</passability>
     <pathCost>1</pathCost>
@@ -103,15 +109,21 @@
   </TerrainDef>
 
   <!-- Generic: ABRockTops generates a per-rock copy (AB_MountainTop_<rock>) from this def
-       for every natural rock. A cell holding the generic def shows the map's default rock. -->
+       for every natural rock, with that rock's rough stone look. This def's own look is
+       plain grey rough stone. -->
   <TerrainDef Class="AsAboveSoBelow.ABRockTopTerrainDef">
     <defName>AB_MountainTop</defName>
     <topKind>MountainTop</topKind>
     <label>mountain top</label>
     <description>The unbroken top of the mountain mass below. Bare, dark stone; nothing grows up here, but floors can be laid over it.</description>
-    <texturePath>Terrain/AB_MountainTop</texturePath>
-    <edgeType>Hard</edgeType>
+    <texturePath>Terrain/Surfaces/RoughStone</texturePath>
+    <color>(0.5, 0.5, 0.5)</color>
+    <edgeType>FadeRough</edgeType>
     <renderPrecedence>231</renderPrecedence>
+    <scatterType>Rocky</scatterType>
+    <pollutedTexturePath>Terrain/Surfaces/RoughStonePolluted</pollutedTexturePath>
+    <pollutionOverlayTexturePath>Terrain/Surfaces/RoughStonePollutionOverlay</pollutionOverlayTexturePath>
+    <pollutionShaderType>TerrainFadeRoughLinearAdd</pollutionShaderType>
     <layerable>false</layerable>
     <passability>Standable</passability>
     <pathCost>2</pathCost>
