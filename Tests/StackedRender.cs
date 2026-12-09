@@ -92,6 +92,18 @@ using Verse.AI.Group;
 //   order     A kept see-through draw follows a mesh rebuilt at another height, a colour changed while the
 //             floor is not drawn (after the material's probe left the table) and a destroyed mesh. Each kept
 //             picture matches the live one. Run with the refresh off, as is probe, so they test the checks.
+//   light     Each floor lit by its own lighting: stacked walls and overhangs at 23 h, lamps on one floor
+//             only, every floor through openings against its direct view at 12 and 23 h.
+//   review    A queue 3101 draw, opaque art with alpha 0.25 on a solid cell, the planet-backdrop frame.
+//   bake      A pawn-cache bake while lower floors show.        postfx  Saturation 1, 0, 1 on both floors.
+//   deep      A marker at the bottom of a shaft shows from every floor up to six above (lower=3).
+//   grabs     0 to 9 scene grab points in one frame read the layered picture over an opening and solid ground.
+//   overlap   A portrait bake while the render thread is held in the coverage scope keeps its blend and pixels.
+//   resize    Each frame slot has its own viewed image at every window size, and every slot is composited.
+//   invis     Real psychic invisibility at a ledge and on solid ground, at 23 h with a lamp on each floor.
+//   frames    A captured lower-floor draw reaches the render thread with the texture, rectangle and tint it
+//             was captured with, while panning and while switching between landings with different lowest
+//             floors, with and without the render thread held while the next frame is captured.
 //   media     Screenshots for review (no checks).
 //   perf      Main-thread cost per frame at normal and full zoom-out from +1/+2/+3, for each config in "cfgs":
 //             "kept"/"live" (ABStackedWaylith.Keep), "off" (cache setting off), "norefresh", "refresh" (1 s)
@@ -681,6 +693,7 @@ public sealed class StackedRender : Rwtf.Scenario
         if (set.Contains("bake")) AddBake();
         if (set.Contains("grabs")) AddGrabs();
         if (set.Contains("overlap")) AddOverlap();
+        if (set.Contains("frames")) AddFrames();
         if (set.Contains("resize")) AddResize();
         if (set.Contains("invis")) AddRealInvisible();
         if (set.Contains("postfx")) AddPostFx();
@@ -2456,13 +2469,42 @@ public sealed class StackedRender : Rwtf.Scenario
         }
     }
 
+    // Every refresh the cache's scheduler makes (State.Refresh marking an entry for a new recording):
+    // the entry, the frame and the time.
+    static class RefreshLog
+    {
+        static readonly List<(object entry, int frame, double at)> log = new List<(object, int, double)>();
+        static bool installed;
+        [ThreadStatic] static long before;
+        public static int Count => log.Count;
+        public static void Install(Type state)
+        {
+            if (installed) return;
+            installed = true;
+            new Harmony("aasb.test.refreshlog").Patch(AccessTools.Method(state, "Refresh"),
+                prefix: new HarmonyMethod(typeof(RefreshLog), nameof(Pre)), postfix: new HarmonyMethod(typeof(RefreshLog), nameof(Post)));
+        }
+        static void Pre() => before = ABStackedWaylith.KeptRefreshes;
+        static void Post(object e)
+        {
+            if (ABStackedWaylith.KeptRefreshes != before) log.Add((e, Time.frameCount, Time.realtimeSinceStartupAsDouble));
+        }
+        public static bool Find(object e, int from, out int frame, out double at)
+        {
+            for (int i = from; i < log.Count; i++)
+                if (ReferenceEquals(log[i].entry, e)) { frame = log[i].frame; at = log[i].at; return true; }
+            frame = -1; at = 0; return false;
+        }
+        public static List<(int frame, double at)> Of(object e) => log.Where(x => ReferenceEquals(x.entry, e)).Select(x => (x.frame, x.at)).ToList();
+    }
+
     // overlap: a pawn-cache bake on the main thread while the render thread is held inside the map pass's
     // coverage scope (Astra's repro of the spike's process-wide scope). The bake's pipelines and pixels must
     // be the host's.
     static class OverlapProbe
     {
         [ThreadStatic] public static bool baking;
-        public static int mainTid, lookups, inWindow, changed, waits, meets, timedOut;
+        public static int mainTid, lookups, inWindow, changed, waits, meets, timedOut, completed;
         public static volatile bool armed;
         public static readonly System.Threading.ManualResetEventSlim inside = new System.Threading.ManualResetEventSlim(false);
         public static readonly System.Threading.ManualResetEventSlim done = new System.Threading.ManualResetEventSlim(false);
@@ -2493,7 +2535,7 @@ public sealed class StackedRender : Rwtf.Scenario
             if (!armed || baking || Environment.CurrentManagedThreadId == mainTid || !InScope()) return;
             if (System.Threading.Interlocked.CompareExchange(ref waits, 1, 0) != 0) return;
             inside.Set();
-            if (!done.Wait(150)) timedOut++;
+            if (done.Wait(150)) completed++; else timedOut++;
         }
 
         static void BeginBake() { baking = true; }
@@ -2516,7 +2558,8 @@ public sealed class StackedRender : Rwtf.Scenario
         Material alpha = new Material(MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, new Color(1f, 0f, 0f, 0.5f)));
         Material glow = new Material(MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.MoteGlow, new Color(0f, 1f, 0f, 0.5f)));
         Material mult = new Material(MatBases.EdgeShadow) { color = new Color(0.5f, 0.5f, 0.5f, 0.5f) };
-        int calls = 0;
+        int calls = 0, heldCall = -1;
+        byte[] held = null;
         byte[] Read()
         {
             var baker = UnityStubs.Rendering.CameraTextureRenderer.Current as RimWorldWaylith.Rendering.CameraTextureBaker;
@@ -2550,7 +2593,7 @@ public sealed class StackedRender : Rwtf.Scenario
                         rt = new RenderTexture(128, 128, 24, RenderTextureFormat.ARGB32);
                         rt.Create();
                     }
-                    calls = 0;
+                    calls = 0; heldCall = -1; held = null;
                 },
                 each = () =>
                 {
@@ -2561,24 +2604,148 @@ public sealed class StackedRender : Rwtf.Scenario
                         OverlapProbe.armed = true;
                         OverlapProbe.inside.Wait(22);
                     }
+                    int meets0 = OverlapProbe.meets;
                     Find.PawnCacheRenderer.RenderPawn(model, rt, Vector3.zero, 1f, 0f, Rot4.South);
+                    // The bake that released the held render thread: read it before the next one.
+                    if (v == "held" && held == null && OverlapProbe.meets > meets0) { held = Read(); heldCall = calls; }
                 },
-                until = v == "held" ? () => OverlapProbe.meets > 0 && calls > 10 : (Func<bool>)null,
+                until = v == "held" ? () => held != null || calls > 200 : (Func<bool>)null,
                 post = () =>
                 {
                     byte[] data = Read();
                     if (v == "plain") { plain = data; c.Event("overlap-plain", new { quads = Quads(data), stacked = ABStacked.LastFloors }); return; }
                     OverlapProbe.armed = false;
-                    c.Event("overlap", new { OverlapProbe.waits, OverlapProbe.meets, OverlapProbe.timedOut, OverlapProbe.lookups, OverlapProbe.inWindow, OverlapProbe.changed, quads = Quads(data), plainQuads = Quads(plain), stacked = ABStacked.LastFloors });
-                    Check("overlap: a bake ran while the render thread was held inside the coverage scope", OverlapProbe.meets > 0 && ABStacked.LastFloors > 0, new { OverlapProbe.meets, OverlapProbe.timedOut, ABStacked.LastFloors });
+                    c.Event("overlap", new { OverlapProbe.waits, OverlapProbe.meets, OverlapProbe.completed, OverlapProbe.timedOut, OverlapProbe.lookups, OverlapProbe.inWindow, OverlapProbe.changed, heldCall, quads = Quads(held), plainQuads = Quads(plain), later = Quads(data), stacked = ABStacked.LastFloors });
+                    Check("overlap: a bake ran while the render thread was held inside the coverage scope, and released it in time",
+                        OverlapProbe.meets == 1 && OverlapProbe.completed == 1 && OverlapProbe.timedOut == 0 && OverlapProbe.inWindow > 0 && held != null && ABStacked.LastFloors > 0,
+                        new { OverlapProbe.meets, OverlapProbe.completed, OverlapProbe.timedOut, OverlapProbe.inWindow, heldCall, ABStacked.LastFloors });
                     Check("overlap: the bake's map pipelines keep the host's blend", OverlapProbe.changed == 0, new { OverlapProbe.changed, OverlapProbe.lookups, OverlapProbe.inWindow });
-                    bool same = data != null && plain != null && new[] { (0.25f, 0.25f), (0.75f, 0.25f), (0.25f, 0.75f) }.All(q => At(data, q.Item1, q.Item2).SequenceEqual(At(plain, q.Item1, q.Item2)));
-                    Check("overlap: the bake's glow, alpha and multiply pixels match a bake without the overlap", same, new { now = Quads(data), plain = Quads(plain) });
+                    bool same = held != null && plain != null && new[] { (0.25f, 0.25f), (0.75f, 0.25f), (0.25f, 0.75f) }.All(q => At(held, q.Item1, q.Item2).SequenceEqual(At(plain, q.Item1, q.Item2)));
+                    Check("overlap: the overlapping bake's glow, alpha and multiply pixels match a bake without the overlap", same, new { held = Quads(held), plain = Quads(plain) });
                     StackedBake.extra = null;
                     if (model != null && !model.Destroyed) model.Destroy();
                 },
             });
         }
+    }
+
+    // frames: the payload of the first lower-floor draw (queue 3000, ABStackedWaylith.LayerQueue) when captured and when the render
+    // thread draws it. Holding the render thread 55 ms (ten times) lets the next frame be captured first.
+    static class FrameProbe
+    {
+        sealed class Snap { public Waylith.Rendering.MaterialUniformBytes uniforms; public Waylith.Rendering.Texture texture; }
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Waylith.Rendering.MeshDrawFrame, Snap> captured = new System.Runtime.CompilerServices.ConditionalWeakTable<Waylith.Rendering.MeshDrawFrame, Snap>();
+        public static readonly System.Collections.Concurrent.ConcurrentQueue<object> samples = new System.Collections.Concurrent.ConcurrentQueue<object>();
+        public static readonly HashSet<string> capturedTextures = new HashSet<string>();
+        public static volatile bool watch, hold;
+        public static int observations, mismatches, textureMismatches, delayed;
+        static bool installed;
+        public static void Install()
+        {
+            if (installed) return;
+            installed = true;
+            Type v = AccessTools.Inner(typeof(ABStackedWaylith), "ViewFeature");
+            var h = new Harmony("aasb.stacked-render.frames");
+            h.Patch(AccessTools.Method(v, "CaptureFrame"), postfix: new HarmonyMethod(typeof(FrameProbe), nameof(Captured)));
+            h.Patch(AccessTools.Method(v, "DrawLayers"), prefix: new HarmonyMethod(typeof(FrameProbe), nameof(Drawn)));
+        }
+        public static void Reset(bool held)
+        {
+            observations = mismatches = textureMismatches = delayed = 0;
+            while (samples.TryDequeue(out _)) { }
+            lock (capturedTextures) capturedTextures.Clear();
+            hold = held; watch = true;
+        }
+        static Waylith.Rendering.FinalDrawItem First(Waylith.Rendering.MeshDrawFrame f) => f.Draws.FirstOrDefault(i => i.RenderQueue == 3000);
+        static void Captured(object __result)
+        {
+            if (!watch || __result == null) return;
+            var f = (Waylith.Rendering.MeshDrawFrame)AccessTools.Field(__result.GetType(), "frame").GetValue(__result);
+            var i = f == null ? null : First(f);
+            if (i == null) return;
+            captured.AddOrUpdate(f, new Snap { uniforms = i.Uniforms, texture = i.Resources[0] });
+            lock (capturedTextures) capturedTextures.Add(i.Resources[0]?.Name ?? "null");
+        }
+        static void Drawn(Waylith.Rendering.MeshDrawFrame frame)
+        {
+            if (!watch || !captured.TryGetValue(frame, out Snap before)) return;
+            if (hold && delayed < 10) { delayed++; System.Threading.Thread.Sleep(55); }
+            var i = First(frame);
+            if (i == null) return;
+            observations++;
+            bool texture = !ReferenceEquals(before.texture, i.Resources[0]);
+            if (texture) textureMismatches++;
+            if (texture || !before.uniforms.Equals(i.Uniforms))
+            {
+                mismatches++;
+                if (samples.Count < 20) samples.Enqueue(new { frame = frame.FrameNumber, hasOverride = i.HasOverride, rectBefore = before.uniforms.ReadVector4(0).ToString(), rectDraw = i.Uniforms.ReadVector4(0).ToString(),
+                    textureBefore = before.texture?.Name, textureDraw = i.Resources[0]?.Name });
+            }
+        }
+    }
+
+    void AddFrames()
+    {
+        // Patched before any stacked frame is drawn: once the render thread's caller is compiled,
+        // DrawLayers may be inlined into it and a later patch would never run.
+        FrameProbe.Install();
+        IntVec3 centre = IntVec3.Invalid;
+        foreach (string mode in new[] { "pan", "switch" })
+            foreach (bool held in new[] { false, true })
+            {
+                string md = mode; bool hd = held; string name = "frames-" + md + (hd ? "-held" : "-free");
+                Add(new StackedStep
+                {
+                    name = name, band = s0 + 1, centre = bug, size = 9f, settle = 150, shot = false,
+                    pre = () =>
+                    {
+                        if (!centre.IsValid)
+                        {
+                            // From +1 west of the middle, a hole down to the ground floor; from +2 east of it,
+                            // open air down to +1 only: the two views' lowest floors differ.
+                            Hour(12);
+                            centre = b.RectOfBand(s0 + 1).CenterCell;
+                            for (int dx = -34; dx <= 34; dx++)
+                                for (int dz = -20; dz <= 20; dz++)
+                                    for (int j = -1; j <= 1; j++)
+                                    {
+                                        IntVec3 q = Up(centre, j) + new IntVec3(dx, 0, dz);
+                                        foreach (Thing t in q.GetThingList(m).ToList()) if (!t.Destroyed && (t.def.destroyable || t is Pawn)) t.Destroy(DestroyMode.Vanish);
+                                        m.terrainGrid.SetTerrain(q, j < 0 || (j == 0 && (dx > -13 || dx < -17 || Math.Abs(dz) > 3)) ? TerrainDefOf.Concrete : ABDefOf.AB_OpenAir);
+                                        m.fogGrid.Unfog(q); m.roofGrid.SetRoof(q, null);
+                                    }
+                            m.mapDrawer.RegenerateEverythingNow();
+                        }
+                        FrameProbe.Reset(hd);
+                    },
+                    each = () =>
+                    {
+                        if (md == "pan")
+                        {
+                            ABBandView.SetBand(m, s0 + 1, false);
+                            IntVec3 p = centre + IntVec3.West * 15 + IntVec3.East * (frame % 4 * 2);
+                            Find.CameraDriver.SetRootPosAndSize(p.ToVector3Shifted(), 9f);
+                        }
+                        else
+                        {
+                            bool west = frame % 8 < 4;
+                            ABBandView.SetBand(m, west ? s0 + 1 : s0 + 2, false);
+                            IntVec3 p = west ? centre + IntVec3.West * 15 : Up(centre, 1) + IntVec3.East * 15;
+                            Find.CameraDriver.SetRootPosAndSize(p.ToVector3Shifted(), 7f);
+                        }
+                    },
+                    post = () =>
+                    {
+                        FrameProbe.watch = false;
+                        int textures; lock (FrameProbe.capturedTextures) textures = FrameProbe.capturedTextures.Count;
+                        c.Event("frame-integrity", new { mode = md, held = hd, FrameProbe.observations, FrameProbe.mismatches, FrameProbe.textureMismatches, FrameProbe.delayed, capturedTextures = textures, samples = FrameProbe.samples.ToArray() });
+                        if (hd) Check(name + ": the render thread was held ten times", FrameProbe.delayed == 10, new { FrameProbe.delayed });
+                        if (md == "switch") Check(name + ": the lowest floor's image changes between the two views", textures >= 2, new { textures });
+                        Check(name + ": every lower-floor draw is drawn with the texture, rectangle and tint it was captured with",
+                            FrameProbe.observations >= 20 && FrameProbe.mismatches == 0, new { FrameProbe.observations, FrameProbe.mismatches, FrameProbe.textureMismatches, samples = FrameProbe.samples.ToArray() });
+                    },
+                });
+            }
     }
 
     // resize: the window at three sizes and back. Each frame slot has its own viewed image at the window's
@@ -3155,6 +3322,8 @@ public sealed class StackedRender : Rwtf.Scenario
     {
         IntVec3 marker = Up(bug, -1) + new IntVec3(2, 0, 0);
         Type st = AccessTools.Inner(typeof(ABStackedWaylith), "State");
+        // Patched before any frame of the set: once compiled, a caller may inline Refresh.
+        RefreshLog.Install(st);
         int Probes() => ((System.Collections.IDictionary)AccessTools.Field(st, "probes").GetValue(null)).Count;
         LayerSubMesh top = null;
         Material front = null;
@@ -3414,12 +3583,11 @@ public sealed class StackedRender : Rwtf.Scenario
                     fixedAt >= 0f && fixedAt <= 1.1f && !LayerLive() && KeptNow() > 0, new { fixedAt, elapsed });
             },
         });
-        double NextDueOf() => Target() is object te ? (double)AccessTools.Field(te.GetType(), "nextDue").GetValue(te) : -1;
         void Refreshed(string id, float seconds)
         {
             StackedPixels.Image kept = null, before = null;
             int keptAt = 0, changedFrame = 0;
-            double changedAt = 0, shotAt = 0, due0 = 0;
+            double changedAt = 0, shotAt = 0;
             long refreshes0 = 0, refreshes1 = 0;
             Add(new StackedStep
             {
@@ -3432,16 +3600,23 @@ public sealed class StackedRender : Rwtf.Scenario
                 },
                 check = img => before = img,
             });
+            object entryAtChange = null;
+            int syncFrom = 0, syncRefreshFrame = -1, keptShotFrame = 0;
             if (seconds > 0f)
             {
-                // The change lands right after the marker's section is recorded by the refresh (its
-                // next due time moved on), so a refresh one period late misses the deadline below.
+                // The change lands two frames after a refresh of the marker's entry (so after the
+                // recording that refresh asked for), and a refresh of that entry must come by the
+                // deadline one period later: a refresh one period late misses it.
                 Add(new StackedStep
                 {
                     name = "stale-refresh-" + id + "-sync", band = s0 + 1, centre = bug, size = 11f, settle = 600, shot = false,
-                    pre = () => due0 = NextDueOf(),
-                    until = () => NextDueOf() > due0 + 0.001,
-                    post = () => { front.renderQueue = 3480; changedAt = Now(); changedFrame = Time.frameCount; },
+                    pre = () => { syncFrom = RefreshLog.Count; syncRefreshFrame = -1; },
+                    until = () =>
+                    {
+                        if (syncRefreshFrame < 0 && Target() is object t && RefreshLog.Find(t, syncFrom, out int f, out _)) syncRefreshFrame = f;
+                        return syncRefreshFrame >= 0 && Time.frameCount >= syncRefreshFrame + 2;
+                    },
+                    post = () => { entryAtChange = Target(); front.renderQueue = 3480; changedAt = Now(); changedFrame = Time.frameCount; },
                 });
             }
             Add(new StackedStep
@@ -3454,18 +3629,26 @@ public sealed class StackedRender : Rwtf.Scenario
                     refreshes0 = ABStackedWaylith.KeptRefreshes;
                 },
                 until = seconds > 0f ? () => Now() - changedAt >= seconds + 0.02 : (Func<bool>)null,
-                check = img => { kept = img; keptAt = KeptNow(); shotAt = shotAskedAt - changedAt; refreshes1 = ABStackedWaylith.KeptRefreshes; },
+                check = img => { kept = img; keptAt = KeptNow(); shotAt = shotAskedAt - changedAt; keptShotFrame = shotAskedFrame; refreshes1 = ABStackedWaylith.KeptRefreshes; },
             });
             Live(id, img =>
             {
                 int stale = StackedPixels.Diff(kept, img, Spot(), 2, out int total, out int exact);
                 int visible = StackedPixels.Diff(before, img, Spot(), 2, out _, out _);
                 long refreshed = refreshes1 - refreshes0;
-                c.Event("stale-refresh", new { id, seconds, stale, visible, total, exact, keptAt, shotAt, shotFrames = shotAskedFrame - changedFrame, refreshed, refreshes = ABStackedWaylith.KeptRefreshes });
+                // The marker entry's refreshes after the change and before the kept picture was asked for.
+                var after = seconds > 0f && entryAtChange != null ? RefreshLog.Of(entryAtChange).Where(r => r.frame > changedFrame && r.frame <= keptShotFrame).ToList() : new List<(int frame, double at)>();
+                double firstAfter = after.Count > 0 ? after[0].at - changedAt : -1;
+                c.Event("stale-refresh", new { id, seconds, stale, visible, total, exact, keptAt, shotAt, shotFrames = keptShotFrame - changedFrame, refreshed,
+                    syncRefreshFrame, changedFrame, entryRefreshesAfter = after.Count, firstAfter, refreshes = ABStackedWaylith.KeptRefreshes });
                 Check("refresh-" + id + ": the floor below was drawn from kept items", keptAt > 0, new { keptAt });
                 Check("refresh-" + id + ": the change shows in the live picture", visible > 0, new { visible, total });
                 if (seconds > 0f)
+                {
+                    Check("refresh-" + id + ": the marker's entry was refreshed after the change and by the deadline",
+                        syncRefreshFrame >= 0 && after.Count > 0 && firstAfter <= seconds + 0.02, new { syncRefreshFrame, changedFrame, firstAfter, entryRefreshesAfter = after.Count, shotFrames = keptShotFrame - changedFrame });
                     Check("refresh-" + id + ": one period after the change, the kept picture matches the live one", total > 0 && stale == 0 && shotAt <= seconds + 0.1, new { stale, total, shotAt });
+                }
                 else
                     // Other recordings (an ordinary regeneration) may also catch the change; the
                     // refresh itself must not have run.
