@@ -247,6 +247,14 @@ namespace AsAboveSoBelow
             return t != null && (t == ABDefOf.AB_OpenAir || t == ABDefOf.AB_WallTop);
         }
 
+        /// <summary>A solid cell of a banded map: not a gutter row, and not see-through
+        /// (<see cref="ShowsBelow"/>). Mass, rooftops, plateau ground and laid floors all
+        /// count. The rim art, the stacked coverage and the drop shadow share this test.</summary>
+        public static bool IsSolid(ABBandMap bands, TerrainGrid grid, IntVec3 c)
+        {
+            return !bands.InGutter(c) && !ShowsBelow(grid.TerrainAt(c));
+        }
+
         /// <summary>A rooftop: the walkable top of a roof on the level below, built
         /// (AB_RoofSurface) or thin rock (generic or per-rock thin rock rooftop). Use this, not
         /// a comparison with one def, wherever any rooftop is meant.</summary>
