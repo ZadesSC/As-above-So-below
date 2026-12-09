@@ -1214,7 +1214,7 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
 //                     rim cell and one row in and none at depth 0, and it fades toward the drop;
 //                   - a cell opened two cells away across a section edge brings the rim's rock fade and closing it
 //                     removes it.
-//                   Also times a full-map regeneration of the cap, the rock root fill and vanilla's snow and sand
+//                   Also times a full-map regeneration of the cap, the rock root fill and vanilla's terrain, snow and sand
 //                   (event "cap-regen-ms").
 //                   With "media" set to 1 on a --rendered run the checks are skipped (so an older build still takes
 //                   its photos) and it photographs the garden, a natural rim facing each of N, S, E and W, plateau ground
@@ -1593,6 +1593,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         double Median(List<double> t) => t.Count == 0 ? -1 : t[t.Count / 2];
         var capTimes = Time(capType);
         var rootTimes = Time(rootType);
+        var terrainTimes = Time(typeof(SectionLayer_Terrain));
         bool sandOn = ModsConfig.OdysseyActive && sandLayerType != null;
         foreach (IntVec3 x in map.AllCells)
         {
@@ -1629,6 +1630,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         double capDrawsOnMs = CellTestMs("CapDrawsOn");
         c.Event("cap-regen-ms", new { sections = sections.Length, cells = map.cellIndices.NumGridCells, capDrawsOnMs,
             capMedian = Median(capTimes), cap = capTimes, rootFillMedian = Median(rootTimes), rootFill = rootTimes,
+            vanillaTerrainMedian = Median(terrainTimes), vanillaTerrain = terrainTimes,
             vanillaSnowMedian = Median(snowTimes), vanillaSnow = snowTimes, vanillaSandMedian = Median(sandTimes), vanillaSand = sandTimes });
 
         if (c.Parameter("media", "0") == "1")
