@@ -1052,12 +1052,15 @@ public sealed class ThinRoofRebuildScenario : Rwtf.Scenario
 
 // Review round 2 of PR #159: the dev "Hot reload defs" action must keep the per-rock tops' identity.
 //
-//   aasb.rock-tops-hot-reload  On the generated map, records every per-rock top's short hash and how many cells of
-//                              each are on the map, runs PlayDataLoader.HotReloadDefs() (the API behind the dev
-//                              action), then lets the framework save and reload. After the reload every per-rock top
-//                              keeps its short hash, the hashes are nonzero and unique among terrain defs, and the
-//                              map has the same count of each per-rock top. Saves key terrain by short hash, so a
-//                              reset hash breaks the save. Same fixture and parameters as aasb.mountain-rim.
+//   aasb.rock-tops-hot-reload  In Setup, on the generated map, records every per-rock top's short hash and how many
+//                              cells of each are on the map, then queues PlayDataLoader.HotReloadDefs() (the API
+//                              behind the dev action). The framework waits for queued long events before warm-up, so
+//                              the hot reload finishes before Assert and before the framework writes its save. Assert
+//                              checks the hot reload ran and the hashes are unchanged, nonzero and unique among
+//                              terrain defs; the save then happens after the hot reload. After the reload the same
+//                              hashes and the count of each per-rock top on the map must hold. Saves key terrain by
+//                              short hash, so a reset hash breaks the save. Same fixture and parameters as
+//                              aasb.mountain-rim.
 public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
 {
     public override string Id => "aasb.rock-tops-hot-reload";
@@ -1107,7 +1110,7 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
             && DefDatabase<TerrainDef>.GetByShortHash(kv.Value)?.defName == kv.Key);
     }
 
-    public override void Assert(Context c)
+    public override void Setup(Context c)
     {
         before = Hashes();
         countsBefore = Counts(c.Map);
@@ -1123,23 +1126,32 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
         PlayDataLoader.HotReloadDefs();
     }
 
-    public override void AfterReload(Context c)
+    static void CheckSame(Context c, string when, Dictionary<string, int> counts)
     {
         var after = Hashes();
-        var counts = Counts(c.Map);
         var changed = before.Where(kv => !after.TryGetValue(kv.Key, out ushort h) || h != kv.Value)
             .ToDictionary(kv => kv.Key, kv => after.TryGetValue(kv.Key, out ushort h) ? (int)h : -1);
         var lost = countsBefore.Where(kv => !counts.TryGetValue(kv.Key, out int n) || n != kv.Value)
             .ToDictionary(kv => kv.Key, kv => new[] { kv.Value, counts.TryGetValue(kv.Key, out int n) ? n : -1 });
-        c.Event("hot-reload-after", new { hashes = after, counts, changed, lost });
-        TerrainDef now = marked == null ? null : DefDatabase<TerrainDef>.GetNamedSilentFail(marked.defName);
-        c.Check("the hot reload ran and rebuilt the per-rock tops in place", marked != null && now == marked
-            && marked.description != Marker, new { def = marked?.defName, sameInstance = now == marked, marked?.description });
-        c.Check("after hot reload, save and reload, every per-rock top keeps its short hash",
-            after.Count == before.Count && changed.Count == 0, changed);
-        c.Check("after hot reload, per-rock short hashes are nonzero, unique and look up their def", Sound(after),
-            Identity(after));
-        c.Check("the reloaded map has the same count of each per-rock top", lost.Count == 0,
+        c.Event("hot-reload-" + when, new { hashes = after, counts, changed, lost });
+        c.Check(when + ": every per-rock top keeps its short hash", after.Count == before.Count && changed.Count == 0,
+            changed);
+        c.Check(when + ": per-rock short hashes are nonzero, unique and look up their def", Sound(after), Identity(after));
+        c.Check(when + ": the map has the same count of each per-rock top", lost.Count == 0,
             new { lost, total = counts.Values.Sum(), totalBefore = countsBefore.Values.Sum() });
+    }
+
+    public override void Assert(Context c)
+    {
+        TerrainDef now = marked == null ? null : DefDatabase<TerrainDef>.GetNamedSilentFail(marked.defName);
+        c.Check("before the save, the hot reload has run and rebuilt the per-rock tops in place", marked != null
+            && now == marked && marked.description != Marker,
+            new { def = marked?.defName, sameInstance = now == marked, marked?.description });
+        CheckSame(c, "before-save", Counts(c.Map));
+    }
+
+    public override void AfterReload(Context c)
+    {
+        CheckSame(c, "after-reload", Counts(c.Map));
     }
 }
