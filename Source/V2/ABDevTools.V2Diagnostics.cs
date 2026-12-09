@@ -632,7 +632,6 @@ namespace AsAboveSoBelow
             stringBuilder.Append("[As above, So below]").AppendLine(" V2 rock edge probe");
             ABBandMap aBBandMap = ABBands.CompOf(currentMap);
             bool flag = aBBandMap?.Banded ?? false;
-            TerrainDef aB_MountainTop = ABDefOf.AB_MountainTop;
             TerrainGrid terrainGrid = currentMap.terrainGrid;
             stringBuilder.Append("CELL ").Append(intVec);
             if (flag)
@@ -679,7 +678,7 @@ namespace AsAboveSoBelow
                 stringBuilder.AppendLine("  edifice=none");
             }
 
-            bool flag2 = SectionLayer_ABMountainCap.IsMassCell(currentMap, terrainGrid, aB_MountainTop, intVec);
+            bool flag2 = SectionLayer_ABMountainCap.IsMassCell(currentMap, terrainGrid, intVec);
             IntVec3 intVec2;
             if (edifice != null && (edifice.def.mineable || (edifice.def.building != null && edifice.def.building.isNaturalRock)))
             {
@@ -696,22 +695,22 @@ namespace AsAboveSoBelow
             else
             {
                 int num2 = 0;
-                if (SectionLayer_ABMountainCap.Linked(currentMap, terrainGrid, aB_MountainTop, intVec + IntVec3.North))
+                if (SectionLayer_ABMountainCap.Linked(currentMap, terrainGrid, intVec + IntVec3.North))
                 {
                     num2 |= 1;
                 }
 
-                if (SectionLayer_ABMountainCap.Linked(currentMap, terrainGrid, aB_MountainTop, intVec + IntVec3.East))
+                if (SectionLayer_ABMountainCap.Linked(currentMap, terrainGrid, intVec + IntVec3.East))
                 {
                     num2 |= 2;
                 }
 
-                if (SectionLayer_ABMountainCap.Linked(currentMap, terrainGrid, aB_MountainTop, intVec + IntVec3.South))
+                if (SectionLayer_ABMountainCap.Linked(currentMap, terrainGrid, intVec + IntVec3.South))
                 {
                     num2 |= 4;
                 }
 
-                if (SectionLayer_ABMountainCap.Linked(currentMap, terrainGrid, aB_MountainTop, intVec + IntVec3.West))
+                if (SectionLayer_ABMountainCap.Linked(currentMap, terrainGrid, intVec + IntVec3.West))
                 {
                     num2 |= 8;
                 }
@@ -728,7 +727,7 @@ namespace AsAboveSoBelow
 
                 if ((flag && aBBandMap.LevelOf(intVec) > 0) & flag3)
                 {
-                    bool flag4 = SectionLayer_ABRockRootFill.TryPickLedgeGround(currentMap, aBBandMap, terrainGrid, aB_MountainTop, intVec, out var def, out var sample, out int drop);
+                    bool flag4 = SectionLayer_ABRockRootFill.TryPickLedgeGround(currentMap, aBBandMap, terrainGrid, intVec, out var def, out var sample, out int drop);
                     StringBuilder stringBuilder2 = stringBuilder.Append("  rootFill ledge: ground=");
                     string value;
                     if (!flag4)
@@ -750,7 +749,7 @@ namespace AsAboveSoBelow
             {
                 bool flag5 = SectionLayer_ABRockRootFill.IsExposedEdge(currentMap, aBBandMap, banded: true, currentMap.edificeGrid.InnerArray, currentMap.cellIndices, currentMap.roofGrid, intVec);
                 stringBuilder.Append("  rootFill: exposedEdge=").Append(flag5);
-                if (flag5 && aBBandMap.LevelOf(intVec) > 0 && terrainGrid.TerrainAt(intVec) == aB_MountainTop)
+                if (flag5 && aBBandMap.LevelOf(intVec) > 0 && ABRockTops.IsMountainTop(terrainGrid.TerrainAt(intVec)))
                 {
                     bool flag6 = SectionLayer_ABRockRootFill.TryPickGround(currentMap, aBBandMap, terrainGrid, edifice, intVec, out var def2, out var sample2, out var tile, out int dropBelowRoot);
                     StringBuilder stringBuilder3 = stringBuilder.Append(" ground=");
@@ -803,7 +802,7 @@ namespace AsAboveSoBelow
                 for (int i = -1; i <= 1; i++)
                 {
                     IntVec3 n = intVec + new IntVec3(i, 0, num3);
-                    stringBuilder.Append(CellCode(currentMap, terrainGrid, aB_MountainTop, n)).Append(' ');
+                    stringBuilder.Append(CellCode(currentMap, terrainGrid, n)).Append(' ');
                 }
 
                 stringBuilder.AppendLine();
@@ -823,7 +822,7 @@ namespace AsAboveSoBelow
 
                     TerrainDef terrainDef = terrainGrid.TerrainAt(intVec3);
                     Building edifice2 = intVec3.GetEdifice(currentMap);
-                    stringBuilder.Append("    -").Append(j).Append(' ').Append(intVec3).Append(" level=").Append(aBBandMap.LevelOf(intVec3)).Append(" terrain=").Append(terrainDef?.defName ?? "null").Append(" edifice=").Append(edifice2?.def.defName ?? "none").Append(" fogged=").Append(currentMap.fogGrid.IsFogged(intVec3)).Append(" mass=").Append(SectionLayer_ABMountainCap.IsMassCell(currentMap, terrainGrid, aB_MountainTop, intVec3)).Append(" capMask=").Append(MaskText(CapMask(currentMap, terrainGrid, aB_MountainTop, intVec3))).Append(" massMask=").Append(MaskText(SectionLayer_ABMountainCap.MassMaskForProbe(currentMap, intVec3))).AppendLine();
+                    stringBuilder.Append("    -").Append(j).Append(' ').Append(intVec3).Append(" level=").Append(aBBandMap.LevelOf(intVec3)).Append(" terrain=").Append(terrainDef?.defName ?? "null").Append(" edifice=").Append(edifice2?.def.defName ?? "none").Append(" fogged=").Append(currentMap.fogGrid.IsFogged(intVec3)).Append(" mass=").Append(SectionLayer_ABMountainCap.IsMassCell(currentMap, terrainGrid, intVec3)).Append(" capMask=").Append(MaskText(CapMask(currentMap, terrainGrid, intVec3))).Append(" massMask=").Append(MaskText(SectionLayer_ABMountainCap.MassMaskForProbe(currentMap, intVec3))).AppendLine();
                     if (!ABBands.ShowsBelow(terrainDef))
                     {
                         break;
@@ -837,25 +836,25 @@ namespace AsAboveSoBelow
             Messages.Message("AB2: rock edge probe logged " + intVec2.ToString(), MessageTypeDefOf.TaskCompletion, historical: false);
         }
 
-        private static int CapMask(Map map, TerrainGrid grid, TerrainDef cap, IntVec3 c)
+        private static int CapMask(Map map, TerrainGrid grid, IntVec3 c)
         {
             int num = 0;
-            if (SectionLayer_ABMountainCap.Linked(map, grid, cap, c + IntVec3.North))
+            if (SectionLayer_ABMountainCap.Linked(map, grid, c + IntVec3.North))
             {
                 num |= 1;
             }
 
-            if (SectionLayer_ABMountainCap.Linked(map, grid, cap, c + IntVec3.East))
+            if (SectionLayer_ABMountainCap.Linked(map, grid, c + IntVec3.East))
             {
                 num |= 2;
             }
 
-            if (SectionLayer_ABMountainCap.Linked(map, grid, cap, c + IntVec3.South))
+            if (SectionLayer_ABMountainCap.Linked(map, grid, c + IntVec3.South))
             {
                 num |= 4;
             }
 
-            if (SectionLayer_ABMountainCap.Linked(map, grid, cap, c + IntVec3.West))
+            if (SectionLayer_ABMountainCap.Linked(map, grid, c + IntVec3.West))
             {
                 num |= 8;
             }
@@ -868,7 +867,7 @@ namespace AsAboveSoBelow
             return mask + " (" + (((mask & 1) != 0) ? "N" : "") + (((mask & 2) != 0) ? "E" : "") + (((mask & 4) != 0) ? "S" : "") + (((mask & 8) != 0) ? "W" : "") + ")";
         }
 
-        private static string CellCode(Map map, TerrainGrid grid, TerrainDef cap, IntVec3 n)
+        private static string CellCode(Map map, TerrainGrid grid, IntVec3 n)
         {
             if (!n.InBounds(map))
             {
@@ -882,7 +881,7 @@ namespace AsAboveSoBelow
             {
                 text = "W";
             }
-            else if (terrainDef == cap)
+            else if (ABRockTops.IsMountainTop(terrainDef))
             {
                 text = "L";
             }

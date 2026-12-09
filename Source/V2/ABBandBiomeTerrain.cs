@@ -80,11 +80,11 @@ namespace AsAboveSoBelow
                         continue;
                     }
                     // Skip stone and water, as TileMutatorWorker_Patches does. Also skip
-                    // AB_MountainTop and rooftops: none has a stone category, but one marks
+                    // mountain tops and rooftops: none has a stone category, but one marks
                     // the upper-floor mountain mass and the others a roof below, and painting
                     // them removes the rim (#88).
                     if (cur.categoryType == TerrainDef.TerrainCategoryType.Stone || cur.IsWater
-                        || cur == ABDefOf.AB_MountainTop || ABBands.IsRooftop(cur))
+                        || ABRockTops.IsMountainTop(cur) || ABBands.IsRooftop(cur))
                     {
                         continue;
                     }

@@ -223,11 +223,11 @@ namespace AsAboveSoBelow
                 terrainRefusedVoid++;
                 return false;
             }
-            // Upper floors: keep the mountain top and rooftops. AB_MountainTop marks the mountain
+            // Upper floors: keep the mountain top and rooftops. A mountain top marks the mountain
             // mass and its rim; once repainted, the cap renderer no longer sees a mass cell, so the
             // rim loses its rock lip and shadow and soil ends straight at the void (#88).
             // A rooftop is the top of a roof below, so soil or moss on it is just as wrong.
-            if (rejectOpenAir && (current == ABDefOf.AB_MountainTop || ABBands.IsRooftop(current)))
+            if (rejectOpenAir && (ABRockTops.IsMountainTop(current) || ABBands.IsRooftop(current)))
             {
                 terrainRefusedMountainTopOrRooftop++;
                 return false;

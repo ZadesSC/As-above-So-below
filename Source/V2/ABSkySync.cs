@@ -26,8 +26,10 @@ namespace AsAboveSoBelow
     ///
     /// THE RULE, in precedence order, applied to the cell one Slot above `below`:
     ///   1. constructed or thin rock roof below -> a rooftop (buildable AND walkable):
-    ///      AB_ThinRockRooftop over thin rock, AB_RoofSurface over a built roof (#68)
-    ///   2. natural roof below        -> AB_MountainTop (mountain mass)
+    ///      a thin rock rooftop over thin rock, AB_RoofSurface over a built roof (#68)
+    ///   2. natural roof below        -> a mountain top (mountain mass)
+    ///   Thin rock rooftops and mountain tops are per-rock (ABRockTops): the rock is picked
+    ///   from the column below when the cell is written and never changes after.
     ///   3. roof-holding edifice below -> AB_WallTop    (buildable, NOT walkable): walls,
     ///      doors, columns, natural rock - things a structure can stand on
     ///   4. otherwise                 -> AB_OpenAir
@@ -330,7 +332,7 @@ namespace AsAboveSoBelow
             {
                 return; // the band's own mass, a built structure, or a link footprint
             }
-            TerrainDef want = Resolve(map, below);
+            TerrainDef want = Resolve(map, below, current);
             if (want == null || want == current)
             {
                 return;
@@ -373,13 +375,29 @@ namespace AsAboveSoBelow
             return roof != null && (!roof.isNatural || roof == RoofDefOf.RoofRockThin);
         }
 
-        private static TerrainDef Resolve(Map map, IntVec3 below)
+        /// <param name="current">The derived layer now at the target, so a thin rock rooftop
+        /// already there keeps its rock.</param>
+        private static TerrainDef Resolve(Map map, IntVec3 below, TerrainDef current)
         {
             RoofDef roofDef = map.roofGrid.RoofAt(below);
             bool flag = ABOrbitRules.ProjectsUpperLevel(map, below);
             if (IsRooftopRoof(roofDef))
             {
-                return flag ? ABBands.RooftopFor(roofDef) : ABDefOf.AB_OpenAir;
+                if (!flag)
+                {
+                    return ABDefOf.AB_OpenAir;
+                }
+                if (roofDef != RoofDefOf.RoofRockThin)
+                {
+                    return ABDefOf.AB_RoofSurface;
+                }
+                // The rock is chosen once, when the rooftop is written. Mining or building in
+                // the column below fires this sync too and must not change it.
+                if (ABRockTops.IsThinRockRooftop(current))
+                {
+                    return current;
+                }
+                return ABBands.RooftopFor(roofDef, LiveRock(map, below));
             }
 
             if (roofDef != null)
@@ -389,7 +407,7 @@ namespace AsAboveSoBelow
                     return ABDefOf.AB_RoofSurface;
                 }
 
-                return ABDefOf.AB_MountainTop;
+                return ABRockTops.MountainTopOf(LiveRock(map, below));
             }
 
             // ⚠ ROOF-HOLDING ONLY, NOT EVERY IMPASSABLE BUILDING (#21 follow-up). Any
@@ -404,6 +422,13 @@ namespace AsAboveSoBelow
             }
 
             return ABDefOf.AB_OpenAir;
+        }
+
+        /// <summary>The rock of a top written in play: the rock in the column below, else the
+        /// map's default rock.</summary>
+        private static ThingDef LiveRock(Map map, IntVec3 below)
+        {
+            return ABRockTops.RockBelow(map, below) ?? ABRockTops.DefaultRock(map);
         }
 
         /// <summary>Every cell a multi-cell building covers.</summary>
@@ -481,7 +506,7 @@ namespace AsAboveSoBelow
                     .Append(target.GetEdifice(map)?.def?.defName ?? "none").Append(")")
                     .ToString();
             }
-            TerrainDef want = Resolve(map, below);
+            TerrainDef want = Resolve(map, below, current);
             sb.Append(" want=").Append(want != null ? want.defName : "null");
             if (want == null || want == current)
             {

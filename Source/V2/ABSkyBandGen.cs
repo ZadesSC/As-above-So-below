@@ -183,12 +183,13 @@ namespace AsAboveSoBelow
                     switch (array6[num13])
                     {
                         case 1:
-                            terrainGrid.SetTerrain(intVec3, ABDefOf.AB_MountainTop);
+                            terrainGrid.SetTerrain(intVec3, ABRockTops.MountainTopOf(TopRock(map, intVec3, slot, rocks, noises)));
                             continue;
                         case 2:
                         {
+                            // A wall cell's top is the wall's own rock.
                             ThingDef def = rocks[ABRockGen.PickIndex(noises, intVec3)];
-                            terrainGrid.SetTerrain(intVec3, ABDefOf.AB_MountainTop);
+                            terrainGrid.SetTerrain(intVec3, ABRockTops.MountainTopOf(def));
                             GenSpawn.Spawn(def, intVec3, map);
                             roofGrid.SetRoof(intVec3, RoofDefOf.RoofRockThick);
                             list.Add(intVec3);
@@ -237,15 +238,16 @@ namespace AsAboveSoBelow
                     if (array4 != null && array4[num13])
                     {
                         // Same kind as live sync: thin rock keeps its own rooftop next to a structure.
-                        terrainGrid.SetTerrain(intVec3, ABBands.RooftopFor(roofDef2));
+                        terrainGrid.SetTerrain(intVec3, ABBands.RooftopFor(roofDef2, TopRockIfThin(map, intVec3, slot, roofDef2, rocks, noises)));
                     }
                     else if (ABSkySync.IsRooftopRoof(roofDef2))
                     {
-                        terrainGrid.SetTerrain(intVec3, ABOrbitRules.ProjectsUpperLevel(map, intVec4) ? ABBands.RooftopFor(roofDef2) : aB_OpenAir);
+                        terrainGrid.SetTerrain(intVec3, ABOrbitRules.ProjectsUpperLevel(map, intVec4)
+                            ? ABBands.RooftopFor(roofDef2, TopRockIfThin(map, intVec3, slot, roofDef2, rocks, noises)) : aB_OpenAir);
                     }
                     else if (roofDef2 != null)
                     {
-                        terrainGrid.SetTerrain(intVec3, ABDefOf.AB_MountainTop);
+                        terrainGrid.SetTerrain(intVec3, ABRockTops.MountainTopOf(TopRock(map, intVec3, slot, rocks, noises)));
                     }
                     else
                     {
@@ -282,6 +284,20 @@ namespace AsAboveSoBelow
             {
                 SeedFlora(map, list3, settings, edgeDistOut, cellRect, width);
             }
+        }
+
+        /// <summary>The rock of a top written at generation: the rock in the column below,
+        /// else the band's own rock pick for the cell (the rock its walls there would be).</summary>
+        private static ThingDef TopRock(Map map, IntVec3 cell, int slot, List<ThingDef> rocks, List<Perlin> noises)
+        {
+            return ABRockTops.RockBelow(map, new IntVec3(cell.x, 0, cell.z - slot))
+                ?? rocks[ABRockGen.PickIndex(noises, cell)];
+        }
+
+        private static ThingDef TopRockIfThin(Map map, IntVec3 cell, int slot, RoofDef roofBelow,
+            List<ThingDef> rocks, List<Perlin> noises)
+        {
+            return roofBelow == RoofDefOf.RoofRockThin ? TopRock(map, cell, slot, rocks, noises) : null;
         }
 
         /// <summary>No tarn water within this many cells of a drop. The user's rule -
