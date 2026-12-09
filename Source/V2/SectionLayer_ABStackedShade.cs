@@ -12,9 +12,9 @@ namespace AsAboveSoBelow
     /// dimming is done by the image tint instead.
     ///
     /// One 9-vertex fan per open-air cell within <see cref="Reach"/> of a solid cell of the
-    /// same floor, drawn with vanilla's EdgeShadow material, which multiplies what is under it
-    /// by the vertex colour. Wall tops and gutter rows get nothing. Built from this floor's
-    /// own terrain only.
+    /// same floor, drawn as alpha-blended black (AB_StackedShade): it counts as this floor's
+    /// coverage, so the floors layered behind it come out darker. Wall tops and gutter rows
+    /// get nothing. Built from this floor's own terrain only.
     /// </summary>
     public class SectionLayer_ABStackedShade : SectionLayer
     {
@@ -137,11 +137,11 @@ namespace AsAboveSoBelow
                         }
                         byte b = (byte)Mathf.RoundToInt(255f * ShadowAt(best));
                         dark |= b < 255;
-                        colors[v] = new Color32(b, b, b, byte.MaxValue);
+                        colors[v] = new Color32(0, 0, 0, (byte)(255 - b));
                     }
                     if (dark)
                     {
-                        sub = sub ?? GetSubMesh(MatBases.EdgeShadow);
+                        sub = sub ?? GetSubMesh(ABStacked.ShadeMat);
                         ABNineFan.AddFan(sub, cell.x, cell.z, y, colors);
                     }
                 }

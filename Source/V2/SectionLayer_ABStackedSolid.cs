@@ -1,0 +1,90 @@
+using System;
+using RimWorld;
+using UnityEngine;
+using Verse;
+
+namespace AsAboveSoBelow
+{
+    /// <summary>
+    /// Stacked rendering's coverage for solid cells. Floors are layered by the alpha their
+    /// draws leave, and terrain drawn with blending off writes whatever alpha its texture and
+    /// colour give, which can be under 1. This layer sets the alpha to 1 over every cell that
+    /// does not show the floor below, and leaves the colour alone (AB_StackedSolid). Open-air
+    /// cells and wall tops get nothing, so what overhangs them keeps its own coverage.
+    ///
+    /// One quad per run of solid cells in a row. Built from this floor's own terrain only.
+    /// </summary>
+    public class SectionLayer_ABStackedSolid : SectionLayer
+    {
+        public SectionLayer_ABStackedSolid(Section section) : base(section)
+        {
+            relevantChangeTypes = (ulong)MapMeshFlagDefOf.Terrain;
+        }
+
+        public override bool Visible => ABStacked.On;
+
+        public override void Regenerate()
+        {
+            ClearSubMeshes(MeshParts.All);
+            if (!ABStacked.On)
+            {
+                return;
+            }
+            try
+            {
+                Map map = section.map;
+                ABBandMap bands = ABBands.CompOf(map);
+                if (bands == null || !bands.Banded)
+                {
+                    return;
+                }
+                CellRect rect = section.CellRect;
+                TerrainGrid grid = map.terrainGrid;
+                LayerSubMesh sub = null;
+                float y = AltitudeLayer.Floor.AltitudeFor();
+                for (int z = rect.minZ; z <= rect.maxZ; z++)
+                {
+                    int start = -1;
+                    for (int x = rect.minX; x <= rect.maxX + 1; x++)
+                    {
+                        bool solid = false;
+                        if (x <= rect.maxX)
+                        {
+                            IntVec3 c = new IntVec3(x, 0, z);
+                            solid = !bands.InGutter(c) && !ABBands.ShowsBelow(grid.TerrainAt(c));
+                        }
+                        if (solid)
+                        {
+                            if (start < 0)
+                            {
+                                start = x;
+                            }
+                            continue;
+                        }
+                        if (start < 0)
+                        {
+                            continue;
+                        }
+                        sub = sub ?? GetSubMesh(ABStacked.SolidMat);
+                        int v = sub.verts.Count;
+                        sub.verts.Add(new Vector3(start, y, z));
+                        sub.verts.Add(new Vector3(start, y, z + 1));
+                        sub.verts.Add(new Vector3(x, y, z + 1));
+                        sub.verts.Add(new Vector3(x, y, z));
+                        sub.tris.Add(v); sub.tris.Add(v + 1); sub.tris.Add(v + 2);
+                        sub.tris.Add(v); sub.tris.Add(v + 2); sub.tris.Add(v + 3);
+                        start = -1;
+                    }
+                }
+                if (sub != null && sub.verts.Count > 0)
+                {
+                    FinalizeMesh(MeshParts.Verts | MeshParts.Tris);
+                }
+            }
+            catch (Exception e)
+            {
+                ABGuard.Disable(ABGuard.Rendering, e, "stacked solid coverage layer");
+            }
+        }
+    }
+}

@@ -47,9 +47,10 @@ namespace AsAboveSoBelow
     /// fall in its area. Draws that belong to the view only (sky overlays, the band curtain,
     /// the image quads) are left out of the second part.
     ///
-    /// This is the only file that names Waylith or host types. <see cref="Check"/> resolves
-    /// every member the code below uses, by scanning its IL, before anything else runs; on a
-    /// build where one is missing nothing here runs, and the floors below stay blank.
+    /// This class (here and in ABStackedView.cs) is the only code that names Waylith or host
+    /// types. <see cref="Check"/> resolves every member it uses, by scanning its IL, before
+    /// anything else runs; on a build where one is missing nothing here runs, and the floors
+    /// below stay blank.
     /// </summary>
     public static partial class ABStackedWaylith
     {
@@ -98,7 +99,8 @@ namespace AsAboveSoBelow
                 }
                 ScanBoundary(missing);
                 CheckReflected(missing);
-                CheckImageShader(missing);
+                CheckShaders(missing);
+                CheckView(missing);
             }
             catch (Exception e)
             {
@@ -115,19 +117,22 @@ namespace AsAboveSoBelow
             return missing.Count == 0;
         }
 
-        /// <summary>The image shader ships with the mod (1.7/Shaders, Defs/Misc/AB_Shaders.xml).</summary>
-        private static void CheckImageShader(List<string> missing)
+        /// <summary>The shaders ship with the mod (1.7/Shaders, Defs/Misc/AB_Shaders.xml).</summary>
+        private static void CheckShaders(List<string> missing)
         {
-            if (DefDatabase<ShaderDef>.GetNamedSilentFail(ABStacked.ImageShaderName) == null)
-            {
-                missing.Add("shader def " + ABStacked.ImageShaderName);
-                return;
-            }
             MethodInfo resolve = AccessTools.Method("Waylith.Rendering.ShaderRegistry:TryResolve");
-            object[] args = { ABStacked.ImageShaderName, null };
-            if (resolve == null || !(bool)resolve.Invoke(null, args))
+            foreach (string name in new[] { ABStacked.LayerShaderName, ABStacked.ViewShaderName, ABStacked.ShadeShaderName, ABStacked.SolidShaderName })
             {
-                missing.Add("shader " + ABStacked.ImageShaderName + " not registered");
+                if (DefDatabase<ShaderDef>.GetNamedSilentFail(name) == null)
+                {
+                    missing.Add("shader def " + name);
+                    continue;
+                }
+                object[] args = { name, null };
+                if (resolve == null || !(bool)resolve.Invoke(null, args))
+                {
+                    missing.Add("shader " + name + " not registered");
+                }
             }
         }
 
@@ -474,16 +479,6 @@ namespace AsAboveSoBelow
             }
         }
 
-        /// <summary>A material that samples a floor image: never in a lower floor's share of
-        /// the frame's draws, so no pass can sample its own target.</summary>
-        public static void Composition(UnityEngine.Material mat, bool add)
-        {
-            if (installed && mat != null)
-            {
-                State.Composition(mat, add);
-            }
-        }
-
         /// <summary>Forgets an image's engine-side state. Main thread, once no frame in
         /// flight uses the image.</summary>
         public static void Forget(ABStacked.Image image)
@@ -500,7 +495,6 @@ namespace AsAboveSoBelow
             public static readonly List<MeshDrawCommand>[] lists = new List<MeshDrawCommand>[MaxFloors];
             public static readonly HashSet<Material> viewOnlyMaterials = new HashSet<Material>();
             public static readonly HashSet<Mesh> viewOnlyMeshes = new HashSet<Mesh>();
-            public static readonly HashSet<Material> composition = new HashSet<Material>();
 
             private static readonly FieldInfo captureTargetField = AccessTools.Field(typeof(MeshDrawSubmission), "captureTarget");
             private static readonly FieldInfo captureArenaField = AccessTools.Field(typeof(MeshDrawSubmission), "captureArena");
@@ -551,6 +545,7 @@ namespace AsAboveSoBelow
                 // Ahead of the map feature, so the images are drawn before the map pass samples them.
                 fr.InsertFeature(at, made);
                 feature = made;
+                InstallView(app, fr, at + 1);
                 app.BeforeGraphicsShutdown += _ => made.Shutdown();
             }
 
@@ -613,23 +608,6 @@ namespace AsAboveSoBelow
                 if (m != null)
                 {
                     viewOnlyMeshes.Add(m);
-                }
-            }
-
-            public static void Composition(UnityEngine.Material mat, bool add)
-            {
-                Material m = mat.engineMaterial;
-                if (m == null)
-                {
-                    return;
-                }
-                if (add)
-                {
-                    composition.Add(m);
-                }
-                else
-                {
-                    composition.Remove(m);
                 }
             }
         }
@@ -1214,10 +1192,6 @@ namespace AsAboveSoBelow
                     {
                         continue;
                     }
-                    if (State.composition.Contains(c.Material))
-                    {
-                        continue;
-                    }
                     if (ViewOnlyDraw(in c))
                     {
                         dropped++;
@@ -1431,7 +1405,16 @@ namespace AsAboveSoBelow
                     {
                         f.persistent.Sort(DrawSortKeyComparer.Instance);
                     }
-                    f.renderer.RecordPass(in fc, f.frame, RenderPassIds.MapMain, null, null, int.MinValue, int.MaxValue, -1, mergeBySortKey: true);
+                    // The floor's pipelines keep alpha as coverage (ABStackedView.cs).
+                    MeshPipelineCache outer = State.EnterScope(f.renderer);
+                    try
+                    {
+                        f.renderer.RecordPass(in fc, f.frame, RenderPassIds.MapMain, null, null, int.MinValue, int.MaxValue, -1, mergeBySortKey: true);
+                    }
+                    finally
+                    {
+                        State.ExitScope(outer);
+                    }
                     cb.EndRenderPass();
                 }
             }
