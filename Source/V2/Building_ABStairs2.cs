@@ -60,15 +60,8 @@ namespace AsAboveSoBelow
     public class Building_ABStairs2 : Building_Door
     {
         /// <summary>Every far end this link connects to. Stairs and ladders have exactly
-        /// one; the elevator has one per other level of the column.
-        ///
-        /// This replaced a single scribed `counterpart` reference - the rework the elevator
-        /// was deferred for. Old saves are migrated in ExposeData: the legacy
-        /// "AB2_counterpart" key is still read and merged into the list at PostLoadInit, so
-        /// pre-elevator stairs keep their pairing across the upgrade.</summary>
+        /// one; the elevator has one per other level of the column.</summary>
         private List<Building_ABStairs2> counterparts = new List<Building_ABStairs2>();
-
-        private Building_ABStairs2 legacyCounterpart;
 
         public IReadOnlyList<Building_ABStairs2> Counterparts => counterparts;
 
@@ -491,8 +484,6 @@ namespace AsAboveSoBelow
         {
             base.ExposeData();
             Scribe_Collections.Look(ref counterparts, "AB2_counterparts", LookMode.Reference);
-            // Legacy single-counterpart saves (pre-elevator). Read the old key and merge.
-            Scribe_References.Look(ref legacyCounterpart, "AB2_counterpart");
             if (Scribe.mode == LoadSaveMode.PostLoadInit)
             {
                 if (counterparts == null)
@@ -500,11 +491,6 @@ namespace AsAboveSoBelow
                     counterparts = new List<Building_ABStairs2>();
                 }
                 counterparts.RemoveAll(c => c == null);
-                if (legacyCounterpart != null)
-                {
-                    AddCounterpart(legacyCounterpart);
-                    legacyCounterpart = null;
-                }
             }
         }
 
