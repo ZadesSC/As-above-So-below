@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "4fe31ed413398a535014b64be39e56f5d17f46d5b0f723a4a19d1126ee43292e",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "ae10b70c463d900565be3d64fca010bf706bcce379012b36b1b357e261e62916",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -174,14 +174,14 @@
     "Source/V2/ABRandomFloors.cs": "d6bce1bc10e89d2e2b1ce1e61d2c62bdaad42e73902c7175d66db551cb769cff",
     "Source/V2/ABRangeOverlay.cs": "956d1c6ae31cbea301549d71cd5233e85dff4402966788eb15c80fa215183c3c",
     "Source/V2/ABRockOreGen.cs": "f7861dd948d6c5b5ee478063290bd06edd1854ff34dcd194b3ba1bc3b906a0a7",
-    "Source/V2/ABRockTops.cs": "1cb2b72a439db80dda0d86bc5e5575afc8cf01b82cdf38e8037317668c4fc129",
+    "Source/V2/ABRockTops.cs": "4429998f677f70000aa132ed40b111a953496c2dc2b5aeaaca2be269da8e7b49",
     "Source/V2/ABRoofRemoval.cs": "8e55d4263f996f8223ac882eb3e0e3192bd4b9ce25b763ba111ede8dee7436da",
     "Source/V2/ABSeeBelowDirty.cs": "f3b5107bce0f0c204596f6752c0395070778d052a73cd491950c80eaf54bdf39",
     "Source/V2/ABShaft.cs": "e164209a9308f09c03ba9372ab1dfca38303d477105a8257c9f7fee75638f5b5",
     "Source/V2/ABShamblerCrossLevel.cs": "e5700958b0c7e4cc5ea4f74956e51859cdb0e82a9e4e574c90217afa82efd1c4",
     "Source/V2/ABSkyBandGen.cs": "93c12659a01304ef035e8dbe8e77cdf66fe59ee0a7c9764ad2ee1b04b9702451",
     "Source/V2/ABSkyLanding.cs": "81ce4765722c86ce2433fb0a00cc350984291e1815146448cb422f7261e890b2",
-    "Source/V2/ABSkySync.cs": "40539dc07abb10a2f78c5b49246b3e84ad2413b0460f228e21c470d71069763c",
+    "Source/V2/ABSkySync.cs": "813a64a5e7dff483752336ff1369929b030146942ff49c3839f17b7b6b58a2da",
     "Source/V2/ABSkyfallerRelay.cs": "37ffd29587f8d5de000d92e53f3a04758de013f2571ff1fe57ec2e814542f78e",
     "Source/V2/ABSpaceBackdrop.cs": "0899ac3ac96fdecd531a6fbf2303feb5e00c881f3f6df0943b6a3845f70d53a1",
     "Source/V2/ABStacked.cs": "439f6df5208450add3053d6b7f55ef37d666d1340cef4bfd35267d51fd439507",
