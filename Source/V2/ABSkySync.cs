@@ -512,11 +512,23 @@ namespace AsAboveSoBelow
             }
             else if (CarriesOwnStructure(map, target))
             {
-                return sb.Append(" -> STOP: target carries its own structure (roof=")
+                sb.Append(" (carries its own structure: roof=")
                     .Append(map.roofGrid.RoofAt(target)?.defName ?? "none")
                     .Append(" edifice=")
-                    .Append(target.GetEdifice(map)?.def?.defName ?? "none").Append(")")
-                    .ToString();
+                    .Append(target.GetEdifice(map)?.def?.defName ?? "none").Append(")");
+                if (!ABBands.IsRooftop(current) || target.GetEdifice(map) is Building_ABStairs2)
+                {
+                    return sb.Append(" -> STOP: target carries its own structure").ToString();
+                }
+                TerrainDef swap = Resolve(map, below, current);
+                sb.Append(" want=").Append(swap != null ? swap.defName : "null");
+                if (!ABBands.IsRooftop(swap) || swap == current)
+                {
+                    return sb.Append(" -> STOP: rooftop under a structure only follows a change of rooftop kind")
+                        .ToString();
+                }
+                return sb.Append(" -> WOULD WRITE ").Append(swap.defName)
+                    .Append(" (rooftop under a structure follows the roof below)").ToString();
             }
             TerrainDef want = Resolve(map, below, current);
             sb.Append(" want=").Append(want != null ? want.defName : "null");
