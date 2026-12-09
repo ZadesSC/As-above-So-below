@@ -64,6 +64,10 @@ namespace AsAboveSoBelow
 
         private static readonly Material[] layerMats = new Material[ABStackedWaylith.MaxFloors];
         private static readonly Material[] viewMats = new Material[ABStackedWaylith.MaxSlots];
+        /// <summary>Each layer draw's texture, rectangle and tint, copied into the frame with the
+        /// draw. Set on the shared material instead, a draw still waiting for the render thread
+        /// would pick up the next frame's values.</summary>
+        private static readonly MaterialPropertyBlock layerProps = new MaterialPropertyBlock();
         private static Material shadeMat;
 
         private static Material solidMat;
@@ -503,12 +507,15 @@ namespace AsAboveSoBelow
                     {
                         mat = layerMats[n] = new Material(DefDatabase<ShaderDef>.GetNamed(LayerShaderName).Shader) { name = "ABStackedLayer" + n };
                         mat.renderQueue = ABStackedWaylith.LayerQueue + n;
+                        // Only a default: each draw brings its own (layerProps).
+                        mat.SetTexture("_MainTex", BaseContent.ClearTex);
                     }
                     n++;
-                    mat.SetTexture("_MainTex", img.rt);
-                    mat.SetVector("_Rect", img.drawn);
-                    mat.SetFloat("_Tint", Mathf.Pow(tint, viewBand - band));
-                    Graphics.DrawMesh(Quad, m, mat, 0);
+                    layerProps.Clear();
+                    layerProps.SetTexture("_MainTex", img.rt);
+                    layerProps.SetVector("_Rect", img.drawn);
+                    layerProps.SetFloat("_Tint", Mathf.Pow(tint, viewBand - band));
+                    Graphics.DrawMesh(Quad, m, mat, 0, null, 0, layerProps);
                     MarkUsed(img);
                 }
                 Matrix4x4 wide = Matrix4x4.TRS(new Vector3(camPos.x, y, camPos.z), Quaternion.identity, new Vector3(halfW * 6f, 1f, halfH * 6f));
