@@ -145,31 +145,34 @@ public sealed class RoofCase : Rwtf.Scenario
         c.Spawn("marker", "Steel", Cell(0) + new IntVec3(4, 0, 4), count: 7);
     }
 
+    // Thin rock rooftops and mountain tops are per-rock (AB_ThinRockRooftop_Granite); the generic defs count too.
+    static bool IsThin(TerrainDef t) => t != null && t.defName.StartsWith("AB_ThinRockRooftop");
+    static bool IsMountain(TerrainDef t) => t != null && t.defName.StartsWith("AB_MountainTop");
+
     public override void Assert(Context c)
     {
         var map = c.Map;
         var grid = map.terrainGrid;
         var rooftop = c.Def<TerrainDef>("AB_RoofSurface");
-        var thinTop = c.Def<TerrainDef>("AB_ThinRockRooftop");
         var openAir = c.Def<TerrainDef>("AB_OpenAir");
         var mountain = c.Def<TerrainDef>("AB_MountainTop");
         c.Check("natural thin roof stays in roof grid", map.roofGrid.RoofAt(Thin) == RoofDefOf.RoofRockThin);
         c.Check("thin roof creates standalone walkable thin rock rooftop",
-            grid.TerrainAt(Upper) == thinTop && Upper.Standable(map));
+            IsThin(grid.TerrainAt(Upper)) && Upper.Standable(map));
         c.Check("generation assigns the thin rock rooftop to an isolated thin rock cap",
             map.roofGrid.RoofAt(GeneratedRoof) == RoofDefOf.RoofRockThin &&
-            grid.TerrainAt(GeneratedRoof + new IntVec3(0, 0, 64)) == thinTop);
-        foreach (var (centre, roof, want) in new[] { (GeneratedWallThin, RoofDefOf.RoofRockThin, thinTop),
-            (GeneratedWallBuilt, RoofDefOf.RoofConstructed, rooftop) })
+            IsThin(grid.TerrainAt(GeneratedRoof + new IntVec3(0, 0, 64))));
+        foreach (var (centre, roof, want) in new[] { (GeneratedWallThin, RoofDefOf.RoofRockThin, "AB_ThinRockRooftop"),
+            (GeneratedWallBuilt, RoofDefOf.RoofConstructed, "AB_RoofSurface") })
         {
             var cells = CellRect.CenteredOn(centre, 1).Cells.ToList();
             System.Func<string> snap = () => string.Join(" | ", cells.Select(x => x + ":" +
                 (map.roofGrid.RoofAt(x)?.defName ?? "noroof") + ":" + (x.GetEdifice(map)?.def.defName ?? "-") +
                 "=>" + grid.TerrainAt(x + new IntVec3(0, 0, 64)).defName));
             var generated = snap();
-            c.Check("generation gives " + want.defName + " over " + roof.defName + " beside a pre-generated wall",
+            c.Check("generation gives " + want + " over " + roof.defName + " beside a pre-generated wall",
                 centre.GetEdifice(map)?.def == ThingDefOf.Wall &&
-                cells.All(x => map.roofGrid.RoofAt(x) == roof && grid.TerrainAt(x + new IntVec3(0, 0, 64)) == want),
+                cells.All(x => map.roofGrid.RoofAt(x) == roof && grid.TerrainAt(x + new IntVec3(0, 0, 64)).defName.StartsWith(want)),
                 new { cells = generated });
             // Re-setting the same roof runs live sync; it must agree with generation.
             foreach (var x in cells) map.roofGrid.SetRoof(x, roof);
@@ -177,13 +180,13 @@ public sealed class RoofCase : Rwtf.Scenario
                 snap() == generated, new { generated, live = snap() });
         }
         c.Check("overhead mountain projects mountain terrain",
-            grid.TerrainAt(Cell(3) + new IntVec3(0, 0, 64)) == mountain);
+            IsMountain(grid.TerrainAt(Cell(3) + new IntVec3(0, 0, 64))));
 
         var finish = c.Def<TerrainDef>("WoodPlankFloor");
         grid.SetTerrain(Upper, finish);
-        c.Check("wood finish sits on the thin rock rooftop", grid.UnderTerrainAt(Upper) == thinTop);
+        c.Check("wood finish sits on the thin rock rooftop", IsThin(grid.UnderTerrainAt(Upper)));
         grid.RemoveTopLayer(Upper, doLeavings: false);
-        c.Check("removing finish exposes the thin rock rooftop and leaves roof", grid.TerrainAt(Upper) == thinTop &&
+        c.Check("removing finish exposes the thin rock rooftop and leaves roof", IsThin(grid.TerrainAt(Upper)) &&
             map.roofGrid.RoofAt(Thin) == RoofDefOf.RoofRockThin);
         grid.SetTerrain(Upper, finish);
 
@@ -255,14 +258,13 @@ public sealed class RoofCase : Rwtf.Scenario
     {
         var map = c.Map;
         var grid = map.terrainGrid;
-        var thinTop = c.Def<TerrainDef>("AB_ThinRockRooftop");
         var wallTop = c.Def<TerrainDef>("AB_WallTop");
 
         var support = Thin + IntVec3.East;
         var supportedUpper = support + LevelOffset;
         var finish = c.Def<TerrainDef>("WoodPlankFloor");
         c.Check("fixture has a lower edifice and a thin-roof surface",
-            support.GetEdifice(map) != null && grid.TerrainAt(supportedUpper) == thinTop);
+            support.GetEdifice(map) != null && IsThin(grid.TerrainAt(supportedUpper)));
         grid.SetTerrain(supportedUpper, finish);
         map.roofGrid.SetRoof(support, null);
         c.Check("wall top retains the finish after roof removal",

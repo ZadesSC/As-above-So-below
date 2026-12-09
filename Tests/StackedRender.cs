@@ -531,7 +531,7 @@ public sealed class StackedRender : Rwtf.Scenario
         {
             if (p.GetEdifice(m) != null || m.fogGrid.IsFogged(p) || p.GetTerrain(m).IsWater) return false;
             TerrainDef t = tg.TerrainAt(Up(p, 1));
-            if (t == ABDefOf.AB_MountainTop) top++;
+            if (t.defName.StartsWith("AB_MountainTop")) top++; // generic or per-rock
             if (t == ABDefOf.AB_OpenAir) air++;
         }
         return top >= 25 && air >= 150 && tg.TerrainAt(Up(x, 1)) == ABDefOf.AB_OpenAir;

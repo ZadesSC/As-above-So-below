@@ -135,7 +135,8 @@ public static class SL
             }
             foreach (var cell in Room)
                 map.roofGrid.SetRoof(cell, RoofDefOf.RoofConstructed);
-            var mountainTop = c.Def<TerrainDef>("AB_MountainTop");
+            // Per-rock mountain top where the build has one (every landing site takes any mountain top).
+            var mountainTop = DefDatabase<TerrainDef>.GetNamedSilentFail("AB_MountainTop_Granite") ?? c.Def<TerrainDef>("AB_MountainTop");
             foreach (var cell in MountainTop)
             {
                 map.terrainGrid.SetTerrain(cell, mountainTop);
@@ -162,11 +163,12 @@ public static class SL
 
         if (withDerivationCheck)
         {
-            // What ABSkySync derives for the room and mountain columns (read only, nothing is written).
+            // What ABSkySync derives for the room and mountain columns (read only, nothing is written; with no current top passed).
             var resolve = AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABSkySync"), "Resolve");
             var derived = new Dictionary<string, string>();
             foreach (var probe in new[] { new IntVec3(128, 0, 86), new IntVec3(122, 0, 85), new IntVec3(160, 0, 108) })
-                derived[probe.ToString()] = ((TerrainDef)resolve.Invoke(null, new object[] { map, probe }))?.defName;
+                derived[probe.ToString()] = ((TerrainDef)resolve.Invoke(null, resolve.GetParameters().Length == 2
+                    ? new object[] { map, probe } : new object[] { map, probe, null }))?.defName;
             c.Event("sky-derivation", derived);
         }
     }
@@ -284,8 +286,9 @@ public sealed class SkyLandingRaycastScenario : SkyLandingCase
             SL.Build(c);
             Colonist(SL.ColonistAt);
             var bands = SL.Bands(Map);
-            // A natural thin rock roof on the ground floor; live sync gives the sky cells above AB_ThinRockRooftop (#68).
-            var thinTop = c.Def<TerrainDef>("AB_ThinRockRooftop");
+            // A natural thin rock roof over granite on the ground floor; live sync gives the sky cells above the granite
+            // thin rock rooftop (#68).
+            var thinTop = DefDatabase<TerrainDef>.GetNamedSilentFail("AB_ThinRockRooftop_Granite");
             foreach (var cell in SL.ThinRock)
             {
                 FloorEdgesFixture.Clear(Map, cell);
