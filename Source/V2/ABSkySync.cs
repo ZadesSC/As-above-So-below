@@ -444,10 +444,8 @@ namespace AsAboveSoBelow
         /// Probe support: replays SyncAbove's gates over <paramref name="below"/> WITHOUT
         /// acting, and names the one that decided the outcome.
         ///
-        /// Same rationale as SectionLayer_ABMountainCap.DebugCapFillInfo: when a report says
-        /// "the floor above did not change", the answer is one of eight gates and guessing
-        /// which costs a test cycle each time. Mirrors SyncAbove line for line - if that
-        /// method gains a gate, this one must too, or the probe starts lying.
+        /// When a report says "the floor above did not change", this names the gate that
+        /// stopped it. Mirrors SyncAbove; a gate added there must be added here.
         /// </summary>
         internal static string DebugSyncInfo(Map map, IntVec3 below)
         {

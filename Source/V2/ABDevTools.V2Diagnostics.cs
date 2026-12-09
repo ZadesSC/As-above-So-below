@@ -822,7 +822,7 @@ namespace AsAboveSoBelow
 
                     TerrainDef terrainDef = terrainGrid.TerrainAt(intVec3);
                     Building edifice2 = intVec3.GetEdifice(currentMap);
-                    stringBuilder.Append("    -").Append(j).Append(' ').Append(intVec3).Append(" level=").Append(aBBandMap.LevelOf(intVec3)).Append(" terrain=").Append(terrainDef?.defName ?? "null").Append(" edifice=").Append(edifice2?.def.defName ?? "none").Append(" fogged=").Append(currentMap.fogGrid.IsFogged(intVec3)).Append(" mass=").Append(SectionLayer_ABMountainCap.IsMassCell(currentMap, terrainGrid, intVec3)).Append(" capMask=").Append(MaskText(CapMask(currentMap, terrainGrid, intVec3))).Append(" massMask=").Append(MaskText(SectionLayer_ABMountainCap.MassMaskForProbe(currentMap, intVec3))).AppendLine();
+                    stringBuilder.Append("    -").Append(j).Append(' ').Append(intVec3).Append(" level=").Append(aBBandMap.LevelOf(intVec3)).Append(" terrain=").Append(terrainDef?.defName ?? "null").Append(" edifice=").Append(edifice2?.def.defName ?? "none").Append(" fogged=").Append(currentMap.fogGrid.IsFogged(intVec3)).Append(" mass=").Append(SectionLayer_ABMountainCap.IsMassCell(currentMap, terrainGrid, intVec3)).Append(" capMask=").Append(MaskText(CapMask(currentMap, terrainGrid, intVec3))).AppendLine();
                     if (!ABBands.ShowsBelow(terrainDef))
                     {
                         break;

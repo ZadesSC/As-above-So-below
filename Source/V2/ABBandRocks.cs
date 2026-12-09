@@ -215,39 +215,5 @@ namespace AsAboveSoBelow
             }
             return tilePalette;
         }
-
-        /// <summary>
-        /// Every rock that can appear anywhere on this map, across all bands.
-        ///
-        /// The mountain-cap renderer builds materials from the tile's rock list; once bands
-        /// can carry their own stone, a band rock absent from that list would render with a
-        /// missing material. Rule 34: invisible = absent from every layer.
-        /// </summary>
-        internal static List<ThingDef> AllRocksOnMap(Map map)
-        {
-            List<ThingDef> result = new List<ThingDef>();
-            ABBandMap bands = ABBands.CompOf(map);
-            if (bands == null || !bands.Banded)
-            {
-                result.AddRange(Find.World.NaturalRockTypesIn(map.Tile));
-                return result;
-            }
-            for (int band = 0; band < bands.bandCount; band++)
-            {
-                Palette p = PaletteFor(map, BiomeOfBand(map, bands, band));
-                for (int i = 0; i < p.rocks.Count; i++)
-                {
-                    if (!result.Contains(p.rocks[i]))
-                    {
-                        result.Add(p.rocks[i]);
-                    }
-                }
-            }
-            if (result.Count == 0)
-            {
-                result.AddRange(Find.World.NaturalRockTypesIn(map.Tile));
-            }
-            return result;
-        }
     }
 }

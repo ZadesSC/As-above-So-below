@@ -102,60 +102,6 @@ namespace AsAboveSoBelow
             return q >= 500 ? Mathf.Max(current, q) : current;
         }
 
-        /// <summary>Probe support: names the fill branch and material the cap
-        /// layer would use at one cell, plus the queue relationship against
-        /// the cap terrain underlay - so a "wrong look" report pins the
-        /// failing stage (branch choice, variant harvest, tint, or queue
-        /// inversion) without guesswork.</summary>
-        internal static string DebugCapFillInfo(Map sky, Map ground, IntVec3 c)
-        {
-            try
-            {
-                EnsureQueue();
-                ThingDef rock = GroundRockAt(ground, c) ?? FallbackRock(sky);
-                Graphic g = LiveGraphicFor(rock);
-                System.Text.StringBuilder sb = new System.Text.StringBuilder();
-                sb.Append("fill: rock=").Append(rock?.defName ?? "null")
-                    .Append(" graphic=").Append(g?.GetType().Name ?? "null")
-                    .Append(" drawSize=").Append(g != null ? g.drawSize.ToString() : "-");
-                if (g is Graphic_Linked)
-                {
-                    Material baseMat = AtlasBaseFor(rock);
-                    sb.Append(" branch=atlas baseMat=")
-                        .Append(baseMat != null ? baseMat.name : "NULL");
-                }
-                else
-                {
-                    Material[] variants = VariantsFor(rock);
-                    if (variants != null)
-                    {
-                        Material chosen = variants[StableCellIndex(c, variants.Length)];
-                        Material clone = QueueClone(chosen);
-                        sb.Append(" branch=variant count=").Append(variants.Length)
-                            .Append(" mat=").Append(chosen != null ? chosen.name : "NULL")
-                            .Append(" shader=").Append(chosen != null && chosen.shader != null ? chosen.shader.name : "-")
-                            .Append(" color=").Append(chosen != null ? chosen.color.ToString() : "-")
-                            .Append(" cloneQueue=").Append(clone != null ? clone.renderQueue : -1);
-                    }
-                    else
-                    {
-                        Material flat = AtlasBaseFor(rock);
-                        sb.Append(" branch=FALLBACK-FLAT mat=")
-                            .Append(flat != null ? flat.name : "NULL");
-                    }
-                }
-                Material capMat = ABDefOf.AB_MountainTop?.graphic?.MatSingle;
-                sb.Append(" lowQueue=").Append(lowQueue)
-                    .Append(" capTerrainQueue=").Append(capMat != null ? capMat.renderQueue : -1)
-                    .Append(" guard=").Append(ABGuard.On(ABGuard.Rendering) ? "on" : "OFF");
-                return sb.ToString();
-            }
-            catch (System.Exception e)
-            {
-                return "fill probe failed: " + e.Message;
-            }
-        }
-
         private static readonly AccessTools.FieldRef<Graphic_Linked, Graphic> SubGraphicRef =
             AccessTools.FieldRefAccess<Graphic_Linked, Graphic>("subGraphic");
 
@@ -526,7 +472,7 @@ namespace AsAboveSoBelow
                 }
 
                 int surfaceBand = aBBandMap.surfaceBand;
-                ThingDef thingDef = FallbackRock(map);
+                ThingDef thingDef = ABRockTops.DefaultRock(map);
                 float y = AltitudeLayer.FloorEmplacement.AltitudeFor();
                 bool flag = false;
                 foreach (IntVec3 item in section.CellRect)
@@ -1001,80 +947,6 @@ namespace AsAboveSoBelow
             return ABRockTops.IsMountainTop(t) || ABMinedRockLookup.TryGetMinedRockDef(t, out _);
         }
 
-        /// <summary>The GROUND map's rock def at (or beside) the column: the standing
-        /// mountain rock below, else the nearest one within a cardinal step, else the
-        /// leave-terrain of a mined ground cell. Regen-time reads only.</summary>
-        private static ThingDef GroundRockAt(Map ground, IntVec3 c)
-        {
-            if (ground == null || ground.Disposed || !c.InBounds(ground))
-            {
-                return null;
-            }
-            Building ed = ground.edificeGrid[c];
-            if (IsHostStone(ed?.def))
-            {
-                return ed.def;
-            }
-            if (ABMinedRockLookup.TryGetMinedRockDef(ground.terrainGrid.TerrainAt(c), out ThingDef mined))
-            {
-                return mined;
-            }
-            IntVec3[] adj = GenAdj.AdjacentCells;
-            for (int i = 0; i < adj.Length; i++)
-            {
-                IntVec3 n = c + adj[i];
-                if (!n.InBounds(ground))
-                {
-                    continue;
-                }
-                Building nEd = ground.edificeGrid[n];
-                if (IsHostStone(nEd?.def))
-                {
-                    return nEd.def;
-                }
-            }
-            return null;
-        }
-
-        /// <summary>
-        /// Host STONE only - never an ore, and never a rock without generated rough
-        /// terrain.
-        ///
-        /// Ore is embedded IN stone: the mountain top above a vein is that host stone,
-        /// not the vein. More importantly `TerrainDefGenerator_Stone.ImpliedTerrainDefs`
-        /// only builds the `_Rough` / `_RoughHewn` terrains for
-        /// `isNaturalRock &amp;&amp; !isResourceRock`, so **ore defs have a null
-        /// `building.naturalTerrain`**. Typing a cell from an ore therefore left the
-        /// field underlay with no terrain material to draw and fell through to an atlas
-        /// fallback that rendered the whole sheet per cell - the "compacted steel looks
-        /// like text" report. Requiring naturalTerrain here makes that unrepresentable
-        /// rather than merely unlikely.
-        /// </summary>
-        private static bool IsHostStone(ThingDef def)
-        {
-            return def != null && def.mineable && def.building != null
-                && !def.building.isResourceRock && def.building.naturalTerrain != null;
-        }
-
-        private static ThingDef FallbackRock(Map map)
-        {
-            try
-            {
-                // §99.A: every rock that can appear on ANY band, not just the tile's list.
-                // Once bands carry their own stone, a band rock missing from this set would
-                // render the cap with no material at all (rule 34).
-                foreach (ThingDef rock in ABBandRocks.AllRocksOnMap(map))
-                {
-                    return rock;
-                }
-            }
-            catch
-            {
-                // world data unavailable mid-gen
-            }
-            return ThingDefOf.Granite;
-        }
-
         /// <summary>Dev A/B switch (debug action "AB: toggle cap corner fillers"):
         /// gates the vanilla-mirror filler pass so an artifact can be isolated to
         /// it (off = bare atlas tiles, baked rounding visible at every junction).</summary>
@@ -1169,57 +1041,6 @@ namespace AsAboveSoBelow
 
         private static readonly Color32 ClearWhite = new Color32(byte.MaxValue, byte.MaxValue, byte.MaxValue, 0);
 
-        /// <summary>The rock def of a MASS cell - one whose edifice is mineable or natural
-        /// rock. Null for everything else, which is what keeps this off open ground.
-        ///
-        /// Deliberately NOT <c>ABMinedRockLookup</c>: that maps a mined FLOOR back to the
-        /// rock that produced it, and an undug mass cell has no mined floor to map.</summary>
-        private static ThingDef MassRockAt(Map map, IntVec3 c)
-        {
-            if (map == null || !c.InBounds(map))
-            {
-                return null;
-            }
-            ThingDef d = map.edificeGrid[c]?.def;
-            if (d != null && (d.mineable || (d.building != null && d.building.isNaturalRock)))
-            {
-                return d; // undug ground mountain: the rock wall itself
-            }
-            // ⚠ SKY-BAND MASS HAS NO EDIFICE AT ALL.
-            //
-            // A carved sky level's mountain is AB_MountainTop TERRAIN; there is no rock wall
-            // to find, because the rock LOOK is supplied entirely by the cap drawing into
-            // that band's own mesh. An edifice-only test therefore returns null for exactly
-            // the cells that produced "+2 does not show the rock ledge of +1".
-            //
-            // Type it the way the cap itself does - from the band one Slot below - so the
-            // stone matches what the level beneath is made of and a column stays consistent
-            // as the player climbs.
-            if (map.terrainGrid.TerrainAt(c) == ABDefOf.AB_MountainTop)
-            {
-                ABBandMap bands = ABBands.CompOf(map);
-                if (bands != null && bands.Banded && bands.Slot > 0)
-                {
-                    return GroundRockAt(map, c + new IntVec3(0, 0, -bands.Slot))
-                        ?? FallbackRock(map);
-                }
-            }
-            return null;
-        }
-
-        /// <summary>Does the mass CONTINUE into this cell, in the link-mask sense? Off-map
-        /// counts as linked - vanilla rock carries the MapEdge link flag and the cap's own
-        /// <see cref="Linked"/> says the same - so a mountain running off the map edge does
-        /// not draw a phantom lip along it.</summary>
-        private static bool MassLinked(Map map, IntVec3 c)
-        {
-            if (map == null || !c.InBounds(map))
-            {
-                return true;
-            }
-            return MassRockAt(map, c) != null;
-        }
-
         /// <summary>Vanilla Printer_Plane tilts every plane: the north (z+) verts
         /// sit +0.01 higher, giving deterministic overlap at row seams. Without it,
         /// horizontal seam dashes appear at cell bottoms (run-19).</summary>
@@ -1248,11 +1069,6 @@ namespace AsAboveSoBelow
             sub.tris.Add(vi + 2);
             sub.tris.Add(vi + 3);
         }
-        internal static int MassMaskForProbe(Map map, IntVec3 c)
-        {
-            return (MassLinked(map, c + IntVec3.North) ? 1 : 0) | (MassLinked(map, c + IntVec3.East) ? 2 : 0) | (MassLinked(map, c + IntVec3.South) ? 4 : 0) | (MassLinked(map, c + IntVec3.West) ? 8 : 0);
-        }
-
         internal static void AddInteriorTileWithFillers(LayerSubMesh sub, Map map, IntVec3 c, float y, Color32 color)
         {
             if (sub == null || map == null)
