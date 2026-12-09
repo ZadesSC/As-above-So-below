@@ -815,3 +815,95 @@ public sealed class RockTopsScenario : Rwtf.Scenario
 
     public override void Teardown(Context c) => RimShots.Stop();
 }
+
+// Review round 1 of PR #159: a thin rock roof that collapses and is rebuilt as a constructed roof.
+//
+//   aasb.thin-roof-rebuild  On the generated map, three thin rock rooftop cells in a row over a generated thin rock roof:
+//                           an exposed control, one carrying a steel wall on the floor above, and one carrying a
+//                           constructed roof and a wood floor on the floor above. The roof below collapses
+//                           (RoofCollapserImmediate.DropRoofInCells): the control follows the column below (open air,
+//                           or a wall top over rock), the two covered cells keep their thin rooftop. A constructed roof
+//                           is then set below, as
+//                           JobDriver_BuildRoof does (RoofGrid.SetRoof): all three become AB_RoofSurface (under the wood
+//                           floor on the third), the wall and the upper roof stay. The state survives a save and reload.
+public sealed class ThinRoofRebuildScenario : Rwtf.Scenario
+{
+    public override string Id => "aasb.thin-roof-rebuild";
+    public override string Intent => "A collapsed thin rock roof rebuilt as a constructed roof gives the built rooftop above, also under structures";
+    public override string[] SupportedGameVersions => new[] { "1.7" };
+    public override FixtureProvider Fixture => new MountainRimFixture();
+    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2" };
+
+    static IntVec3 ctrl, wall, roofed;
+    static int slot;
+
+    static string Layers(Map map, IntVec3 c) => RT.Name(map.terrainGrid.TerrainAt(c))
+        + (map.terrainGrid.UnderTerrainAt(c) != null ? "/" + RT.Name(map.terrainGrid.UnderTerrainAt(c)) : "")
+        + (c.GetEdifice(map) != null ? "+" + c.GetEdifice(map).def.defName : "")
+        + (map.roofGrid.RoofAt(c) != null ? "^" + map.roofGrid.RoofAt(c).defName : "");
+
+    public override void Assert(Context c)
+    {
+        Map map = c.Map;
+        var bands = ABBands.CompOf(map);
+        slot = bands.Slot;
+        TerrainGrid tg = map.terrainGrid;
+        Func<IntVec3, IntVec3> Up = x => new IntVec3(x.x, 0, x.z + slot);
+        CellRect ground = bands.RectOfBand(bands.surfaceBand);
+        bool Usable(IntVec3 x) => x.InBounds(map) && ground.Contains(x) && map.roofGrid.RoofAt(x) == RoofDefOf.RoofRockThin
+            && RT.IsThin(tg.TerrainAt(Up(x))) && Up(x).GetEdifice(map) == null && map.roofGrid.RoofAt(Up(x)) == null
+            && Up(x).GetFirstThing<Thing>(map) == null && x.GetFirstPawn(map) == null;
+        IntVec3 start = ground.Cells.FirstOrDefault(x => Usable(x) && Usable(x + IntVec3.East) && Usable(x + IntVec3.East * 2));
+        c.Check("the generated map has three thin rock rooftop cells in a row over a thin rock roof",
+            RT.PerRock && start.IsValid && Usable(start));
+        if (!start.IsValid || !Usable(start))
+            return;
+        ctrl = start;
+        wall = start + IntVec3.East;
+        roofed = start + IntVec3.East * 2;
+        IntVec3[] below = { ctrl, wall, roofed };
+        string thinDef = RT.Name(tg.TerrainAt(Up(wall)));
+
+        GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), Up(wall), map).SetFaction(Faction.OfPlayer);
+        map.roofGrid.SetRoof(Up(roofed), RoofDefOf.RoofConstructed);
+        tg.SetTerrain(Up(roofed), TerrainDefOf.WoodPlankFloor);
+        var setup = below.Select(x => Layers(map, Up(x))).ToArray();
+
+        RoofCollapserImmediate.DropRoofInCells(below.ToList(), map);
+        var collapsed = below.Select(x => Layers(map, Up(x))).ToArray();
+        // The control has no structure above, so it follows the column below: open air, or a wall top over
+        // natural rock.
+        c.Check("after the collapse the control leaves the rooftop and the covered cells keep their thin rooftop",
+            !RT.IsRooftop(tg.TerrainAt(Up(ctrl))) && RT.Name(tg.TerrainAt(Up(wall))) == thinDef
+            && RT.Name(tg.UnderTerrainAt(Up(roofed))) == thinDef && below.All(x => map.roofGrid.RoofAt(x) == null),
+            new { thinDef, setup, collapsed });
+
+        foreach (IntVec3 x in below)
+            map.roofGrid.SetRoof(x, RoofDefOf.RoofConstructed);
+        var rebuilt = below.Select(x => Layers(map, Up(x))).ToArray();
+        c.Event("thin-roof-rebuild", new { ctrl = ctrl.ToString(), wall = wall.ToString(), roofed = roofed.ToString(), thinDef,
+            setup, collapsed, rebuilt });
+        c.Check("the exposed control becomes AB_RoofSurface", tg.TerrainAt(Up(ctrl)).defName == "AB_RoofSurface", rebuilt);
+        c.Check("the cell under an upper wall becomes AB_RoofSurface and keeps its wall",
+            tg.TerrainAt(Up(wall)).defName == "AB_RoofSurface" && Up(wall).GetEdifice(map)?.def == ThingDefOf.Wall, rebuilt);
+        c.Check("the cell under an upper roof becomes AB_RoofSurface under its wood floor and keeps its roof",
+            tg.TerrainAt(Up(roofed)) == TerrainDefOf.WoodPlankFloor && tg.UnderTerrainAt(Up(roofed))?.defName == "AB_RoofSurface"
+            && map.roofGrid.RoofAt(Up(roofed)) == RoofDefOf.RoofConstructed, rebuilt);
+    }
+
+    public override void AfterReload(Context c)
+    {
+        Map map = c.Map;
+        if (!ctrl.IsValid || slot == 0)
+            return;
+        TerrainGrid tg = map.terrainGrid;
+        Func<IntVec3, IntVec3> Up = x => new IntVec3(x.x, 0, x.z + slot);
+        var after = new[] { ctrl, wall, roofed }.Select(x => Layers(map, Up(x))).ToArray();
+        c.Event("thin-roof-rebuild-reload", new { after });
+        c.Check("after a save and reload all three stay AB_RoofSurface with the wall, roof and floor",
+            tg.TerrainAt(Up(ctrl)).defName == "AB_RoofSurface" && tg.TerrainAt(Up(wall)).defName == "AB_RoofSurface"
+            && Up(wall).GetEdifice(map)?.def == ThingDefOf.Wall && tg.TerrainAt(Up(roofed)) == TerrainDefOf.WoodPlankFloor
+            && tg.UnderTerrainAt(Up(roofed))?.defName == "AB_RoofSurface" && map.roofGrid.RoofAt(Up(roofed)) == RoofDefOf.RoofConstructed,
+            after);
+    }
+}
