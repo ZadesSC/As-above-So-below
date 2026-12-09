@@ -585,8 +585,8 @@ namespace AsAboveSoBelow
             }
         }
 
-        /// <summary>After load: drop markers whose source is gone, and give link plans from saves made before
-        /// markers existed their markers - only where the plan's landing passes the normal (explored-cells)
+        /// <summary>After load: drop markers whose source is gone, and reconcile each link plan's markers. A plan
+        /// that lost all of its markers gets them back only where its landing passes the normal (explored-cells)
         /// preflight, as placement would have required.</summary>
         public override void FinalizeInit()
         {
