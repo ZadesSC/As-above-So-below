@@ -303,9 +303,24 @@ namespace AsAboveSoBelow
         }
     }
 
-    [HarmonyPatch(typeof(DefGenerator), nameof(DefGenerator.GenerateImpliedDefs_PreResolve))]
-    public static class Patch_DefGenerator_ABRockTops
+    /// <summary>Patched from the mod's constructor: implied defs are generated before
+    /// [StaticConstructorOnStartup] (HarmonyBoot) runs.</summary>
+    internal static class ABRockTopsBoot
     {
+        internal static void Register()
+        {
+            try
+            {
+                new Harmony("astryl.asabovesobelow.rocktops").Patch(
+                    AccessTools.Method(typeof(DefGenerator), nameof(DefGenerator.GenerateImpliedDefs_PreResolve)),
+                    postfix: new HarmonyMethod(typeof(ABRockTopsBoot), nameof(Postfix)));
+            }
+            catch (System.Exception e)
+            {
+                Log.Error(ABLog.Tag + " Could not patch implied defs for per-rock tops: " + e);
+            }
+        }
+
         private static void Postfix(bool hotReload)
         {
             ABRockTops.Generate(hotReload);
