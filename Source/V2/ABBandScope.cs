@@ -98,6 +98,8 @@ namespace AsAboveSoBelow
 
         internal static int terrainRefusedWaterAtDrop;
 
+        internal static int terrainRefusedCapOrRoof;
+
         /// <summary>No band hazard terrain within this many cells of a drop. Lifted verbatim
         /// from ABSkyBandGen's <c>MinTarnEdgeDist</c> and for the user's original reason:
         /// "lakes should never spawn on upper levels near the edge". A lake lipping over a
@@ -184,7 +186,7 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// May this terrain write land? Three clauses, each counted separately.
+        /// May this terrain write land? Four clauses, each counted separately.
         ///
         /// ⚠ THIS EXISTS BECAUSE A TILE MUTATOR HAS NO CONCEPT OF A LEVEL. §99 Tier 2 re-runs
         /// real mutator workers per band, and they paint terrain from a noise field with no
@@ -215,9 +217,19 @@ namespace AsAboveSoBelow
             // NEVER PAVE THE VOID. Open air is the band's hole, not a surface awaiting a
             // floor - and unlike a spawned Thing there is no guard downstream that would
             // catch it, because terrain has no position to correct.
-            if (map.terrainGrid.TerrainAt(c) == air)
+            TerrainDef current = map.terrainGrid.TerrainAt(c);
+            if (current == air)
             {
                 terrainRefusedVoid++;
+                return false;
+            }
+            // Upper floors: keep the mountain top and rooftops. AB_MountainTop marks the mountain
+            // mass and its rim; once repainted, the cap renderer no longer sees a mass cell, so the
+            // rim loses its rock lip and shadow and soil ends straight at the void (#88).
+            // AB_RoofSurface is the top of a roof below, so soil or moss on it is just as wrong.
+            if (rejectOpenAir && (current == ABDefOf.AB_MountainTop || current == ABDefOf.AB_RoofSurface))
+            {
+                terrainRefusedCapOrRoof++;
                 return false;
             }
             if (rejectOpenAir && IsEdgeHazard(newTerr))
