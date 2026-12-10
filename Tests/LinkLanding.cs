@@ -24,8 +24,9 @@ using Verse.AI.Group;
 //   landing.construction  A colonist finishes three supplied frames: a first ladder into an unexplored basement
 //                         (rock and ore carved, chunks and ore dropped), and two whose landing hides a casket holding
 //                         a pawn or a steam geyser in fog (refused, materials kept, landing revealed, no retry loop).
-//   link.legacy-hub       The shared middle ladder older builds could make, built by reflection; after the runner's
-//                         save/reload both routes work and removing either outer ladder keeps the other route.
+//   landing.new-game-smoke  A power column and a ladder chain basement-surface-sky built on a new game: after the
+//                         runner's save/reload, things, links and roofs are unchanged, the chain still reaches the
+//                         sky and no error was logged.
 //
 // Map: 192 x 192, three bands of 62 rows in 64-row slots. Band 0 (z 0..61) is the generated basement, band 1
 // (z 64..125) the surface, band 2 (z 128..189) the sky. Each case works on its own column of plots.
@@ -1678,92 +1679,80 @@ public sealed class LandingConstruction : LandingCase
     }
 }
 
-public sealed class LegacyHub : LandingCase
+/// <summary>
+/// A new game's column and ladder chain across three floors keep their state through a save and reload (#162: the
+/// old-save code removed from them never runs on a new game).
+/// </summary>
+public sealed class NewGameSmoke : LandingCase
 {
-    public override string Id => "link.legacy-hub";
+    public override string Id => "landing.new-game-smoke";
 
     public override string Intent =>
-        "Issue #31: a middle ladder shared by two ladders (saved by older builds) keeps both routes and tears down safely";
+        "A power column and a ladder chain basement-surface-sky built on a new game load back unchanged";
 
-    // Hub x 84: removing the TOP ladder keeps the basement route. Hub x 92: removing the BOTTOM keeps the sky
-    // route. Hub x 100: removing the MIDDLE removes both. Hub x 108: removing top then bottom removes the middle
-    // with the second one. Near the map centre, where the runner's rendered capture after reload looks.
-    private static readonly int[] Hubs = { 84, 92, 100, 108 };
+    private static List<string> s_before;
+
+    private static List<string> Snapshot(Map map, CellRect area)
+    {
+        var lines = new List<string>();
+        foreach (var floor in new[] { Basement, Surface, Sky })
+        {
+            foreach (var c in area.Cells.Select(x => new IntVec3(x.x, 0, x.z + floor)))
+            {
+                foreach (var t in c.GetThingList(map).OfType<Building>())
+                {
+                    string line = t.def.defName + "@" + c + " " + t.Rotation.ToStringHuman() + " " + t.Faction?.def.defName;
+                    if (t is Building_ABStairs2 link)
+                    {
+                        line += " -> " + string.Join(",", link.Counterparts.Where(cp => cp != null).Select(cp => cp.def.defName + "@" + cp.Position)
+                            .OrderBy(x => x));
+                    }
+                    lines.Add(line);
+                }
+                if (map.roofGrid.RoofAt(c) != null)
+                {
+                    lines.Add("roof@" + c + " " + map.roofGrid.RoofAt(c).defName);
+                }
+            }
+        }
+        lines.Sort(StringComparer.Ordinal);
+        return lines;
+    }
+
+    private static readonly CellRect Area = CellRect.FromLimits(82, Z - 3, 100, Z + 3);
 
     protected override void Arrange(Context c)
     {
-        SurfacePlot(78, 114);
-        BasementRoom(78, 114);
-        SkyPlot(78, 114);
+        SurfacePlot(80, 102);
+        BasementRoom(80, 102);
+        SkyPlot(80, 102);
         c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
-        var add = AccessTools.Method(typeof(Building_ABStairs2), "AddCounterpart");
-        foreach (var x in Hubs)
-        {
-            var bottom = Link("AB2_LadderUp", At(x, Basement));
-            var middle = Far(bottom);
-            // What builds before #31 did: the sky ladder down adopted the already paired middle end.
-            var top = LoneEnd("AB2_LadderDown", At(x, Sky));
-            add.Invoke(top, new object[] { middle });
-            add.Invoke(middle, new object[] { top });
-            ABWormhole.Link(top, middle);
-            c.Check("hub " + x + ": the legacy shared state was built", middle != null && middle.Counterparts.Count == 2
-                && Linked(top) && Linked(bottom));
-        }
-
-        Do(() => View(At(96, Surface), 12f));
-        Do(() => Shot("30-legacy-hubs-surface-before-save"));
-        Do(() => View(At(96, Sky), 12f));
-        Do(() => Shot("31-legacy-hubs-sky-before-save"));
+        var lower = Link("AB2_LadderUp", At(86, Basement));
+        var upper = Link("AB2_LadderUp", At(90, Surface));
+        var column = Build("AB_ColumnPower", At(96, Surface), faction: Faction.OfPlayer);
+        c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        c.Check("the chain is linked: basement to surface and surface to sky", Linked(lower) && Linked(upper)
+            && Far(lower)?.Position == At(86, Surface) && Far(upper)?.Position == At(90, Sky));
+        c.Check("the chain reaches the sky from the basement", CanReach(At(86, Basement, Z + 2), At(90, Sky, Z + 2)));
+        c.Check("the column stands", column.Spawned);
+        s_before = Snapshot(c.Map, Area);
+        c.Event("new-game-smoke-before", new { things = s_before });
     }
 
     protected override void Verify(Context c)
     {
-        c.Check("screenshots taken", Shots.Count == 2, new { shots = Shots });
+        c.Check("the state is recorded", s_before != null && s_before.Count >= 5, new { count = s_before?.Count });
     }
 
     public override void AfterReload(Context c)
     {
-        var map = c.Map;
-        // The runner's rendered capture after this: the surface over hubs 84..108, the kept middle of hub 84 selected.
-        KeepCamera = true;
-        ABBandView.SetBand(map, 1, false);
-        Find.CameraDriver.SetRootPosAndSize(new Vector3(96.5f, 0f, Z + Surface + .5f), 9f);
-        Messages.Clear();
-        Building_ABStairs2 Bottom(int x) => LinkAt(At(x, Basement));
-        Building_ABStairs2 Middle(int x) => LinkAt(At(x, Surface));
-        Building_ABStairs2 Top(int x) => LinkAt(At(x, Sky));
-        foreach (var x in Hubs)
-        {
-            c.Check("hub " + x + ": after reload the middle still has both ladders",
-                Middle(x)?.Counterparts.Count(cp => cp != null && cp.Spawned) == 2);
-            c.Check("hub " + x + ": after reload both routes work",
-                CanReach(At(x, Basement, Z + 2), At(x, Surface, Z + 2)) && CanReach(At(x, Sky, Z + 2), At(x, Surface, Z + 2)));
-        }
-
-        Top(84).Destroy(DestroyMode.Deconstruct);
-        c.Check("hub 84: removing the top ladder keeps the middle and the basement route",
-            Middle(84) != null && Linked(Bottom(84)) && CanReach(At(84, Basement, Z + 2), At(84, Surface, Z + 2)));
-
-        Bottom(92).Destroy(DestroyMode.Deconstruct);
-        c.Check("hub 92: removing the bottom ladder keeps the middle and the sky route",
-            Middle(92) != null && Linked(Top(92)) && CanReach(At(92, Sky, Z + 2), At(92, Surface, Z + 2)));
-
-        var b100 = Bottom(100);
-        var t100 = Top(100);
-        Middle(100).Destroy(DestroyMode.Deconstruct);
-        c.Check("hub 100: removing the middle removes both ladders", b100.Destroyed && t100.Destroyed);
-
-        var m108 = Middle(108);
-        Top(108).Destroy(DestroyMode.Deconstruct);
-        c.Check("hub 108: after the top goes the middle stays", m108.Spawned && Linked(Bottom(108)));
-        Bottom(108).Destroy(DestroyMode.Deconstruct);
-        c.Check("hub 108: the middle goes with the second ladder", m108.Destroyed);
-
-        var survivors = map.listerThings.AllThings.OfType<Building_ABStairs2>().ToList();
-        c.Check("no unconnected link is left behind", survivors.All(Linked),
-            new { links = survivors.Select(l => l.def.defName + "@" + l.Position + ":" + Linked(l)) });
-        c.Event("legacy-hub-after", new { links = survivors.Count });
-        Select(Middle(84));
+        var after = Snapshot(c.Map, Area);
+        c.Event("new-game-smoke-after", new { things = after });
+        c.Check("after reload the column, the ladders, their links and the roofs are as before", after.SequenceEqual(s_before),
+            new { missing = s_before.Except(after).ToArray(), added = after.Except(s_before).ToArray() });
+        c.Check("after reload the chain still reaches the sky from the basement", CanReach(At(86, Basement, Z + 2), At(90, Sky, Z + 2)));
+        c.Check("no error was logged", !Log.Messages.Any(m => m.type == LogMessageType.Error),
+            Log.Messages.Where(m => m.type == LogMessageType.Error).Select(m => m.text).Take(3).ToArray());
     }
 }
 
