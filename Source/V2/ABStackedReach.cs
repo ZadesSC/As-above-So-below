@@ -7,7 +7,8 @@ namespace AsAboveSoBelow
     /// <summary>Which lower floors a view reaches, and the cell rectangle it reaches on each.
     /// One bit per cell says whether the cell shows the floor below; the rows under the view
     /// are ANDed down the floors, widened by one cell per floor for edge fades and art that
-    /// overhangs a cell. The bits follow terrain changes one cell at a time
+    /// overhangs a cell. Atlas rim cells on the view's edge are added to the viewed floor's
+    /// bits (<see cref="SeedRimEdges"/>). The bits follow terrain changes one cell at a time
     /// (<see cref="CellChanged"/>); they are rebuilt whole only for a new map, a new band
     /// layout or a gravship landing.</summary>
     public static class ABStackedReach
@@ -23,7 +24,7 @@ namespace AsAboveSoBelow
         public static readonly CellRect[] Rect = new CellRect[32];
 
         public static long LastTicks, RebuildTicks, TotalTicks;
-        public static int Rebuilds, Calls, CellUpdates;
+        public static int Rebuilds, Calls, CellUpdates, RimSeeds;
 
         /// <summary>Drops the masks; the next <see cref="Compute"/> rebuilds them.</summary>
         public static void Forget(Map m)
@@ -145,6 +146,7 @@ namespace AsAboveSoBelow
                         cur[z * words + w] = v;
                     }
                 }
+                SeedRimEdges(m, bands, top.minZ, x0, x1, z0, z1);
                 for (int b = viewBand - 1; b >= 0; b--)
                 {
                     // Widen by one cell, inside the view.
@@ -203,6 +205,42 @@ namespace AsAboveSoBelow
             TotalTicks += LastTicks;
             Calls++;
             return lowest;
+        }
+
+        /// <summary>
+        /// Atlas rim cells clear their tiles' corners to the floor below
+        /// (SectionLayer_ABMountainCap.IsAtlasRimCell), so the floor below must be drawn under
+        /// them. A rim cell inside the view with its drop inside the view and the band is
+        /// reached through that drop's bit. The others lie on the edge of the clipped view: their
+        /// drop is a gutter row (a seam) or outside the view. Only those edge cells are tested.
+        /// </summary>
+        private static void SeedRimEdges(Map m, ABBandMap bands, int bandMinZ, int x0, int x1, int z0, int z1)
+        {
+            for (int x = x0; x <= x1; x++)
+            {
+                SeedRim(m, bands, bandMinZ, x, z0);
+                if (z1 != z0)
+                {
+                    SeedRim(m, bands, bandMinZ, x, z1);
+                }
+            }
+            for (int z = z0 + 1; z < z1; z++)
+            {
+                SeedRim(m, bands, bandMinZ, x0, z);
+                if (x1 != x0)
+                {
+                    SeedRim(m, bands, bandMinZ, x1, z);
+                }
+            }
+        }
+
+        private static void SeedRim(Map m, ABBandMap bands, int bandMinZ, int x, int z)
+        {
+            if (SectionLayer_ABMountainCap.IsAtlasRimCell(m, bands, new IntVec3(x, 0, bandMinZ + z)))
+            {
+                cur[z * words + (x >> 6)] |= 1UL << (x & 63);
+                RimSeeds++;
+            }
         }
 
         /// <summary>The slow, obvious answer, for checking <see cref="Compute"/> in the probe:
