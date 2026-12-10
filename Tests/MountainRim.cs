@@ -1068,6 +1068,61 @@ public sealed class ThinRoofRebuildScenario : Rwtf.Scenario
 
 // Review round 2 of PR #159: the dev "Hot reload defs" action must keep the per-rock tops' identity.
 //
+//   aasb.cap-lookup-fail  Makes the mountain cap's lookup of the vanilla rock graphic fields fail (a field name
+//                         that doesn't exist), then rebuilds every section. Every section must build: the cap draws
+//                         nothing, vanilla's terrain draws as before, the solid pass still draws, the rendering
+//                         guard stays on, and exactly one error names the cap. The run is then
+//                         invalid by design (the harness fails any logged error); that one error is the evidence.
+//                         The lookup is then made with the real names and the cap draws again. Same fixture and
+//                         parameters as aasb.mountain-rim.
+public sealed class CapLookupFailScenario : Rwtf.Scenario
+{
+    public override string Id => "aasb.cap-lookup-fail";
+    public override string Intent => "A failed lookup of the cap's vanilla graphic fields turns only the cap off, with one error";
+    public override string[] SupportedGameVersions => new[] { "1.7" };
+    public override FixtureProvider Fixture => new MountainRimFixture();
+    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2" };
+
+    static int CountVerts(Map map, Type layerType) =>
+        ((Section[,])AccessTools.Field(typeof(MapDrawer), "sections").GetValue(map.mapDrawer)).Cast<Section>()
+            .Sum(s => s.GetLayer(layerType)?.subMeshes.Sum(m => m.verts.Count) ?? 0);
+
+    public override void Assert(Context c)
+    {
+        Map map = c.Map;
+        Type cap = typeof(SectionLayer_ABMountainCap);
+        FieldInfo state = AccessTools.Field(cap, "fieldsState");
+        MethodInfo resolve = AccessTools.Method(cap, "ResolveFields");
+        map.mapDrawer.RegenerateEverythingNow();
+        int capBefore = CountVerts(map, cap), terrainBefore = CountVerts(map, typeof(SectionLayer_Terrain)),
+            solidBefore = CountVerts(map, typeof(SectionLayer_ABStackedSolid));
+        c.Check("the cap draws on this map before the test", capBefore > 0 && (int)state.GetValue(null) == 1, new { capBefore });
+
+        int errors0 = Log.Messages.Count(m => m.type == LogMessageType.Error);
+        state.SetValue(null, 0);
+        bool ok = (bool)resolve.Invoke(null, new object[] { "subGraphicRenamed", "subGraphics" });
+        string threw = null;
+        try { map.mapDrawer.RegenerateEverythingNow(); }
+        catch (Exception e) { threw = e.ToString(); }
+        var errors = Log.Messages.Where(m => m.type == LogMessageType.Error).Skip(errors0).Select(m => m.text).ToList();
+        int capOff = CountVerts(map, cap), terrainOff = CountVerts(map, typeof(SectionLayer_Terrain)),
+            solidOff = CountVerts(map, typeof(SectionLayer_ABStackedSolid));
+        c.Event("cap-lookup-fail", new { ok, threw, errors = errors.Select(t => t.Length > 300 ? t.Substring(0, 300) : t).ToArray(),
+            capBefore, capOff, terrainBefore, terrainOff, solidBefore, solidOff, rendering = ABGuard.On(ABGuard.Rendering) });
+        c.Check("a failed field lookup reports the cap off", !ok && !(bool)AccessTools.Property(cap, "CapOn").GetValue(null));
+        c.Check("every section still builds: no exception, the rendering guard stays on", threw == null && ABGuard.On(ABGuard.Rendering), threw);
+        c.Check("exactly one error, naming the mountain cap", errors.Count == 1 && errors[0].Contains("Mountain cap is off"), errors.Count);
+        c.Check("the cap draws nothing; vanilla terrain draws as before; the solid pass still draws",
+            capOff == 0 && terrainOff == terrainBefore && solidOff > 0, new { capOff, terrainOff, terrainBefore, solidOff, solidBefore });
+
+        state.SetValue(null, 0);
+        bool back = (bool)resolve.Invoke(null, new object[] { "subGraphic", "subGraphics" });
+        map.mapDrawer.RegenerateEverythingNow();
+        int capBack = CountVerts(map, cap);
+        c.Check("with the real field names the cap draws again", back && capBack == capBefore, new { capBack, capBefore });
+    }
+}
+
 //   aasb.rock-tops-hot-reload  In Setup, on the generated map, records every per-rock top's short hash and how many
 //                              cells of each are on the map, then queues PlayDataLoader.HotReloadDefs() (the API
 //                              behind the dev action). The hot reload runs a few frames into warm-up, long before

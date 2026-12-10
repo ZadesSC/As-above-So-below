@@ -110,11 +110,36 @@ namespace AsAboveSoBelow
             return q >= 500 ? Mathf.Max(current, q) : current;
         }
 
-        private static readonly AccessTools.FieldRef<Graphic_Linked, Graphic> SubGraphicRef =
-            AccessTools.FieldRefAccess<Graphic_Linked, Graphic>("subGraphic");
+        private static AccessTools.FieldRef<Graphic_Linked, Graphic> subGraphicRef;
 
-        private static readonly AccessTools.FieldRef<Graphic_Random, Graphic[]> SubGraphicsRef =
-            AccessTools.FieldRefAccess<Graphic_Random, Graphic[]>("subGraphics");
+        private static AccessTools.FieldRef<Graphic_Random, Graphic[]> subGraphicsRef;
+
+        /// <summary>0 until the field lookups are tried, then 1 when they resolved and -1 when they
+        /// failed (the cap is off for the session).</summary>
+        private static int fieldsState;
+
+        /// <summary>Whether the cap can draw: the vanilla fields it reads its rock art from
+        /// (Graphic_Linked.subGraphic, Graphic_Random.subGraphics) resolve. Looked up on first
+        /// use; if the engine renamed either, one error and the cap stays off, and every other
+        /// layer builds as usual.</summary>
+        internal static bool CapOn => fieldsState > 0 || (fieldsState == 0 && ResolveFields("subGraphic", "subGraphics"));
+
+        private static bool ResolveFields(string linkedField, string randomField)
+        {
+            try
+            {
+                subGraphicRef = AccessTools.FieldRefAccess<Graphic_Linked, Graphic>(linkedField);
+                subGraphicsRef = AccessTools.FieldRefAccess<Graphic_Random, Graphic[]>(randomField);
+                fieldsState = 1;
+            }
+            catch (Exception e)
+            {
+                fieldsState = -1;
+                Log.Error("[As above, So below] Mountain cap is off for this session: a rock graphic field it reads "
+                    + "was not found. Details: " + e);
+            }
+            return fieldsState > 0;
+        }
 
         /// <summary>The def's live graphic: graphicData.Graphic, rebuilt from the current
         /// graphicData, not the def.graphic field baked at PostLoad. Better Mountains swaps
@@ -148,7 +173,7 @@ namespace AsAboveSoBelow
 
         private static Material AtlasBaseFor(ThingDef rockDef)
         {
-            if (rockDef == null)
+            if (rockDef == null || !CapOn)
             {
                 return null;
             }
@@ -163,7 +188,7 @@ namespace AsAboveSoBelow
             {
                 if (current is Graphic_Linked linked)
                 {
-                    Graphic inner = SubGraphicRef(linked);
+                    Graphic inner = subGraphicRef(linked);
                     mat = inner?.MatSingle;
                 }
                 mat = mat ?? current?.MatSingle;
@@ -183,7 +208,7 @@ namespace AsAboveSoBelow
 
         private static Material[] VariantsFor(ThingDef rockDef)
         {
-            if (rockDef == null)
+            if (rockDef == null || !CapOn)
             {
                 return null;
             }
@@ -198,7 +223,7 @@ namespace AsAboveSoBelow
             {
                 if (current is Graphic_Random random)
                 {
-                    Graphic[] subs = SubGraphicsRef(random);
+                    Graphic[] subs = subGraphicsRef(random);
                     if (subs != null && subs.Length > 0)
                     {
                         List<Material> list = new List<Material>(subs.Length);
@@ -302,7 +327,7 @@ namespace AsAboveSoBelow
         {
             ClearSubMeshes(MeshParts.All);
             Map map = section.map;
-            if (!ABGuard.On(ABGuard.Rendering))
+            if (!ABGuard.On(ABGuard.Rendering) || !CapOn)
             {
                 return;
             }
@@ -458,6 +483,11 @@ namespace AsAboveSoBelow
             mask = 0;
             rock = null;
             atlas = null;
+            if (!CapOn)
+            {
+                surface = default;
+                return CapCell.None;
+            }
             if (!CapSurfaceAt(map, bands, cell, out surface))
             {
                 return CapCell.None;
