@@ -318,27 +318,21 @@ namespace AsAboveSoBelow
                 float y = Altitude;
                 bool emitted = false;
                 FillDrops(map);
+                var drops = new CachedDrops(this, map);
                 foreach (IntVec3 cell in section.CellRect)
                 {
-                    if (!CapSurfaceAt(map, bands, cell, out RimSurface surface))
+                    CapCell kind = Classify(map, bands, cell, drops, out RimSurface surface, out int mask, out ThingDef rock, out Material atlas);
+                    if (kind == CapCell.None)
                     {
                         continue;
                     }
-                    bool n = !DropAt(map, cell + IntVec3.North);
-                    bool e = !DropAt(map, cell + IntVec3.East);
-                    bool s = !DropAt(map, cell + IntVec3.South);
-                    bool w = !DropAt(map, cell + IntVec3.West);
-                    int mask = (n ? 1 : 0) | (e ? 2 : 0) | (s ? 4 : 0) | (w ? 8 : 0);
-                    if (mask == 15)
+                    if (kind == CapCell.Interior)
                     {
                         // Away from any drop: vanilla draws the cell; the rim's rock fades onto it.
                         emitted |= EmitRimRockFade(map, bands, cell, y);
                         continue;
                     }
-
-                    ThingDef rock = CapRockAt(map, cell);
-                    Material atlas = AtlasOf(rock);
-                    if (atlas == null)
+                    if (kind == CapCell.Variant)
                     {
                         // Variant rock (Better Mountains): its own per-cell sprite carries the edge.
                         // No clear square: the solid pass covers the cell as before.
@@ -349,9 +343,9 @@ namespace AsAboveSoBelow
                         continue;
                     }
 
-                    // An atlas rim cell (IsAtlasRimCell): cleared, then the atlas edge tile for
-                    // this cell's open sides, its flat interior the rim colour, whatever the
-                    // cell's surface.
+                    // An atlas rim cell: cleared, then the atlas edge tile for this cell's open
+                    // sides, its flat interior the rim colour, whatever the cell's surface.
+                    bool n = (mask & 1) != 0, e = (mask & 2) != 0, s = (mask & 4) != 0, w = (mask & 8) != 0;
                     AddQuad(GetSubMesh(ClearMat), cell.x, cell.z, cell.x + 1, cell.z + 1, y);
                     emitted = true;
                     Material tile = QueueClone(MaterialAtlasPool.SubMaterialFromAtlas(atlas, (LinkDirections)mask));
@@ -400,8 +394,83 @@ namespace AsAboveSoBelow
         /// </summary>
         internal static bool CapDrawsOn(Map map, ABBandMap bands, IntVec3 cell)
         {
-            return CapSurfaceAt(map, bands, cell, out RimSurface surface) && !IsInterior(map, cell)
-                && (surface == RimSurface.Mass || HasAtlasRock(map, cell));
+            CapCell kind = Classify(map, bands, cell, new LiveDrops(map), out RimSurface surface, out _, out _, out _);
+            return kind == CapCell.Atlas || (kind == CapCell.Variant && surface == RimSurface.Mass);
+        }
+
+        /// <summary>What the cap makes of a cell (<see cref="Classify"/>).</summary>
+        internal enum CapCell
+        {
+            /// <summary>Not a cell the cap reads (<see cref="CapSurfaceAt"/> is false).</summary>
+            None,
+            /// <summary>No drop on any side: the rim's rock fade only.</summary>
+            Interior,
+            /// <summary>At a drop, in rock with no atlas (Better Mountains): the variant sprite
+            /// on mass, nothing on ground.</summary>
+            Variant,
+            /// <summary>At a drop, in atlas rock: cleared, then the atlas edge tile.</summary>
+            Atlas,
+        }
+
+        /// <summary>Where a cell's neighbours are drops (<see cref="IsDropSide"/>).</summary>
+        internal interface IDrops
+        {
+            bool At(IntVec3 c);
+        }
+
+        /// <summary><see cref="IsDropSide"/>, read from the map.</summary>
+        internal readonly struct LiveDrops : IDrops
+        {
+            private readonly Map map;
+
+            public LiveDrops(Map map)
+            {
+                this.map = map;
+            }
+
+            public bool At(IntVec3 c) => IsDropSide(map, c);
+        }
+
+        /// <summary><see cref="IsDropSide"/>, from the layer's per-regeneration cache.</summary>
+        private readonly struct CachedDrops : IDrops
+        {
+            private readonly SectionLayer_ABMountainCap layer;
+            private readonly Map map;
+
+            public CachedDrops(SectionLayer_ABMountainCap layer, Map map)
+            {
+                this.layer = layer;
+                this.map = map;
+            }
+
+            public bool At(IntVec3 c) => layer.DropAt(map, c);
+        }
+
+        /// <summary>
+        /// The one decision of what the cap draws on a cell, run by the cap (with its cached
+        /// drops), the stacked solid pass and lower-floor reach (<see cref="IsAtlasRimCell"/>).
+        /// <paramref name="mask"/> has a bit per linked side (N 1, E 2, S 4, W 8); rock and
+        /// atlas are set for <see cref="CapCell.Variant"/> and <see cref="CapCell.Atlas"/>.
+        /// </summary>
+        internal static CapCell Classify<T>(Map map, ABBandMap bands, IntVec3 cell, T drops,
+            out RimSurface surface, out int mask, out ThingDef rock, out Material atlas) where T : struct, IDrops
+        {
+            mask = 0;
+            rock = null;
+            atlas = null;
+            if (!CapSurfaceAt(map, bands, cell, out surface))
+            {
+                return CapCell.None;
+            }
+            mask = (drops.At(cell + IntVec3.North) ? 0 : 1) | (drops.At(cell + IntVec3.East) ? 0 : 2)
+                | (drops.At(cell + IntVec3.South) ? 0 : 4) | (drops.At(cell + IntVec3.West) ? 0 : 8);
+            if (mask == 15)
+            {
+                return CapCell.Interior;
+            }
+            rock = CapRockAt(map, cell);
+            atlas = AtlasOf(rock);
+            return atlas == null ? CapCell.Variant : CapCell.Atlas;
         }
 
         /// <summary>A cell the cap reads: mass, natural ground or a mined floor on an upper floor,
@@ -440,12 +509,13 @@ namespace AsAboveSoBelow
 
         /// <summary>
         /// True on the cells <see cref="Regenerate"/> draws an atlas edge tile on, and clears
-        /// first: <see cref="CapSurfaceAt"/>, at a drop, with atlas rock. SectionLayer_ABStackedSolid
-        /// leaves these cells out, so the cleared corners keep no coverage.
+        /// first (<see cref="CapCell.Atlas"/>). SectionLayer_ABStackedSolid leaves these cells
+        /// out, so the cleared corners keep no coverage, and lower-floor reach
+        /// (ABStackedReach) takes them in, so the floor below is drawn under them.
         /// </summary>
         internal static bool IsAtlasRimCell(Map map, ABBandMap bands, IntVec3 cell)
         {
-            return CapSurfaceAt(map, bands, cell, out _) && !IsInterior(map, cell) && HasAtlasRock(map, cell);
+            return Classify(map, bands, cell, new LiveDrops(map), out _, out _, out _, out _) == CapCell.Atlas;
         }
 
         private static Material clearMat;
@@ -1049,13 +1119,6 @@ namespace AsAboveSoBelow
                 return false;
             }
             return IsCapMassTerrain(map.terrainGrid.TerrainAt(n)) || (bands != null && IsRimTileCell(map, bands, n));
-        }
-
-        /// <summary>A solid cell whose four sides are all linked: the cap draws no rim there.</summary>
-        private static bool IsInterior(Map map, IntVec3 c)
-        {
-            return Linked(map, c + IntVec3.North) && Linked(map, c + IntVec3.East)
-                && Linked(map, c + IntVec3.South) && Linked(map, c + IntVec3.West);
         }
 
         /// <summary>Vanilla's corner fillers for an edge tile: one at each corner whose sides
