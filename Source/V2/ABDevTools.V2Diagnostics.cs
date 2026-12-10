@@ -643,6 +643,10 @@ namespace AsAboveSoBelow
             {
                 stringBuilder.AppendLine("  cap: wall cell, prints nothing (native sprite)");
             }
+            else if (!SectionLayer_ABMountainCap.CapOn)
+            {
+                stringBuilder.AppendLine("  cap: off for this session (a rock graphic field it reads was not found; see the log)");
+            }
             else if (!flag || !SectionLayer_ABMountainCap.CapSurfaceAt(currentMap, aBBandMap, intVec, out var surface))
             {
                 stringBuilder.AppendLine("  cap: not drawn here (surface band, gutter, see-through, laid floor or built rooftop, or fogged)");

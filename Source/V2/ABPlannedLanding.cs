@@ -440,8 +440,9 @@ namespace AsAboveSoBelow
                     }
                 }
             }
-            // Keep markers that are exactly right; replace any other (a marker of the wrong size or place - e.g.
-            // the per-cell 1x1 markers an earlier build of this change saved - or the wrong rotation).
+            // Keep markers that are exactly right; replace any other: a marker of the wrong size or place (e.g.
+            // 1x1 fallback markers once a sized def exists, or markers left from before the plan moved) or of
+            // the wrong rotation.
             List<PlannedLanding> existing = MarkersOf(source);
             if (existing != null)
             {

@@ -24,8 +24,9 @@ using Verse.AI.Group;
 //   landing.construction  A colonist finishes three supplied frames: a first ladder into an unexplored basement
 //                         (rock and ore carved, chunks and ore dropped), and two whose landing hides a casket holding
 //                         a pawn or a steam geyser in fog (refused, materials kept, landing revealed, no retry loop).
-//   link.legacy-hub       The shared middle ladder older builds could make, built by reflection; after the runner's
-//                         save/reload both routes work and removing either outer ladder keeps the other route.
+//   landing.new-game-smoke  A power column and a ladder chain basement-surface-sky built on a new game: after the
+//                         runner's save/reload, things, links and roofs are unchanged, the chain still reaches the
+//                         sky and no error was logged.
 //
 // Map: 192 x 192, three bands of 62 rows in 64-row slots. Band 0 (z 0..61) is the generated basement, band 1
 // (z 64..125) the surface, band 2 (z 128..189) the sky. Each case works on its own column of plots.
@@ -1678,99 +1679,87 @@ public sealed class LandingConstruction : LandingCase
     }
 }
 
-public sealed class LegacyHub : LandingCase
+/// <summary>
+/// A new game's column and ladder chain across three floors keep their state through a save and reload (#162: the
+/// old-save code removed from them never runs on a new game).
+/// </summary>
+public sealed class NewGameSmoke : LandingCase
 {
-    public override string Id => "link.legacy-hub";
+    public override string Id => "landing.new-game-smoke";
 
     public override string Intent =>
-        "Issue #31: a middle ladder shared by two ladders (saved by older builds) keeps both routes and tears down safely";
+        "A power column and a ladder chain basement-surface-sky built on a new game load back unchanged";
 
-    // Hub x 84: removing the TOP ladder keeps the basement route. Hub x 92: removing the BOTTOM keeps the sky
-    // route. Hub x 100: removing the MIDDLE removes both. Hub x 108: removing top then bottom removes the middle
-    // with the second one. Near the map centre, where the runner's rendered capture after reload looks.
-    private static readonly int[] Hubs = { 84, 92, 100, 108 };
+    private static List<string> s_before;
+
+    private static List<string> Snapshot(Map map, CellRect area)
+    {
+        var lines = new List<string>();
+        foreach (var floor in new[] { Basement, Surface, Sky })
+        {
+            foreach (var c in area.Cells.Select(x => new IntVec3(x.x, 0, x.z + floor)))
+            {
+                foreach (var t in c.GetThingList(map).OfType<Building>())
+                {
+                    string line = t.def.defName + "@" + c + " " + t.Rotation.ToStringHuman() + " " + t.Faction?.def.defName;
+                    if (t is Building_ABStairs2 link)
+                    {
+                        line += " -> " + string.Join(",", link.Counterparts.Where(cp => cp != null).Select(cp => cp.def.defName + "@" + cp.Position)
+                            .OrderBy(x => x));
+                    }
+                    lines.Add(line);
+                }
+                if (map.roofGrid.RoofAt(c) != null)
+                {
+                    lines.Add("roof@" + c + " " + map.roofGrid.RoofAt(c).defName);
+                }
+            }
+        }
+        lines.Sort(StringComparer.Ordinal);
+        return lines;
+    }
+
+    private static readonly CellRect Area = CellRect.FromLimits(82, Z - 3, 100, Z + 3);
 
     protected override void Arrange(Context c)
     {
-        SurfacePlot(78, 114);
-        BasementRoom(78, 114);
-        SkyPlot(78, 114);
+        SurfacePlot(80, 102);
+        BasementRoom(80, 102);
+        SkyPlot(80, 102);
         c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
-        var add = AccessTools.Method(typeof(Building_ABStairs2), "AddCounterpart");
-        foreach (var x in Hubs)
-        {
-            var bottom = Link("AB2_LadderUp", At(x, Basement));
-            var middle = Far(bottom);
-            // What builds before #31 did: the sky ladder down adopted the already paired middle end.
-            var top = LoneEnd("AB2_LadderDown", At(x, Sky));
-            add.Invoke(top, new object[] { middle });
-            add.Invoke(middle, new object[] { top });
-            ABWormhole.Link(top, middle);
-            c.Check("hub " + x + ": the legacy shared state was built", middle != null && middle.Counterparts.Count == 2
-                && Linked(top) && Linked(bottom));
-        }
-
-        Do(() => View(At(96, Surface), 12f));
-        Do(() => Shot("30-legacy-hubs-surface-before-save"));
-        Do(() => View(At(96, Sky), 12f));
-        Do(() => Shot("31-legacy-hubs-sky-before-save"));
+        var lower = Link("AB2_LadderUp", At(86, Basement));
+        var upper = Link("AB2_LadderUp", At(90, Surface));
+        var column = Build("AB_ColumnPower", At(96, Surface), faction: Faction.OfPlayer);
+        c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        c.Check("the chain is linked: basement to surface and surface to sky", Linked(lower) && Linked(upper)
+            && Far(lower)?.Position == At(86, Surface) && Far(upper)?.Position == At(90, Sky));
+        c.Check("the chain reaches the sky from the basement", CanReach(At(86, Basement, Z + 2), At(90, Sky, Z + 2)));
+        c.Check("the column stands", column.Spawned);
+        s_before = Snapshot(c.Map, Area);
+        c.Event("new-game-smoke-before", new { things = s_before });
     }
 
     protected override void Verify(Context c)
     {
-        c.Check("screenshots taken", Shots.Count == 2, new { shots = Shots });
+        c.Check("the state is recorded", s_before != null && s_before.Count >= 5, new { count = s_before?.Count });
     }
 
     public override void AfterReload(Context c)
     {
-        var map = c.Map;
-        // The runner's rendered capture after this: the surface over hubs 84..108, the kept middle of hub 84 selected.
-        KeepCamera = true;
-        ABBandView.SetBand(map, 1, false);
-        Find.CameraDriver.SetRootPosAndSize(new Vector3(96.5f, 0f, Z + Surface + .5f), 9f);
-        Messages.Clear();
-        Building_ABStairs2 Bottom(int x) => LinkAt(At(x, Basement));
-        Building_ABStairs2 Middle(int x) => LinkAt(At(x, Surface));
-        Building_ABStairs2 Top(int x) => LinkAt(At(x, Sky));
-        foreach (var x in Hubs)
-        {
-            c.Check("hub " + x + ": after reload the middle still has both ladders",
-                Middle(x)?.Counterparts.Count(cp => cp != null && cp.Spawned) == 2);
-            c.Check("hub " + x + ": after reload both routes work",
-                CanReach(At(x, Basement, Z + 2), At(x, Surface, Z + 2)) && CanReach(At(x, Sky, Z + 2), At(x, Surface, Z + 2)));
-        }
-
-        Top(84).Destroy(DestroyMode.Deconstruct);
-        c.Check("hub 84: removing the top ladder keeps the middle and the basement route",
-            Middle(84) != null && Linked(Bottom(84)) && CanReach(At(84, Basement, Z + 2), At(84, Surface, Z + 2)));
-
-        Bottom(92).Destroy(DestroyMode.Deconstruct);
-        c.Check("hub 92: removing the bottom ladder keeps the middle and the sky route",
-            Middle(92) != null && Linked(Top(92)) && CanReach(At(92, Sky, Z + 2), At(92, Surface, Z + 2)));
-
-        var b100 = Bottom(100);
-        var t100 = Top(100);
-        Middle(100).Destroy(DestroyMode.Deconstruct);
-        c.Check("hub 100: removing the middle removes both ladders", b100.Destroyed && t100.Destroyed);
-
-        var m108 = Middle(108);
-        Top(108).Destroy(DestroyMode.Deconstruct);
-        c.Check("hub 108: after the top goes the middle stays", m108.Spawned && Linked(Bottom(108)));
-        Bottom(108).Destroy(DestroyMode.Deconstruct);
-        c.Check("hub 108: the middle goes with the second ladder", m108.Destroyed);
-
-        var survivors = map.listerThings.AllThings.OfType<Building_ABStairs2>().ToList();
-        c.Check("no unconnected link is left behind", survivors.All(Linked),
-            new { links = survivors.Select(l => l.def.defName + "@" + l.Position + ":" + Linked(l)) });
-        c.Event("legacy-hub-after", new { links = survivors.Count });
-        Select(Middle(84));
+        var after = Snapshot(c.Map, Area);
+        c.Event("new-game-smoke-after", new { things = after });
+        c.Check("after reload the column, the ladders, their links and the roofs are as before", after.SequenceEqual(s_before),
+            new { missing = s_before.Except(after).ToArray(), added = after.Except(s_before).ToArray() });
+        c.Check("after reload the chain still reaches the sky from the basement", CanReach(At(86, Basement, Z + 2), At(90, Sky, Z + 2)));
+        c.Check("no error was logged", !Log.Messages.Any(m => m.type == LogMessageType.Error),
+            Log.Messages.Where(m => m.type == LogMessageType.Error).Select(m => m.text).Take(3).ToArray());
     }
 }
 
 /// <summary>
 /// Planned landings (maintainer decision after the performance review of #34): a link blueprint puts a marker on
 /// every cell of every far footprint; plans that would block it are refused there; the markers follow the plan
-/// from blueprint to frame, go with it, survive save/reload, and are reconciled for saves made before them. Frame
+/// from blueprint to frame, go with it, survive save/reload, and are reconciled on load (lost markers put back, orphans removed, wrong ones replaced). Frame
 /// completion is the only check left during construction: a refusal forbids the frame, and the frame is released
 /// by itself once its landing is clear.
 /// </summary>
@@ -1785,7 +1774,7 @@ public sealed class LandingMarkers : LandingCase
 
     private Blueprint _grand;
     private Blueprint _elevator;
-    private Blueprint _legacy;
+    private Blueprint _unmarked;
     private Thing _orphan;
     private Frame _blockedFrame;
     private Frame _manualFrame;
@@ -1926,7 +1915,7 @@ public sealed class LandingMarkers : LandingCase
         c.Check("cancel: cancelling from a marker cancels the plan and its marker", canCancel && stairs.Destroyed
             && Markers(stairs).Count == 0);
 
-        // ---- the per-cell markers of the earlier build, on a 3x3 landing: nine 1x1 markers ----
+        // ---- 1x1 fallback markers on a 3x3 landing (as when no marker def of its size existed): nine of them ----
         var perCell = Plan("AB2_GrandStairsDown", At(37, Surface));
         ABPlannedLandings.Of(map).RemoveFor(perCell);
         var bind = AccessTools.Method(typeof(PlannedLanding), "Bind");
@@ -1937,7 +1926,7 @@ public sealed class LandingMarkers : LandingCase
             GenSpawn.Spawn(old, cell, map);
         }
 
-        c.Check("per-cell: the earlier build's nine 1x1 markers are set up", Markers(perCell).Count == 9
+        c.Check("per-cell: nine 1x1 fallback markers are set up", Markers(perCell).Count == 9
             && Markers(perCell).All(m => m.def.size == new IntVec2(1, 1)));
 
         // ---- a 2x2 marker in the wrong rotation (same Position and def): it reserves other cells ----
@@ -1952,11 +1941,11 @@ public sealed class LandingMarkers : LandingCase
         c.Check("rotation: a north-facing 2x2 marker at a south-facing elevator's landing covers other cells",
             wrong.OccupiedRect() != southExpected, new { wrong = wrong.OccupiedRect().ToString(), expected = southExpected.ToString() });
 
-        // ---- legacy saves: a plan with no markers, and an orphan marker ----
-        _legacy = Plan("AB2_LadderDown", At(80, Surface));
-        ABPlannedLandings.Of(map).RemoveFor(_legacy);
+        // ---- lost markers: a plan with no markers, and an orphan marker ----
+        _unmarked = Plan("AB2_LadderDown", At(80, Surface));
+        ABPlannedLandings.Of(map).RemoveFor(_unmarked);
         _orphan = GenSpawn.Spawn(ThingMaker.MakeThing(MarkerDef), At(84, Basement), map);
-        c.Check("legacy: the pre-marker state is set up", Markers(_legacy).Count == 0 && _orphan.Spawned);
+        c.Check("unmarked: a plan without markers and an orphan marker are set up", Markers(_unmarked).Count == 0 && _orphan.Spawned);
 
         // ---- completion refusal forbids; released by itself once the landing is clear ----
         _builder = SpawnBuilder(c, At(96, Surface, Z + 3));
@@ -2195,9 +2184,9 @@ public sealed class LandingMarkers : LandingCase
         c.Check("reload: nine per-cell markers are replaced by one 3x3 marker", perCellPlan != null
             && perCellMarkers.Count == 1 && perCellMarkers[0].OccupiedRect().Area == 9
             && perCellMarkers[0].Position == At(37, Basement), new { n = perCellMarkers.Count });
-        var legacy = At(80, Surface).GetThingList(map).OfType<Blueprint>().FirstOrDefault();
-        c.Check("reload: a plan saved without markers gets them on load", legacy != null && Markers(legacy).Count == 1
-            && Markers(legacy)[0].Position == At(80, Basement));
+        var unmarked = At(80, Surface).GetThingList(map).OfType<Blueprint>().FirstOrDefault();
+        c.Check("reload: a plan saved without markers gets them on load", unmarked != null && Markers(unmarked).Count == 1
+            && Markers(unmarked)[0].Position == At(80, Basement));
         c.Check("reload: an orphan marker is removed on load", !At(84, Basement).GetThingList(map).Any(t => t is PlannedLanding));
         var manual = At(100, Surface).GetThingList(map).OfType<Frame>().FirstOrDefault();
         c.Check("reload: the refused frame is still forbidden and still tracked", manual != null
@@ -3943,7 +3932,7 @@ public sealed class LandingMouthTraffic : LandingCase
 public sealed class LandingRetainedInvalidation : LandingCase
 {
     public override string Id => "landing.retained-invalidation";
-    public override string Intent => "Exercise retained holds through despawn, stale exit steps, a shared mouth, and a moving destination.";
+    public override string Intent => "Exercise retained holds through despawn, stale exit steps and a moving destination.";
 
     private static LandingRetainedInvalidation active;
     private Harmony observations;
@@ -4062,7 +4051,6 @@ public sealed class LandingRetainedInvalidation : LandingCase
         ArrangeBlockedStep(c, 49, diagonal: false);
         ArrangeBlockedStep(c, 69, diagonal: true);
         ArrangeMovingTarget(c, respawn, entryMouth, goal);
-        ArrangeSharedMouth(c);
         Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
     }
 
@@ -4143,39 +4131,6 @@ public sealed class LandingRetainedInvalidation : LandingCase
             requests.Count > 0 && requests[0] == (entry, entry) && landings.Count == 0
             && jobEnds.SequenceEqual(new[] { JobCondition.Succeeded }) && pawn.Position == movedGoal,
             new { requests = requests.Select(r => r.start.ToString()), position = pawn.Position.ToString() }));
-    }
-
-    private void ArrangeSharedMouth(Context c)
-    {
-        SkyPlot(73, 80);
-        var bottom = Link("AB2_LadderUp", At(76, Basement));
-        var middle = bottom.Counterparts.Single();
-        var top = LoneEnd("AB2_LadderDown", At(76, Sky));
-        // Older saves can share a middle ladder between the floors above and below.
-        var add = AccessTools.Method(typeof(Building_ABStairs2), "AddCounterpart");
-        add.Invoke(top, new object[] { middle });
-        add.Invoke(middle, new object[] { top });
-        ABWormhole.Link(top, middle);
-        ABLinkApproach.TryGet(bottom, out ABApproach bottomApproach);
-        ABLinkApproach.TryGet(middle, out ABApproach middleApproach);
-        ABLinkApproach.TryGet(top, out ABApproach topApproach);
-        IntVec3 middleMouth = middleApproach.mouth;
-        IntVec3 goal = topApproach.mouth;
-        Pawn pawn = PlaceWalker(c, "shared-mouth-walker", bottomApproach);
-        Do(() => Order(c, pawn, goal, "shared mouth"));
-        Until("shared mouth order holds at the first ladder", () => ABWormholePather.IsCrossing(pawn), 900);
-        Do(() =>
-        {
-            var path = pawn.pather.curPath;
-            c.Check("claimed path has two consecutive portal edges and ends at the far mouth",
-                path?.NodesLeftCount == 3 && path.Peek(1) == middleMouth && path.Peek(2) == goal);
-            requests.Clear();
-        });
-        Until("shared mouth order finishes", () => pawn.CurJob?.loadID != jobId, 1300);
-        Do(() => c.Check("the second portal and mouth arrival keep the order without another request",
-            landings.SequenceEqual(new[] { middleMouth, goal }) && jobEnds.SequenceEqual(new[] { JobCondition.Succeeded })
-            && requests.Count == 0 && pawn.Position == goal, new { landings = landings.Select(p => p.ToString()),
-                requests = requests.Select(r => r.start.ToString()), position = pawn.Position.ToString() }));
     }
 
     public override void Teardown(Context c)
