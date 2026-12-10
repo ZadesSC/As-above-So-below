@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "2ab95651022c88ea9b185c82cffb1e23af02d4557b9c9a3a9b6457d8095307b6",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "090421127151448912f1345fffc74da1efa04f8750d248038a7f65a6bf27a988",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -183,11 +183,12 @@
     "Source/V2/ABSkySync.cs": "841050be448542a351ead2338053ac549d456b5c61264204afe494df39b94046",
     "Source/V2/ABSkyfallerRelay.cs": "37ffd29587f8d5de000d92e53f3a04758de013f2571ff1fe57ec2e814542f78e",
     "Source/V2/ABSpaceBackdrop.cs": "0899ac3ac96fdecd531a6fbf2303feb5e00c881f3f6df0943b6a3845f70d53a1",
-    "Source/V2/ABStacked.cs": "552fe74166e9c419fc8eb4c5cfc93c210e0ed2b60fcfeb935ce2624b4b6cff83",
+    "Source/V2/ABStacked.cs": "3bce9061918d62333048496ba241f58d8088447fc51e9aba3668b050dd11176d",
     "Source/V2/ABStackedKeep.cs": "28bc6cbc1f9f97dcb8566655a81e6d2835bec67d000e66a5cd2a255aec9db603",
     "Source/V2/ABStackedReach.cs": "e8f7892229815bc09c932aba3ab2e5152fedb36f294c5b8fcb8f1a566848f7af",
     "Source/V2/ABStackedRimSignal.cs": "59357c30f7e8d9915221bbfdcbce569f1e3e65f16fcad0d693084af2fda2fe0a",
-    "Source/V2/ABStackedUiOverlays.cs": "72ab0f2b5de080b539b6ea116fe4ab5486261fc7764fc8de6761272c7a887eb2",
+    "Source/V2/ABStackedUiLayers.cs": "42d4d740169bd74e88e577fd58a388f6d46f40ad7fcedebd957257aae6a0737b",
+    "Source/V2/ABStackedUiOverlays.cs": "ed6048ce81efce57d0ae20a3fdf68d2c15dc831046fd18520841130e8bfb5091",
     "Source/V2/ABStackedView.cs": "52047f416a5bac828620a1cc9ddb848dc90b52b2287fb3813caeb037403543ad",
     "Source/V2/ABStackedWaylith.cs": "01b5f049750e209b672283a1ae427d2eb4a7272d24831bc08ea5dddd30e08ea3",
     "Source/V2/ABStairAnim.cs": "88fe3c74c4b4a4bd50b9ce5f8acfe603b7085aba2ca91b8c70fe403a6b7073a8",
@@ -231,7 +232,7 @@
     "Source/V2/Patch_Translate_ABSurfaceCentre.cs": "843b54411230404b70acd4ad42e4cd07a23e554be9ed38a023145a550b0da0a8",
     "Source/V2/Patch_WorldCameraDriver_ABBandParallax.cs": "ed6173aeb18fbc4740e4cd92bbb6dde85bc72f16ba40ea3419e71731b3b17594",
     "Source/V2/PlaceWorker_ABLinkApproach.cs": "2a5d35727bb69715ae4af0d3cc942f44d491ac51f6ff3adf2bd756adaec371f1",
-    "Source/V2/SectionLayer_ABMountainCap.cs": "819cef287024221f884424cb2ec3b1a49155f261ad7199b55b35fffc0940ec47",
+    "Source/V2/SectionLayer_ABMountainCap.cs": "6769b073fadcd3db54ff2607b2923b640b212d4be097d9f7039cecc91b9a4665",
     "Source/V2/SectionLayer_ABRockRootFill.cs": "ba4e4682caef3c59611a8a7173f4c3f2cd7924b7f72f3bdfd4a26535845398ff",
     "Source/V2/SectionLayer_ABStackedShade.cs": "271bf391004ec372c9632232db685d012933eb7833e3f3866293531518a5d863",
     "Source/V2/SectionLayer_ABStackedSolid.cs": "ce4f26592c15f7d27db5f54688deadb4547dda9979a3f47ba9879379645d03de",
