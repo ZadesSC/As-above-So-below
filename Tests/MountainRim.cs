@@ -1328,9 +1328,10 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
 //                     writing geometry sits at or under the snow's altitude, it has snow at depth 0.5 on mass, a soil
 //                     rim cell and one row in and none at depth 0, and it fades toward the drop;
 //                   - a cell opened two cells away across a section edge brings the rim's rock fade and closing it
-//                     removes it.
-//                   Also times a full-map regeneration of the cap, the rock root fill, the stacked solid pass and
-//                   vanilla's terrain, snow and sand (event "cap-regen-ms").
+//                     removes it, and opening the cell across the section line from a mass cell clears that cell and
+//                     takes it out of the stacked solid pass, and closing it puts it back.
+//                   Also times a full-map regeneration of the cap, the rock root fill, the stacked solid pass, the
+//                   stacked drop shadow and vanilla's terrain, snow and sand (event "cap-regen-ms").
 //                   With "media" set to 1 on a --rendered run the checks are skipped (so an older build still takes
 //                   its photos) and it photographs the garden, a natural rim facing each of N, S, E and W, plateau ground
 //                   at the gutter, and any "shots" ("x:z:size" separated by ";"). Parameter "snow" adds snow before the
@@ -1728,6 +1729,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         var capTimes = Time(capType);
         var rootTimes = Time(rootType);
         var solidTimes = Time(typeof(SectionLayer_ABStackedSolid));
+        var shadeTimes = Time(typeof(SectionLayer_ABStackedShade));
         var terrainTimes = Time(typeof(SectionLayer_Terrain));
         bool sandOn = ModsConfig.OdysseyActive && sandLayerType != null;
         foreach (IntVec3 x in map.AllCells)
@@ -1767,7 +1769,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         double atlasRimCellMs = CellTestMs("IsAtlasRimCell");
         c.Event("cap-regen-ms", new { sections = sections.Length, cells = map.cellIndices.NumGridCells, capDrawsOnMs, atlasRimCellMs,
             capMedian = Median(capTimes), cap = capTimes, rootFillMedian = Median(rootTimes), rootFill = rootTimes,
-            solidMedian = Median(solidTimes), solid = solidTimes,
+            solidMedian = Median(solidTimes), solid = solidTimes, shadeMedian = Median(shadeTimes), shade = shadeTimes,
             vanillaTerrainMedian = Median(terrainTimes), vanillaTerrain = terrainTimes,
             vanillaSnowMedian = Median(snowTimes), vanillaSnow = snowTimes, vanillaSandMedian = Median(sandTimes), vanillaSand = sandTimes });
 
@@ -2498,8 +2500,8 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
 
     /// <summary>Area of the cap's triangles in the cell with a picked material: full-cell geometry only (a triangle
     /// with its centroid in the cell).</summary>
-    static float CapAreaIn(Map map, IntVec3 cell, Func<Material, bool> pick, float minTriangle = 0f) =>
-        CellTriangles(map, typeof(SectionLayer_ABMountainCap), cell, pick).Select(TriArea).Where(a => a >= minTriangle).Sum();
+    static float CapAreaIn(Map map, IntVec3 cell, Func<Material, bool> pick, float minTriangle = 0f, bool regenerate = true) =>
+        CellTriangles(map, typeof(SectionLayer_ABMountainCap), cell, pick, regenerate).Select(TriArea).Where(a => a >= minTriangle).Sum();
 
     static float TriArea(Vector3[] t) => Mathf.Abs((t[1].x - t[0].x) * (t[2].z - t[0].z) - (t[2].x - t[0].x) * (t[1].z - t[0].z)) / 2f;
 
@@ -2547,16 +2549,19 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         int cleared = 0, covered = 0, solidCells = 0;
         int lowQueue = (int)AccessTools.Property(capType, "LowQueue").GetValue(null);
         var clearQueues = new HashSet<int>();
+        foreach (Section s in area.Cells.Select(x => map.mapDrawer.SectionAt(x)).Distinct())
+            foreach (LayerSubMesh sub in s.GetLayer(capType).subMeshes)
+                if (IsClearSquare(sub.material) && sub.verts.Count > 0)
+                    clearQueues.Add(sub.material.renderQueue);
+        // Read from the meshes built above.
         foreach (IntVec3 x in area)
         {
             TerrainDef t = tg.TerrainAt(x);
             // A full atlas tile: a triangle of a whole cell's quad (corner fillers are smaller).
-            bool tile = CapAreaIn(map, x, IsAtlasTile, 0.4f) > 0f;
-            var clearTris = CellTriangles(map, capType, x, IsClearSquare);
+            bool tile = CapAreaIn(map, x, IsAtlasTile, 0.4f, regenerate: false) > 0f;
+            var clearTris = CellTriangles(map, capType, x, IsClearSquare, regenerate: false);
             float clearArea = clearTris.Sum(TriArea);
             bool clear = clearTris.Count > 0;
-            foreach (Material m in CapMaterialsIn(map, x).Where(IsClearSquare))
-                clearQueues.Add(m.renderQueue);
             if (clear)
                 cleared++;
             if (tile)
@@ -2676,17 +2681,18 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
 
     /// <summary>The triangles (vertex positions, y dropped) of a layer's meshes with a picked material whose centroid
     /// is inside the cell, after regenerating its section. Only meshes drawn in place (drop 0).</summary>
-    static List<Vector3[]> CellTriangles(Map map, Type layerType, IntVec3 cell, Func<Material, bool> pick) =>
-        CellTriangleColours(map, layerType, cell, pick).Select(t => t.Select(v => v.pos).ToArray()).ToList();
+    static List<Vector3[]> CellTriangles(Map map, Type layerType, IntVec3 cell, Func<Material, bool> pick, bool regenerate = true) =>
+        CellTriangleColours(map, layerType, cell, pick, regenerate).Select(t => t.Select(v => v.pos).ToArray()).ToList();
 
     /// <summary><see cref="CellTriangles"/> with each vertex's colour.</summary>
-    static List<(Vector3 pos, Color32 col)[]> CellTriangleColours(Map map, Type layerType, IntVec3 cell, Func<Material, bool> pick)
+    static List<(Vector3 pos, Color32 col)[]> CellTriangleColours(Map map, Type layerType, IntVec3 cell, Func<Material, bool> pick, bool regenerate = true)
     {
         var tris = new List<(Vector3 pos, Color32 col)[]>();
         SectionLayer layer = layerType == null ? null : map.mapDrawer.SectionAt(cell).GetLayer(layerType);
         if (layer == null)
             return tris;
-        layer.Regenerate();
+        if (regenerate)
+            layer.Regenerate();
         var subs = new List<LayerSubMesh>(layer.subMeshes);
         var projected = layer is ABProjectedSectionLayer
             ? AccessTools.Field(typeof(ABProjectedSectionLayer), "projectedInOrder")?.GetValue(layer) as List<(LayerSubMesh mesh, int drop)>
@@ -2979,6 +2985,24 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             c.Event("cap-across-section-edge", new { soil = soil.ToString(), mass = mass.ToString(), open = open.ToString(), parts });
             c.Check("opening a cell two across a section edge brings the rim's rock fade there, and closing it removes it",
                 parts.All(p => p.ok), parts);
+            // The solid pass across the section line: opening the first cell of the east section makes the mass cell
+            // beside it, in the west section, an atlas rim; closing it makes it interior again.
+            IntVec3 edgeOpen = new IntVec3(bx0, 0, mass.z);
+            Type solidType = typeof(SectionLayer_ABStackedSolid);
+            (bool clear, bool cover) Solid() => (CoversNow(map, typeof(SectionLayer_ABMountainCap), mass, IsClearSquare), CoversNow(map, solidType, mass, m => m != null));
+            var sBefore = Solid();
+            tg.SetTerrain(edgeOpen, air);
+            Flush(map);
+            var sOpened = Solid();
+            tg.SetTerrain(edgeOpen, top);
+            Flush(map);
+            var sClosed = Solid();
+            bool solidOk = !sBefore.clear && sBefore.cover && sOpened.clear && !sOpened.cover && !sClosed.clear && sClosed.cover;
+            var solidParts = new { mass = mass.ToString(), opened = edgeOpen.ToString(), sameSection = map.mapDrawer.SectionAt(mass) == map.mapDrawer.SectionAt(edgeOpen),
+                before = sBefore.ToString(), afterOpen = sOpened.ToString(), afterClose = sClosed.ToString() };
+            c.Event("solid-across-section-edge", solidParts);
+            c.Check("opening the cell across a section edge from a mass cell clears it and takes it out of the solid pass, and closing it puts it back",
+                solidOk && !solidParts.sameSection, solidParts);
         }
         finally
         {

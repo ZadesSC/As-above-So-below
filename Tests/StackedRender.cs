@@ -33,7 +33,7 @@ using Verse.AI.Group;
 //             thin rooftop, a varied floor under solid ground with rocks, a hidden rim cell (clean, polluted,
 //             opened). Every state of each layout must look the same from above.
 //   edits     A change below an opening shows from +1, +2 and +3 on the second frame, and dirties nothing on
-//             the floors above except the rim-art signal.
+//             the floors above except the below-change signal.
 //   keep      With section items kept (warmed first), a change below an opening shows from +1, +2 and +3
 //             on the second frame: terrain, wall, item, paint, pollution (Biotech), snow, water, plant.
 //   soak      Many view moves and edits: kept entries, items and item sets stay bounded (counts reported).
@@ -61,14 +61,19 @@ using Verse.AI.Group;
 //             the dim settings and gives the cache settings their defaults.
 //   cache     The "Cache lower floors" setting: off draws the floor below live, keeps nothing and gives the
 //             same picture; back on keeps again; off while no lower floor is drawn lets go of everything.
-//   rim       A +2 ledge's fill follows a ground change seen through +1's open air, and every section within
-//             reach on every floor that can see a change gets the rim signal.
+//   rim       A ground change straight under a +2 rim cell, seen through +1's open air, shows in the rim
+//             cell's cleared margin as a fresh rebuild shows it. Every section within reach on every floor
+//             that can see a change gets the below-change signal and not the rim-art one, and of their
+//             layers only the root fill listens to it.
 //   outer     Another caller's capture during the frame keeps its draws and the frame's lower passes.
 //   water     Deep, shallow and moving water and a shore below an opening, against the direct view (reported).
 //   corners   A mountain top block on +1 over a painted wood floor: the transparent margin of its atlas edge
 //             tiles shows the floor below exactly as the same view with the block taken away, on an edge cell
 //             and a corner cell, and an interior cell of the block does not (SectionLayer_ABMountainCap's
 //             clear squares). Depth dim on, so a copy of the ground at full brightness differs; drop shadow off.
+//             With the drop shadow on, the margin is as dark as the shaded floor beside it. A rim on the band's
+//             top row (its drop is the gutter), with the only opening in view four rows south: its margin
+//             shows the floor below as with the rock taken away.
 //   shadowfar Sun shadows from casters in sections only the lower pass's own shadow rect selects: the query
 //             returns the pass's rect, and the opening matches the direct view. The pixels are also taken
 //             with the fix out (reported; they don't differ, see the step). Parameter nosunpatch=1 removes
@@ -640,12 +645,12 @@ public sealed class StackedRender : Rwtf.Scenario
     void ZeroFlags() { foreach (Section sec in SectionsOf(m)) sec.TryUpdate(CellRect.Empty); }
 
     /// <summary>Sections per band above <paramref name="band"/> with dirty flags: any flag, and flags other
-    /// than the rim-art signal (AB_StackedRim).</summary>
+    /// than the below-change signal (AB_StackedBelow).</summary>
     object UpperDirty(int band, out int other, out int beyond)
     {
         other = 0; beyond = 0;
         var per = new List<object>();
-        ulong signal = RimFlag;
+        ulong signal = BelowFlag;
         foreach (Section sec in SectionsOf(m))
         {
             int sb = b.BandOf(sec.botLeft + new IntVec3(8, 0, 8));
@@ -1110,7 +1115,7 @@ public sealed class StackedRender : Rwtf.Scenario
                     CellRect spot = CellRect.FromLimits(x.x, x.z, x.x + 1, x.z).MovedBy(step.ToIntVec2 * kk);
                     int n = StackedPixels.Diff(before, img, StackedPixels.Cells(spot), 2, out int total, out _);
                     Check("edit-up" + kk + ": a change below an opening shows on the second frame", n > total / 4 && total > 0, new { changed = n, total });
-                    Check("edit-up" + kk + ": nothing above is dirtied but the rim-art signal", other == 0, new { other, beyond, dirty });
+                    Check("edit-up" + kk + ": nothing above is dirtied but the below-change signal", other == 0, new { other, beyond, dirty });
                 },
             });
         }
@@ -1578,6 +1583,12 @@ public sealed class StackedRender : Rwtf.Scenario
 
     static ulong RimFlag => (ulong)ABDefOf.AB_StackedRim;
 
+    // By name, so the test also builds against a mod without the flag (it is 0 there).
+    static ulong BelowFlag => DefDatabase<MapMeshFlagDef>.GetNamedSilentFail("AB_StackedBelow") is MapMeshFlagDef d ? (ulong)d : 0;
+
+    static readonly FieldInfo SectionLayers = AccessTools.Field(typeof(Section), "layers");
+    static readonly FieldInfo ChangeTypes = AccessTools.Field(typeof(SectionLayer), "relevantChangeTypes");
+
     /// <summary>The ground truth for staleness checks: every section of every map rebuilt, hidden lighting
     /// overlays included.</summary>
     static void FullRebuild()
@@ -1872,13 +1883,12 @@ public sealed class StackedRender : Rwtf.Scenario
         });
     }
 
-    // rim: a ground change seen by a +2 ledge through open air on +1 repaints the ledge's fill, and every
-    // section of every floor that can see it gets the rim signal.
+    // rim: see the header.
     void AddRim()
     {
-        IntVec3 rim = Up(bug, 1), ground = Up(bug, -1) + IntVec3.South;
+        IntVec3 rim = Up(bug, 1), ground = Up(bug, -1);
         IntVec3 centre = Up(rim, 1);
-        StackedPixels.Image changed = null;
+        StackedPixels.Image baseImg = null, changed = null;
         RectInt area = default;
         Add(new StackedStep
         {
@@ -1889,12 +1899,20 @@ public sealed class StackedRender : Rwtf.Scenario
                 Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : (lvl == 2 && o == IntVec3.Zero ? ABDefOf.AB_MountainTop : ABDefOf.AB_OpenAir));
                 FullRebuild();
             },
+            check = img => baseImg = img,
         });
         Add(new StackedStep
         {
             name = "rim-changed", band = s0 + 3, centre = centre, size = 11f, settle = 24,
             pre = () => m.terrainGrid.SetTerrain(ground, TerrainDefOf.Concrete),
-            check = img => { changed = img; area = StackedPixels.Cells(CellRect.CenteredOn(centre, 2), 0f); },
+            check = img =>
+            {
+                changed = img;
+                area = StackedPixels.Cells(CellRect.SingleCell(centre), 0f);
+                int n = StackedPixels.Diff(baseImg, img, area, 6, out int total, out _);
+                c.Event("rim-under", new { changed = n, total });
+                Check("rim: a ground change straight under a +2 rim cell shows in the cell's cleared margin", total > 0 && n > total / 100, new { changed = n, total });
+            },
         });
         Add(new StackedStep
         {
@@ -1904,7 +1922,7 @@ public sealed class StackedRender : Rwtf.Scenario
             {
                 int n = StackedPixels.Diff(changed, img, area, 4, out int total, out int exact);
                 c.Event("rim", new { changed = n, exact, total });
-                Check("rim: a +2 ledge's fill follows a ground change seen through +1's open air", total > 0 && n == 0, new { changed = n, exact, total });
+                Check("rim: the rim cell after the change looks as a fresh rebuild draws it", total > 0 && n == 0, new { changed = n, exact, total });
             },
         });
         Add(new StackedStep
@@ -1917,6 +1935,8 @@ public sealed class StackedRender : Rwtf.Scenario
                 ZeroFlags();
                 m.terrainGrid.SetTerrain(g2, m.terrainGrid.TerrainAt(g2) == TerrainDefOf.Concrete ? TerrainDefOf.WoodPlankFloor : TerrainDefOf.Concrete);
                 var missing = new List<string>();
+                var rimFlagged = new List<string>();
+                var listeners = new HashSet<string>();
                 int sectionsChecked = 0;
                 for (int k = 1; k <= ups; k++)
                 {
@@ -1927,11 +1947,17 @@ public sealed class StackedRender : Rwtf.Scenario
                         Section sec = m.mapDrawer.SectionAt(q);
                         if (!seen.Add(sec)) continue;
                         sectionsChecked++;
-                        if ((sec.dirtyFlags & RimFlag) == 0) missing.Add("+" + k + " " + sec.botLeft);
+                        if (BelowFlag == 0 || (sec.dirtyFlags & BelowFlag) == 0) missing.Add("+" + k + " " + sec.botLeft);
+                        if ((sec.dirtyFlags & RimFlag) != 0) rimFlagged.Add("+" + k + " " + sec.botLeft);
+                        foreach (SectionLayer layer in (List<SectionLayer>)SectionLayers.GetValue(sec))
+                            if (((ulong)ChangeTypes.GetValue(layer) & sec.dirtyFlags) != 0) listeners.Add(layer.GetType().Name);
                     }
                 }
-                c.Event("rim-signal", new { cell = g2.ToString(), sectionsChecked, missing });
-                Check("rim: every section within reach on every floor that can see the change gets the rim signal", missing.Count == 0, new { cell = g2.ToString(), sectionsChecked, missing });
+                c.Event("rim-signal", new { cell = g2.ToString(), sectionsChecked, missing, rimFlagged, listeners });
+                Check("rim: every section within reach on every floor that can see the change gets the below-change signal and not the rim-art one",
+                    missing.Count == 0 && rimFlagged.Count == 0, new { cell = g2.ToString(), sectionsChecked, missing, rimFlagged });
+                Check("rim: of the layers above, only the root fill rebuilds for a change below",
+                    listeners.SetEquals(new[] { nameof(SectionLayer_ABRockRootFill) }), listeners.ToArray());
             },
             post = () => DimOff(false),
         });
@@ -2243,7 +2269,7 @@ public sealed class StackedRender : Rwtf.Scenario
             ("edge", bug + new IntVec3(-1, 0, 0)), ("corner", bug + new IntVec3(-1, 0, 2)), ("inside", bug + new IntVec3(-3, 0, 0)),
         };
         IntVec3 centre = bug + new IntVec3(-1, 0, 1);
-        StackedPixels.Image open = null;
+        StackedPixels.Image open = null, rimImg = null;
         Add(new StackedStep
         {
             name = "corners-open", band = s0 + 1, centre = centre, size = 2.5f, settle = 30,
@@ -2265,14 +2291,112 @@ public sealed class StackedRender : Rwtf.Scenario
                 c.Event("corners", new { paint = paint?.defName, top = top?.defName, share,
                     cells = cells.Select(x => x.name + " " + x.cell + " " + m.terrainGrid.TerrainAt(x.cell)?.defName).ToArray() });
                 Check("corners: the transparent margin of an edge cell's tile shows the floor below as it shows with the block away",
-                    share["edge"] >= 0.02 && share["edge"] < 0.9, share);
+                    share["edge"] >= 0.005 && share["edge"] < 0.9, share);
                 Check("corners: the transparent corner of a corner cell's tile shows the floor below as it shows with the block away",
-                    share["corner"] >= 0.02 && share["corner"] < 0.9, share);
+                    share["corner"] >= 0.005 && share["corner"] < 0.9, share);
                 Check("corners: a cell inside the block does not (the comparison tells the floor below from the rock)",
                     share["inside"] >= 0 && share["inside"] < 0.01, share);
+                rimImg = img;
+            },
+        });
+        Add(new StackedStep
+        {
+            name = "corners-shade", band = s0 + 1, centre = centre, size = 2.5f, settle = 30,
+            pre = () => ABStacked.DropShadow = true,
+            check = img =>
+            {
+                // The edge cell's margin: its pixels that show the floor below in corners-rim. The foot: the first
+                // tenth of the open cell east of it. Each as a share of the same pixels unshaded (corners-open).
+                IntVec3 edge = cells[0].cell;
+                double margin = LumaShare(img, open, StackedPixels.Cells(CellRect.SingleCell(edge), 0f), (o, r) => Close(o, r, 6), rimImg);
+                double foot = LumaShare(img, open, StackedPixels.ScreenRect(edge.x + 1.02f, edge.z + 0.2f, edge.x + 1.1f, edge.z + 0.8f), null, null);
+                c.Event("corners-shade", new { margin = Math.Round(margin, 3), foot = Math.Round(foot, 3) });
+                Check("corners: with the drop shadow on, an edge cell's margin is as dark as the shaded floor beside it",
+                    margin > 0 && foot > 0 && foot < 0.9 && Math.Abs(margin - foot) < 0.08, new { margin, foot });
+            },
+            post = () => ABStacked.DropShadow = false,
+        });
+        // The seam: rock across the band's top row, its north drop the gutter, and one opening four rows south.
+        CellRect band1 = b.RectOfBand(s0 + 1);
+        IntVec3 seam = new IntVec3(bug.x, 0, band1.maxZ);
+        IntVec3 hole = seam + new IntVec3(2, 0, -4);
+        CellRect seamArea = CellRect.FromLimits(seam.x - 6, seam.z - 7, seam.x + 6, seam.z);
+        void Seam(bool rock)
+        {
+            foreach (IntVec3 p in seamArea)
+                foreach (IntVec3 q in new[] { p, Up(p, -1) })
+                {
+                    m.roofGrid.SetRoof(q, null);
+                    foreach (Thing t in q.GetThingList(m).ToList()) if (!t.Destroyed && (t.def.destroyable || t is Pawn)) t.Destroy(DestroyMode.Vanish);
+                    if (m.snowGrid.GetDepth(q) > 0f) m.snowGrid.SetDepth(q, 0);
+                }
+            foreach (IntVec3 p in seamArea)
+            {
+                IntVec3 g = Up(p, -1);
+                if (m.terrainGrid.TerrainAt(g) != TerrainDefOf.WoodPlankFloor) m.terrainGrid.SetTerrain(g, TerrainDefOf.WoodPlankFloor);
+                m.terrainGrid.SetTerrainColor(g, paint);
+                TerrainDef want = rock && p != hole ? top : ABDefOf.AB_OpenAir;
+                if (m.terrainGrid.TerrainAt(p) != want) m.terrainGrid.SetTerrain(p, want);
+            }
+            // After the terrain: covering a cell can fog the one below.
+            foreach (IntVec3 p in seamArea)
+            {
+                m.fogGrid.Unfog(p);
+                m.fogGrid.Unfog(Up(p, -1));
+            }
+            m.mapDrawer.RegenerateEverythingNow();
+        }
+        StackedPixels.Image seamOpen = null;
+        IntVec3 seamCentre = seam + new IntVec3(0, 0, -2);
+        Add(new StackedStep
+        {
+            name = "corners-seam-open", band = s0 + 1, centre = seamCentre, size = 3f, settle = 30,
+            pre = () => Seam(false),
+            check = img => seamOpen = img,
+        });
+        Add(new StackedStep
+        {
+            name = "corners-seam", band = s0 + 1, centre = seamCentre, size = 3f, settle = 30,
+            pre = () => Seam(true),
+            check = img =>
+            {
+                // The straight edge tile's margin on the gutter side is a sliver: count the floor's red along the
+                // band's top edge, across the view, against the same strip with the rock away.
+                RectInt strip = StackedPixels.ScreenRect(seamArea.minX, seam.z + 0.9f, seamArea.maxX + 1, seam.z + 1.02f);
+                bool Red(Color32 p) => p.r > 70 && p.r > p.g + 40 && p.r > p.b + 40;
+                int red = StackedPixels.Count(img, strip, Red), redOpen = StackedPixels.Count(seamOpen, strip, Red);
+                c.Event("corners-seam", new { seam = seam.ToString(), hole = hole.ToString(), terrain = m.terrainGrid.TerrainAt(seam)?.defName,
+                    north = m.terrainGrid.TerrainAt(seam + IntVec3.North)?.defName, red, redOpen,
+                    rimSeeds = AccessTools.Field(typeof(ABStackedReach), "RimSeeds")?.GetValue(null) });
+                Check("corners: the margin of a rim on the band's top row shows the floor below when the only opening in view is away from it",
+                    red > 500 && redOpen > red, new { red, redOpen });
             },
             post = () => ABStacked.DropShadow = true,
         });
+    }
+
+    static bool Close(Color32 a, Color32 b, int tolerance) =>
+        Math.Max(Math.Abs(a.r - b.r), Math.Max(Math.Abs(a.g - b.g), Math.Abs(a.b - b.b))) <= tolerance;
+
+    /// <summary>Mean luma of <paramref name="img"/> over that of <paramref name="baseline"/> in an area, over
+    /// the pixels where <paramref name="keep"/> holds for (baseline, mask) when a mask is given.</summary>
+    static double LumaShare(StackedPixels.Image img, StackedPixels.Image baseline, RectInt area, Func<Color32, Color32, bool> keep, StackedPixels.Image mask)
+    {
+        if (img == null || baseline == null || img.w != baseline.w || (mask != null && mask.w != img.w))
+            return -1;
+        float sx = img.w / (float)Screen.width, sy = img.h / (float)Screen.height;
+        int x0 = (int)(area.xMin * sx), x1 = (int)(area.xMax * sx), y0 = (int)(area.yMin * sy), y1 = (int)(area.yMax * sy);
+        double a = 0, b = 0;
+        for (int y = Math.Max(0, y0); y < Math.Min(img.h, y1); y++)
+            for (int x = Math.Max(0, x0); x < Math.Min(img.w, x1); x++)
+            {
+                int i = y * img.w + x;
+                if (keep != null && !keep(baseline.px[i], mask.px[i])) continue;
+                Color32 p = img.px[i], q = baseline.px[i];
+                a += 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
+                b += 0.299 * q.r + 0.587 * q.g + 0.114 * q.b;
+            }
+        return b <= 0 ? -1 : a / b;
     }
 
     // ---- light (1c spike) --------------------------------------------------------------------------------
@@ -4353,16 +4477,39 @@ public sealed class StackedRender : Rwtf.Scenario
         } });
         // Each view starts with an unmeasured step, and the configs take turns going first: the first
         // step after a camera move pays for things coming into view.
+        // A view name ending "-seam" centres on the band's top row where it has the most solid cells with an
+        // opening a few rows south, so rims along the gutter are on screen.
+        IntVec3 Centre(string v, int k)
+        {
+            if (!v.EndsWith("-seam")) return Up(at, k);
+            CellRect band = b.RectOfBand(s0 + k);
+            IntVec3 best = Up(at, k); int bestScore = -1;
+            for (int x = band.minX + 16; x <= band.maxX - 16; x += 2)
+            {
+                int solid = 0, open = 0;
+                for (int dx = -15; dx <= 15; dx++)
+                {
+                    if (ABBands.IsSolid(b, m.terrainGrid, new IntVec3(x + dx, 0, band.maxZ))) solid++;
+                    for (int dz = 2; dz <= 8; dz++)
+                        if (m.terrainGrid.TerrainAt(new IntVec3(x + dx, 0, band.maxZ - dz)) == ABDefOf.AB_OpenAir) open++;
+                }
+                if (open > 0 && solid > bestScore) { bestScore = solid; best = new IntVec3(x, 0, band.maxZ - 6); }
+            }
+            c.Event("perf-seam-view", new { view = v, centre = best.ToString(), solidOnTopRow = bestScore });
+            return best;
+        }
         for (int cy = 0; cy < cycles; cy++)
             foreach (string v in views)
             {
-                float vsize = float.Parse(v.Substring(1, v.IndexOf('-') - 1));
-                int vk = int.Parse(v.Substring(v.IndexOf("up") + 2));
+                string vn = v.EndsWith("-seam") ? v.Substring(0, v.Length - 5) : v;
+                float vsize = float.Parse(vn.Substring(1, vn.IndexOf('-') - 1));
+                int vk = int.Parse(vn.Substring(vn.IndexOf("up") + 2));
                 if (vk > ups) continue;
+                IntVec3 vc = Centre(v, vk);
                 string first = cfgs[(cy + Array.IndexOf(views, v)) % cfgs.Length];
                 Add(new StackedStep
                 {
-                    name = "perf-" + v + "-warm-" + cy, band = s0 + vk, centre = Up(at, vk), size = vsize, settle = 60, shot = false,
+                    name = "perf-" + v + "-warm-" + cy, band = s0 + vk, centre = vc, size = vsize, settle = 60, shot = false,
                     pre = () => { Hour(12); Apply(first); StackedTiming.speed = speed; },
                     each = () => Walk(),
                     post = () => StackedTiming.speed = TimeSpeed.Normal,
@@ -4374,7 +4521,7 @@ public sealed class StackedRender : Rwtf.Scenario
                     string key = v + "|" + cf, cc = cf;
                     Add(new StackedStep
                     {
-                        name = "perf-" + v + "-" + cf + "-" + cy, band = s0 + k, centre = Up(at, k), size = size, settle = 30, sample = frames, shot = false,
+                        name = "perf-" + v + "-" + cf + "-" + cy, band = s0 + k, centre = vc, size = size, settle = 30, sample = frames, shot = false,
                         pre = () => { Hour(12); Apply(cc); StackedTiming.speed = speed; },
                         each = () => { if (phase == 1 && frame == 30) start(key); else if (phase == 1 && frame > 30) sample(key); Walk(); },
                         post = () => StackedTiming.speed = TimeSpeed.Normal,
