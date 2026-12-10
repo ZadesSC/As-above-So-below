@@ -1078,7 +1078,8 @@ public sealed class ThinRoofRebuildScenario : Rwtf.Scenario
 //                              short hash, so a reset hash breaks the save. Before the hot reload, Setup also gives
 //                              one rock's rough stone a tint def, the Cutout shader and a _Cutoff parameter; Assert
 //                              checks that rock's rebuilt tops carry them (own parameter list; material tint,
-//                              shader and cutoff), then puts the defs back. Same fixture and parameters as
+//                              shader and cutoff), then puts the defs back, rebuilds their graphics and icons, and
+//                              checks they draw as before the test. Same fixture and parameters as
 //                              aasb.mountain-rim.
 public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
 {
@@ -1150,6 +1151,8 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
         lookRough = marked == null ? null : RT.RockOf(marked)?.building?.naturalTerrain;
         if (lookRough != null)
         {
+            lookDefs = new List<TerrainDef> { lookRough, RT.MountainTopOf(RT.RockOf(marked)), RT.ThinOf(RT.RockOf(marked)) };
+            lookBefore = lookDefs.ToDictionary(t => t.defName, Appearance);
             lookWas = (lookRough.colorDef, lookRough.customShader, lookRough.customShaderParameters);
             lookColor = DefDatabase<ColorDef>.AllDefs.Where(d => d.color != Color.white).OrderBy(d => d.defName).FirstOrDefault();
             var p = new ShaderParameter();
@@ -1166,6 +1169,43 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
     static TerrainDef lookRough;
     static ColorDef lookColor;
     static (ColorDef colorDef, ShaderTypeDef shader, List<ShaderParameter> parameters) lookWas;
+    static List<TerrainDef> lookDefs;
+    static Dictionary<string, string> lookBefore;
+
+    /// <summary>What a terrain def draws with: its material's colour, shader and whether that shader takes a
+    /// _Cutoff, its polluted material's colour and shader, and its icon colour.</summary>
+    static string Appearance(TerrainDef t)
+    {
+        Material m = t.graphic == BaseContent.BadGraphic ? null : t.graphic?.MatSingle;
+        Material p = t.graphicPolluted == BaseContent.BadGraphic ? null : t.graphicPolluted?.MatSingle;
+        return "mat " + (m == null ? "none" : m.color + " " + m.shader?.name + " cutoff " + m.HasProperty("_Cutoff"))
+            + "; polluted " + (p == null ? "none" : p.color + " " + p.shader?.name) + "; icon " + t.uiIconColor;
+    }
+
+    /// <summary>Puts the test's rough stone and its tops back as they were: the three look fields, then the graphics,
+    /// polluted graphics and icons rebuilt from them as the hot reload builds them (TerrainDef.PostLoad).</summary>
+    static void RestoreLook()
+    {
+        if (lookRough == null)
+            return;
+        lookRough.colorDef = lookWas.colorDef;
+        lookRough.customShader = lookWas.shader;
+        lookRough.customShaderParameters = lookWas.parameters;
+        foreach (TerrainDef t in lookDefs)
+        {
+            if (t != lookRough)
+            {
+                t.colorDef = lookWas.colorDef;
+                t.customShader = lookWas.shader;
+                t.customShaderParameters = lookWas.parameters == null ? null : new List<ShaderParameter>(lookWas.parameters);
+            }
+            t.graphic = BaseContent.BadGraphic;
+            t.graphicPolluted = BaseContent.BadGraphic;
+            t.uiIcon = BaseContent.BadTex;
+            t.uiIconMaterial = null;
+            t.PostLoad();
+        }
+    }
 
     static void CheckSame(Context c, string when, Dictionary<string, int> counts)
     {
@@ -1192,41 +1232,48 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
         c.Check("after the hot reload, the rebuilt top has its rock's rough look again", rough != null
             && marked.texturePath == rough.texturePath && marked.color == rough.color && marked.renderPrecedence == rough.renderPrecedence,
             new { def = marked?.defName, marked?.texturePath, rough = rough?.texturePath });
+        try
+        {
+            if (lookRough != null)
+            {
+                ThingDef rock = RT.RockOf(marked);
+                var tops = new[] { RT.MountainTopOf(rock), RT.ThinOf(rock) };
+                // Vanilla keeps the rough stone's old material through the hot reload, so the tops' materials are compared
+                // with the tint, shader and parameter themselves.
+                bool Near(Color a, Color b) => Mathf.Abs(a.r - b.r) < 0.01f && Mathf.Abs(a.g - b.g) < 0.01f && Mathf.Abs(a.b - b.b) < 0.01f;
+                var looks = tops.Select(t =>
+                {
+                    Material mat = t.graphic?.MatSingle;
+                    return new
+                    {
+                        top = t.defName, colorDef = t.colorDef?.defName, shader = t.customShader?.defName,
+                        parameters = t.customShaderParameters?.Count ?? 0, ownList = t.customShaderParameters != lookRough.customShaderParameters,
+                        sameParameter = t.customShaderParameters?.FirstOrDefault() == lookRough.customShaderParameters?.FirstOrDefault(),
+                        matColor = mat?.color.ToString(), matShader = mat?.shader?.name, cutoff = mat != null ? mat.GetFloat("_Cutoff") : -1f,
+                        ok = t.colorDef == lookColor && t.customShader == ShaderTypeDefOf.Cutout && t.customShaderParameters?.Count == 1
+                            && t.customShaderParameters != lookRough.customShaderParameters
+                            && t.customShaderParameters[0] == lookRough.customShaderParameters[0]
+                            && mat != null && lookColor != null && Near(mat.color, lookColor.color) && mat.shader == ShaderTypeDefOf.Cutout.Shader
+                            && Mathf.Approximately(mat.GetFloat("_Cutoff"), 0.375f),
+                    };
+                }).ToArray();
+                c.Event("hot-reload-rough-look", new { rough = lookRough.defName, color = lookColor?.defName, tint = lookColor?.color.ToString(), looks });
+                c.Check("after the hot reload, the rebuilt tops carry their rough stone's tint def, custom shader and shader parameter (own list)",
+                    lookColor != null && looks.All(l => l.ok), looks);
+            }
+        }
+        finally
+        {
+            RestoreLook();
+        }
         if (lookRough != null)
         {
-            ThingDef rock = RT.RockOf(marked);
-            var tops = new[] { RT.MountainTopOf(rock), RT.ThinOf(rock) };
-            // Vanilla keeps the rough stone's old material through the hot reload, so the tops' materials are compared
-            // with the tint, shader and parameter themselves.
-            bool Near(Color a, Color b) => Mathf.Abs(a.r - b.r) < 0.01f && Mathf.Abs(a.g - b.g) < 0.01f && Mathf.Abs(a.b - b.b) < 0.01f;
-            var looks = tops.Select(t =>
-            {
-                Material mat = t.graphic?.MatSingle;
-                return new
-                {
-                    top = t.defName, colorDef = t.colorDef?.defName, shader = t.customShader?.defName,
-                    parameters = t.customShaderParameters?.Count ?? 0, ownList = t.customShaderParameters != lookRough.customShaderParameters,
-                    sameParameter = t.customShaderParameters?.FirstOrDefault() == lookRough.customShaderParameters?.FirstOrDefault(),
-                    matColor = mat?.color.ToString(), matShader = mat?.shader?.name, cutoff = mat != null ? mat.GetFloat("_Cutoff") : -1f,
-                    ok = t.colorDef == lookColor && t.customShader == ShaderTypeDefOf.Cutout && t.customShaderParameters?.Count == 1
-                        && t.customShaderParameters != lookRough.customShaderParameters
-                        && t.customShaderParameters[0] == lookRough.customShaderParameters[0]
-                        && mat != null && lookColor != null && Near(mat.color, lookColor.color) && mat.shader == ShaderTypeDefOf.Cutout.Shader
-                        && Mathf.Approximately(mat.GetFloat("_Cutoff"), 0.375f),
-                };
-            }).ToArray();
-            c.Event("hot-reload-rough-look", new { rough = lookRough.defName, color = lookColor?.defName, tint = lookColor?.color.ToString(), looks });
-            c.Check("after the hot reload, the rebuilt tops carry their rough stone's tint def, custom shader and shader parameter (own list)",
-                lookColor != null && looks.All(l => l.ok), looks);
-            lookRough.colorDef = lookWas.colorDef;
-            lookRough.customShader = lookWas.shader;
-            lookRough.customShaderParameters = lookWas.parameters;
-            foreach (TerrainDef t in tops)
-            {
-                t.colorDef = lookWas.colorDef;
-                t.customShader = lookWas.shader;
-                t.customShaderParameters = lookWas.parameters == null ? null : new List<ShaderParameter>(lookWas.parameters);
-            }
+            var after = lookDefs.ToDictionary(t => t.defName, Appearance);
+            var wrong = after.Where(kv => kv.Value != lookBefore[kv.Key] || kv.Value.Contains("Cutout") || kv.Value.Contains("cutoff True"))
+                .ToDictionary(kv => kv.Key, kv => new[] { lookBefore[kv.Key], kv.Value });
+            c.Event("hot-reload-look-restored", new { before = lookBefore, after });
+            c.Check("after the test, the rough stone and its tops draw with their original material and icon again (no tint, Cutout or cutoff)",
+                wrong.Count == 0, wrong);
         }
         CheckSame(c, "before-save", Counts(c.Map));
     }
