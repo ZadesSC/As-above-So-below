@@ -49,6 +49,9 @@ using Verse.AI.Group;
 //             the map change and the resize.
 //   interact  Click-through, selection, overlays, lift-target highlight, fleck mirror up and not down.
 //   brackets  The selection bracket and the targeting highlight of a thing below an opening draw over it (pixels).
+//   uimarks   UI marks on the floor below an opening: a mine designation, a thing overlay (broken down) and
+//             the home area are not drawn through the opening from +1, and show when that floor is viewed.
+//             A stockpile zone is reported only (its section layer is drawn with the floor's other layers).
 //   glow      Campfires (day and night), sun lamps (day) and standing lamps (night) below an opening are as
 //             bright through it as directly.
 //   colour    Plain, drop shadow, depth dim (0.8 per floor) and a fog edge below an opening, against the direct
@@ -698,6 +701,7 @@ public sealed class StackedRender : Rwtf.Scenario
         if (set.Contains("outer")) AddOuter();
         if (set.Contains("shadowfar")) AddShadowFar();
         if (set.Contains("brackets")) AddBrackets();
+        if (set.Contains("uimarks")) AddUiMarks();
         if (set.Contains("water")) AddWater();
         if (set.Contains("corners")) AddCorners();
         if (set.Contains("media")) AddMedia();
@@ -2196,6 +2200,100 @@ public sealed class StackedRender : Rwtf.Scenario
                 },
                 post = () => Find.Selector.ClearSelection(),
             });
+        }
+    }
+
+    // uimarks: see the header.
+    void AddUiMarks()
+    {
+        IntVec3 g = Up(bug, -1);
+        IntVec3 rock = g + new IntVec3(1, 0, 1), item = g + new IntVec3(1, 0, -2), zone = g + new IntVec3(3, 0, 2);
+        CellRect home = CellRect.FromLimits(g.x + 3, g.z - 2, g.x + 3, g.z);
+        Thing steel = null;
+        Zone_Stockpile pile = null;
+        bool marks = false, area = false;
+        // Which picture each mark is in, the pixel tolerance, and whether it is kept to the viewed floor
+        // (zones are not). The mine icon over rock is faint: it changes pixels by 3 to 8 levels.
+        var regions = new (string name, CellRect r, bool areaStep, int tolerance, bool fixedHere)[]
+        {
+            ("designation", CellRect.SingleCell(rock), false, 2, true),
+            ("overlay", CellRect.SingleCell(item), false, 16, true),
+            ("zone", CellRect.SingleCell(zone), false, 2, false),
+            ("area", home, true, 16, true),
+        };
+        void Marks(bool on)
+        {
+            marks = on;
+            if (on)
+            {
+                m.designationManager.AddDesignation(new Designation(rock, DesignationDefOf.Mine));
+                pile = new Zone_Stockpile(StorageSettingsPreset.DefaultStockpile, m.zoneManager);
+                m.zoneManager.RegisterZone(pile);
+                pile.AddCell(zone);
+            }
+            else
+            {
+                m.designationManager.TryRemoveDesignation(rock, DesignationDefOf.Mine);
+                pile?.Delete();
+                pile = null;
+            }
+        }
+        void Each()
+        {
+            if (marks) m.overlayDrawer.DrawOverlay(steel, OverlayTypes.BrokenDown);
+            if (area) m.areaManager.Home.MarkForDraw();
+        }
+        foreach (var (view, band, centre, k) in new[] { ("up1", s0 + 1, bug, 1), ("direct", s0, g, 0) })
+        {
+            StackedPixels.Image off = null;
+            string v = view;
+            int kk = k;
+            Add(new StackedStep
+            {
+                name = "uimarks-" + v + "-off", band = band, centre = centre, size = 11f, settle = kk == 1 ? 40 : 20, ui = true,
+                pre = () =>
+                {
+                    if (kk == 1)
+                    {
+                        Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : lvl == 1 ? (o.x <= -2 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir);
+                        GenSpawn.Spawn(ThingDefOf.Granite, rock, m);
+                        steel = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Steel), item, m);
+                        steel.SetForbidden(false, false);
+                        foreach (IntVec3 h in home) m.areaManager.Home[h] = true;
+                    }
+                },
+                check = img => off = img,
+            });
+            foreach (bool areaStep in new[] { false, true })
+            {
+                bool a = areaStep;
+                Add(new StackedStep
+                {
+                    // The designation throws meta puffs (flecks); they are gone after about two seconds.
+                    name = "uimarks-" + v + (a ? "-area" : "-on"), band = band, centre = centre, size = 11f, settle = a ? 20 : 240, ui = true,
+                    pre = () =>
+                    {
+                        if (a) area = true; else Marks(true);
+                        ABStackedWaylith.LogStrayNames = true; ABStackedWaylith.StrayNames.Clear(); ABStackedWaylith.ViewOnlyNames.Clear();
+                    },
+                    each = Each,
+                    check = img =>
+                    {
+                        ABStackedWaylith.LogStrayNames = false;
+                        c.Event("uimarks-names", new { view = v, area = a, strays = ABStackedWaylith.StrayNames.ToArray(), viewOnly = ABStackedWaylith.ViewOnlyNames.ToArray() });
+                        foreach (var (name, r, inArea, tolerance, fixedHere) in regions)
+                        {
+                            if (inArea != a) continue;
+                            int changed = StackedPixels.Diff(off, img, StackedPixels.Cells(r.MovedBy(step.ToIntVec2 * kk), 0.2f), tolerance, out int total, out _);
+                            c.Event("uimarks", new { view = v, mark = name, changed, total, fixedHere });
+                            if (!fixedHere) continue;
+                            if (kk == 1) Check("uimarks-" + name + ": a mark on the floor below is not drawn through the opening", changed <= total / 50, new { changed, total });
+                            else Check("uimarks-" + name + ": the mark shows when its own floor is viewed", changed > total / 10, new { changed, total });
+                        }
+                    },
+                    post = () => { if (a) area = false; else Marks(false); },
+                });
+            }
         }
     }
 
