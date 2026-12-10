@@ -1301,8 +1301,13 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
 //                   - the painted laid floor at the drop is left to vanilla, a balcony: the cap and the rock root fill
 //                     draw nothing on it;
 //                   - every rim cell is rock: the cap draws the rock's edge tile on the mountain top and soil rim
-//                     cells, and on every ground rim cell (soil, rich soil, sand) the rock root fill covers the cell
-//                     over every land terrain, so no corner past the rock outline shows the cell's own terrain;
+//                     cells, and under it a clear square queued over the cell's own terrain, so the tile's corners
+//                     show the floor below and not the cell's own terrain (ClearSquares);
+//                   - clear squares: one under every atlas edge tile in the garden (mountain top, thin rock rooftop
+//                     and ground rims) and nowhere else; the stacked solid pass leaves exactly those cells out and
+//                     still covers every other solid cell; a rim added or removed by a live change (a rock wall
+//                     mined, a roof removed and put back, a cell fogged and uncovered) moves the clear square and
+//                     the solid pass's gap together through normal section updates (ClearRefresh);
 //                   - on a mountain top rim cell the tile is queued over the cell's own terrain, all below the cutout
 //                     family;
 //                   - mountain tops and thin rock rooftops are drawn by vanilla's terrain layer in their rock's rough
@@ -1311,8 +1316,8 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
 //                   - two rocks' mountain tops blend at their border in vanilla's terrain layer (TwoRocks);
 //                   - with Biotech, pollution on mountain tops as vanilla draws it on rough stone, and on rims (see
 //                     Pollution);
-//                   - a mined floor keeps vanilla's look; at a drop it gets the rock's edge tile and the root fill,
-//                     and one row in the rim's rock fade;
+//                   - a mined floor keeps vanilla's look; at a drop it gets the rock's edge tile and a clear square
+//                     under it, and one row in the rim's rock fade;
 //                   - a rock wall on mountain top shows the ledge beside it under its rounded corners, in the ledge's
 //                     own rock and pollution;
 //                   - on an interior mass cell beside soil and the rim: its own terrain < the rim's rock fade <
@@ -1324,8 +1329,8 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
 //                     rim cell and one row in and none at depth 0, and it fades toward the drop;
 //                   - a cell opened two cells away across a section edge brings the rim's rock fade and closing it
 //                     removes it.
-//                   Also times a full-map regeneration of the cap, the rock root fill and vanilla's terrain, snow and sand
-//                   (event "cap-regen-ms").
+//                   Also times a full-map regeneration of the cap, the rock root fill, the stacked solid pass and
+//                   vanilla's terrain, snow and sand (event "cap-regen-ms").
 //                   With "media" set to 1 on a --rendered run the checks are skipped (so an older build still takes
 //                   its photos) and it photographs the garden, a natural rim facing each of N, S, E and W, plateau ground
 //                   at the gutter, and any "shots" ("x:z:size" separated by ";"). Parameter "snow" adds snow before the
@@ -1480,7 +1485,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         c.Event("rim-balcony", new { paint = paint?.defName, cell = paintedRim.ToString(), terrain = tg.TerrainAt(paintedRim)?.defName,
             cap = balconyCap.Select(m => m.name).ToArray(), rootFill = balconyRoot.Select(m => m.name).ToArray() });
 
-        // Every rim cell is rock, and no corner shows the cell's own terrain: mountain top and ground rims.
+        // Every rim cell is rock, cleared over its own terrain and under the tile: mountain top and ground rims.
         IntVec3 massRim = Up(map, new IntVec3(Soil.minX - 2, 0, Soil.minZ));
         var rims = new[] { massRim }.Concat(Enumerable.Range(0, Soil.Width).Select(i => Up(map, new IntVec3(Soil.minX + i, 0, Soil.minZ)))
             .Concat(Enumerable.Range(1, Soil.Height - 1).Select(i => Up(map, new IntVec3(Soil.maxX, 0, Soil.minZ + i))))).ToList();
@@ -1488,13 +1493,13 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         {
             TerrainDef own = tg.TerrainAt(x);
             int ownQueue = own != null ? tg.GetMaterial(own, x.IsPolluted(map), tg.ColorAt(x)).renderQueue : -1;
-            // Past the rock outline the root fill draws the ground seen beside the rim.
-            var root = LayerMaterialsIn(map, rootType, x);
+            List<Material> cap = CapMaterialsIn(map, x);
             return new
             {
                 cell = x.ToString(), terrain = own?.defName, ownQueue,
-                tile = CapMaterialsIn(map, x).Any(IsAtlasTile),
-                coverQueue = root.Select(m => m.renderQueue).DefaultIfEmpty(-1).Max(),
+                tile = cap.Any(IsAtlasTile),
+                tileQueue = cap.Where(IsAtlasTile).Select(m => m.renderQueue).DefaultIfEmpty(-1).Min(),
+                clearQueue = cap.Where(IsClearSquare).Select(m => m.renderQueue).DefaultIfEmpty(-1).Max(),
             };
         }).ToList();
         bool massTile = CapMaterialsIn(map, massRim).Any(IsAtlasTile);
@@ -1722,6 +1727,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         double Median(List<double> t) => t.Count == 0 ? -1 : t[t.Count / 2];
         var capTimes = Time(capType);
         var rootTimes = Time(rootType);
+        var solidTimes = Time(typeof(SectionLayer_ABStackedSolid));
         var terrainTimes = Time(typeof(SectionLayer_Terrain));
         bool sandOn = ModsConfig.OdysseyActive && sandLayerType != null;
         foreach (IntVec3 x in map.AllCells)
@@ -1757,8 +1763,11 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         }
         CellTestMs("CapDrawsOn");
         double capDrawsOnMs = CellTestMs("CapDrawsOn");
-        c.Event("cap-regen-ms", new { sections = sections.Length, cells = map.cellIndices.NumGridCells, capDrawsOnMs,
+        CellTestMs("IsAtlasRimCell");
+        double atlasRimCellMs = CellTestMs("IsAtlasRimCell");
+        c.Event("cap-regen-ms", new { sections = sections.Length, cells = map.cellIndices.NumGridCells, capDrawsOnMs, atlasRimCellMs,
             capMedian = Median(capTimes), cap = capTimes, rootFillMedian = Median(rootTimes), rootFill = rootTimes,
+            solidMedian = Median(solidTimes), solid = solidTimes,
             vanillaTerrainMedian = Median(terrainTimes), vanillaTerrain = terrainTimes,
             vanillaSnowMedian = Median(snowTimes), vanillaSnow = snowTimes, vanillaSandMedian = Median(sandTimes), vanillaSand = sandTimes });
 
@@ -1778,8 +1787,8 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         foreach (var r in rimCells)
         {
             c.Check("rim cell " + r.cell + " (" + r.terrain + ") is rock: the cap draws the edge tile there", r.tile);
-            c.Check("no corner of rim cell " + r.cell + " (" + r.terrain + ") shows its own terrain: something covers it above it",
-                r.ownQueue > 0 && r.coverQueue > r.ownQueue, new { r.ownQueue, r.coverQueue });
+            c.Check("rim cell " + r.cell + " (" + r.terrain + ") is cleared over its own terrain and under its edge tile",
+                r.ownQueue > 0 && r.clearQueue > r.ownQueue && r.tileQueue > r.clearQueue, new { r.ownQueue, r.clearQueue, r.tileQueue });
         }
         c.Check("on a mountain top rim cell the edge tile is queued over the cell's own terrain", tileQueue > 0 && massRimOwnQueue > 0
             && tileQueue > massRimOwnQueue, new { tileQueue, massRimOwnQueue, materials = massRimMats.Select(m => m.name + " q" + m.renderQueue).ToArray() });
@@ -1799,6 +1808,8 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         RimRockPerSource(c, map, Up(map, new IntVec3(Soil.minX - 1, 0, Soil.minZ + 5)));
         MinedFloors(c, map);
         RockWallCorners(c, map);
+        ClearSquares(c, map);
+        ClearRefresh(c, map);
         c.Check("beside soil and the rim: own terrain < the rim's rock fade < vanilla's snow and sand < cutout",
             besideOwnQueue > 0 && rockFadeQueue > besideOwnQueue && snowQueue > rockFadeQueue
             && sandMatQueue == snowQueue && snowQueue < cutout,
@@ -2358,13 +2369,12 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         }
     }
 
-    /// <summary>Rough-hewn floor (a rock's mining leave-terrain) keeps vanilla's look: vanilla draws it. At a drop it is treated as ground: the rock's edge tile, with the rock root fill under it, and one
+    /// <summary>Rough-hewn floor (a rock's mining leave-terrain) keeps vanilla's look: vanilla draws it. At a drop it is treated as ground: the rock's edge tile, with a clear square under it, and one
     /// row in it gets the rim's rock fade. Restores the terrain after.</summary>
     static void MinedFloors(Context c, Map map)
     {
         TerrainGrid tg = map.terrainGrid;
         TerrainDef hewn = ThingDefOf.Granite.building.leaveTerrain;
-        Type rootType = AccessTools.TypeByName("AsAboveSoBelow.SectionLayer_ABRockRootFill");
         IntVec3 rim = Up(map, new IntVec3(Soil.minX - 2, 0, Soil.minZ + 3));
         IntVec3 inner = Up(map, new IntVec3(Soil.minX - 1, 0, Soil.minZ + 5));
         TerrainDef rimWas = tg.TerrainAt(rim), innerWas = tg.TerrainAt(inner);
@@ -2373,21 +2383,19 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         try
         {
             List<Material> rimMats = CapMaterialsIn(map, rim), innerMats = CapMaterialsIn(map, inner);
-            List<Material> rootMats = LayerMaterialsIn(map, rootType, rim);
             List<Material> innerTerrain = LayerMaterialsIn(map, typeof(SectionLayer_Terrain), inner);
             bool vanillaInner = innerTerrain.Contains(tg.GetMaterial(hewn, false, null))
                 && innerMats.All(m => m.name.StartsWith("AB_FlatRockFade"));
             bool rimTile = rimMats.Any(IsAtlasTile);
-            bool rootUnder = rootMats.Count > 0;
+            bool clearUnder = rimMats.Any(IsClearSquare);
             bool innerFade = innerMats.Any(m => m.name.StartsWith("AB_FlatRockFade_"));
             c.Event("rim-mined-floor", new { hewn = hewn?.defName, rim = rim.ToString(), inner = inner.ToString(),
                 rimWas = rimWas?.defName, innerWas = innerWas?.defName,
-                rimMats = rimMats.Select(m => m.name).ToArray(), innerMats = innerMats.Select(m => m.name).ToArray(),
-                rootMats = rootMats.Select(m => m.name).ToArray() });
+                rimMats = rimMats.Select(m => m.name).ToArray(), innerMats = innerMats.Select(m => m.name).ToArray() });
             c.Check("a mined floor keeps vanilla's look: vanilla draws it, and the cap adds only the rim's rock fade one row in",
                 vanillaInner, new { innerTerrain = innerTerrain.Select(m => m.name).ToArray(), innerMats = innerMats.Select(m => m.name).ToArray() });
-            c.Check("a mined floor at a drop is a ground rim: the rock's edge tile with the root fill under it", rimTile && rootUnder,
-                new { rimTile, rootUnder });
+            c.Check("a mined floor at a drop is a ground rim: the rock's edge tile with a clear square under it", rimTile && clearUnder,
+                new { rimTile, clearUnder });
             c.Check("a mined floor one row in from the rim gets the rim's rock fade", innerFade);
         }
         finally
@@ -2482,6 +2490,163 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
                     tg.SetTerrain(kv.Key, kv.Value);
             wall?.Destroy(DestroyMode.Vanish);
         }
+    }
+
+    /// <summary>The cap's clear square under an atlas edge tile, by material name (ABStackedWaylith.ClearCornerMaterialName),
+    /// so the adapter builds against stacked-render from before it.</summary>
+    static bool IsClearSquare(Material m) => m?.name == "ABClearCorner";
+
+    /// <summary>Area of the cap's triangles in the cell with a picked material: full-cell geometry only (a triangle
+    /// with its centroid in the cell).</summary>
+    static float CapAreaIn(Map map, IntVec3 cell, Func<Material, bool> pick, float minTriangle = 0f) =>
+        CellTriangles(map, typeof(SectionLayer_ABMountainCap), cell, pick).Select(TriArea).Where(a => a >= minTriangle).Sum();
+
+    static float TriArea(Vector3[] t) => Mathf.Abs((t[1].x - t[0].x) * (t[2].z - t[0].z) - (t[2].x - t[0].x) * (t[1].z - t[0].z)) / 2f;
+
+    /// <summary>Whether a triangle of the layer's current meshes, as last built, covers the cell's centre.</summary>
+    static bool CoversNow(Map map, Type layerType, IntVec3 cell, Func<Material, bool> pick)
+    {
+        SectionLayer layer = map.mapDrawer.SectionAt(cell).GetLayer(layerType);
+        if (layer == null)
+            return false;
+        float px = cell.x + 0.5f, pz = cell.z + 0.5f;
+        foreach (LayerSubMesh s in layer.subMeshes)
+        {
+            if (!s.finalized || !pick(s.material))
+                continue;
+            for (int i = 0; i + 2 < s.tris.Count; i += 3)
+            {
+                Vector3 a = s.verts[s.tris[i]], b = s.verts[s.tris[i + 1]], d = s.verts[s.tris[i + 2]];
+                float d1 = (px - b.x) * (a.z - b.z) - (a.x - b.x) * (pz - b.z);
+                float d2 = (px - d.x) * (b.z - d.z) - (b.x - d.x) * (pz - d.z);
+                float d3 = (px - a.x) * (d.z - a.z) - (d.x - a.x) * (pz - a.z);
+                bool neg = d1 < 0 || d2 < 0 || d3 < 0, pos = d1 > 0 || d2 > 0 || d3 > 0;
+                if (!(neg && pos))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Every cell of the garden above: a clear square exactly under each atlas edge tile (one full-cell quad,
+    /// at the cap's lowest queue), and the stacked solid pass covering every solid cell but those.</summary>
+    static void ClearSquares(Context c, Map map)
+    {
+        var bands = ABBands.CompOf(map);
+        TerrainGrid tg = map.terrainGrid;
+        Type capType = typeof(SectionLayer_ABMountainCap), solidType = typeof(SectionLayer_ABStackedSolid);
+        var area = new CellRect(origin.x, origin.z + bands.Slot, W, H);
+        foreach (Section s in area.Cells.Select(x => map.mapDrawer.SectionAt(x)).Distinct())
+        {
+            s.GetLayer(capType).Regenerate();
+            s.GetLayer(solidType).Regenerate();
+        }
+        var kinds = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        var misplaced = new List<string>();
+        var badSolid = new List<string>();
+        int cleared = 0, covered = 0, solidCells = 0;
+        int lowQueue = (int)AccessTools.Property(capType, "LowQueue").GetValue(null);
+        var clearQueues = new HashSet<int>();
+        foreach (IntVec3 x in area)
+        {
+            TerrainDef t = tg.TerrainAt(x);
+            // A full atlas tile: a triangle of a whole cell's quad (corner fillers are smaller).
+            bool tile = CapAreaIn(map, x, IsAtlasTile, 0.4f) > 0f;
+            var clearTris = CellTriangles(map, capType, x, IsClearSquare);
+            float clearArea = clearTris.Sum(TriArea);
+            bool clear = clearTris.Count > 0;
+            foreach (Material m in CapMaterialsIn(map, x).Where(IsClearSquare))
+                clearQueues.Add(m.renderQueue);
+            if (clear)
+                cleared++;
+            if (tile)
+            {
+                string kind = RT.IsMountainTop(t) ? "mountain top" : RT.IsThin(t) ? "thin rock rooftop" : "ground";
+                kinds[kind] = kinds.TryGetValue(kind, out int n) ? n + 1 : 1;
+            }
+            if (tile != clear || (clear && (clearTris.Count != 2 || Mathf.Abs(clearArea - 1f) > 0.001f)))
+                misplaced.Add(x + " " + t?.defName + " tile=" + tile + " clearTris=" + clearTris.Count + " area=" + clearArea);
+            bool solid = ABBands.IsSolid(bands, tg, x);
+            bool cover = CoversNow(map, solidType, x, m => m != null);
+            if (solid)
+                solidCells++;
+            if (cover)
+                covered++;
+            if (cover != (solid && !tile))
+                badSolid.Add(x + " " + t?.defName + " solid=" + solid + " tile=" + tile + " covered=" + cover);
+        }
+        c.Event("clear-squares", new { area = area.ToString(), kinds, cleared, misplaced, lowQueue, clearQueues = clearQueues.ToArray(),
+            solidCells, covered, badSolid });
+        c.Check("a clear square sits under every atlas edge tile in the garden and nowhere else: mountain top, thin rock rooftop and ground rims",
+            misplaced.Count == 0 && kinds.Count == 3 && cleared > 0, new { kinds, cleared, misplaced });
+        c.Check("the clear squares draw at the cap's lowest queue, under its tiles", clearQueues.Count == 1 && clearQueues.Contains(lowQueue),
+            new { lowQueue, clearQueues = clearQueues.ToArray() });
+        c.Check("the stacked solid pass skips exactly the cleared cells and covers every other solid cell", badSolid.Count == 0 && covered > 0,
+            new { solidCells, covered, cleared, badSolid });
+    }
+
+    /// <summary>Live changes that add or remove a rim, each followed by normal section updates only: a granite wall on a
+    /// mountain top rim cell, then mined (removed); the thin rock roof beside the thick block removed, then put back; a soil rim cell
+    /// fogged, then uncovered. After each step the cell shows a clear square exactly when it has an atlas edge tile,
+    /// and the solid pass covers it exactly when it does not. Restores the cells after.</summary>
+    static void ClearRefresh(Context c, Map map)
+    {
+        var bands = ABBands.CompOf(map);
+        TerrainGrid tg = map.terrainGrid;
+        Type capType = typeof(SectionLayer_ABMountainCap), solidType = typeof(SectionLayer_ABStackedSolid);
+        Flush(map);
+        var steps = new List<object>();
+        bool allOk = true;
+        void Read(string step, IntVec3 x, bool rimExpected)
+        {
+            Flush(map);
+            bool tile = CoversNow(map, capType, x, IsAtlasTile);
+            bool clear = CoversNow(map, capType, x, IsClearSquare);
+            bool cover = CoversNow(map, solidType, x, m => m != null);
+            bool ok = tile == rimExpected && clear == rimExpected && cover == !rimExpected;
+            allOk &= ok;
+            steps.Add(new { step, cell = x.ToString(), terrain = tg.TerrainAt(x)?.defName, rimExpected, tile, clear, solidCover = cover, ok });
+        }
+        // Mine: a natural rock wall on a mountain top rim cell, then removed as mining removes it.
+        IntVec3 wallAt = Up(map, new IntVec3(Thick.maxX, 0, Thick.minZ + 1));
+        Read("mine: before", wallAt, true);
+        Thing wall = GenSpawn.Spawn(ThingDefOf.Granite, wallAt, map);
+        Read("mine: rock wall stands", wallAt, false);
+        wall.Destroy(DestroyMode.Vanish);
+        Read("mine: wall mined", wallAt, true);
+        // Roof: the thin rock roof over the ground cell east in the thin block, removed, opens that cell above, so the
+        // mountain top cell east of it (the thick block's west column) gets a drop; putting the roof back closes it.
+        IntVec3 groundCell = new IntVec3(Thin.maxX, 0, Thin.minZ + 1);
+        IntVec3 opened = Up(map, groundCell), eastOf = opened + IntVec3.East;
+        TerrainDef openedWas = tg.TerrainAt(opened);
+        RoofDef roofWas = map.roofGrid.RoofAt(groundCell);
+        try
+        {
+            Read("roof: before", eastOf, false);
+            map.roofGrid.SetRoof(groundCell, null);
+            map.roofCollapseBuffer.Clear();
+            Read("roof: removed (" + tg.TerrainAt(opened)?.defName + " above)", eastOf, true);
+            map.roofGrid.SetRoof(groundCell, roofWas);
+            Read("roof: put back (" + tg.TerrainAt(opened)?.defName + " above)", eastOf, false);
+        }
+        finally
+        {
+            if (map.roofGrid.RoofAt(groundCell) != roofWas)
+                map.roofGrid.SetRoof(groundCell, roofWas);
+            if (tg.TerrainAt(opened) != openedWas)
+                tg.SetTerrain(opened, openedWas);
+        }
+        // Fog: a soil rim cell fogged, then uncovered.
+        IntVec3 fogAt = Up(map, new IntVec3(Soil.maxX, 0, Soil.minZ + 3));
+        Read("fog: before", fogAt, true);
+        map.fogGrid.Refog(CellRect.SingleCell(fogAt));
+        Read("fog: fogged", fogAt, false);
+        map.fogGrid.Unfog(fogAt);
+        Read("fog: uncovered", fogAt, true);
+        Flush(map);
+        c.Event("clear-refresh", steps);
+        c.Check("a rim added or removed by mining, a roof change or fog moves the clear square and the solid pass's gap together, through normal section updates",
+            allOk, steps);
     }
 
     /// <summary>An atlas sub-tile (vanilla's MaterialAtlasPool scale), the rock's edge tile.</summary>

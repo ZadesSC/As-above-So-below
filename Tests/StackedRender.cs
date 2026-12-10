@@ -65,6 +65,10 @@ using Verse.AI.Group;
 //             reach on every floor that can see a change gets the rim signal.
 //   outer     Another caller's capture during the frame keeps its draws and the frame's lower passes.
 //   water     Deep, shallow and moving water and a shore below an opening, against the direct view (reported).
+//   corners   A mountain top block on +1 over a painted wood floor: the transparent margin of its atlas edge
+//             tiles shows the floor below exactly as the same view with the block taken away, on an edge cell
+//             and a corner cell, and an interior cell of the block does not (SectionLayer_ABMountainCap's
+//             clear squares). Depth dim on, so a copy of the ground at full brightness differs; drop shadow off.
 //   shadowfar Sun shadows from casters in sections only the lower pass's own shadow rect selects: the query
 //             returns the pass's rect, and the opening matches the direct view. The pixels are also taken
 //             with the fix out (reported; they don't differ, see the step). Parameter nosunpatch=1 removes
@@ -690,6 +694,7 @@ public sealed class StackedRender : Rwtf.Scenario
         if (set.Contains("shadowfar")) AddShadowFar();
         if (set.Contains("brackets")) AddBrackets();
         if (set.Contains("water")) AddWater();
+        if (set.Contains("corners")) AddCorners();
         if (set.Contains("media")) AddMedia();
         if (set.Contains("light")) AddLight();
         if (set.Contains("review")) AddReview();
@@ -2213,6 +2218,62 @@ public sealed class StackedRender : Rwtf.Scenario
         }
     }
 
+
+    // corners: see the header.
+    void AddCorners()
+    {
+        TerrainDef top = ABRockTops.MountainTopOf(ThingDefOf.Granite);
+        ColorDef paint = DefDatabase<ColorDef>.AllDefs.Where(d => d.colorType == ColorType.Structure)
+            .OrderByDescending(d => d.color.r - d.color.g - d.color.b).FirstOrDefault();
+        bool Block(IntVec3 o) => o.x >= -4 && o.x <= -1 && o.z >= -2 && o.z <= 2;
+        void Layout(bool block)
+        {
+            Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : lvl == 1 && block && Block(o) ? top : ABDefOf.AB_OpenAir);
+            foreach (IntVec3 p in CellRect.CenteredOn(bug, 4))
+            {
+                if (paint != null) m.terrainGrid.SetTerrainColor(Up(p, -1), paint);
+                m.fogGrid.Unfog(p);
+                m.fogGrid.Unfog(Up(p, -1));
+            }
+            m.mapDrawer.RegenerateEverythingNow();
+        }
+        // Rim cells of the block: one with the drop east, the north-east corner; and one inside it.
+        var cells = new (string name, IntVec3 cell)[]
+        {
+            ("edge", bug + new IntVec3(-1, 0, 0)), ("corner", bug + new IntVec3(-1, 0, 2)), ("inside", bug + new IntVec3(-3, 0, 0)),
+        };
+        IntVec3 centre = bug + new IntVec3(-1, 0, 1);
+        StackedPixels.Image open = null;
+        Add(new StackedStep
+        {
+            name = "corners-open", band = s0 + 1, centre = centre, size = 2.5f, settle = 30,
+            pre = () => { Hour(12); ABStacked.DropShadow = false; Layout(false); },
+            check = img => open = img,
+        });
+        Add(new StackedStep
+        {
+            name = "corners-rim", band = s0 + 1, centre = centre, size = 2.5f, settle = 30,
+            pre = () => Layout(true),
+            check = img =>
+            {
+                var share = new Dictionary<string, double>();
+                foreach (var (name, cell) in cells)
+                {
+                    int differ = StackedPixels.Diff(open, img, StackedPixels.Cells(CellRect.SingleCell(cell), 0f), 6, out int total, out _);
+                    share[name] = total > 0 && differ >= 0 ? Math.Round((total - differ) / (double)total, 4) : -1;
+                }
+                c.Event("corners", new { paint = paint?.defName, top = top?.defName, share,
+                    cells = cells.Select(x => x.name + " " + x.cell + " " + m.terrainGrid.TerrainAt(x.cell)?.defName).ToArray() });
+                Check("corners: the transparent margin of an edge cell's tile shows the floor below as it shows with the block away",
+                    share["edge"] >= 0.02 && share["edge"] < 0.9, share);
+                Check("corners: the transparent corner of a corner cell's tile shows the floor below as it shows with the block away",
+                    share["corner"] >= 0.02 && share["corner"] < 0.9, share);
+                Check("corners: a cell inside the block does not (the comparison tells the floor below from the rock)",
+                    share["inside"] >= 0 && share["inside"] < 0.01, share);
+            },
+            post = () => ABStacked.DropShadow = true,
+        });
+    }
 
     // ---- light (1c spike) --------------------------------------------------------------------------------
 
