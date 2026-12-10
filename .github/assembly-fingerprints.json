@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "2fd343a9406a9fb3d09ca3623a816ba70b456ea2ccf1ebba28d986d0d9af6d15",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "2a682f2802631ebe57dbcf736d3a1a2cb1a103c1d60a0c980e160354f90c145e",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -188,6 +188,7 @@
     "Source/V2/ABStackedKeep.cs": "28bc6cbc1f9f97dcb8566655a81e6d2835bec67d000e66a5cd2a255aec9db603",
     "Source/V2/ABStackedReach.cs": "e8f7892229815bc09c932aba3ab2e5152fedb36f294c5b8fcb8f1a566848f7af",
     "Source/V2/ABStackedRimSignal.cs": "59357c30f7e8d9915221bbfdcbce569f1e3e65f16fcad0d693084af2fda2fe0a",
+    "Source/V2/ABStackedUiOverlays.cs": "1d245989b3bcb88106d55605a4d05c12cbf6836c5217e42012bc93c4c9944cf8",
     "Source/V2/ABStackedView.cs": "52047f416a5bac828620a1cc9ddb848dc90b52b2287fb3813caeb037403543ad",
     "Source/V2/ABStackedWaylith.cs": "01b5f049750e209b672283a1ae427d2eb4a7272d24831bc08ea5dddd30e08ea3",
     "Source/V2/ABStairAnim.cs": "88fe3c74c4b4a4bd50b9ce5f8acfe603b7085aba2ca91b8c70fe403a6b7073a8",
