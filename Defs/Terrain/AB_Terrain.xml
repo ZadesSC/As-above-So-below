@@ -8,9 +8,9 @@
     <texturePath>Terrain/AB_OpenAir</texturePath>
     <dontRender>true</dontRender>
     <edgeType>Hard</edgeType>
-    <!-- Over every vanilla and DLC terrain: vanilla's terrain layer fades a neighbour onto a
-         cell only when the neighbour's precedence is at least the cell's, so nothing fades out
-         past an upper floor's edge onto open air. -->
+    <!-- 400, the top of vanilla's range: vanilla's terrain layer fades a neighbour onto a cell
+         only when the neighbour's precedence is at least the cell's, so no natural terrain fades
+         out past an upper floor's edge onto open air. -->
     <renderPrecedence>400</renderPrecedence>
     <layerable>false</layerable>
     <passability>Impassable</passability>
@@ -91,7 +91,8 @@
     <texturePath>Terrain/AB_OpenAir</texturePath>
     <dontRender>true</dontRender>
     <edgeType>Hard</edgeType>
-    <renderPrecedence>232</renderPrecedence>
+    <!-- Same as AB_OpenAir: at 400 no ground beside it (soil, sand, gravel) fades onto the wall. -->
+    <renderPrecedence>400</renderPrecedence>
     <layerable>false</layerable>
     <passability>Impassable</passability>
     <fertility>0</fertility>
