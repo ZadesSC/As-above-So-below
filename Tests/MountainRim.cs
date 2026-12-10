@@ -1066,15 +1066,14 @@ public sealed class ThinRoofRebuildScenario : Rwtf.Scenario
     }
 }
 
-// Review round 2 of PR #159: the dev "Hot reload defs" action must keep the per-rock tops' identity.
-//
 //   aasb.cap-lookup-fail  Makes the mountain cap's lookup of the vanilla rock graphic fields fail (a field name
-//                         that doesn't exist), then rebuilds every section. Every section must build: the cap draws
-//                         nothing, vanilla's terrain draws as before, the solid pass still draws, the rendering
-//                         guard stays on, and exactly one error names the cap. The run is then
-//                         invalid by design (the harness fails any logged error); that one error is the evidence.
-//                         The lookup is then made with the real names and the cap draws again. Same fixture and
-//                         parameters as aasb.mountain-rim.
+//                         that doesn't exist), then rebuilds every section and builds one new section where the
+//                         cap drew. Every section must build: the cap draws nothing, vanilla's terrain draws as
+//                         before, the solid pass still draws, the rendering guard stays on, and exactly one error
+//                         names the cap. The lookup is then made with the real names and the cap draws again (in a
+//                         finally). The run is reported invalid by design: the harness fails any logged error and
+//                         its expected-log rules only cover inactive-mod catalog errors, so that one error is the
+//                         evidence. Same fixture and parameters as aasb.mountain-rim.
 public sealed class CapLookupFailScenario : Rwtf.Scenario
 {
     public override string Id => "aasb.cap-lookup-fail";
@@ -1093,36 +1092,64 @@ public sealed class CapLookupFailScenario : Rwtf.Scenario
         Type cap = typeof(SectionLayer_ABMountainCap);
         FieldInfo state = AccessTools.Field(cap, "fieldsState");
         MethodInfo resolve = AccessTools.Method(cap, "ResolveFields");
+        Section[,] sections = (Section[,])AccessTools.Field(typeof(MapDrawer), "sections").GetValue(map.mapDrawer);
         map.mapDrawer.RegenerateEverythingNow();
         int capBefore = CountVerts(map, cap), terrainBefore = CountVerts(map, typeof(SectionLayer_Terrain)),
             solidBefore = CountVerts(map, typeof(SectionLayer_ABStackedSolid));
-        c.Check("the cap draws on this map before the test", capBefore > 0 && (int)state.GetValue(null) == 1, new { capBefore });
+        Section rimSection = sections.Cast<Section>().FirstOrDefault(s => s.GetLayer(cap)?.subMeshes.Sum(m => m.verts.Count) > 0);
+        c.Check("the cap draws on this map before the test", capBefore > 0 && rimSection != null && (int)state.GetValue(null) == 1,
+            new { capBefore });
+        if (rimSection == null)
+            return;
 
         int errors0 = Log.Messages.Count(m => m.type == LogMessageType.Error);
-        state.SetValue(null, 0);
-        bool ok = (bool)resolve.Invoke(null, new object[] { "subGraphicRenamed", "subGraphics" });
-        string threw = null;
-        try { map.mapDrawer.RegenerateEverythingNow(); }
-        catch (Exception e) { threw = e.ToString(); }
-        var errors = Log.Messages.Where(m => m.type == LogMessageType.Error).Skip(errors0).Select(m => m.text).ToList();
-        int capOff = CountVerts(map, cap), terrainOff = CountVerts(map, typeof(SectionLayer_Terrain)),
-            solidOff = CountVerts(map, typeof(SectionLayer_ABStackedSolid));
-        c.Event("cap-lookup-fail", new { ok, threw, errors = errors.Select(t => t.Length > 300 ? t.Substring(0, 300) : t).ToArray(),
-            capBefore, capOff, terrainBefore, terrainOff, solidBefore, solidOff, rendering = ABGuard.On(ABGuard.Rendering) });
-        c.Check("a failed field lookup reports the cap off", !ok && !(bool)AccessTools.Property(cap, "CapOn").GetValue(null));
-        c.Check("every section still builds: no exception, the rendering guard stays on", threw == null && ABGuard.On(ABGuard.Rendering), threw);
-        c.Check("exactly one error, naming the mountain cap", errors.Count == 1 && errors[0].Contains("Mountain cap is off"), errors.Count);
-        c.Check("the cap draws nothing; vanilla terrain draws as before; the solid pass still draws",
-            capOff == 0 && terrainOff == terrainBefore && solidOff > 0, new { capOff, terrainOff, terrainBefore, solidOff, solidBefore });
-
-        state.SetValue(null, 0);
-        bool back = (bool)resolve.Invoke(null, new object[] { "subGraphic", "subGraphics" });
-        map.mapDrawer.RegenerateEverythingNow();
+        try
+        {
+            state.SetValue(null, 0);
+            bool ok = (bool)resolve.Invoke(null, new object[] { "subGraphicRenamed", "subGraphics" });
+            string threw = null;
+            int freshCap = -1, freshTerrain = -1;
+            try
+            {
+                map.mapDrawer.RegenerateEverythingNow();
+                // A section built from scratch while the lookup has failed: every layer's constructor and first build.
+                var fresh = new Section(new IntVec3(rimSection.botLeft.x / Section.Size, 0, rimSection.botLeft.z / Section.Size), map);
+                fresh.RegenerateAllLayers();
+                freshCap = fresh.GetLayer(cap).subMeshes.Sum(m => m.verts.Count);
+                freshTerrain = fresh.GetLayer(typeof(SectionLayer_Terrain)).subMeshes.Sum(m => m.verts.Count);
+            }
+            catch (Exception e)
+            {
+                threw = e.ToString();
+            }
+            var errors = Log.Messages.Where(m => m.type == LogMessageType.Error).Skip(errors0).Select(m => m.text).ToList();
+            int capOff = CountVerts(map, cap), terrainOff = CountVerts(map, typeof(SectionLayer_Terrain)),
+                solidOff = CountVerts(map, typeof(SectionLayer_ABStackedSolid));
+            c.Event("cap-lookup-fail", new { ok, threw, errors = errors.Select(t => t.Length > 300 ? t.Substring(0, 300) : t).ToArray(),
+                capBefore, capOff, terrainBefore, terrainOff, solidBefore, solidOff, freshCap, freshTerrain,
+                fresh = rimSection.botLeft.ToString(), rendering = ABGuard.On(ABGuard.Rendering) });
+            c.Check("a failed field lookup reports the cap off", !ok && !(bool)AccessTools.Property(cap, "CapOn").GetValue(null));
+            c.Check("every section still builds, a new one included: no exception, the rendering guard stays on",
+                threw == null && ABGuard.On(ABGuard.Rendering), threw);
+            c.Check("exactly one error, naming the mountain cap", errors.Count == 1 && errors[0].Contains("Mountain cap is off"), errors.Count);
+            c.Check("the cap draws nothing; vanilla terrain draws as before; the solid pass still draws",
+                capOff == 0 && terrainOff == terrainBefore && solidOff > 0, new { capOff, terrainOff, terrainBefore, solidOff, solidBefore });
+            c.Check("the new section builds its layers with the cap empty", freshCap == 0 && freshTerrain > 0, new { freshCap, freshTerrain });
+        }
+        finally
+        {
+            state.SetValue(null, 0);
+            resolve.Invoke(null, new object[] { "subGraphic", "subGraphics" });
+            map.mapDrawer.RegenerateEverythingNow();
+        }
         int capBack = CountVerts(map, cap);
-        c.Check("with the real field names the cap draws again", back && capBack == capBefore, new { capBack, capBefore });
+        c.Check("with the real field names the cap draws again", (int)state.GetValue(null) == 1 && capBack == capBefore,
+            new { capBack, capBefore });
     }
 }
 
+// Review round 2 of PR #159: the dev "Hot reload defs" action must keep the per-rock tops' identity.
+//
 //   aasb.rock-tops-hot-reload  In Setup, on the generated map, records every per-rock top's short hash and how many
 //                              cells of each are on the map, then queues PlayDataLoader.HotReloadDefs() (the API
 //                              behind the dev action). The hot reload runs a few frames into warm-up, long before
