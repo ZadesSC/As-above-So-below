@@ -400,6 +400,8 @@ namespace AsAboveSoBelow
                     r = wide;
                     PassRect = r;
                     InBandPass = true;
+                    // UI section layers stay out of the lower floors' images (#169).
+                    ABStackedUiLayers.Hide();
                     ABStackedWaylith.BeginFloor(b);
                     try
                     {
@@ -414,6 +416,7 @@ namespace AsAboveSoBelow
                     finally
                     {
                         InBandPass = false;
+                        ABStackedUiLayers.Restore();
                         ABStackedWaylith.EndFloor();
                     }
                     MarkUsed(img);
@@ -437,6 +440,7 @@ namespace AsAboveSoBelow
             catch (Exception e)
             {
                 InBandPass = false;
+                ABStackedUiLayers.Restore();
                 ABStackedWaylith.EndFloor();
                 ABStackedWaylith.Requests.Clear();
                 ABGuard.Disable(ABGuard.Rendering, e, "stacked rendering");

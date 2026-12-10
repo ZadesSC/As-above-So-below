@@ -1,0 +1,145 @@
+using System;
+using System.Reflection;
+using HarmonyLib;
+using RimWorld;
+using Verse;
+
+namespace AsAboveSoBelow
+{
+    /// <summary>
+    /// Keeps UI section layers (zones, plans, the power grid, pipe overlays) out of the lower
+    /// floors' images (#169). Every floor's sections draw all their layers, and a UI layer draws
+    /// whenever its own gate is on: <see cref="DebugViewSettings.drawWorldOverlays"/> (zones,
+    /// plans), <see cref="OverlayDrawHandler"/> (zones, the power grid) or the selected
+    /// designator (most mods' pipe and conduit overlays). For the lower floors' passes those
+    /// gates read as off, so any layer built on them stays out, mods' included, and every other
+    /// layer draws as before. Layers with a gate of their own are listed by name in
+    /// <see cref="ABStackedUiLayerList"/>.
+    /// </summary>
+    public static class ABStackedUiLayers
+    {
+        private static readonly AccessTools.FieldRef<int> PowerGridFrame =
+            AccessTools.StaticFieldRefAccess<int>(AccessTools.Field(typeof(OverlayDrawHandler), "lastPowerGridDrawFrame"));
+
+        private static readonly AccessTools.FieldRef<int> ZoneFrame =
+            AccessTools.StaticFieldRefAccess<int>(AccessTools.Field(typeof(OverlayDrawHandler), "lastZoneDrawFrame"));
+
+        private static readonly AccessTools.FieldRef<DesignatorManager, Designator> Selected =
+            AccessTools.FieldRefAccess<DesignatorManager, Designator>("selectedDesignator");
+
+        /// <summary>True while the gates read as off.</summary>
+        internal static bool Hidden;
+
+        private static bool worldOverlays, showZones;
+        private static int powerGridFrame, zoneFrame;
+        private static Designator selected;
+        private static DesignatorManager manager;
+        private static PlaySettings playSettings;
+
+        /// <summary>Sets the gates to off. Fields are written directly: the designator manager's
+        /// Select and Deselect would run the designator's own hooks.</summary>
+        internal static void Hide()
+        {
+            if (Hidden)
+            {
+                return;
+            }
+            manager = Find.DesignatorManager;
+            playSettings = Find.PlaySettings;
+            worldOverlays = DebugViewSettings.drawWorldOverlays;
+            powerGridFrame = PowerGridFrame();
+            zoneFrame = ZoneFrame();
+            Hidden = true;
+            DebugViewSettings.drawWorldOverlays = false;
+            // Both checks are "the stamp is this frame or the last".
+            PowerGridFrame() = int.MinValue;
+            ZoneFrame() = int.MinValue;
+            if (playSettings != null)
+            {
+                showZones = playSettings.showZones;
+                playSettings.showZones = false;
+            }
+            if (manager != null)
+            {
+                selected = Selected(manager);
+                Selected(manager) = null;
+            }
+        }
+
+        /// <summary>Puts back the values <see cref="Hide"/> found.</summary>
+        internal static void Restore()
+        {
+            if (!Hidden)
+            {
+                return;
+            }
+            Hidden = false;
+            DebugViewSettings.drawWorldOverlays = worldOverlays;
+            PowerGridFrame() = powerGridFrame;
+            ZoneFrame() = zoneFrame;
+            if (playSettings != null)
+            {
+                playSettings.showZones = showZones;
+            }
+            if (manager != null)
+            {
+                Selected(manager) = selected;
+            }
+            selected = null;
+            manager = null;
+            playSettings = null;
+        }
+    }
+
+    /// <summary>Mod UI layers whose gate is their own rather than one of
+    /// <see cref="ABStackedUiLayers"/>' gates: they draw nothing while the gates are hidden.
+    /// A type that is not loaded is skipped without a word.</summary>
+    [StaticConstructorOnStartup]
+    public static class ABStackedUiLayerList
+    {
+        private static readonly string[] Names =
+        {
+            // Vanilla Expanded Framework: drawn for a frame after a pipe tool or pipe asks.
+            "PipeSystem.SectionLayer_Resource",
+            // Project RimFactory: its own overlay switch.
+            "ProjectRimFactory.AutoMachineTool.SectionLayer_UGConveyor",
+            // Signs and Comments: world-space comment labels, a setting and a toggle.
+            "Dark.Signs.SectionLayer_SignLabels",
+        };
+
+        static ABStackedUiLayerList()
+        {
+            HarmonyMethod skip = new HarmonyMethod(AccessTools.Method(typeof(ABStackedUiLayerList), nameof(DrawLayerPrefix)));
+            HarmonyMethod hide = new HarmonyMethod(AccessTools.Method(typeof(ABStackedUiLayerList), nameof(VisiblePostfix)));
+            foreach (string name in Names)
+            {
+                Type t = AccessTools.TypeByName(name);
+                if (t == null)
+                {
+                    continue;
+                }
+                MethodInfo draw = AccessTools.DeclaredMethod(t, nameof(SectionLayer.DrawLayer), Type.EmptyTypes);
+                if (draw != null)
+                {
+                    HarmonyBoot.Harmony.Patch(draw, prefix: skip);
+                }
+                // A layer that keeps DrawLayer as is may have its items kept; kept items follow Visible.
+                MethodInfo visible = AccessTools.DeclaredPropertyGetter(t, nameof(SectionLayer.Visible));
+                if (visible != null)
+                {
+                    HarmonyBoot.Harmony.Patch(visible, postfix: hide);
+                }
+            }
+        }
+
+        private static bool DrawLayerPrefix() => !ABStackedUiLayers.Hidden;
+
+        private static void VisiblePostfix(ref bool __result)
+        {
+            if (ABStackedUiLayers.Hidden)
+            {
+                __result = false;
+            }
+        }
+    }
+}
