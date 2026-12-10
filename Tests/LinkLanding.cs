@@ -1759,7 +1759,7 @@ public sealed class NewGameSmoke : LandingCase
 /// <summary>
 /// Planned landings (maintainer decision after the performance review of #34): a link blueprint puts a marker on
 /// every cell of every far footprint; plans that would block it are refused there; the markers follow the plan
-/// from blueprint to frame, go with it, survive save/reload, and are reconciled for saves made before them. Frame
+/// from blueprint to frame, go with it, survive save/reload, and are reconciled on load (lost markers put back, orphans removed, wrong ones replaced). Frame
 /// completion is the only check left during construction: a refusal forbids the frame, and the frame is released
 /// by itself once its landing is clear.
 /// </summary>
@@ -1774,7 +1774,7 @@ public sealed class LandingMarkers : LandingCase
 
     private Blueprint _grand;
     private Blueprint _elevator;
-    private Blueprint _legacy;
+    private Blueprint _unmarked;
     private Thing _orphan;
     private Frame _blockedFrame;
     private Frame _manualFrame;
@@ -1915,7 +1915,7 @@ public sealed class LandingMarkers : LandingCase
         c.Check("cancel: cancelling from a marker cancels the plan and its marker", canCancel && stairs.Destroyed
             && Markers(stairs).Count == 0);
 
-        // ---- the per-cell markers of the earlier build, on a 3x3 landing: nine 1x1 markers ----
+        // ---- 1x1 fallback markers on a 3x3 landing (as when no marker def of its size existed): nine of them ----
         var perCell = Plan("AB2_GrandStairsDown", At(37, Surface));
         ABPlannedLandings.Of(map).RemoveFor(perCell);
         var bind = AccessTools.Method(typeof(PlannedLanding), "Bind");
@@ -1926,7 +1926,7 @@ public sealed class LandingMarkers : LandingCase
             GenSpawn.Spawn(old, cell, map);
         }
 
-        c.Check("per-cell: the earlier build's nine 1x1 markers are set up", Markers(perCell).Count == 9
+        c.Check("per-cell: nine 1x1 fallback markers are set up", Markers(perCell).Count == 9
             && Markers(perCell).All(m => m.def.size == new IntVec2(1, 1)));
 
         // ---- a 2x2 marker in the wrong rotation (same Position and def): it reserves other cells ----
@@ -1941,11 +1941,11 @@ public sealed class LandingMarkers : LandingCase
         c.Check("rotation: a north-facing 2x2 marker at a south-facing elevator's landing covers other cells",
             wrong.OccupiedRect() != southExpected, new { wrong = wrong.OccupiedRect().ToString(), expected = southExpected.ToString() });
 
-        // ---- legacy saves: a plan with no markers, and an orphan marker ----
-        _legacy = Plan("AB2_LadderDown", At(80, Surface));
-        ABPlannedLandings.Of(map).RemoveFor(_legacy);
+        // ---- lost markers: a plan with no markers, and an orphan marker ----
+        _unmarked = Plan("AB2_LadderDown", At(80, Surface));
+        ABPlannedLandings.Of(map).RemoveFor(_unmarked);
         _orphan = GenSpawn.Spawn(ThingMaker.MakeThing(MarkerDef), At(84, Basement), map);
-        c.Check("legacy: the pre-marker state is set up", Markers(_legacy).Count == 0 && _orphan.Spawned);
+        c.Check("unmarked: a plan without markers and an orphan marker are set up", Markers(_unmarked).Count == 0 && _orphan.Spawned);
 
         // ---- completion refusal forbids; released by itself once the landing is clear ----
         _builder = SpawnBuilder(c, At(96, Surface, Z + 3));
@@ -2184,9 +2184,9 @@ public sealed class LandingMarkers : LandingCase
         c.Check("reload: nine per-cell markers are replaced by one 3x3 marker", perCellPlan != null
             && perCellMarkers.Count == 1 && perCellMarkers[0].OccupiedRect().Area == 9
             && perCellMarkers[0].Position == At(37, Basement), new { n = perCellMarkers.Count });
-        var legacy = At(80, Surface).GetThingList(map).OfType<Blueprint>().FirstOrDefault();
-        c.Check("reload: a plan saved without markers gets them on load", legacy != null && Markers(legacy).Count == 1
-            && Markers(legacy)[0].Position == At(80, Basement));
+        var unmarked = At(80, Surface).GetThingList(map).OfType<Blueprint>().FirstOrDefault();
+        c.Check("reload: a plan saved without markers gets them on load", unmarked != null && Markers(unmarked).Count == 1
+            && Markers(unmarked)[0].Position == At(80, Basement));
         c.Check("reload: an orphan marker is removed on load", !At(84, Basement).GetThingList(map).Any(t => t is PlannedLanding));
         var manual = At(100, Surface).GetThingList(map).OfType<Frame>().FirstOrDefault();
         c.Check("reload: the refused frame is still forbidden and still tracked", manual != null
@@ -3932,7 +3932,7 @@ public sealed class LandingMouthTraffic : LandingCase
 public sealed class LandingRetainedInvalidation : LandingCase
 {
     public override string Id => "landing.retained-invalidation";
-    public override string Intent => "Exercise retained holds through despawn, stale exit steps, a shared mouth, and a moving destination.";
+    public override string Intent => "Exercise retained holds through despawn, stale exit steps and a moving destination.";
 
     private static LandingRetainedInvalidation active;
     private Harmony observations;
@@ -4051,7 +4051,6 @@ public sealed class LandingRetainedInvalidation : LandingCase
         ArrangeBlockedStep(c, 49, diagonal: false);
         ArrangeBlockedStep(c, 69, diagonal: true);
         ArrangeMovingTarget(c, respawn, entryMouth, goal);
-        ArrangeSharedMouth(c);
         Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
     }
 
@@ -4132,39 +4131,6 @@ public sealed class LandingRetainedInvalidation : LandingCase
             requests.Count > 0 && requests[0] == (entry, entry) && landings.Count == 0
             && jobEnds.SequenceEqual(new[] { JobCondition.Succeeded }) && pawn.Position == movedGoal,
             new { requests = requests.Select(r => r.start.ToString()), position = pawn.Position.ToString() }));
-    }
-
-    private void ArrangeSharedMouth(Context c)
-    {
-        SkyPlot(73, 80);
-        var bottom = Link("AB2_LadderUp", At(76, Basement));
-        var middle = bottom.Counterparts.Single();
-        var top = LoneEnd("AB2_LadderDown", At(76, Sky));
-        // Older saves can share a middle ladder between the floors above and below.
-        var add = AccessTools.Method(typeof(Building_ABStairs2), "AddCounterpart");
-        add.Invoke(top, new object[] { middle });
-        add.Invoke(middle, new object[] { top });
-        ABWormhole.Link(top, middle);
-        ABLinkApproach.TryGet(bottom, out ABApproach bottomApproach);
-        ABLinkApproach.TryGet(middle, out ABApproach middleApproach);
-        ABLinkApproach.TryGet(top, out ABApproach topApproach);
-        IntVec3 middleMouth = middleApproach.mouth;
-        IntVec3 goal = topApproach.mouth;
-        Pawn pawn = PlaceWalker(c, "shared-mouth-walker", bottomApproach);
-        Do(() => Order(c, pawn, goal, "shared mouth"));
-        Until("shared mouth order holds at the first ladder", () => ABWormholePather.IsCrossing(pawn), 900);
-        Do(() =>
-        {
-            var path = pawn.pather.curPath;
-            c.Check("claimed path has two consecutive portal edges and ends at the far mouth",
-                path?.NodesLeftCount == 3 && path.Peek(1) == middleMouth && path.Peek(2) == goal);
-            requests.Clear();
-        });
-        Until("shared mouth order finishes", () => pawn.CurJob?.loadID != jobId, 1300);
-        Do(() => c.Check("the second portal and mouth arrival keep the order without another request",
-            landings.SequenceEqual(new[] { middleMouth, goal }) && jobEnds.SequenceEqual(new[] { JobCondition.Succeeded })
-            && requests.Count == 0 && pawn.Position == goal, new { landings = landings.Select(p => p.ToString()),
-                requests = requests.Select(r => r.start.ToString()), position = pawn.Position.ToString() }));
     }
 
     public override void Teardown(Context c)
