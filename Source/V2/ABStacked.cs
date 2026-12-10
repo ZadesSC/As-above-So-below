@@ -379,6 +379,7 @@ namespace AsAboveSoBelow
             float tint = TintPerLevel;
             // The whole-map plane carries map-wide overlays that belong to the view.
             ABStackedWaylith.ViewOnly(MeshPool.wholeMapPlane);
+            ABStackedWaylith.ViewOnly(ABGenDrawLine.Line);
             ABStackedWaylith.BeginFrame(map);
             try
             {
