@@ -144,18 +144,6 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
                         continue;
                     }
 
-                    if (TryLedgeGroundUnder(map, aBBandMap, terrainGrid, intVec, out var def, out var sample, out int drop))
-                    {
-                        Material material = terrainGrid.GetMaterial(def, sample.IsValid && SectionLayer_ABMountainCap.DrawsPolluted(map, sample) && def.graphicPolluted != BaseContent.BadGraphic, sample.IsValid ? terrainGrid.ColorAt(sample) : null);
-                        Material material2 = GroundClone(material);
-                        if (material2 != null)
-                        {
-                            AddQuad(ProjectedSubMesh(material2, drop), intVec - new IntVec3(0, 0, drop),
-                                y, drop > 0 ? DropTone : White);
-                            flag3 = true;
-                        }
-                    }
-
                     if (building == null)
                     {
                         continue;
@@ -282,8 +270,8 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
 
     private static readonly Dictionary<Material, Material> groundClones = new Dictionary<Material, Material>();
 
-    /// <summary>At the cap's lowest queue, over every terrain a rim stands on, so it covers the
-    /// cell's own ground whatever that ground's render precedence, under the cap's edge tiles.
+    /// <summary>At the cap's lowest queue, over every natural terrain, so the ground under a
+    /// wall's corners covers the wall cell's own terrain whatever its render precedence.
     /// Never cleared: TerrainGrid.GetMaterial pools the keys per terrain, pollution and colour.</summary>
     private static Material GroundClone(Material source)
     {
@@ -297,48 +285,6 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
             groundClones[source] = value;
         }
         return value;
-    }
-
-    /// <summary>Does the root fill draw the ground seen past the rim under this cell? True on the
-    /// cap's atlas edge tiles: the ground goes under the tile's rounded corners, over the cell's
-    /// own terrain, so that terrain never shows past the rock outline.</summary>
-    internal static bool TryLedgeGroundUnder(Map map, ABBandMap bands, TerrainGrid terrain, IntVec3 c, out TerrainDef def, out IntVec3 sample, out int drop)
-    {
-        def = null;
-        sample = IntVec3.Invalid;
-        drop = 0;
-        if (!Enabled || broken || !ABGuard.On(ABGuard.Rendering)
-            || bands == null || !bands.Banded || !c.InBounds(map) || map.fogGrid.IsFogged(c) || bands.InGutter(c)
-            || bands.LevelOf(c) <= 0)
-        {
-            return false;
-        }
-        return SectionLayer_ABMountainCap.CapDrawsOn(map, bands, c) && SectionLayer_ABMountainCap.HasAtlasRock(map, c)
-            && TryPickLedgeGround(map, bands, terrain, c, out def, out sample, out drop);
-    }
-
-    internal static bool TryPickLedgeGround(Map map, ABBandMap bands, TerrainGrid terrain, IntVec3 c, out TerrainDef def, out IntVec3 sample, out int drop)
-    {
-        def = null;
-        sample = IntVec3.Invalid;
-        drop = 0;
-        int num = bands.BandOf(c);
-        for (int i = 0; i < Search.Length; i++)
-        {
-            IntVec3 intVec = c + Search[i];
-            if (!intVec.InBounds(map) || bands.InGutter(intVec) || bands.BandOf(intVec) != num || SectionLayer_ABMountainCap.Linked(map, intVec))
-            {
-                continue;
-            }
-
-            // Not linked, in bounds and not a gutter row: a see-through cell.
-            if (TryGroundSeenThrough(map, bands, terrain, c, intVec, out def, out sample, out drop))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     internal static bool TryPickGround(Map map, ABBandMap bands, TerrainGrid terrain, IntVec3 c, out TerrainDef def, out IntVec3 sample, out int drop)
