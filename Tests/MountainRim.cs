@@ -3001,7 +3001,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             var solidParts = new { mass = mass.ToString(), opened = edgeOpen.ToString(), sameSection = map.mapDrawer.SectionAt(mass) == map.mapDrawer.SectionAt(edgeOpen),
                 before = sBefore.ToString(), afterOpen = sOpened.ToString(), afterClose = sClosed.ToString() };
             c.Event("solid-across-section-edge", solidParts);
-            c.Check("opening the cell across a section edge from a mass cell clears it and takes it out of the solid pass, and closing it puts it back",
+            c.Check("the solid pass follows a change across a section line: opening the cell beside a mass cell in the next section takes it out of the solid pass (and the cap clears it), and closing it puts it back",
                 solidOk && !solidParts.sameSection, solidParts);
         }
         finally

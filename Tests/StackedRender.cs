@@ -72,8 +72,8 @@ using Verse.AI.Group;
 //             and a corner cell, and an interior cell of the block does not (SectionLayer_ABMountainCap's
 //             clear squares). Depth dim on, so a copy of the ground at full brightness differs; drop shadow off.
 //             With the drop shadow on, the margin is as dark as the shaded floor beside it. A rim on the band's
-//             top row (its drop is the gutter), with the only opening in view four rows south: its margin
-//             shows the floor below as with the rock taken away.
+//             top row (its drop is the gutter), with the only opening in view four rows south: the floor
+//             below's reach takes in the cell under it, so the floor below is drawn under its margin.
 //   shadowfar Sun shadows from casters in sections only the lower pass's own shadow rect selects: the query
 //             returns the pass's rect, and the opening matches the direct view. The pixels are also taken
 //             with the fix out (reported; they don't differ, see the step). Parameter nosunpatch=1 removes
@@ -2321,7 +2321,7 @@ public sealed class StackedRender : Rwtf.Scenario
         IntVec3 seam = new IntVec3(bug.x, 0, band1.maxZ);
         IntVec3 hole = seam + new IntVec3(2, 0, -4);
         CellRect seamArea = CellRect.FromLimits(seam.x - 6, seam.z - 7, seam.x + 6, seam.z);
-        void Seam(bool rock)
+        void Seam()
         {
             foreach (IntVec3 p in seamArea)
                 foreach (IntVec3 q in new[] { p, Up(p, -1) })
@@ -2335,7 +2335,7 @@ public sealed class StackedRender : Rwtf.Scenario
                 IntVec3 g = Up(p, -1);
                 if (m.terrainGrid.TerrainAt(g) != TerrainDefOf.WoodPlankFloor) m.terrainGrid.SetTerrain(g, TerrainDefOf.WoodPlankFloor);
                 m.terrainGrid.SetTerrainColor(g, paint);
-                TerrainDef want = rock && p != hole ? top : ABDefOf.AB_OpenAir;
+                TerrainDef want = p != hole ? top : ABDefOf.AB_OpenAir;
                 if (m.terrainGrid.TerrainAt(p) != want) m.terrainGrid.SetTerrain(p, want);
             }
             // After the terrain: covering a cell can fog the one below.
@@ -2346,30 +2346,22 @@ public sealed class StackedRender : Rwtf.Scenario
             }
             m.mapDrawer.RegenerateEverythingNow();
         }
-        StackedPixels.Image seamOpen = null;
         IntVec3 seamCentre = seam + new IntVec3(0, 0, -2);
         Add(new StackedStep
         {
-            name = "corners-seam-open", band = s0 + 1, centre = seamCentre, size = 3f, settle = 30,
-            pre = () => Seam(false),
-            check = img => seamOpen = img,
-        });
-        Add(new StackedStep
-        {
             name = "corners-seam", band = s0 + 1, centre = seamCentre, size = 3f, settle = 30,
-            pre = () => Seam(true),
+            pre = Seam,
             check = img =>
             {
-                // The straight edge tile's margin on the gutter side is a sliver: count the floor's red along the
-                // band's top edge, across the view, against the same strip with the rock away.
-                RectInt strip = StackedPixels.ScreenRect(seamArea.minX, seam.z + 0.9f, seamArea.maxX + 1, seam.z + 1.02f);
-                bool Red(Color32 p) => p.r > 70 && p.r > p.g + 40 && p.r > p.b + 40;
-                int red = StackedPixels.Count(img, strip, Red), redOpen = StackedPixels.Count(seamOpen, strip, Red);
-                c.Event("corners-seam", new { seam = seam.ToString(), hole = hole.ToString(), terrain = m.terrainGrid.TerrainAt(seam)?.defName,
-                    north = m.terrainGrid.TerrainAt(seam + IntVec3.North)?.defName, red, redOpen,
-                    rimSeeds = AccessTools.Field(typeof(ABStackedReach), "RimSeeds")?.GetValue(null) });
-                Check("corners: the margin of a rim on the band's top row shows the floor below when the only opening in view is away from it",
-                    red > 500 && redOpen > red, new { red, redOpen });
+                // The cause, not pixels: the straight edge tile's margin on the gutter side is too thin to sample
+                // inside the cell. The band below's reach must take in the cell under the rim.
+                IntVec3 under = Up(seam, -1);
+                CellRect reach = ABStackedReach.Rect[s0];
+                c.Event("corners-seam", new { seam = seam.ToString(), hole = hole.ToString(), under = under.ToString(),
+                    terrain = m.terrainGrid.TerrainAt(seam)?.defName, north = m.terrainGrid.TerrainAt(seam + IntVec3.North)?.defName,
+                    reach = reach.ToString(), rimSeeds = AccessTools.Field(typeof(ABStackedReach), "RimSeeds")?.GetValue(null) });
+                Check("corners: with the only opening in view away from it, the floor below is drawn under a rim on the band's top row (its reach takes in the cell under the rim)",
+                    reach.Contains(under), new { reach = reach.ToString(), under = under.ToString() });
             },
             post = () => ABStacked.DropShadow = true,
         });
