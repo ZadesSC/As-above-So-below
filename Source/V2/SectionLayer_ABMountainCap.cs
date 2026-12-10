@@ -208,7 +208,7 @@ namespace AsAboveSoBelow
 
         private static Material[] VariantsFor(ThingDef rockDef)
         {
-            if (rockDef == null || !CapOn)
+            if (rockDef == null)
             {
                 return null;
             }
