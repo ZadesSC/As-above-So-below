@@ -665,7 +665,9 @@ public sealed class RockTopsScenario : Rwtf.Scenario
             if (rough == null || t.texturePath != rough.texturePath || t.color != rough.color || t.edgeType != rough.edgeType
                 || t.renderPrecedence != rough.renderPrecedence || t.scatterType != rough.scatterType || t.isPaintable != rough.isPaintable
                 || t.pollutedTexturePath != rough.pollutedTexturePath || t.pollutionOverlayTexturePath != rough.pollutionOverlayTexturePath
-                || t.pollutionShaderType != rough.pollutionShaderType || t.pollutionColor != rough.pollutionColor)
+                || t.pollutionShaderType != rough.pollutionShaderType || t.pollutionColor != rough.pollutionColor
+                || t.colorDef != rough.colorDef || t.customShader != rough.customShader
+                || (t.customShaderParameters?.Count ?? 0) != (rough.customShaderParameters?.Count ?? 0))
                 lookMismatch.Add(t.defName + " vs " + RT.Name(rough));
         }
         c.Event("rock-tops-template", new { probe, perRock, mismatch, lookMismatch,
@@ -673,7 +675,7 @@ public sealed class RockTopsScenario : Rwtf.Scenario
             genericFootprints = new[] { RT.Named("AB_MountainTop").takeFootprints, RT.Named("AB_ThinRockRooftop").takeFootprints } });
         c.Check("every per-rock top carries its generic def's settings (own list copies)", perRock > 0 && mismatch.Count == 0,
             new { perRock, mismatch = mismatch.Take(12).ToArray() });
-        c.Check("every per-rock top looks like its rock's rough stone (texture, colour, edge, precedence, scatter, paint, pollution)",
+        c.Check("every per-rock top looks like its rock's rough stone (texture, colour, tint def, shader, edge, precedence, scatter, paint, pollution)",
             perRock > 0 && lookMismatch.Count == 0, new { perRock, lookMismatch = lookMismatch.Take(12).ToArray() });
         TerrainDef gTop = RT.Named("AB_MountainTop"), gThin = RT.Named("AB_ThinRockRooftop");
         c.Check("the generic tops are rough stone too (RoughStone texture, FadeRough edge)",
@@ -1187,6 +1189,8 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
 //                   - every solid kind beside open air (built rooftop, thin rock rooftop, laid floor, plateau soil and
 //                     mountain top) gets the stacked drop shadow in the open air cell beside it;
 //                   - the cap draws no drop shadow of its own and no cliff shading;
+//                   - vanilla's terrain layer draws nothing on the open air beside a mountain top, a thin rock rooftop
+//                     and soil, rich soil and sand rims (no fade past the edge);
 //                   - the thin rock rooftop links to the mountain top beside it;
 //                   - the painted laid floor at the drop is left to vanilla, a balcony: the cap and the rock root fill
 //                     draw nothing on it;
@@ -1340,6 +1344,24 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             { "plateau soil", ShadowIn(map, Up(map, new IntVec3(Soil.maxX + 1, 0, Soil.minZ + 2))) },
             { "mountain top", ShadowIn(map, Up(map, new IntVec3(Thick.maxX + 1, 0, Thick.minZ + 1))) },
         };
+        // Nothing of the terrain beside it draws on open air: vanilla's terrain layer emits no triangles in the open
+        // air cell beside a top, a thin rooftop or a ground rim other than the cell's own ShadowMask quad.
+        var hazeCells = new Dictionary<string, IntVec3>
+        {
+            { "mountain top", Up(map, new IntVec3(Thick.maxX + 1, 0, Thick.minZ + 1)) },
+            { "thin rock rooftop", Up(map, new IntVec3(Thin.minX - 1, 0, Thin.minZ + 1)) },
+            { "soil rim (east)", Up(map, new IntVec3(Soil.maxX + 1, 0, Soil.minZ + 2)) },
+            { "rich soil rim (south)", Up(map, new IntVec3(Soil.minX + 1, 0, Soil.minZ - 1)) },
+            { "sand rim (south)", Up(map, new IntVec3(Soil.minX + 3, 0, Soil.minZ - 1)) },
+        };
+        var haze = hazeCells.ToDictionary(kv => kv.Key, kv => new
+        {
+            cell = kv.Value.ToString(), air = tg.TerrainAt(kv.Value) == air,
+            // The cell's own quad is vanilla's ShadowMask (dontRender); anything else is a neighbour's fan.
+            tris = CellTriangles(map, typeof(SectionLayer_Terrain), kv.Value, m => m != MatBases.ShadowMask).Count,
+            mats = LayerMaterialsIn(map, typeof(SectionLayer_Terrain), kv.Value).Select(m => m.name).ToArray(),
+        });
+        c.Event("open-air-haze", haze);
         c.Event("edge-links", new { floorWest = floorWest.ToString(), floorCell = floorCell.ToString(), linksFloor,
             thinLinksCap, capLinksThin, shadows });
 
@@ -1641,6 +1663,8 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             new { thinLinksCap, capLinksThin });
         foreach (var kv in shadows)
             c.Check("a drop shadow falls into open air beside " + kv.Key, kv.Value);
+        foreach (var kv in haze)
+            c.Check("vanilla's terrain layer draws nothing on the open air beside the " + kv.Key, kv.Value.air && kv.Value.tris == 0, kv.Value);
         c.Check("the painted laid floor at the drop is a balcony: the cap and the rock root fill draw nothing on it", balcony,
             new { cell = paintedRim.ToString(), cap = balconyCap.Count, rootFill = balconyRoot.Count });
         c.Check("the cap draws the rock's edge tile on a mountain top rim cell", massTile, new { massRim = massRim.ToString() });
@@ -2543,15 +2567,24 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             bool own2 = n.Contains(marbleMat) && marbleMat.mainTexture == marbleRough.mainTexture && marbleMat.color == marbleRough.color
                 && s.Contains(ownMat) && !s.Contains(marbleMat) && marbleMat.color != ownMat.color;
             bool marbleHigher = marbleTop.renderPrecedence >= ownTop.renderPrecedence;
-            bool blend = marbleHigher ? m.Contains(marbleMat) : n.Contains(ownMat);
+            // The higher rock's fan in the lower rock's cell beside it, against a control cell of the lower rock two
+            // cells from the higher one, where it must not reach.
+            Material high = marbleHigher ? marbleMat : ownMat;
+            IntVec3 into = marbleHigher ? mid : north;
+            IntVec3 control = marbleHigher ? south : north + IntVec3.North;
+            bool controlSame = tg.TerrainAt(control) == tg.TerrainAt(into);
+            int fan = CellTriangles(map, typeof(SectionLayer_Terrain), into, x => x == high).Count;
+            int controlFan = CellTriangles(map, typeof(SectionLayer_Terrain), control, x => x == high).Count;
+            bool blend = marbleMat != ownMat && controlSame && fan > 0 && controlFan == 0;
             c.Event("two-rocks", new { own = own.defName, north = north.ToString(), mid = mid.ToString(), south = south.ToString(),
+                distinct = marbleMat != ownMat, into = into.ToString(), control = control.ToString(), controlSame, fan, controlFan,
                 marblePrecedence = marbleTop.renderPrecedence, ownPrecedence = ownTop.renderPrecedence,
                 northMats = n.Select(x => x.name).ToArray(), midMats = m.Select(x => x.name).ToArray(),
                 southMats = s.Select(x => x.name).ToArray(), northCap = nCap.Select(x => x.name).ToArray() });
             c.Check("a mountain top of two rocks is drawn by vanilla in each cell's own rock's rough stone", own2,
                 new { northMats = n.Select(x => x.name).ToArray(), southMats = s.Select(x => x.name).ToArray() });
-            c.Check("vanilla blends two rocks' mountain tops at their border (the higher precedence fades onto the other)", blend,
-                new { marbleHigher, northMats = n.Select(x => x.name).ToArray(), midMats = m.Select(x => x.name).ToArray() });
+            c.Check("vanilla blends two rocks' mountain tops at their border: the higher precedence rock's own material fans onto the cell beside it and not onto one two cells away",
+                blend, new { marbleHigher, distinct = marbleMat != ownMat, controlSame, fan, controlFan });
         }
         finally
         {
