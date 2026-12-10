@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "2a682f2802631ebe57dbcf736d3a1a2cb1a103c1d60a0c980e160354f90c145e",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "6ef32e25e80c09e3c6a1bdfc0b24b6fa6324c76c26b1ce556a3f1e8a67cf4811",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -58,7 +58,7 @@
     "Source/Compat/SkyFXCompat.cs": "4dce62481ff8a9a0bf950cc05621616a56e103889ff2672b70c2820777694c20",
     "Source/Compat/SmarterConstructionCompat.cs": "f5fc32e9fcfd000c7b6131d00b6ae4d43cc34191d42ac92351068759e9ee830c",
     "Source/Compat/SmarterDeconstructionCompat.cs": "75da85eecc70586f4bf0bee4bb32488a649a09b4cae65e0955511d042e7b7f88",
-    "Source/Compat/ToggleableOverlaysCompat.cs": "0740943da124bdc9d3dc4bcd74abc8c1fa179f62821a28d82fbe6fbae865fca9",
+    "Source/Compat/ToggleableOverlaysCompat.cs": "96aba6cdd6c728da7950968435ef1a2e8126f6effcbef0b3e6748d14fd8d43cc",
     "Source/Compat/VEFAbilityCompat.cs": "7ba3b29dd89a4c40ddbe7ec1ecef1a472935ab4141eb40de499092ff4c3a68b1",
     "Source/Compat/VEFApproachCastCompat.cs": "d7a62b34f795a56157e1a4e1d04c6b51345a3cdb6532dc6e9418cd602ff104da",
     "Source/Compat/VPEFrostRayCompat.cs": "e77eeec3bd0532a97554f5a4af8c6637c6b16afc37751804ea3b59350eaa5474",
@@ -109,7 +109,7 @@
     "Source/V2/ABBelowFlecks.cs": "7c034b8e11c6c284ddf7bf7f39b7d67315a3926859a006f0e83daffdead2c0f9",
     "Source/V2/ABBelowMultiSelect.cs": "dfea599ce1598925202367f2f5ca7018bbf4735b46e343ded3c46e0abdf37159",
     "Source/V2/ABBelowOverlays.cs": "754b82721057d1ad7d3656d3abf4fb74929859cef4ddd1873bfa2339b265f579",
-    "Source/V2/ABBelowSelectionDraw.cs": "3f6ca8b26728818716c23fc38ea0176222f88396fe82118253e8032ffa7d29c9",
+    "Source/V2/ABBelowSelectionDraw.cs": "acae93b2528d920cf4529b4dc37e783c967ec38d5d304c54ef1a7334f332b91b",
     "Source/V2/ABBlueprintLook.cs": "0691bb2acdef07bd2b00c79e19e9b430232770ac5491d99c357e04bf5ad0d7b9",
     "Source/V2/ABCameraBounds.cs": "644d45e5800c518cab431a114b9c59dc3f086ab26ae7020bf64348214b7df38c",
     "Source/V2/ABCavernFormations.cs": "d991dfed9186d41e51c763d5fd28cb83e6e898a527f980d803ef8314041e5b8b",
@@ -188,7 +188,7 @@
     "Source/V2/ABStackedKeep.cs": "28bc6cbc1f9f97dcb8566655a81e6d2835bec67d000e66a5cd2a255aec9db603",
     "Source/V2/ABStackedReach.cs": "e8f7892229815bc09c932aba3ab2e5152fedb36f294c5b8fcb8f1a566848f7af",
     "Source/V2/ABStackedRimSignal.cs": "59357c30f7e8d9915221bbfdcbce569f1e3e65f16fcad0d693084af2fda2fe0a",
-    "Source/V2/ABStackedUiOverlays.cs": "1d245989b3bcb88106d55605a4d05c12cbf6836c5217e42012bc93c4c9944cf8",
+    "Source/V2/ABStackedUiOverlays.cs": "5f7eff1c22fd74abe64f7b5604b02d8a693cfb226172d6f7fb858e0ad81fe063",
     "Source/V2/ABStackedView.cs": "52047f416a5bac828620a1cc9ddb848dc90b52b2287fb3813caeb037403543ad",
     "Source/V2/ABStackedWaylith.cs": "01b5f049750e209b672283a1ae427d2eb4a7272d24831bc08ea5dddd30e08ea3",
     "Source/V2/ABStairAnim.cs": "88fe3c74c4b4a4bd50b9ce5f8acfe603b7085aba2ca91b8c70fe403a6b7073a8",
