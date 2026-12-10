@@ -11,9 +11,11 @@ namespace AsAboveSoBelow
     // Map-wide UI overlays belong to the viewed floor only. Vanilla draws each of these once for
     // the whole map, so without these tags every lower floor's image would take its share of
     // them as well (#155). The tags only leave them out of the lower floors' share of the frame.
+    // Odyssey's grav engine footprint outline (SubstructureGrid.DrawSubstructureFootprint) is
+    // left untagged on purpose: it stays visible from the floors above.
 
-    /// <summary>Designation icons. Cell designations are drawn as one instanced batch per def
-    /// for the whole map; thing designations use the same icon material.</summary>
+    /// <summary>Cell designation icons, drawn as one instanced batch per def for the whole map.
+    /// Vanilla draws thing designations only inside the viewed rect.</summary>
     [HarmonyPatch(typeof(DesignationManager), nameof(DesignationManager.DrawDesignations))]
     public static class Patch_DesignationManager_ABStackedViewOnly
     {
@@ -26,7 +28,10 @@ namespace AsAboveSoBelow
             List<DesignationDef> defs = DefDatabase<DesignationDef>.AllDefsListForReading;
             for (int i = 0; i < defs.Count; i++)
             {
-                ABStackedWaylith.ViewOnly(defs[i].iconMat);
+                if (defs[i].targetType == TargetType.Cell)
+                {
+                    ABStackedWaylith.ViewOnly(defs[i].iconMat);
+                }
             }
         }
     }
@@ -34,7 +39,8 @@ namespace AsAboveSoBelow
     /// <summary>Thing overlays (forbidden, needs power, power off, broken down, out of fuel and
     /// the rest). OverlayDrawer queues every one on the map into its own draw batch, with
     /// materials that change from frame to frame (pulsing ones are faded copies), so the
-    /// materials are taken from the batch as it is flushed.</summary>
+    /// materials are taken from the batch as it is flushed. The burning wick, drawn from the
+    /// same batch, is an effect rather than a mark and stays visible from above.</summary>
     [HarmonyPatch(typeof(OverlayDrawer), nameof(OverlayDrawer.DrawAllOverlays))]
     public static class Patch_OverlayDrawer_ABStackedViewOnly
     {
@@ -59,6 +65,10 @@ namespace AsAboveSoBelow
     {
         private static readonly FieldInfo Batches = AccessTools.Field(typeof(DrawBatch), "batches");
 
+        private static readonly Material WickA = (Material)AccessTools.Field(typeof(OverlayDrawer), "WickMaterialA").GetValue(null);
+
+        private static readonly Material WickB = (Material)AccessTools.Field(typeof(OverlayDrawer), "WickMaterialB").GetValue(null);
+
         private static readonly Action<object> TagKeys = (Action<object>)Delegate.CreateDelegate(typeof(Action<object>),
             typeof(KeyMaterials<,>).MakeGenericType(Batches.FieldType.GetGenericArguments())
                 .GetMethod(nameof(KeyMaterials<int, int>.Tag)));
@@ -81,7 +91,11 @@ namespace AsAboveSoBelow
                 foreach (KeyValuePair<K, V> e in (Dictionary<K, V>)batches)
                 {
                     K key = e.Key;
-                    ABStackedWaylith.ViewOnly(MaterialOf(ref key));
+                    Material mat = MaterialOf(ref key);
+                    if (mat != WickA && mat != WickB)
+                    {
+                        ABStackedWaylith.ViewOnly(mat);
+                    }
                 }
             }
         }
@@ -106,6 +120,22 @@ namespace AsAboveSoBelow
             for (int i = 0; i < meshes.Count; i++)
             {
                 ABStackedWaylith.ViewOnly(meshes[i]);
+            }
+        }
+    }
+
+    /// <summary>Odyssey's vacuum warning icons, drawn with the vacuum overlay as one instanced
+    /// batch for the whole map.</summary>
+    [HarmonyPatch(typeof(VacuumComponent), nameof(VacuumComponent.MapComponentDraw))]
+    public static class Patch_VacuumComponent_ABStackedViewOnly
+    {
+        private static readonly Material Warning = (Material)AccessTools.Field(typeof(VacuumComponent), "IntWarningMat").GetValue(null);
+
+        private static void Prefix()
+        {
+            if (ABStacked.On)
+            {
+                ABStackedWaylith.ViewOnly(Warning);
             }
         }
     }
