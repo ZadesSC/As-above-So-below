@@ -8,7 +8,10 @@
     <texturePath>Terrain/AB_OpenAir</texturePath>
     <dontRender>true</dontRender>
     <edgeType>Hard</edgeType>
-    <renderPrecedence>15</renderPrecedence>
+    <!-- Over every vanilla and DLC terrain: vanilla's terrain layer fades a neighbour onto a
+         cell only when the neighbour's precedence is at least the cell's, so nothing fades out
+         past an upper floor's edge onto open air. -->
+    <renderPrecedence>400</renderPrecedence>
     <layerable>false</layerable>
     <passability>Impassable</passability>
     <avoidWander>true</avoidWander>
@@ -42,7 +45,7 @@
   </TerrainDef>
 
   <!-- Above a thin rock roof (#68). Same walkability, buildability and affordances as
-       AB_RoofSurface. It reuses the mountain top texture until it gets its own (#119).
+       AB_RoofSurface.
        Generic: ABRockTops generates a per-rock copy (AB_ThinRockRooftop_<rock>) from this
        def for every natural rock, with that rock's rough stone look. This def's own look is
        plain grey rough stone. -->
@@ -83,12 +86,8 @@
     <description>The narrow top of a wall on the level below. Too narrow to walk along, but solid enough to build on - stack another wall here to raise the structure.</description>
     <!-- dontRender, exactly like AB_OpenAir, and for the same reason: the top of a wall
          seen from the level above IS the wall, so this cell must show the building below
-         rather than paint over it. Two earlier attempts both painted something here and
-         both looked broken - Terrain/AB_MountainTop (near-black, because the mountain-cap
-         layer shades it) gave an opaque black slab, and a tinted floor tile gave a flat
-         grey square where a wooden wall should be. The terrain exists purely to carry
-         passability and affordance; ABBands.ShowsBelow lets the see-below renderer draw
-         straight through it. -->
+         rather than paint over it. The terrain carries passability and affordance;
+         ABBands.ShowsBelow marks it see-through, so the floor below shows through it. -->
     <texturePath>Terrain/AB_OpenAir</texturePath>
     <dontRender>true</dontRender>
     <edgeType>Hard</edgeType>
