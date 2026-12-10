@@ -60,4 +60,22 @@
       <renderQueue>4990</renderQueue>
     </shaderProgram>
   </ShaderDef>
+
+  <!-- Stacked rendering: clears a rim cell under its atlas edge tile (SectionLayer_ABMountainCap),
+       so the tile's corners show the floor below. The def's blend keeps what was drawn; inside
+       the mod's images the pipeline patch gives it a blend that writes (0,0,0,0). The cap sets
+       its render queue. -->
+  <ShaderDef>
+    <defName>AB_ClearCorner</defName>
+    <shaderProgram>
+      <fragmentShaderFileName>AB_ClearCorner.frag.glsl</fragmentShaderFileName>
+      <useTexture>false</useTexture>
+      <blendMode>Custom</blendMode>
+      <blendSrcFactor>Zero</blendSrcFactor>
+      <blendDstFactor>One</blendDstFactor>
+      <depthTest>false</depthTest>
+      <depthWrite>false</depthWrite>
+      <cullMode>None</cullMode>
+    </shaderProgram>
+  </ShaderDef>
 </Defs>

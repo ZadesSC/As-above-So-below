@@ -61,6 +61,7 @@ namespace AsAboveSoBelow
         public const string ViewShaderName = "AB_StackedView";
         public const string ShadeShaderName = "AB_StackedShade";
         public const string SolidShaderName = "AB_StackedSolid";
+        public const string ClearCornerShaderName = "AB_ClearCorner";
 
         private static readonly Material[] layerMats = new Material[ABStackedWaylith.MaxFloors];
         private static readonly Material[] viewMats = new Material[ABStackedWaylith.MaxSlots];
