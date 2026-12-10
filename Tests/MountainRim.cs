@@ -1075,7 +1075,10 @@ public sealed class ThinRoofRebuildScenario : Rwtf.Scenario
 //                              also checks the hashes are unchanged, nonzero and unique among terrain defs, so the
 //                              save that follows is written after a completed hot reload. After the reload the same
 //                              hashes and the count of each per-rock top on the map must hold. Saves key terrain by
-//                              short hash, so a reset hash breaks the save. Same fixture and parameters as
+//                              short hash, so a reset hash breaks the save. Before the hot reload, Setup also gives
+//                              one rock's rough stone a tint def, the Cutout shader and a _Cutoff parameter; Assert
+//                              checks that rock's rebuilt tops carry them (own parameter list, same material colour,
+//                              shader and cutoff), then puts the defs back. Same fixture and parameters as
 //                              aasb.mountain-rim.
 public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
 {
@@ -1142,8 +1145,27 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
             marked.description = Marker;
             marked.texturePath = Marker;
         }
+        // A tint def, custom shader and shader parameter on the marked top's rough stone, which vanilla's rough stone
+        // never has; the hot reload keeps the rough stone def and must copy them onto the rebuilt tops. Undone in Assert.
+        lookRough = marked == null ? null : RT.RockOf(marked)?.building?.naturalTerrain;
+        if (lookRough != null)
+        {
+            lookWas = (lookRough.colorDef, lookRough.customShader, lookRough.customShaderParameters);
+            lookColor = DefDatabase<ColorDef>.AllDefs.Where(d => d.color != Color.white).OrderBy(d => d.defName).FirstOrDefault();
+            var p = new ShaderParameter();
+            var doc = new System.Xml.XmlDocument();
+            doc.LoadXml("<_Cutoff>0.375</_Cutoff>");
+            p.LoadDataFromXmlCustom(doc.DocumentElement);
+            lookRough.colorDef = lookColor;
+            lookRough.customShader = ShaderTypeDefOf.Cutout;
+            lookRough.customShaderParameters = new List<ShaderParameter> { p };
+        }
         PlayDataLoader.HotReloadDefs();
     }
+
+    static TerrainDef lookRough;
+    static ColorDef lookColor;
+    static (ColorDef colorDef, ShaderTypeDef shader, List<ShaderParameter> parameters) lookWas;
 
     static void CheckSame(Context c, string when, Dictionary<string, int> counts)
     {
@@ -1170,6 +1192,38 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
         c.Check("after the hot reload, the rebuilt top has its rock's rough look again", rough != null
             && marked.texturePath == rough.texturePath && marked.color == rough.color && marked.renderPrecedence == rough.renderPrecedence,
             new { def = marked?.defName, marked?.texturePath, rough = rough?.texturePath });
+        if (lookRough != null)
+        {
+            ThingDef rock = RT.RockOf(marked);
+            var tops = new[] { RT.MountainTopOf(rock), RT.ThinOf(rock) };
+            Material roughMat = lookRough.graphic?.MatSingle;
+            var looks = tops.Select(t => new
+            {
+                top = t.defName, colorDef = t.colorDef?.defName, shader = t.customShader?.defName,
+                parameters = t.customShaderParameters?.Count ?? 0, ownList = t.customShaderParameters != lookRough.customShaderParameters,
+                sameParameter = t.customShaderParameters?.FirstOrDefault() == lookRough.customShaderParameters?.FirstOrDefault(),
+                matColor = t.graphic?.MatSingle?.color.ToString(), matShader = t.graphic?.MatSingle?.shader?.name,
+                cutoff = t.graphic?.MatSingle != null && t.graphic.MatSingle.HasProperty("_Cutoff") ? t.graphic.MatSingle.GetFloat("_Cutoff") : -1f,
+                ok = t.colorDef == lookColor && t.customShader == ShaderTypeDefOf.Cutout && t.customShaderParameters?.Count == 1
+                    && t.customShaderParameters != lookRough.customShaderParameters
+                    && t.customShaderParameters[0] == lookRough.customShaderParameters[0]
+                    && roughMat != null && t.graphic?.MatSingle != null && t.graphic.MatSingle.color == roughMat.color
+                    && t.graphic.MatSingle.shader == roughMat.shader && Mathf.Approximately(t.graphic.MatSingle.GetFloat("_Cutoff"), 0.375f),
+            }).ToArray();
+            c.Event("hot-reload-rough-look", new { rough = lookRough.defName, color = lookColor?.defName, roughColor = roughMat?.color.ToString(),
+                roughShader = roughMat?.shader?.name, looks });
+            c.Check("after the hot reload, the rebuilt tops carry their rough stone's tint def, custom shader and shader parameter (own list)",
+                lookColor != null && looks.All(l => l.ok), looks);
+            lookRough.colorDef = lookWas.colorDef;
+            lookRough.customShader = lookWas.shader;
+            lookRough.customShaderParameters = lookWas.parameters;
+            foreach (TerrainDef t in tops)
+            {
+                t.colorDef = lookWas.colorDef;
+                t.customShader = lookWas.shader;
+                t.customShaderParameters = lookWas.parameters == null ? null : new List<ShaderParameter>(lookWas.parameters);
+            }
+        }
         CheckSame(c, "before-save", Counts(c.Map));
     }
 
@@ -1190,7 +1244,8 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
 //                     mountain top) gets the stacked drop shadow in the open air cell beside it;
 //                   - the cap draws no drop shadow of its own and no cliff shading;
 //                   - vanilla's terrain layer draws nothing on the open air beside a mountain top, a thin rock rooftop
-//                     and soil, rich soil and sand rims (no fade past the edge);
+//                     and soil, rich soil and sand rims (no fade past the edge), nor on a wall top beside those rims
+//                     (WallTopHaze);
 //                   - the thin rock rooftop links to the mountain top beside it;
 //                   - the painted laid floor at the drop is left to vanilla, a balcony: the cap and the rock root fill
 //                     draw nothing on it;
@@ -1226,7 +1281,8 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
 //                   photos: "garden" for the review's garden pattern, or a depth for every cell; "sand" (Odyssey) puts
 //                   that sand depth on the garden. "rocks" set to 1 makes the thick block's north row and the thin block
 //                   marble, "pollute" (Biotech) pollutes the thick block and the soil block's west half, and "snowcmp"
-//                   photographs the soil block without and then with snow.
+//                   photographs the soil block without and then with snow. "walls" set to 1 builds wooden walls
+//                   under the open air south of the soil block and photographs the wall tops beside its rim.
 public sealed class EdgeLookScenario : Rwtf.Scenario
 {
     public override string Id => "aasb.edge-look";
@@ -1722,6 +1778,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         c.Check("a snow depth change dirties the section's snow", snowDirties);
         c.Check("vanilla's snow draws below conduits", snowY > 0f && snowY < AltitudeLayer.Conduits.AltitudeFor(), new { snowY });
         TwoRocks(c, map);
+        WallTopHaze(c, map, air);
         CapAcrossSectionEdge(c, map);
         // The sleeping spot and the floor's conduit stand on the laid floor at the drop, a balcony where the cap draws
         // nothing; the soil and mountain top conduits stand on the cap.
@@ -2537,63 +2594,97 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             s.TryUpdate(CellRect.WholeMap(map));
     }
 
-    /// <summary>Two rocks on one mountain top: an interior cell of the soil block's mass set to marble (granite when the map's rock is marble) is drawn by
-    /// vanilla in marble's rough stone, the interior cell two south of it keeps its own rock's, and vanilla's terrain
-    /// layer blends them at their border: the rock with the higher render precedence fades onto the cell between.
-    /// Restores the cell after.</summary>
+    /// <summary>Two rocks on one mountain top, laid out the same way whatever the map's own rock: in the soil block's
+    /// west mass, rows 1 to 4 become granite tops and row 5 marble tops (both columns). Vanilla draws each cell in its
+    /// own rock's rough stone, and the higher precedence rock's own material fans onto the lower rock's cell beside it
+    /// (row 4) and not onto a cell of the same lower rock out of the higher rock's reach (row 2). Restores the cells
+    /// after.</summary>
     static void TwoRocks(Context c, Map map)
     {
         TerrainGrid tg = map.terrainGrid;
-        ThingDef marble = DefDatabase<ThingDef>.GetNamedSilentFail("Marble");
-        IntVec3 north = Up(map, new IntVec3(Soil.minX - 1, 0, Soil.minZ + 4)), south = Up(map, new IntVec3(Soil.minX - 1, 0, Soil.minZ + 2));
-        IntVec3 mid = north + IntVec3.South;
-        ThingDef own = RT.RockOf(tg.TerrainAt(south)) ?? RT.DefaultRock(map);
-        // "marble" is the other rock: marble, or granite when the map's own rock is marble (an unpinned world).
-        if (own == marble)
-            marble = ThingDefOf.Granite;
-        TerrainDef marbleTop = marble != null ? RT.MountainTopOf(marble) : null;
-        bool fixture = own != null && marble != null && own != marble && marbleTop != null && RT.RockOf(marbleTop) == marble
-            && RT.IsMountainTop(tg.TerrainAt(north)) && tg.TerrainAt(mid) == tg.TerrainAt(south);
-        c.Check("the fixture has a per-rock mountain top of a second rock beside a mass of another rock", fixture,
-            new { own = own?.defName, marbleTop = marbleTop?.defName, north = tg.TerrainAt(north)?.defName });
+        ThingDef granite = ThingDefOf.Granite, marble = DefDatabase<ThingDef>.GetNamedSilentFail("Marble");
+        TerrainDef graniteTop = RT.MountainTopOf(granite), marbleTop = marble != null ? RT.MountainTopOf(marble) : null;
+        bool graniteHigher = marbleTop != null && graniteTop.renderPrecedence > marbleTop.renderPrecedence;
+        TerrainDef highTop = graniteHigher ? graniteTop : marbleTop, lowTop = graniteHigher ? marbleTop : graniteTop;
+        int[] cols = { Soil.minX - 2, Soil.minX - 1 };
+        var lowCells = cols.SelectMany(x => Enumerable.Range(1, 4).Select(dz => Up(map, new IntVec3(x, 0, Soil.minZ + dz)))).ToList();
+        var highCells = cols.Select(x => Up(map, new IntVec3(x, 0, Soil.minZ + 5))).ToList();
+        IntVec3 high = highCells[1], into = high + IntVec3.South, control = into + IntVec3.South * 2;
+        var all = lowCells.Concat(highCells).ToList();
+        bool fixture = marbleTop != null && RT.RockOf(marbleTop) == marble && RT.RockOf(graniteTop) == granite
+            && highTop.renderPrecedence != lowTop.renderPrecedence && all.All(x => RT.IsMountainTop(tg.TerrainAt(x)));
+        c.Check("the fixture has per-rock granite and marble mountain tops and a mass of mountain top to lay them on", fixture,
+            new { graniteTop = graniteTop?.defName, marbleTop = marbleTop?.defName, cells = all.Select(x => tg.TerrainAt(x)?.defName).ToArray() });
         if (!fixture)
             return;
-        TerrainDef was = tg.TerrainAt(north);
+        var was = all.ToDictionary(x => x, x => tg.TerrainAt(x));
         try
         {
-            tg.SetTerrain(north, marbleTop);
-            TerrainDef ownTop = tg.TerrainAt(south);
-            Material marbleMat = tg.GetMaterial(marbleTop, false, null), ownMat = tg.GetMaterial(ownTop, false, null);
-            Material marbleRough = tg.GetMaterial(marble.building.naturalTerrain, false, null);
-            c.Event("two-rocks-pair", new { own = own.defName, other = marble.defName });
+            foreach (IntVec3 x in lowCells) tg.SetTerrain(x, lowTop);
+            foreach (IntVec3 x in highCells) tg.SetTerrain(x, highTop);
+            ThingDef highRock = RT.RockOf(highTop), lowRock = RT.RockOf(lowTop);
+            Material highMat = tg.GetMaterial(highTop, false, null), lowMat = tg.GetMaterial(lowTop, false, null);
+            Material highRough = tg.GetMaterial(highRock.building.naturalTerrain, false, null);
+            Material lowRough = tg.GetMaterial(lowRock.building.naturalTerrain, false, null);
             List<Material> Terrain(IntVec3 x) => LayerMaterialsIn(map, typeof(SectionLayer_Terrain), x);
-            List<Material> n = Terrain(north), s = Terrain(south), m = Terrain(mid), nCap = CapMaterialsIn(map, north);
-            bool own2 = n.Contains(marbleMat) && marbleMat.mainTexture == marbleRough.mainTexture && marbleMat.color == marbleRough.color
-                && s.Contains(ownMat) && !s.Contains(marbleMat) && marbleMat.color != ownMat.color;
-            bool marbleHigher = marbleTop.renderPrecedence >= ownTop.renderPrecedence;
-            // The higher rock's fan in the lower rock's cell beside it, against a control cell of the lower rock two
-            // cells from the higher one, where it must not reach.
-            Material high = marbleHigher ? marbleMat : ownMat;
-            IntVec3 into = marbleHigher ? mid : north;
-            IntVec3 control = marbleHigher ? south : north + IntVec3.North;
-            bool controlSame = tg.TerrainAt(control) == tg.TerrainAt(into);
-            int fan = CellTriangles(map, typeof(SectionLayer_Terrain), into, x => x == high).Count;
-            int controlFan = CellTriangles(map, typeof(SectionLayer_Terrain), control, x => x == high).Count;
-            bool blend = marbleMat != ownMat && controlSame && fan > 0 && controlFan == 0;
-            c.Event("two-rocks", new { own = own.defName, north = north.ToString(), mid = mid.ToString(), south = south.ToString(),
-                distinct = marbleMat != ownMat, into = into.ToString(), control = control.ToString(), controlSame, fan, controlFan,
-                marblePrecedence = marbleTop.renderPrecedence, ownPrecedence = ownTop.renderPrecedence,
-                northMats = n.Select(x => x.name).ToArray(), midMats = m.Select(x => x.name).ToArray(),
-                southMats = s.Select(x => x.name).ToArray(), northCap = nCap.Select(x => x.name).ToArray() });
-            c.Check("a mountain top of two rocks is drawn by vanilla in each cell's own rock's rough stone", own2,
-                new { northMats = n.Select(x => x.name).ToArray(), southMats = s.Select(x => x.name).ToArray() });
-            c.Check("vanilla blends two rocks' mountain tops at their border: the higher precedence rock's own material fans onto the cell beside it and not onto one two cells away",
-                blend, new { marbleHigher, distinct = marbleMat != ownMat, controlSame, fan, controlFan });
+            List<Material> h = Terrain(high), m = Terrain(into), k = Terrain(control);
+            bool own = h.Contains(highMat) && highMat.mainTexture == highRough.mainTexture && highMat.color == highRough.color
+                && k.Contains(lowMat) && !k.Contains(highMat) && lowMat.mainTexture == lowRough.mainTexture && lowMat.color == lowRough.color
+                && highMat.color != lowMat.color;
+            int fan = CellTriangles(map, typeof(SectionLayer_Terrain), into, x => x == highMat).Count;
+            int controlFan = CellTriangles(map, typeof(SectionLayer_Terrain), control, x => x == highMat).Count;
+            bool controlSame = tg.TerrainAt(control) == lowTop && tg.TerrainAt(into) == lowTop;
+            bool blend = highMat != lowMat && controlSame && fan > 0 && controlFan == 0;
+            c.Event("two-rocks", new { mapRock = RT.DefaultRock(map)?.defName, high = highTop.defName, low = lowTop.defName,
+                highCell = high.ToString(), into = into.ToString(), control = control.ToString(), distinct = highMat != lowMat,
+                controlSame, fan, controlFan, highPrecedence = highTop.renderPrecedence, lowPrecedence = lowTop.renderPrecedence,
+                highMats = h.Select(x => x.name).ToArray(), intoMats = m.Select(x => x.name).ToArray(), controlMats = k.Select(x => x.name).ToArray() });
+            c.Check("a mountain top of two rocks is drawn by vanilla in each cell's own rock's rough stone", own,
+                new { highMats = h.Select(x => x.name).ToArray(), controlMats = k.Select(x => x.name).ToArray() });
+            c.Check("vanilla blends two rocks' mountain tops at their border: the higher precedence rock's own material fans onto the lower rock's cell beside it and not onto a cell of the lower rock out of its reach",
+                blend, new { distinct = highMat != lowMat, controlSame, fan, controlFan });
         }
         finally
         {
-            tg.SetTerrain(north, was);
+            foreach (var kv in was) tg.SetTerrain(kv.Key, kv.Value);
         }
+    }
+
+    /// <summary>Wooden walls on the ground under the open air south of the mixed ground rim (soil, rich soil, sand) put a
+    /// wall top above each; vanilla's terrain layer draws nothing of the ground beside it on a wall top, so the wall
+    /// below shows. Removes the walls after, which puts the open air back.</summary>
+    static void WallTopHaze(Context c, Map map, TerrainDef air)
+    {
+        TerrainGrid tg = map.terrainGrid;
+        TerrainDef wallTop = T("AB_WallTop");
+        var ground = Enumerable.Range(0, Soil.Width).Select(i => new IntVec3(Soil.minX + i, 0, Soil.minZ - 1)).ToList();
+        var walls = new List<Thing>();
+        try
+        {
+            foreach (IntVec3 x in ground)
+                walls.Add(GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.WoodLog), x, map));
+            var cells = ground.Select(x => new
+            {
+                cell = Up(map, x).ToString(),
+                beside = tg.TerrainAt(Up(map, x + IntVec3.North))?.defName,
+                terrain = tg.TerrainAt(Up(map, x))?.defName,
+                tris = CellTriangles(map, typeof(SectionLayer_Terrain), Up(map, x), m => m != MatBases.ShadowMask).Count,
+                mats = LayerMaterialsIn(map, typeof(SectionLayer_Terrain), Up(map, x)).Select(m => m.name).ToArray(),
+            }).ToList();
+            c.Event("wall-top-haze", new { precedence = wallTop.renderPrecedence, cells });
+            c.Check("a wall on the ground below open air puts a wall top above it", cells.All(x => x.terrain == wallTop.defName),
+                cells.Select(x => x.cell + " " + x.terrain).ToArray());
+            c.Check("vanilla's terrain layer draws nothing of the ground rim beside a wall top on it (soil, rich soil, sand)",
+                cells.All(x => x.tris == 0), cells.Select(x => x.cell + " beside " + x.beside + ": " + x.tris).ToArray());
+        }
+        finally
+        {
+            foreach (Thing w in walls)
+                if (w.Spawned) w.Destroy();
+        }
+        c.Check("removing the walls puts the open air back", ground.All(x => tg.TerrainAt(Up(map, x)) == air),
+            ground.Select(x => Up(map, x) + " " + tg.TerrainAt(Up(map, x))?.defName).ToArray());
+        Flush(map);
     }
 
     /// <summary>The cap triangles with a picked material whose centroid is in the cell, as last built (no
@@ -2698,6 +2789,14 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         Add("rooftop-air", Built.CenterCell, 4f);
         Add("rim-things", new IntVec3(Floor.CenterCell.x, 0, Floor.minZ), 3f);
         Add("mixed-ground", new IntVec3(Soil.minX + 2, 0, Soil.minZ + 1), 3f);
+        // "walls": wooden walls on the ground under the open air south of the mixed ground rim, so wall tops sit
+        // beside it.
+        if (c.Parameter("walls", "0") == "1")
+        {
+            for (int i = 0; i < Soil.Width; i++)
+                GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.WoodLog), new IntVec3(Soil.minX + i, 0, Soil.minZ - 1), map);
+            Add("wall-top", new IntVec3(Soil.minX + 2, 0, Soil.minZ - 1), 3f);
+        }
         // Snow for the photos: "garden" is the review's pattern (thin and thick rock, the soil block's west half at
         // 1, the floor block's west part at 0.6); a number puts that depth on every cell of the map.
         string snow = c.Parameter("snow", "");
