@@ -7,9 +7,10 @@ namespace AsAboveSoBelow
 {
     /// <summary>
     /// The rim art (SectionLayer_ABMountainCap, SectionLayer_ABRockRootFill) reads cells up to
-    /// <see cref="RimReach"/> away on its own floor, and the floor below them. Vanilla dirties
-    /// only the sections of a changed cell and its neighbours, so a terrain, building, fog or
-    /// roof change is sent, with a flag (AB_StackedRim) only that art listens to, to every
+    /// <see cref="RimReach"/> away on its own floor, and the root fill the floor below them.
+    /// Vanilla dirties only the sections of a changed cell and its neighbours, so a terrain,
+    /// building, fog or roof change is sent, with a flag (AB_StackedRim) only that art and
+    /// SectionLayer_ABStackedSolid listen to, to every
     /// section within reach of the cell on its own floor and of its column on every floor above
     /// that can see it.
     /// </summary>
