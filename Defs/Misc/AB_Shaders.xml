@@ -63,8 +63,8 @@
 
   <!-- Stacked rendering: clears a rim cell under its atlas edge tile (SectionLayer_ABMountainCap),
        so the tile's corners show the floor below. The def's blend keeps what was drawn; inside
-       the mod's images the pipeline patch gives it a blend that writes (0,0,0,0). The cap sets
-       its render queue. -->
+       the mod's images the pipeline patch gives it a blend that writes its colour: black, with
+       the drop shadow's foot as coverage or none. The cap sets its colour and render queue. -->
   <ShaderDef>
     <defName>AB_ClearCorner</defName>
     <shaderProgram>

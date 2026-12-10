@@ -368,6 +368,7 @@ namespace AsAboveSoBelow
                 return;
             }
             long start = Stopwatch.GetTimestamp();
+            SectionLayer_ABMountainCap.SetClearShade(DropShadow && DebugViewSettings.drawShadows ? SectionLayer_ABStackedShade.ShadowStrength : 0f);
             int slot = bands.Slot;
             Vector3 camPos = main.transform.position;
             float halfH = main.orthographicSize;

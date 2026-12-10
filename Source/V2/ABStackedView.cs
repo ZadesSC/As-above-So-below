@@ -374,7 +374,7 @@ namespace AsAboveSoBelow
                 }
                 if (mat != null && mat.DebugName == ClearCornerMaterialName)
                 {
-                    // Colour and alpha replaced by the draw's own (0,0,0,0).
+                    // Colour and alpha replaced by the draw's own.
                     pipelineState = pipelineState with
                     {
                         Blend = new BlendState(true, BlendFactor.One, BlendFactor.Zero, BlendOp.Add, BlendFactor.One, BlendFactor.Zero, BlendOp.Add),

@@ -520,19 +520,39 @@ namespace AsAboveSoBelow
 
         private static Material clearMat;
 
+        private static float clearShade;
+
         /// <summary>
         /// Clears a cell under its atlas edge tile, at <see cref="LowQueue"/>: over the cell's own
         /// terrain, under the tile. AB_ClearCorner keeps the destination as it is; inside stacked
         /// compositing's scope the pipeline patch gives the material, by name, a blend that
-        /// writes (0,0,0,0), so the floor below shows through the tile's corners. Outside the
-        /// scope it draws nothing and the corners show the cell's terrain.
+        /// writes its colour, (0,0,0,<see cref="SetClearShade"/>), so the floor below shows
+        /// through the tile's corners. Outside the scope it draws nothing and the corners show
+        /// the cell's terrain.
         /// </summary>
         private static Material ClearMat => clearMat ?? (clearMat =
             new Material(DefDatabase<ShaderDef>.GetNamed(ABStacked.ClearCornerShaderName).Shader)
             {
                 name = ABStackedWaylith.ClearCornerMaterialName,
                 renderQueue = lowQueue,
+                color = new Color(0f, 0f, 0f, clearShade),
             });
+
+        /// <summary>The coverage the clear leaves: the drop shadow's strength at the foot of a
+        /// solid cell while the drop shadow draws, so the cleared corners are as dark as the
+        /// open cell beside them; 0 when it doesn't.</summary>
+        internal static void SetClearShade(float alpha)
+        {
+            if (alpha == clearShade)
+            {
+                return;
+            }
+            clearShade = alpha;
+            if (clearMat != null)
+            {
+                clearMat.color = new Color(0f, 0f, 0f, alpha);
+            }
+        }
 
         /// <summary>What a solid upper-floor cell is to the cap.</summary>
         internal enum RimSurface
