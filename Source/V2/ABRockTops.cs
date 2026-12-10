@@ -32,8 +32,8 @@ namespace AsAboveSoBelow
     /// Each natural rock gets an <c>AB_MountainTop_&lt;rock&gt;</c> and an
     /// <c>AB_ThinRockRooftop_&lt;rock&gt;</c>, like vanilla's per-rock floors. The rock is
     /// chosen once, when the terrain is written (generation or live sync), and never read
-    /// again from the floor below. The generic defs stay valid: a cell holding one shows the
-    /// map's default rock.
+    /// again from the floor below. The generic defs stay valid: vanilla draws a cell holding one
+    /// as plain grey rough stone, and the cap draws its rim in the map's default rock.
     ///
     /// Compare with the helpers here, never with one def: a per-rock def is a different
     /// object from the generic one.
@@ -166,7 +166,7 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>
-        /// The rock a generic top shows, and the rock live sync uses when the column below
+        /// The rock the cap draws a generic top's rim in, and the rock live sync uses when the column below
         /// has none: the tile's first natural rock that has per-rock tops, else Granite.
         /// Cached per map on its band component.
         /// </summary>
@@ -204,8 +204,8 @@ namespace AsAboveSoBelow
             return found;
         }
 
-        /// <summary>The rock an open mass cell is drawn with: a per-rock top's rock, a mined
-        /// or natural rock floor's rock, else the map's default rock (a generic top).</summary>
+        /// <summary>The rock the cap draws a cell's rim in: a per-rock top's rock, a mined or
+        /// natural rock floor's rock, else the map's default rock (a generic top).</summary>
         public static ThingDef DrawRock(Map map, TerrainDef t)
         {
             return RockOf(t) ?? RockOfFloor(t) ?? DefaultRock(map);
@@ -316,8 +316,9 @@ namespace AsAboveSoBelow
             typeof(Def).GetField("cachedLabelCap", BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(d, default(TaggedString));
         }
 
-        /// <summary>The rock's rough stone look (owner decision, 2026-12-09): texture, colour, edge
-        /// fade, render precedence, scatter, paint and pollution, from its natural floor as
+        /// <summary>The rock's rough stone look (owner decision, 2026-12-09): texture, colour or tint
+        /// def, custom shader and its parameters, edge fade, render precedence, scatter, paint and
+        /// pollution, everything TerrainDef.PostLoad builds the materials from, from its natural floor as
         /// vanilla's stone floor generator or a rock mod set it. Vanilla's terrain layer then
         /// draws the top as that rough stone, fading between rocks and taking snow, sand,
         /// pollution and paint as rough stone does. Everything else (path cost, affordances,
@@ -326,6 +327,10 @@ namespace AsAboveSoBelow
         {
             d.texturePath = rough.texturePath;
             d.color = rough.color;
+            d.colorDef = rough.colorDef;
+            d.customShader = rough.customShader;
+            d.customShaderParameters = rough.customShaderParameters == null ? null
+                : new List<ShaderParameter>(rough.customShaderParameters);
             d.edgeType = rough.edgeType;
             d.renderPrecedence = rough.renderPrecedence;
             d.scatterType = rough.scatterType;
