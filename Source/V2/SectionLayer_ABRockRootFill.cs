@@ -42,7 +42,7 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
         }
     }
 
-    private static int CutoutQueue => (ShaderDatabase.Cutout != null && ShaderDatabase.Cutout.renderQueue >= 500) ? ShaderDatabase.Cutout.renderQueue : 2450;
+    private static int CutoutQueue => ShaderDatabase.Cutout.renderQueue;
     /// <summary>Over the ground the root fill and the cap draw, under the cutout family.</summary>
     private static int ShadeQueue => CutoutQueue - 1;
 
@@ -50,7 +50,7 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
     {
         get
         {
-            if (shadeMat == null && MatBases.EdgeShadow != null)
+            if (shadeMat == null)
             {
                 shadeMat = new Material(MatBases.EdgeShadow)
                 {
@@ -163,7 +163,7 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
 
                     bool mineable = building.def.mineable;
                     bool flag5 = roofGrid.Roofed(intVec);
-                    if ((mineable & flag) && aBBandMap.LevelOf(intVec) > 0 && ABRockTops.IsMountainTop(terrainGrid.TerrainAt(intVec)) && IsExposedEdge(map, aBBandMap, flag, innerArray, cellIndices, roofGrid, intVec) && TryPickGround(map, aBBandMap, terrainGrid, building, intVec, out var def2, out var sample2, out int dropBelowRoot))
+                    if ((mineable & flag) && aBBandMap.LevelOf(intVec) > 0 && ABRockTops.IsMountainTop(terrainGrid.TerrainAt(intVec)) && IsExposedEdge(map, aBBandMap, flag, innerArray, cellIndices, roofGrid, intVec) && TryPickGround(map, aBBandMap, terrainGrid, intVec, out var def2, out var sample2, out int dropBelowRoot))
                     {
                         // The wall's rounded corners show the ground beside it, as vanilla draws
                         // that ground: an open ledge in its own rock, clean or polluted.
@@ -341,7 +341,7 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
         return false;
     }
 
-    internal static bool TryPickGround(Map map, ABBandMap bands, TerrainGrid terrain, Building b, IntVec3 c, out TerrainDef def, out IntVec3 sample, out int drop)
+    internal static bool TryPickGround(Map map, ABBandMap bands, TerrainGrid terrain, IntVec3 c, out TerrainDef def, out IntVec3 sample, out int drop)
     {
         def = null;
         sample = IntVec3.Invalid;

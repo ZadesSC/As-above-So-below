@@ -79,14 +79,14 @@ namespace AsAboveSoBelow
             {
                 terrain = 2000;
             }
-            int cutout = ShaderDatabase.Cutout != null ? ShaderDatabase.Cutout.renderQueue : terrain + 450;
+            int cutout = ShaderDatabase.Cutout.renderQueue;
             // Over that terrain and under the cutout family, in this order: the root fill's ground
             // under rim corners (lowQueue), tiles (+1), pollution on rim tiles (+2), the rim's rock
             // fade (+3). Vanilla's snow and sand (2401) draw over all of it while the terrain a rim
             // stands on stays under precedence 397, as all vanilla and DLC terrain does.
             lowQueue = Mathf.Min(terrain + 1, cutout - 10);
             queueReady = true;
-            int snow = MatBases.Snow != null ? MatBases.Snow.renderQueue : int.MaxValue;
+            int snow = MatBases.Snow.renderQueue;
             if (lowQueue + 3 >= snow)
             {
                 Log.Warning(ABLog.Tag + " Mountain cap: natural terrain " + highest?.defName + " draws at render queue " + terrain
@@ -313,7 +313,6 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
-                TerrainGrid grid = map.terrainGrid;
                 float y = Altitude;
                 bool emitted = false;
                 FillDrops(map);
@@ -595,19 +594,13 @@ namespace AsAboveSoBelow
 
         /// <summary>The flat rock of a linked (atlas) rock: a solid texture in the colour of the
         /// atlas's fully linked tile, the flat interior of the rim tile, on vanilla's
-        /// TerrainFadeRough shader. False for rock without an atlas (Better Mountains variants),
-        /// and when vanilla's fade shader is missing (logged once).</summary>
+        /// TerrainFadeRough shader. False for rock without an atlas (Better Mountains variants).
+        /// Called during regeneration, after <see cref="EnsureQueue"/>.</summary>
         private static bool TryFlatRock(ThingDef rock, out FlatRock flat)
         {
             flat = default;
-            EnsureQueue();
             if (rock == null || !(LiveGraphicFor(rock) is Graphic_Linked))
             {
-                return false;
-            }
-            if (ShaderDatabase.TerrainFadeRough == null)
-            {
-                Log.ErrorOnce(ABLog.Tag + " Mountain cap: vanilla's TerrainFadeRough shader is missing, so upper-floor rims draw no rock fade or pollution.", 762196101);
                 return false;
             }
             Material atlas = AtlasBaseFor(rock);
@@ -642,7 +635,9 @@ namespace AsAboveSoBelow
             {
                 polluted.SetTexture(ShaderPropertyIDs.AlphaAddTex, TexGame.AlphaAddTex);
                 flat.rimPolluted = new Material(polluted) { name = "AB_FlatRockRimPolluted_" + rock.defName, renderQueue = lowQueue + 2 };
-                flat.fadePolluted = new Material(polluted) { name = "AB_FlatRockFadePolluted_" + rock.defName, renderQueue = lowQueue + 3 };
+                polluted.name = "AB_FlatRockFadePolluted_" + rock.defName;
+                polluted.renderQueue = lowQueue + 3;
+                flat.fadePolluted = polluted;
             }
             flatRocks[(rock, atlas)] = flat;
             return true;
@@ -652,23 +647,15 @@ namespace AsAboveSoBelow
         /// rough stone floor's polluted material (TerrainDef.PostLoad with the settings of
         /// TerrainDefGenerator_Stone): TerrainFadeRoughLinearAdd with the rough stone pollution
         /// overlay, on the flat colour in place of the polluted rough texture. Null without
-        /// Biotech, or when the shader or the overlay is missing (logged once).</summary>
+        /// Biotech.</summary>
         private static Material PollutedFlatRock(ThingDef rock, Texture2D tex)
         {
             if (!ModsConfig.BiotechActive)
             {
                 return null;
             }
-            Shader shader = ShaderTypeDefOf.TerrainFadeRoughLinearAdd?.Shader;
-            Texture2D overlay = ContentFinder<Texture2D>.Get("Terrain/Surfaces/RoughStonePollutionOverlay", false);
-            if (shader == null || overlay == null)
-            {
-                Log.ErrorOnce(ABLog.Tag + " Mountain cap: vanilla's " + (shader == null ? "TerrainFadeRoughLinearAdd shader" : "RoughStonePollutionOverlay texture")
-                    + " is missing, so pollution does not show on upper-floor rims.", 762196102);
-                return null;
-            }
-            Material m = new Material(shader) { name = "AB_FlatRockPolluted_" + rock.defName, mainTexture = tex };
-            m.SetTexture(ShaderPropertyIDs.BurnTex, overlay);
+            Material m = new Material(ShaderTypeDefOf.TerrainFadeRoughLinearAdd.Shader) { mainTexture = tex };
+            m.SetTexture(ShaderPropertyIDs.BurnTex, ContentFinder<Texture2D>.Get("Terrain/Surfaces/RoughStonePollutionOverlay"));
             m.SetColor(ShaderPropertyIDs.BurnColor, Color.white);
             m.SetVector(ShaderPropertyIDs.BurnScale, Vector2.one);
             m.SetVector(ShaderPropertyIDs.ScrollSpeed, Vector2.zero);

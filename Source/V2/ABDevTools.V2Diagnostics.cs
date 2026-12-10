@@ -678,7 +678,7 @@ namespace AsAboveSoBelow
                 stringBuilder.Append("  rootFill: exposedEdge=").Append(flag5);
                 if (flag5 && aBBandMap.LevelOf(intVec) > 0 && ABRockTops.IsMountainTop(terrainGrid.TerrainAt(intVec)))
                 {
-                    bool flag6 = SectionLayer_ABRockRootFill.TryPickGround(currentMap, aBBandMap, terrainGrid, edifice, intVec, out var def2, out var sample2, out int dropBelowRoot);
+                    bool flag6 = SectionLayer_ABRockRootFill.TryPickGround(currentMap, aBBandMap, terrainGrid, intVec, out var def2, out var sample2, out int dropBelowRoot);
                     StringBuilder stringBuilder3 = stringBuilder.Append(" ground=");
                     string value2;
                     if (flag6)
