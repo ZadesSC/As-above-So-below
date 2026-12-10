@@ -7,7 +7,8 @@ namespace AsAboveSoBelow
     /// <summary>Which lower floors a view reaches, and the cell rectangle it reaches on each.
     /// One bit per cell says whether the cell shows the floor below; the rows under the view
     /// are ANDed down the floors, widened by one cell per floor for edge fades and art that
-    /// overhangs a cell. The bits follow terrain changes one cell at a time
+    /// overhangs a cell. Atlas rim cells on the view's edge are added to the viewed floor's
+    /// bits (<see cref="SeedRimEdges"/>). The bits follow terrain changes one cell at a time
     /// (<see cref="CellChanged"/>); they are rebuilt whole only for a new map, a new band
     /// layout or a gravship landing.</summary>
     public static class ABStackedReach
@@ -23,7 +24,7 @@ namespace AsAboveSoBelow
         public static readonly CellRect[] Rect = new CellRect[32];
 
         public static long LastTicks, RebuildTicks, TotalTicks;
-        public static int Rebuilds, Calls, CellUpdates;
+        public static int Rebuilds, Calls, CellUpdates, RimSeeds;
 
         /// <summary>Drops the masks; the next <see cref="Compute"/> rebuilds them.</summary>
         public static void Forget(Map m)
@@ -145,6 +146,7 @@ namespace AsAboveSoBelow
                         cur[z * words + w] = v;
                     }
                 }
+                SeedRimEdges(m, bands, top.minZ, x0, x1, z0, z1);
                 for (int b = viewBand - 1; b >= 0; b--)
                 {
                     // Widen by one cell, inside the view.
@@ -205,57 +207,40 @@ namespace AsAboveSoBelow
             return lowest;
         }
 
-        /// <summary>The slow, obvious answer, for checking <see cref="Compute"/> in the probe:
-        /// per band, whether any cell in the view is reached, with the same one-cell widening.</summary>
-        public static int Slow(Map m, ABBandMap bands, int viewBand, CellRect view, CellRect[] rects)
+        /// <summary>
+        /// Atlas rim cells clear their tiles' corners to the floor below
+        /// (SectionLayer_ABMountainCap.IsAtlasRimCell), so the floor below must be drawn under
+        /// them. A rim cell inside the view with its drop inside the view and the band is
+        /// reached through that drop's bit. The others lie on the edge of the clipped view: their
+        /// drop is a gutter row (a seam) or outside the view. Only those edge cells are tested.
+        /// </summary>
+        private static void SeedRimEdges(Map m, ABBandMap bands, int bandMinZ, int x0, int x1, int z0, int z1)
         {
-            CellRect top = bands.RectOfBand(viewBand);
-            CellRect v = view;
-            v.ClipInsideRect(top);
-            int W = v.Width, H = v.Height;
-            if (W <= 0 || H <= 0)
+            for (int x = x0; x <= x1; x++)
             {
-                return viewBand;
-            }
-            bool[,] c = new bool[W, H];
-            TerrainGrid grid = m.terrainGrid;
-            for (int x = 0; x < W; x++)
-                for (int z = 0; z < H; z++)
-                    c[x, z] = ABBands.ShowsBelow(grid.TerrainAt(new IntVec3(v.minX + x, 0, v.minZ + z)));
-            int lowest = viewBand;
-            for (int b = viewBand - 1; b >= 0; b--)
-            {
-                bool[,] d = new bool[W, H];
-                int minX = int.MaxValue, maxX = -1, minZ = int.MaxValue, maxZ = -1;
-                for (int x = 0; x < W; x++)
-                    for (int z = 0; z < H; z++)
-                    {
-                        bool any = false;
-                        for (int dx = -1; dx <= 1 && !any; dx++)
-                            for (int dz = -1; dz <= 1 && !any; dz++)
-                            {
-                                int xx = x + dx, zz = z + dz;
-                                any = xx >= 0 && zz >= 0 && xx < W && zz < H && c[xx, zz];
-                            }
-                        d[x, z] = any;
-                        if (any)
-                        {
-                            minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
-                            minZ = Math.Min(minZ, z); maxZ = Math.Max(maxZ, z);
-                        }
-                    }
-                if (maxX < 0)
+                SeedRim(m, bands, bandMinZ, x, z0);
+                if (z1 != z0)
                 {
-                    break;
+                    SeedRim(m, bands, bandMinZ, x, z1);
                 }
-                int dzBand = (b - viewBand) * bands.Slot;
-                rects[b] = CellRect.FromLimits(v.minX + minX, v.minZ + minZ + dzBand, v.minX + maxX, v.minZ + maxZ + dzBand);
-                lowest = b;
-                for (int x = 0; x < W; x++)
-                    for (int z = 0; z < H; z++)
-                        c[x, z] = d[x, z] && ABBands.ShowsBelow(grid.TerrainAt(new IntVec3(v.minX + x, 0, v.minZ + z + dzBand)));
             }
-            return lowest;
+            for (int z = z0 + 1; z < z1; z++)
+            {
+                SeedRim(m, bands, bandMinZ, x0, z);
+                if (x1 != x0)
+                {
+                    SeedRim(m, bands, bandMinZ, x1, z);
+                }
+            }
+        }
+
+        private static void SeedRim(Map m, ABBandMap bands, int bandMinZ, int x, int z)
+        {
+            if (SectionLayer_ABMountainCap.IsAtlasRimCell(m, bands, new IntVec3(x, 0, bandMinZ + z)))
+            {
+                cur[z * words + (x >> 6)] |= 1UL << (x & 63);
+                RimSeeds++;
+            }
         }
     }
 }

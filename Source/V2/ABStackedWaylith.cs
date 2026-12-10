@@ -121,7 +121,7 @@ namespace AsAboveSoBelow
         private static void CheckShaders(List<string> missing)
         {
             MethodInfo resolve = AccessTools.Method("Waylith.Rendering.ShaderRegistry:TryResolve");
-            foreach (string name in new[] { ABStacked.LayerShaderName, ABStacked.ViewShaderName, ABStacked.ShadeShaderName, ABStacked.SolidShaderName })
+            foreach (string name in new[] { ABStacked.LayerShaderName, ABStacked.ViewShaderName, ABStacked.ShadeShaderName, ABStacked.SolidShaderName, ABStacked.ClearCornerShaderName })
             {
                 if (DefDatabase<ShaderDef>.GetNamedSilentFail(name) == null)
                 {

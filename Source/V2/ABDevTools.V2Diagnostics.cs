@@ -21,7 +21,7 @@ namespace AsAboveSoBelow
         private static void V2ToggleRockRootFill()
         {
             SectionLayer_ABRockRootFill.Enabled = !SectionLayer_ABRockRootFill.Enabled;
-            string text = SectionLayer_ABRockRootFill.Enabled ? "ON" : "OFF (nothing under rim and wall corners)";
+            string text = SectionLayer_ABRockRootFill.Enabled ? "ON" : "OFF (nothing under wall corners)";
 
             Messages.Message("AB2: rock root fill " + text, MessageTypeDefOf.TaskCompletion, historical: false);
             Find.CurrentMap?.mapDrawer?.RegenerateEverythingNow();
@@ -657,19 +657,14 @@ namespace AsAboveSoBelow
                 }
                 else if (SectionLayer_ABMountainCap.HasAtlasRock(currentMap, intVec))
                 {
-                    stringBuilder.Append("; atlas edge tile ").Append(MaskText(num2)).Append(" in ").Append(SectionLayer_ABMountainCap.CapRockAt(currentMap, intVec)?.defName ?? "null");
+                    stringBuilder.Append("; atlas edge tile ").Append(MaskText(num2)).Append(" in ").Append(SectionLayer_ABMountainCap.CapRockAt(currentMap, intVec)?.defName ?? "null")
+                        .Append(", cleared under it (no solid coverage)");
                 }
                 else
                 {
                     stringBuilder.Append(surface == SectionLayer_ABMountainCap.RimSurface.Mass ? "; variant rock sprite (no atlas)" : "; no lip (rock has no atlas)");
                 }
                 stringBuilder.AppendLine();
-
-                if (SectionLayer_ABRockRootFill.TryLedgeGroundUnder(currentMap, aBBandMap, terrainGrid, intVec, out var def, out var sample, out int drop))
-                {
-                    intVec2 = sample;
-                    stringBuilder.Append("  rootFill under rim: ground=").Append(def.defName).Append(" from ").Append(intVec2.ToString()).Append(drop > 0 ? " (drop tone)" : "").AppendLine();
-                }
             }
 
             if ((edifice?.def.mineable ?? false) & flag)

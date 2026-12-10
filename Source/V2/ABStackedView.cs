@@ -71,6 +71,9 @@ namespace AsAboveSoBelow
 
         public const string SolidMaterialName = "ABStackedSolid";
 
+        /// <summary>The cap's clear square under atlas rim tiles (SectionLayer_ABMountainCap).</summary>
+        public const string ClearCornerMaterialName = "ABClearCorner";
+
         private const BindingFlags AnyMember = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
 
         /// <summary>The frame slots of this session's renderer (frames in flight); 0 before
@@ -365,6 +368,16 @@ namespace AsAboveSoBelow
                     pipelineState = pipelineState with
                     {
                         Blend = new BlendState(true, BlendFactor.Zero, BlendFactor.One, BlendOp.Add, BlendFactor.One, BlendFactor.Zero, BlendOp.Add),
+                    };
+                    ScopedPipelines++;
+                    return;
+                }
+                if (mat != null && mat.DebugName == ClearCornerMaterialName)
+                {
+                    // Colour and alpha replaced by the draw's own.
+                    pipelineState = pipelineState with
+                    {
+                        Blend = new BlendState(true, BlendFactor.One, BlendFactor.Zero, BlendOp.Add, BlendFactor.One, BlendFactor.Zero, BlendOp.Add),
                     };
                     ScopedPipelines++;
                     return;

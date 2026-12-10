@@ -61,6 +61,7 @@ namespace AsAboveSoBelow
         public const string ViewShaderName = "AB_StackedView";
         public const string ShadeShaderName = "AB_StackedShade";
         public const string SolidShaderName = "AB_StackedSolid";
+        public const string ClearCornerShaderName = "AB_ClearCorner";
 
         private static readonly Material[] layerMats = new Material[ABStackedWaylith.MaxFloors];
         private static readonly Material[] viewMats = new Material[ABStackedWaylith.MaxSlots];
@@ -367,6 +368,7 @@ namespace AsAboveSoBelow
                 return;
             }
             long start = Stopwatch.GetTimestamp();
+            SectionLayer_ABMountainCap.SetClearShade(DropShadow && DebugViewSettings.drawShadows ? SectionLayer_ABStackedShade.ShadowStrength : 0f);
             int slot = bands.Slot;
             Vector3 camPos = main.transform.position;
             float halfH = main.orthographicSize;
