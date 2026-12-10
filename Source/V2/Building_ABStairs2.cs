@@ -434,8 +434,8 @@ namespace AsAboveSoBelow
                 cps[i]?.counterparts.Remove(this);
             }
             base.DeSpawn(mode);
-            // A shaft is one structure: destroying any member collapses all of it. The
-            // latch stops each cascading DeSpawn from re-entering the collapse.
+            // A link is one structure: destroying any end takes its counterparts with it (every
+            // member of a shaft). The latch stops each cascading DeSpawn from re-entering.
             if (collapsingShaft)
             {
                 return;
@@ -443,14 +443,9 @@ namespace AsAboveSoBelow
             collapsingShaft = true;
             try
             {
-                // A counterpart goes with this end when this is a shaft (the whole structure
-                // collapses) or when no other live link still uses it, so taking down one link
-                // never removes an end another link stands on.
-                bool shaft = LinksAllLevels;
                 for (int i = 0; i < cps.Count; i++)
                 {
-                    if (cps[i] != null && cps[i].Spawned
-                        && (shaft || !ABLinkLanding.HasLiveCounterpart(cps[i], this)))
+                    if (cps[i] != null && cps[i].Spawned)
                     {
                         cps[i].Destroy(DestroyMode.Vanish);
                     }
