@@ -2537,7 +2537,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             s.TryUpdate(CellRect.WholeMap(map));
     }
 
-    /// <summary>Two rocks on one mountain top: an interior cell of the soil block's mass set to marble is drawn by
+    /// <summary>Two rocks on one mountain top: an interior cell of the soil block's mass set to marble (granite when the map's rock is marble) is drawn by
     /// vanilla in marble's rough stone, the interior cell two south of it keeps its own rock's, and vanilla's terrain
     /// layer blends them at their border: the rock with the higher render precedence fades onto the cell between.
     /// Restores the cell after.</summary>
@@ -2548,10 +2548,13 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         IntVec3 north = Up(map, new IntVec3(Soil.minX - 1, 0, Soil.minZ + 4)), south = Up(map, new IntVec3(Soil.minX - 1, 0, Soil.minZ + 2));
         IntVec3 mid = north + IntVec3.South;
         ThingDef own = RT.RockOf(tg.TerrainAt(south)) ?? RT.DefaultRock(map);
+        // "marble" is the other rock: marble, or granite when the map's own rock is marble (an unpinned world).
+        if (own == marble)
+            marble = ThingDefOf.Granite;
         TerrainDef marbleTop = marble != null ? RT.MountainTopOf(marble) : null;
         bool fixture = own != null && marble != null && own != marble && marbleTop != null && RT.RockOf(marbleTop) == marble
             && RT.IsMountainTop(tg.TerrainAt(north)) && tg.TerrainAt(mid) == tg.TerrainAt(south);
-        c.Check("the fixture has a per-rock marble mountain top and a mass of another rock", fixture,
+        c.Check("the fixture has a per-rock mountain top of a second rock beside a mass of another rock", fixture,
             new { own = own?.defName, marbleTop = marbleTop?.defName, north = tg.TerrainAt(north)?.defName });
         if (!fixture)
             return;
@@ -2562,6 +2565,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             TerrainDef ownTop = tg.TerrainAt(south);
             Material marbleMat = tg.GetMaterial(marbleTop, false, null), ownMat = tg.GetMaterial(ownTop, false, null);
             Material marbleRough = tg.GetMaterial(marble.building.naturalTerrain, false, null);
+            c.Event("two-rocks-pair", new { own = own.defName, other = marble.defName });
             List<Material> Terrain(IntVec3 x) => LayerMaterialsIn(map, typeof(SectionLayer_Terrain), x);
             List<Material> n = Terrain(north), s = Terrain(south), m = Terrain(mid), nCap = CapMaterialsIn(map, north);
             bool own2 = n.Contains(marbleMat) && marbleMat.mainTexture == marbleRough.mainTexture && marbleMat.color == marbleRough.color
