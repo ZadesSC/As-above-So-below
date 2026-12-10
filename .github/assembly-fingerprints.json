@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "bd89e5bf25289b616953c969e9ab11123bb0197418d94b6fad01685e5613b3a4",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "44c4fa6cf5e9d90c2a07b7d3b430c37dfb9ad3663aca03c946dec05ed1d2bc4b",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -165,7 +165,7 @@
     "Source/V2/ABPathBandScope.cs": "28d6aa420d6948b956698bf620e4a07f23cead09ecfba20ec5ee5c87fa531106",
     "Source/V2/ABPathLine.cs": "a0ad78e932222c6e46a718cb3427268aff58a23cb931a8969fbb8d25c806fb9a",
     "Source/V2/ABPerfProbe.cs": "a8ff4ac944e3c60090ce780bd058a4a114051d176f1b530d4e94e1012150a310",
-    "Source/V2/ABPlannedLanding.cs": "7bb7137c28f3409e165e05088a1dee07758ee659ee08ef1ae34e3ac775b51cf7",
+    "Source/V2/ABPlannedLanding.cs": "ba7b0826058289330689bf826d5f7c4607af95f657a0dd610fd00cd248c8a174",
     "Source/V2/ABPodDescent.cs": "edaeadedb66e0fd905acd7e323edab335b042df7671ad522f7ed2204f98e91d8",
     "Source/V2/ABPollutionCount.cs": "f32de0f96aa8d325247b60e6a8b20af8e859e13e1097d3f5946db545c1f87350",
     "Source/V2/ABPowerBandScope.cs": "f5db80a8f4f7d5ab635140e92a04fb30a34e67c9a66999cc5859cb05f7b3474b",
@@ -206,8 +206,8 @@
     "Source/V2/ABWormhole.cs": "35e7381f76e22eca1c491bf51e5d60e6397b5a91cbd39c1a264a813a8516ed7a",
     "Source/V2/ABWormholePather.cs": "81e609e5176f03eb9d57eafb0d0ca8f78fdfe26db5b0991ddeadf9431d5a7a5f",
     "Source/V2/Building_ABAnchor.cs": "f306054db2927075bc5ea1bf9615e5e5345f1497226769968a8c4864bea256e4",
-    "Source/V2/Building_ABColumn.cs": "f6d4bbfe872bce51b97528ef227833c29536a8531fe0bef47682583532df6643",
-    "Source/V2/Building_ABStairs2.cs": "4046b7f9f900328fcea9ba4c3bac9ba5002ba31a649427bc98e8ef1ec7faeb1e",
+    "Source/V2/Building_ABColumn.cs": "2b990456c0a0a24ec68139fc4e9d512e42ad70211786bca2a6be3b707a6c398d",
+    "Source/V2/Building_ABStairs2.cs": "d135f6217c54421f564749b150ae311211d7927c3f845731807bf2cff89c3682",
     "Source/V2/NativePortals/ABNativePortalKernel.cs": "ef8d342025a086093a40f6fd307aa34e03816dcc25fb72818afb4bc584d26ee1",
     "Source/V2/NativePortals/ABNativePortals.cs": "cc2fe0da691e4579af95d1c3929b5f1f9f3c34cce6df67516d08f0bfd3ae13ee",
     "Source/V2/Patch_ABLinkLanding.cs": "6d8e76da7a679257f9027f9f89fbe749a957c32f79589071aacce98158dd2d85",
@@ -231,7 +231,7 @@
     "Source/V2/Patch_Translate_ABSurfaceCentre.cs": "843b54411230404b70acd4ad42e4cd07a23e554be9ed38a023145a550b0da0a8",
     "Source/V2/Patch_WorldCameraDriver_ABBandParallax.cs": "ed6173aeb18fbc4740e4cd92bbb6dde85bc72f16ba40ea3419e71731b3b17594",
     "Source/V2/PlaceWorker_ABLinkApproach.cs": "2a5d35727bb69715ae4af0d3cc942f44d491ac51f6ff3adf2bd756adaec371f1",
-    "Source/V2/SectionLayer_ABMountainCap.cs": "8971d874a4801bf4a40f27847f8b9ff2faa4f315f8408ae6796fddaddab71079",
+    "Source/V2/SectionLayer_ABMountainCap.cs": "1209acf9e0d305ed0e638dce0d5fa45af606b3636c740fe7c89f0676a22a8280",
     "Source/V2/SectionLayer_ABRockRootFill.cs": "ba4e4682caef3c59611a8a7173f4c3f2cd7924b7f72f3bdfd4a26535845398ff",
     "Source/V2/SectionLayer_ABStackedShade.cs": "271bf391004ec372c9632232db685d012933eb7833e3f3866293531518a5d863",
     "Source/V2/SectionLayer_ABStackedSolid.cs": "ce4f26592c15f7d27db5f54688deadb4547dda9979a3f47ba9879379645d03de",
