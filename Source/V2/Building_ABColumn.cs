@@ -33,9 +33,6 @@ namespace AsAboveSoBelow
         /// deliberately disconnected everything does not get re-connected on load (rule 8).</summary>
         private bool autoEnabled;
 
-        /// <summary>Saved ownership for roofs placed by older versions of the mod.</summary>
-        private bool roofPlaced;
-
         public ABColumnType ColumnType =>
             def.GetModExtension<ABColumnTypeExt>()?.columnType ?? ABColumnType.Pipe;
 
@@ -180,7 +177,6 @@ namespace AsAboveSoBelow
             Map map = Map;
             IntVec3 cell = Position;
             RemoveCarriers(map);
-            RemoveLegacyRoof(map);
             base.DeSpawn(mode);
             // After base.DeSpawn so this column no longer counts as the edge's owner.
             NotifyEdges(map, cell, enabled, false);
@@ -191,7 +187,6 @@ namespace AsAboveSoBelow
             base.ExposeData();
             Scribe_Collections.Look(ref enabled, "AB_enabledNetworks", LookMode.Value);
             Scribe_Values.Look(ref autoEnabled, "AB_autoEnabled");
-            Scribe_Values.Look(ref roofPlaced, "AB_roofPlaced");
             if (Scribe.mode == LoadSaveMode.PostLoadInit && enabled == null)
             {
                 enabled = new List<string>();
@@ -316,8 +311,6 @@ namespace AsAboveSoBelow
                 sb.AppendLine("    " + col.def.defName + " at " + col.Position
                     + "  band=" + (bands != null && bands.Banded ? bands.BandOf(col.Position).ToString() : "UNBANDED MAP")
                     + "  type=" + col.ColumnType);
-                sb.AppendLine("        roof:    placedByUs=" + col.roofPlaced
-                    + "  now=" + (map.roofGrid.RoofAt(col.Position)?.defName ?? "none"));
                 sb.AppendLine("        upCell:  " + (hasUp
                     ? up.ToString() + "  terrain=" + (map.terrainGrid.TerrainAt(up)?.defName ?? "?")
                     : "NONE - top band, gutter, or off map. Nothing can be carried up."));
@@ -343,22 +336,6 @@ namespace AsAboveSoBelow
                 }
             }
             return found == 0 ? "    (no columns built on this map)" : sb.ToString().TrimEnd();
-        }
-
-        // ---------------------------------------------------------------------- roof
-
-        // Preserve the old cleanup rule for saved columns with the ownership flag.
-        private void RemoveLegacyRoof(Map map)
-        {
-            if (map == null || !roofPlaced)
-            {
-                return;
-            }
-            if (map.roofGrid.RoofAt(Position) == RoofDefOf.RoofConstructed)
-            {
-                map.roofGrid.SetRoof(Position, null);
-            }
-            roofPlaced = false;
         }
 
         // ------------------------------------------------------------------ carriers
