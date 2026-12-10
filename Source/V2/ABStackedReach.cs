@@ -242,58 +242,5 @@ namespace AsAboveSoBelow
                 RimSeeds++;
             }
         }
-
-        /// <summary>The slow, obvious answer, for checking <see cref="Compute"/> in the probe:
-        /// per band, whether any cell in the view is reached, with the same one-cell widening.</summary>
-        public static int Slow(Map m, ABBandMap bands, int viewBand, CellRect view, CellRect[] rects)
-        {
-            CellRect top = bands.RectOfBand(viewBand);
-            CellRect v = view;
-            v.ClipInsideRect(top);
-            int W = v.Width, H = v.Height;
-            if (W <= 0 || H <= 0)
-            {
-                return viewBand;
-            }
-            bool[,] c = new bool[W, H];
-            TerrainGrid grid = m.terrainGrid;
-            for (int x = 0; x < W; x++)
-                for (int z = 0; z < H; z++)
-                    c[x, z] = ABBands.ShowsBelow(grid.TerrainAt(new IntVec3(v.minX + x, 0, v.minZ + z)));
-            int lowest = viewBand;
-            for (int b = viewBand - 1; b >= 0; b--)
-            {
-                bool[,] d = new bool[W, H];
-                int minX = int.MaxValue, maxX = -1, minZ = int.MaxValue, maxZ = -1;
-                for (int x = 0; x < W; x++)
-                    for (int z = 0; z < H; z++)
-                    {
-                        bool any = false;
-                        for (int dx = -1; dx <= 1 && !any; dx++)
-                            for (int dz = -1; dz <= 1 && !any; dz++)
-                            {
-                                int xx = x + dx, zz = z + dz;
-                                any = xx >= 0 && zz >= 0 && xx < W && zz < H && c[xx, zz];
-                            }
-                        d[x, z] = any;
-                        if (any)
-                        {
-                            minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
-                            minZ = Math.Min(minZ, z); maxZ = Math.Max(maxZ, z);
-                        }
-                    }
-                if (maxX < 0)
-                {
-                    break;
-                }
-                int dzBand = (b - viewBand) * bands.Slot;
-                rects[b] = CellRect.FromLimits(v.minX + minX, v.minZ + minZ + dzBand, v.minX + maxX, v.minZ + maxZ + dzBand);
-                lowest = b;
-                for (int x = 0; x < W; x++)
-                    for (int z = 0; z < H; z++)
-                        c[x, z] = d[x, z] && ABBands.ShowsBelow(grid.TerrainAt(new IntVec3(v.minX + x, 0, v.minZ + z + dzBand)));
-            }
-            return lowest;
-        }
     }
 }
