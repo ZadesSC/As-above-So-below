@@ -52,7 +52,7 @@ namespace AsAboveSoBelow
                         if (x <= rect.maxX)
                         {
                             IntVec3 c = new IntVec3(x, 0, z);
-                            solid = !bands.InGutter(c) && !ABBands.ShowsBelow(grid.TerrainAt(c));
+                            solid = ABBands.IsSolid(bands, grid, c);
                         }
                         if (solid)
                         {

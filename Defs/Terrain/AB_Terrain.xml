@@ -8,7 +8,10 @@
     <texturePath>Terrain/AB_OpenAir</texturePath>
     <dontRender>true</dontRender>
     <edgeType>Hard</edgeType>
-    <renderPrecedence>15</renderPrecedence>
+    <!-- 400, the top of vanilla's range: vanilla's terrain layer fades a neighbour onto a cell
+         only when the neighbour's precedence is at least the cell's, so no natural terrain fades
+         out past an upper floor's edge onto open air. -->
+    <renderPrecedence>400</renderPrecedence>
     <layerable>false</layerable>
     <passability>Impassable</passability>
     <avoidWander>true</avoidWander>
@@ -42,17 +45,23 @@
   </TerrainDef>
 
   <!-- Above a thin rock roof (#68). Same walkability, buildability and affordances as
-       AB_RoofSurface. It reuses the mountain top texture until it gets its own (#119).
+       AB_RoofSurface.
        Generic: ABRockTops generates a per-rock copy (AB_ThinRockRooftop_<rock>) from this
-       def for every natural rock. A cell holding the generic def shows the map's default rock. -->
+       def for every natural rock, with that rock's rough stone look. This def's own look is
+       plain grey rough stone. -->
   <TerrainDef Class="AsAboveSoBelow.ABRockTopTerrainDef">
     <defName>AB_ThinRockRooftop</defName>
     <topKind>ThinRockRooftop</topKind>
     <label>thin rock rooftop</label>
     <description>The bare stone top of a thin rock roof on the level below. Sturdy enough to walk on and build on.</description>
-    <texturePath>Terrain/AB_MountainTop</texturePath>
-    <edgeType>Hard</edgeType>
+    <texturePath>Terrain/Surfaces/RoughStone</texturePath>
+    <color>(0.5, 0.5, 0.5)</color>
+    <edgeType>FadeRough</edgeType>
     <renderPrecedence>229</renderPrecedence>
+    <scatterType>Rocky</scatterType>
+    <pollutedTexturePath>Terrain/Surfaces/RoughStonePolluted</pollutedTexturePath>
+    <pollutionOverlayTexturePath>Terrain/Surfaces/RoughStonePollutionOverlay</pollutionOverlayTexturePath>
+    <pollutionShaderType>TerrainFadeRoughLinearAdd</pollutionShaderType>
     <layerable>false</layerable>
     <passability>Standable</passability>
     <pathCost>1</pathCost>
@@ -77,16 +86,13 @@
     <description>The narrow top of a wall on the level below. Too narrow to walk along, but solid enough to build on - stack another wall here to raise the structure.</description>
     <!-- dontRender, exactly like AB_OpenAir, and for the same reason: the top of a wall
          seen from the level above IS the wall, so this cell must show the building below
-         rather than paint over it. Two earlier attempts both painted something here and
-         both looked broken - Terrain/AB_MountainTop (near-black, because the mountain-cap
-         layer shades it) gave an opaque black slab, and a tinted floor tile gave a flat
-         grey square where a wooden wall should be. The terrain exists purely to carry
-         passability and affordance; ABBands.ShowsBelow lets the see-below renderer draw
-         straight through it. -->
+         rather than paint over it. The terrain carries passability and affordance;
+         ABBands.ShowsBelow marks it see-through, so the floor below shows through it. -->
     <texturePath>Terrain/AB_OpenAir</texturePath>
     <dontRender>true</dontRender>
     <edgeType>Hard</edgeType>
-    <renderPrecedence>232</renderPrecedence>
+    <!-- Same as AB_OpenAir: at 400 no ground beside it (soil, sand, gravel) fades onto the wall. -->
+    <renderPrecedence>400</renderPrecedence>
     <layerable>false</layerable>
     <passability>Impassable</passability>
     <fertility>0</fertility>
@@ -103,15 +109,21 @@
   </TerrainDef>
 
   <!-- Generic: ABRockTops generates a per-rock copy (AB_MountainTop_<rock>) from this def
-       for every natural rock. A cell holding the generic def shows the map's default rock. -->
+       for every natural rock, with that rock's rough stone look. This def's own look is
+       plain grey rough stone. -->
   <TerrainDef Class="AsAboveSoBelow.ABRockTopTerrainDef">
     <defName>AB_MountainTop</defName>
     <topKind>MountainTop</topKind>
     <label>mountain top</label>
     <description>The unbroken top of the mountain mass below. Bare, dark stone; nothing grows up here, but floors can be laid over it.</description>
-    <texturePath>Terrain/AB_MountainTop</texturePath>
-    <edgeType>Hard</edgeType>
+    <texturePath>Terrain/Surfaces/RoughStone</texturePath>
+    <color>(0.5, 0.5, 0.5)</color>
+    <edgeType>FadeRough</edgeType>
     <renderPrecedence>231</renderPrecedence>
+    <scatterType>Rocky</scatterType>
+    <pollutedTexturePath>Terrain/Surfaces/RoughStonePolluted</pollutedTexturePath>
+    <pollutionOverlayTexturePath>Terrain/Surfaces/RoughStonePollutionOverlay</pollutionOverlayTexturePath>
+    <pollutionShaderType>TerrainFadeRoughLinearAdd</pollutionShaderType>
     <layerable>false</layerable>
     <passability>Standable</passability>
     <pathCost>2</pathCost>
