@@ -6,13 +6,14 @@ using Verse;
 namespace AsAboveSoBelow
 {
     /// <summary>
-    /// The rim art (SectionLayer_ABMountainCap, SectionLayer_ABRockRootFill) reads cells up to
-    /// <see cref="RimReach"/> away on its own floor, and the root fill the floor below them.
-    /// Vanilla dirties only the sections of a changed cell and its neighbours, so a terrain,
-    /// building, fog or roof change is sent, with a flag (AB_StackedRim) only that art and
-    /// SectionLayer_ABStackedSolid listen to, to every
-    /// section within reach of the cell on its own floor and of its column on every floor above
-    /// that can see it.
+    /// Vanilla dirties only the sections of a changed cell and its neighbours. Two kinds of art
+    /// read further, so a terrain, building, fog or roof change is also sent:
+    ///  - on its own floor, to every section within <see cref="RimReach"/> of the cell, with
+    ///    AB_StackedRim (SectionLayer_ABMountainCap, SectionLayer_ABStackedSolid and
+    ///    SectionLayer_ABRockRootFill listen);
+    ///  - on every floor above that can see it, to the sections within reach of its column,
+    ///    with AB_StackedBelow. Only SectionLayer_ABRockRootFill reads a floor below: the ground
+    ///    under a rock wall's corners, seen through an open neighbour.
     /// </summary>
     [HarmonyPatch(typeof(MapDrawer), nameof(MapDrawer.MapMeshDirty),
         new Type[] { typeof(IntVec3), typeof(ulong), typeof(bool), typeof(bool) })]
@@ -23,9 +24,9 @@ namespace AsAboveSoBelow
 
         private static bool sending;
 
-        /// <summary>How far from a cell the rim art reads: a ledge cell samples its eight
-        /// neighbours' columns, and the rim's fades ask whether a neighbour is a rim tile, which
-        /// reads that neighbour's neighbours.</summary>
+        /// <summary>How far from a cell the rim art reads: the rim's fades ask whether a neighbour
+        /// is a rim tile, which reads that neighbour's neighbours, and a rock wall's corners read
+        /// its eight neighbours' columns.</summary>
         private const int RimReach = 2;
 
         public static int StackedMirrors;
@@ -72,7 +73,7 @@ namespace AsAboveSoBelow
             {
                 if (fromBand > bands.surfaceBand)
                 {
-                    DirtyAround(map, bands, loc, fromBand);
+                    DirtyAround(map, bands, loc, fromBand, (ulong)ABDefOf.AB_StackedRim);
                 }
                 for (int b = fromBand + 1; b < bands.bandCount; b++)
                 {
@@ -81,7 +82,7 @@ namespace AsAboveSoBelow
                     {
                         break;
                     }
-                    DirtyAround(map, bands, above, b);
+                    DirtyAround(map, bands, above, b, (ulong)ABDefOf.AB_StackedBelow);
                     StackedMirrors++;
                     // Floors further up see this cell only through open air here.
                     if (!AnyOpenAround(map, bands, above))
@@ -99,9 +100,8 @@ namespace AsAboveSoBelow
         /// <summary>Every section within <see cref="RimReach"/> of <paramref name="c"/> on its
         /// floor. A custom flag dirties only the cell's own section, so each section the reach
         /// touches is named: the rect's corners cover them all.</summary>
-        private static void DirtyAround(Map map, ABBandMap bands, IntVec3 c, int band)
+        private static void DirtyAround(Map map, ABBandMap bands, IntVec3 c, int band, ulong flag)
         {
-            ulong flag = (ulong)ABDefOf.AB_StackedRim;
             CellRect r = CellRect.CenteredOn(c, RimReach).ClipInsideMap(map).ClipInsideRect(bands.RectOfBand(band));
             map.mapDrawer.MapMeshDirty(new IntVec3(r.minX, 0, r.minZ), flag);
             map.mapDrawer.MapMeshDirty(new IntVec3(r.minX, 0, r.maxZ), flag);
@@ -110,7 +110,7 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>Whether any cell of the 3x3 around <paramref name="c"/> shows the floor
-        /// below. The rim art samples neighbours, so an opaque cell next to an open one still
+        /// below. The root fill samples neighbours, so an opaque cell next to an open one still
         /// passes the change up.</summary>
         private static bool AnyOpenAround(Map map, ABBandMap bands, IntVec3 c)
         {

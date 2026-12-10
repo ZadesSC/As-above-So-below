@@ -43,9 +43,14 @@ namespace AsAboveSoBelow
         /// cells away, in a neighbouring section, moves the drop shadow.</summary>
         public static MapMeshFlagDef AB_StackedShade;
 
-        /// <summary>With stacked rendering, a change below that the rim art above can see
-        /// (Patch_MapDrawer_ABStackedRimSignal). Only the rim layers listen to it.</summary>
+        /// <summary>With stacked rendering, a change up to two cells away on the same floor, in
+        /// another section (Patch_MapDrawer_ABStackedRimSignal). The rim layers and the stacked
+        /// solid pass listen to it.</summary>
         public static MapMeshFlagDef AB_StackedRim;
+
+        /// <summary>With stacked rendering, a change on a floor below that a floor above can see
+        /// (Patch_MapDrawer_ABStackedRimSignal). Only the rock root fill listens to it.</summary>
+        public static MapMeshFlagDef AB_StackedBelow;
 
         static ABDefOf()
         {
