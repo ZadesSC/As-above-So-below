@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using RimWorld;
 using UnityEngine;
@@ -14,11 +15,39 @@ namespace AsAboveSoBelow
     // Odyssey's grav engine footprint outline (SubstructureGrid.DrawSubstructureFootprint) is
     // left untagged on purpose: it stays visible from the floors above.
 
-    /// <summary>Cell designation icons, drawn as one instanced batch per def for the whole map.
-    /// Vanilla draws thing designations only inside the viewed rect.</summary>
+    /// <summary>Designations. Batched cell designations are drawn as one instanced batch per def
+    /// for the whole map, so their icons are tagged. Every other designation is drawn only inside
+    /// the view rect grown by 3 cells; on a banded map that grown rect is kept to the viewed
+    /// floor's rows, as across the 2-row gutter it reaches the top row of the floor below, whose
+    /// marks would land past the viewed floor's south edge and in that floor's image.</summary>
     [HarmonyPatch(typeof(DesignationManager), nameof(DesignationManager.DrawDesignations))]
     public static class Patch_DesignationManager_ABStackedViewOnly
     {
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> code)
+        {
+            MethodInfo expanded = AccessTools.Method(typeof(CellRect), nameof(CellRect.ExpandedBy), new[] { typeof(int) });
+            MethodInfo clip = AccessTools.Method(typeof(Patch_DesignationManager_ABStackedViewOnly), nameof(ViewedFloorOnly));
+            foreach (CodeInstruction ins in code)
+            {
+                yield return ins;
+                if (ins.Calls(expanded))
+                {
+                    yield return new CodeInstruction(OpCodes.Call, clip);
+                }
+            }
+        }
+
+        private static CellRect ViewedFloorOnly(CellRect rect)
+        {
+            Map map = Find.CurrentMap;
+            ABBandMap bands = ABBands.CompOf(map);
+            if (bands == null || !bands.Banded)
+            {
+                return rect;
+            }
+            return rect.ClipInsideRect(bands.RectOfBand(ABBandView.CurrentBand(map)));
+        }
+
         private static void Prefix()
         {
             if (!ABStacked.On)
@@ -28,7 +57,7 @@ namespace AsAboveSoBelow
             List<DesignationDef> defs = DefDatabase<DesignationDef>.AllDefsListForReading;
             for (int i = 0; i < defs.Count; i++)
             {
-                if (defs[i].targetType == TargetType.Cell)
+                if (defs[i].targetType == TargetType.Cell && defs[i].shouldBatchDraw)
                 {
                     ABStackedWaylith.ViewOnly(defs[i].iconMat);
                 }
@@ -60,6 +89,7 @@ namespace AsAboveSoBelow
         }
     }
 
+    [StaticConstructorOnStartup]
     [HarmonyPatch(typeof(DrawBatch), nameof(DrawBatch.Flush))]
     public static class Patch_DrawBatch_ABStackedViewOnly
     {
@@ -126,6 +156,7 @@ namespace AsAboveSoBelow
 
     /// <summary>Odyssey's vacuum warning icons, drawn with the vacuum overlay as one instanced
     /// batch for the whole map.</summary>
+    [StaticConstructorOnStartup]
     [HarmonyPatch(typeof(VacuumComponent), nameof(VacuumComponent.MapComponentDraw))]
     public static class Patch_VacuumComponent_ABStackedViewOnly
     {
