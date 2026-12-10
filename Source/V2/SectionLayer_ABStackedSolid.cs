@@ -21,9 +21,10 @@ namespace AsAboveSoBelow
     {
         public SectionLayer_ABStackedSolid(Section section) : base(section)
         {
-            // The cap's flags, so the cells it clears and the cells left out here change together.
+            // IsAtlasRimCell reads only the cell and cells next to it, and vanilla dirties a
+            // changed cell's neighbouring sections for these flags.
             relevantChangeTypes = (ulong)MapMeshFlagDefOf.Terrain | (ulong)MapMeshFlagDefOf.Buildings
-                | (ulong)MapMeshFlagDefOf.FogOfWar | (ulong)ABDefOf.AB_StackedRim;
+                | (ulong)MapMeshFlagDefOf.FogOfWar;
         }
 
         public override bool Visible => ABStacked.On;

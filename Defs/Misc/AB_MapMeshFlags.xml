@@ -8,8 +8,8 @@
   </MapMeshFlagDef>
 
   <!-- With stacked rendering, a change up to two cells away on the same floor, in another
-       section. Sent by Patch_MapDrawer_ABStackedRimSignal; SectionLayer_ABMountainCap,
-       SectionLayer_ABStackedSolid and SectionLayer_ABRockRootFill listen. -->
+       section. Sent by Patch_MapDrawer_ABStackedRimSignal; SectionLayer_ABMountainCap and
+       SectionLayer_ABRockRootFill listen. -->
   <MapMeshFlagDef>
     <defName>AB_StackedRim</defName>
   </MapMeshFlagDef>

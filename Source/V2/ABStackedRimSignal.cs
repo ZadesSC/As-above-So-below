@@ -9,8 +9,7 @@ namespace AsAboveSoBelow
     /// Vanilla dirties only the sections of a changed cell and its neighbours. Two kinds of art
     /// read further, so a terrain, building, fog or roof change is also sent:
     ///  - on its own floor, to every section within <see cref="RimReach"/> of the cell, with
-    ///    AB_StackedRim (SectionLayer_ABMountainCap, SectionLayer_ABStackedSolid and
-    ///    SectionLayer_ABRockRootFill listen);
+    ///    AB_StackedRim (SectionLayer_ABMountainCap and SectionLayer_ABRockRootFill listen);
     ///  - on every floor above that can see it, to the sections within reach of its column,
     ///    with AB_StackedBelow. Only SectionLayer_ABRockRootFill reads a floor below: the ground
     ///    under a rock wall's corners, seen through an open neighbour.

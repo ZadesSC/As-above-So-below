@@ -44,8 +44,8 @@ namespace AsAboveSoBelow
         public static MapMeshFlagDef AB_StackedShade;
 
         /// <summary>With stacked rendering, a change up to two cells away on the same floor, in
-        /// another section (Patch_MapDrawer_ABStackedRimSignal). The rim layers and the stacked
-        /// solid pass listen to it.</summary>
+        /// another section (Patch_MapDrawer_ABStackedRimSignal). The mountain cap and the rock root
+        /// fill listen to it.</summary>
         public static MapMeshFlagDef AB_StackedRim;
 
         /// <summary>With stacked rendering, a change on a floor below that a floor above can see
