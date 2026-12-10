@@ -1077,7 +1077,7 @@ public sealed class ThinRoofRebuildScenario : Rwtf.Scenario
 //                              hashes and the count of each per-rock top on the map must hold. Saves key terrain by
 //                              short hash, so a reset hash breaks the save. Before the hot reload, Setup also gives
 //                              one rock's rough stone a tint def, the Cutout shader and a _Cutoff parameter; Assert
-//                              checks that rock's rebuilt tops carry them (own parameter list, same material colour,
+//                              checks that rock's rebuilt tops carry them (own parameter list; material tint,
 //                              shader and cutoff), then puts the defs back. Same fixture and parameters as
 //                              aasb.mountain-rim.
 public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
@@ -1196,22 +1196,26 @@ public sealed class RockTopsHotReloadScenario : Rwtf.Scenario
         {
             ThingDef rock = RT.RockOf(marked);
             var tops = new[] { RT.MountainTopOf(rock), RT.ThinOf(rock) };
-            Material roughMat = lookRough.graphic?.MatSingle;
-            var looks = tops.Select(t => new
+            // Vanilla keeps the rough stone's old material through the hot reload, so the tops' materials are compared
+            // with the tint, shader and parameter themselves.
+            bool Near(Color a, Color b) => Mathf.Abs(a.r - b.r) < 0.01f && Mathf.Abs(a.g - b.g) < 0.01f && Mathf.Abs(a.b - b.b) < 0.01f;
+            var looks = tops.Select(t =>
             {
-                top = t.defName, colorDef = t.colorDef?.defName, shader = t.customShader?.defName,
-                parameters = t.customShaderParameters?.Count ?? 0, ownList = t.customShaderParameters != lookRough.customShaderParameters,
-                sameParameter = t.customShaderParameters?.FirstOrDefault() == lookRough.customShaderParameters?.FirstOrDefault(),
-                matColor = t.graphic?.MatSingle?.color.ToString(), matShader = t.graphic?.MatSingle?.shader?.name,
-                cutoff = t.graphic?.MatSingle != null && t.graphic.MatSingle.HasProperty("_Cutoff") ? t.graphic.MatSingle.GetFloat("_Cutoff") : -1f,
-                ok = t.colorDef == lookColor && t.customShader == ShaderTypeDefOf.Cutout && t.customShaderParameters?.Count == 1
-                    && t.customShaderParameters != lookRough.customShaderParameters
-                    && t.customShaderParameters[0] == lookRough.customShaderParameters[0]
-                    && roughMat != null && t.graphic?.MatSingle != null && t.graphic.MatSingle.color == roughMat.color
-                    && t.graphic.MatSingle.shader == roughMat.shader && Mathf.Approximately(t.graphic.MatSingle.GetFloat("_Cutoff"), 0.375f),
+                Material mat = t.graphic?.MatSingle;
+                return new
+                {
+                    top = t.defName, colorDef = t.colorDef?.defName, shader = t.customShader?.defName,
+                    parameters = t.customShaderParameters?.Count ?? 0, ownList = t.customShaderParameters != lookRough.customShaderParameters,
+                    sameParameter = t.customShaderParameters?.FirstOrDefault() == lookRough.customShaderParameters?.FirstOrDefault(),
+                    matColor = mat?.color.ToString(), matShader = mat?.shader?.name, cutoff = mat != null ? mat.GetFloat("_Cutoff") : -1f,
+                    ok = t.colorDef == lookColor && t.customShader == ShaderTypeDefOf.Cutout && t.customShaderParameters?.Count == 1
+                        && t.customShaderParameters != lookRough.customShaderParameters
+                        && t.customShaderParameters[0] == lookRough.customShaderParameters[0]
+                        && mat != null && lookColor != null && Near(mat.color, lookColor.color) && mat.shader == ShaderTypeDefOf.Cutout.Shader
+                        && Mathf.Approximately(mat.GetFloat("_Cutoff"), 0.375f),
+                };
             }).ToArray();
-            c.Event("hot-reload-rough-look", new { rough = lookRough.defName, color = lookColor?.defName, roughColor = roughMat?.color.ToString(),
-                roughShader = roughMat?.shader?.name, looks });
+            c.Event("hot-reload-rough-look", new { rough = lookRough.defName, color = lookColor?.defName, tint = lookColor?.color.ToString(), looks });
             c.Check("after the hot reload, the rebuilt tops carry their rough stone's tint def, custom shader and shader parameter (own list)",
                 lookColor != null && looks.All(l => l.ok), looks);
             lookRough.colorDef = lookWas.colorDef;
@@ -2612,7 +2616,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
         IntVec3 high = highCells[1], into = high + IntVec3.South, control = into + IntVec3.South * 2;
         var all = lowCells.Concat(highCells).ToList();
         bool fixture = marbleTop != null && RT.RockOf(marbleTop) == marble && RT.RockOf(graniteTop) == granite
-            && highTop.renderPrecedence != lowTop.renderPrecedence && all.All(x => RT.IsMountainTop(tg.TerrainAt(x)));
+            && all.All(x => RT.IsMountainTop(tg.TerrainAt(x)));
         c.Check("the fixture has per-rock granite and marble mountain tops and a mass of mountain top to lay them on", fixture,
             new { graniteTop = graniteTop?.defName, marbleTop = marbleTop?.defName, cells = all.Select(x => tg.TerrainAt(x)?.defName).ToArray() });
         if (!fixture)
@@ -2634,7 +2638,8 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             int fan = CellTriangles(map, typeof(SectionLayer_Terrain), into, x => x == highMat).Count;
             int controlFan = CellTriangles(map, typeof(SectionLayer_Terrain), control, x => x == highMat).Count;
             bool controlSame = tg.TerrainAt(control) == lowTop && tg.TerrainAt(into) == lowTop;
-            bool blend = highMat != lowMat && controlSame && fan > 0 && controlFan == 0;
+            bool higher = highTop.renderPrecedence > lowTop.renderPrecedence;
+            bool blend = highMat != lowMat && higher && controlSame && fan > 0 && controlFan == 0;
             c.Event("two-rocks", new { mapRock = RT.DefaultRock(map)?.defName, high = highTop.defName, low = lowTop.defName,
                 highCell = high.ToString(), into = into.ToString(), control = control.ToString(), distinct = highMat != lowMat,
                 controlSame, fan, controlFan, highPrecedence = highTop.renderPrecedence, lowPrecedence = lowTop.renderPrecedence,
@@ -2642,7 +2647,7 @@ public sealed class EdgeLookScenario : Rwtf.Scenario
             c.Check("a mountain top of two rocks is drawn by vanilla in each cell's own rock's rough stone", own,
                 new { highMats = h.Select(x => x.name).ToArray(), controlMats = k.Select(x => x.name).ToArray() });
             c.Check("vanilla blends two rocks' mountain tops at their border: the higher precedence rock's own material fans onto the lower rock's cell beside it and not onto a cell of the lower rock out of its reach",
-                blend, new { distinct = highMat != lowMat, controlSame, fan, controlFan });
+                blend, new { distinct = highMat != lowMat, higher, controlSame, fan, controlFan });
         }
         finally
         {
