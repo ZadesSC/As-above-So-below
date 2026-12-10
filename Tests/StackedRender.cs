@@ -54,6 +54,10 @@ using Verse.AI.Group;
 //             opening from +1, and show when that floor is viewed. A lit shell's burning wick shows from both.
 //             A stockpile zone is reported only (its section layer is drawn with the floor's other layers).
 //             Runs with the UI on: vanilla draws no area overlay in screenshot mode.
+//   uiseam    Designations on the floor below's top playable row (a hauled chunk, floor paint, building paint),
+//             which vanilla's view rect grown by 3 cells reaches across the 2-row gutter: not drawn past +1's
+//             south edge at close zoom, nor (when the whole band fits on screen, e.g. width=110 unclamp=1)
+//             through an opening over that row; shown when floor 0 is viewed.
 //   glow      Campfires (day and night), sun lamps (day) and standing lamps (night) below an opening are as
 //             bright through it as directly.
 //   colour    Plain, drop shadow, depth dim (0.8 per floor) and a fog edge below an opening, against the direct
@@ -152,6 +156,8 @@ public sealed class StackedFixture : FixtureProvider
     public override void Setup(Context c)
     {
         var settings = ABMod.Settings;
+        // Bands smaller than the map size chooser allows (uiseam's small band).
+        if (c.Parameter("unclamp", "0") == "1") settings.unclampMapSize = true;
         bool old = settings.multiLevel;
         settings.multiLevel = false;
         try
@@ -551,10 +557,15 @@ public sealed class StackedRender : Rwtf.Scenario
         return top >= 25 && air >= 150 && tg.TerrainAt(Up(x, 1)) == ABDefOf.AB_OpenAir;
     }
 
-    void FindSites()
+    void Bands()
     {
         m = c.Map; b = ABBands.CompOf(m); step = IntVec3.North * b.Slot;
         s0 = b.surfaceBand; ups = b.bandCount - 1 - s0;
+    }
+
+    void FindSites()
+    {
+        Bands();
         CellRect surf = b.RectOfBand(s0).ContractedBy(14);
         at = IntVec3.Invalid;
         foreach (IntVec3 x in surf.Cells) if ((x.x + x.z) % 3 == 0 && SiteOk(x)) { at = x; break; }
@@ -671,9 +682,10 @@ public sealed class StackedRender : Rwtf.Scenario
     {
         this.c = c;
         Prefs.PauseOnLoad = false;
-        FindSites();
-        Rendering(true);
         string set = c.Parameter("set", "check");
+        // uiseam on its own runs on a small band, where the other sets' sites need not fit.
+        if (set == "uiseam") Bands(); else FindSites();
+        Rendering(true);
         if (c.Parameter("shade", "1") == "0") ABStacked.DropShadow = false;
         if (c.Parameter("nosunpatch", "0") == "1")
         {
@@ -704,6 +716,7 @@ public sealed class StackedRender : Rwtf.Scenario
         if (set.Contains("shadowfar")) AddShadowFar();
         if (set.Contains("brackets")) AddBrackets();
         if (set.Contains("uimarks")) AddUiMarks();
+        if (set.Contains("uiseam")) AddUiSeam();
         if (set.Contains("water")) AddWater();
         if (set.Contains("corners")) AddCorners();
         if (set.Contains("media")) AddMedia();
@@ -2201,6 +2214,78 @@ public sealed class StackedRender : Rwtf.Scenario
                     Check("bracket-" + w + ": drawn over the thing through the opening", near > 20 && ring <= near / 4, new { near, ring });
                 },
                 post = () => Find.Selector.ClearSelection(),
+            });
+        }
+    }
+
+    // uiseam: see the header.
+    void AddUiSeam()
+    {
+        CellRect lower = b.RectOfBand(s0), upper = b.RectOfBand(s0 + 1);
+        IntVec3 g = new IntVec3(lower.CenterCell.x, 0, lower.maxZ);
+        var cells = new[] { g, g + IntVec3.East * 4, g + IntVec3.East * 8, g + IntVec3.East * 12 };
+        string[] names = { "haul", "paint-floor", "paint-building", "control" };
+        ColorDef paint = DefDatabase<ColorDef>.AllDefsListForReading.OrderByDescending(cd => cd.color.r - cd.color.g - cd.color.b).First();
+        var marks = new List<Designation>();
+        // The whole band on screen (vanilla's zoom reaches about 120 rows) puts the opening over that row in view.
+        bool wide = b.bandHeight <= 110;
+        var views = new List<(string name, int band, IntVec3 centre, float size, int shift, bool shown)>
+        {
+            ("south", s0 + 1, new IntVec3(g.x, 0, upper.minZ), 11f, 0, false),
+            ("direct", s0, g, 11f, 0, true),
+        };
+        if (wide) views.Insert(0, ("opening", s0 + 1, new IntVec3(g.x, 0, upper.minZ + b.bandHeight / 2), b.bandHeight / 2f, 1, false));
+        c.Event("uiseam-views", new { bandHeight = b.bandHeight, wide, row = g.z });
+        bool first = true;
+        foreach (var (view, band, centre, size, shift, shown) in views)
+        {
+            string v = view;
+            int sh = shift;
+            bool sw = shown;
+            StackedPixels.Image off = null;
+            Add(new StackedStep
+            {
+                name = "uiseam-" + v + "-off", band = band, centre = centre, size = size, settle = 70,
+                pre = () =>
+                {
+                    if (!first) return;
+                    first = false;
+                    // Floor 0's top three rows: wood, under open air on +1.
+                    foreach (IntVec3 p in new CellRect(g.x - 3, g.z - 2, 20, 3))
+                        foreach (IntVec3 q in new[] { p, Up(p, 1) })
+                        {
+                            m.roofGrid.SetRoof(q, null);
+                            foreach (Thing t in q.GetThingList(m).ToList()) if (t.def.destroyable) t.Destroy(DestroyMode.Vanish);
+                            m.terrainGrid.SetTerrain(q, q == p ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir);
+                            m.fogGrid.Unfog(q);
+                        }
+                    Thing chunk = Spawn(m, "ChunkGranite", cells[0]);
+                    Thing wall = Spawn(m, "Wall", cells[2], ThingDefOf.WoodLog);
+                    marks.Add(new Designation(chunk, DesignationDefOf.Haul));
+                    marks.Add(new Designation(cells[1], DefDatabase<DesignationDef>.GetNamed("PaintFloor"), paint));
+                    marks.Add(new Designation(wall, DefDatabase<DesignationDef>.GetNamed("PaintBuilding"), paint));
+                },
+                check = img => off = img,
+            });
+            Add(new StackedStep
+            {
+                // The designations throw meta puffs (flecks); they are gone after about two seconds.
+                name = "uiseam-" + v + "-on", band = band, centre = centre, size = size, settle = 230,
+                pre = () => { foreach (Designation d in marks) m.designationManager.AddDesignation(d); },
+                check = img =>
+                {
+                    for (int i = 0; i < cells.Length; i++)
+                    {
+                        int changed = StackedPixels.Diff(off, img, StackedPixels.Cells(CellRect.SingleCell(Up(cells[i], sh)), 0f), 3, out int total, out _);
+                        c.Event("uiseam", new { view = v, mark = names[i], changed, total, rect = Find.CameraDriver.CurrentViewRect.ToString() });
+                        bool compared = total > 0 && changed >= 0;
+                        if (i == 3) Check("uiseam-" + v + ": the unmarked cell does not change", compared && changed == 0, new { changed, total });
+                        else if (sw) Check("uiseam-" + names[i] + ": shows when its own floor is viewed", compared && changed > total / 10, new { changed, total });
+                        else Check("uiseam-" + names[i] + ": a mark on the floor below's top row is not drawn " + (v == "south" ? "past the viewed floor's south edge" : "through the opening"),
+                            compared && changed <= total / 50, new { changed, total });
+                    }
+                },
+                post = () => { foreach (Designation d in marks) m.designationManager.RemoveDesignation(d); },
             });
         }
     }
