@@ -11,8 +11,8 @@ namespace AsAboveSoBelow
     /// V2 labels and overlays for the band below.
     ///
     /// The see-below renderer draws the surface through open air, and click-through lets it
-    /// be ordered around - but it had no LABELS. Pawn names, item stack counts, forbidden
-    /// markers and every other GUI overlay were missing, because vanilla only draws overlays
+    /// be ordered around - but it had no LABELS. Pawn names, item stack counts and every
+    /// other GUI overlay were missing, because vanilla only draws overlays
     /// for things inside the camera's view rect and a thing one band down is 256 cells
     /// outside it.
     ///
@@ -145,9 +145,8 @@ namespace AsAboveSoBelow
                 long perfT0 = ABPerfStats.Now();
                 // Test the COLUMN, not one band's rect. Offsetting the view rect by a single
                 // Slot only ever found things exactly one level down, so from level 2 upward
-                // no below overlay was offered a draw at all - stack counts, forbidden
-                // markers and pawn labels all silently vanished while the content itself
-                // rendered fine.
+                // no below overlay was offered a draw at all - stack counts and pawn labels
+                // all silently vanished while the content itself rendered fine.
                 CellRect view = Find.CameraDriver.CurrentViewRect;
                 FogGrid fog = map.fogGrid;
                 // Toggleable Overlays swaps this very group out from under vanilla's own loop

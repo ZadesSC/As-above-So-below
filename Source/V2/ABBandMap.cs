@@ -127,7 +127,7 @@ namespace AsAboveSoBelow
         // ---- below-view fog gate (session-only, never scribed) --------------------
         //
         // Per-band verdict: does this band contain ANY unfogged cell? Every per-frame
-        // below pass (pawns, realtime things, thing overlays, forbidden markers)
+        // below pass (pawns, realtime things, thing overlays)
         // rejects fogged cells per thing, so when every band below the view is fully
         // fogged those whole-map walks provably produce nothing - the gate skips them
         // outright. Maintained EVENT-DRIVEN, zero Harmony: 1.6 raises
