@@ -36,6 +36,7 @@ namespace AsAboveSoBelow
     ///    (<see cref="Altitude"/>) and its queues under theirs (<see cref="LowQueue"/>).
     /// Kill switch: Rendering.
     /// </summary>
+    [StaticConstructorOnStartup]
     public class SectionLayer_ABMountainCap : SectionLayer
     {
         private static int lowQueue;
