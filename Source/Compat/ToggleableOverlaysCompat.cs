@@ -21,7 +21,7 @@ namespace AsAboveSoBelow
     /// that has already been profiled once at 1.41 ms - reflection that boxes an int every
     /// frame per thing is not acceptable there.
     ///
-    /// FOUR SEPARATE COLLISIONS, ALL FOUND BY READING THEIR DLL:
+    /// THREE SEPARATE COLLISIONS, ALL FOUND BY READING THEIR DLL:
     ///
     /// 1. THE MOUSE IS IN THE WRONG FRAME OF REFERENCE, AND THIS IS THE BIG ONE. TO's whole
     ///    premise is "the overlay only appears for the thing under the cursor", and every
@@ -44,21 +44,13 @@ namespace AsAboveSoBelow
     ///    accident: bands PARTITION z, so a below thing's z is never equal to a view-band z,
     ///    which is why the bug is "never reveals" and never "reveals the wrong thing".
     ///
-    /// 2. OUR FORBIDDEN REDRAW BYPASSES THEM ENTIRELY. Patch_OverlayDrawer_ABBelowForbidden
-    ///    paints the X with a bare <c>Graphics.DrawMesh</c> and never enters
-    ///    <c>OverlayDrawer.RenderForbiddenOverlay</c>, which is where TO's transpiler lives -
-    ///    so with "hide forbidden" on, the same-band X's vanish and the below-band ones stay
-    ///    lit. <see cref="AllowForbiddenBelow"/> re-implements their
-    ///    <c>CheckRenderForbiddenOverlay</c> + <c>RenderForbiddenBigOverlay</c> rules against
-    ///    the substituted mouse cell.
-    ///
-    /// 3. ZOOM CULLING. Their <c>ThingOverlays</c> transpiler swaps the lister group from
+    /// 2. ZOOM CULLING. Their <c>ThingOverlays</c> transpiler swaps the lister group from
     ///    <c>HasGUIOverlay</c> to <c>Pawn</c> at any zoom above Closest (when optimizedLister
     ///    and zoomFilter are on). Our below pass walked <c>HasGUIOverlay</c> unconditionally,
     ///    so zoomed out the below level showed labels the current level had culled.
     ///    <see cref="BelowOverlayGroup"/> mirrors their choice. Their slider wins.
     ///
-    /// 4. BLUEPRINT ALPHA (§74 vs their slider). <c>Mod_ToggleableOverlays.WriteSettings</c>
+    /// 3. BLUEPRINT ALPHA (§74 vs their slider). <c>Mod_ToggleableOverlays.WriteSettings</c>
     ///    walks every blueprint ThingDef and writes <c>graphic.color.a = blueprintTransparency</c>,
     ///    and it runs BOTH from their <c>[StaticConstructorOnStartup]</c> and again every
     ///    single time their settings window closes. Rule 39: winning the last write cannot
@@ -79,10 +71,8 @@ namespace AsAboveSoBelow
     ///   ToggleableOverlays.ToggleableOverlaysUtility   - internal static class
     ///     .mousePositionX / .mousePositionZ            - public static int FIELDS
     ///     .mousePosition                               - public static IntVec3 FIELD
-    ///     .quickView                                   - public static bool FIELD
     ///   ToggleableOverlays.ModSettings_ToggleableOverlays - public class, all settings are
-    ///     public STATIC fields: hideForbidden, hideForbiddenBuildings, optimizedLister,
-    ///     zoomFilter, blueprintTransparency
+    ///     public STATIC fields: optimizedLister, zoomFilter, blueprintTransparency
     ///   ToggleableOverlays.Mod_ToggleableOverlays.WriteSettings - public override, no args
     /// </summary>
     [StaticConstructorOnStartup]
@@ -99,16 +89,7 @@ namespace AsAboveSoBelow
 
         private static AccessTools.FieldRef<IntVec3> mousePos;
 
-        /// <summary>Their "hold the key to see everything" escape hatch. It short-circuits
-        /// every gate they have to true, so it must short-circuit ours identically or the
-        /// quick-view key would reveal the current level and not the one below it.</summary>
-        private static AccessTools.FieldRef<bool> quickView;
-
         // --- ModSettings_ToggleableOverlays ----------------------------------------------
-        private static AccessTools.FieldRef<bool> hideForbidden;
-
-        private static AccessTools.FieldRef<bool> hideForbiddenBuildings;
-
         private static AccessTools.FieldRef<bool> optimizedLister;
 
         private static AccessTools.FieldRef<bool> zoomFilter;
@@ -116,10 +97,8 @@ namespace AsAboveSoBelow
         private static AccessTools.FieldRef<float> blueprintTransparency;
 
         // --- mouse substitution state ----------------------------------------------------
-        /// <summary>Guards Pop against an unbalanced call and against nesting: the two draw
-        /// passes that push are siblings, never nested, so a second push while one is live
-        /// means something changed and the safe move is to leave the first one owning the
-        /// restore.</summary>
+        /// <summary>Guards Pop against an unbalanced call and against nesting: a second push
+        /// while one is live leaves the first one owning the restore.</summary>
         private static bool swapped;
 
         private static int savedX;
@@ -160,9 +139,6 @@ namespace AsAboveSoBelow
                 mouseX = IntRef(util, "mousePositionX");
                 mouseZ = IntRef(util, "mousePositionZ");
                 mousePos = CellRef(util, "mousePosition");
-                quickView = BoolRef(util, "quickView");
-                hideForbidden = BoolRef(settings, "hideForbidden");
-                hideForbiddenBuildings = BoolRef(settings, "hideForbiddenBuildings");
                 optimizedLister = BoolRef(settings, "optimizedLister");
                 zoomFilter = BoolRef(settings, "zoomFilter");
                 blueprintTransparency = FloatRef(settings, "blueprintTransparency");
@@ -225,7 +201,7 @@ namespace AsAboveSoBelow
         }
 
         // ---------------------------------------------------------------------------------
-        // 3. ZOOM CULLING
+        // 2. ZOOM CULLING
         // ---------------------------------------------------------------------------------
 
         /// <summary>
@@ -330,83 +306,7 @@ namespace AsAboveSoBelow
         }
 
         // ---------------------------------------------------------------------------------
-        // 2. FORBIDDEN MARKERS
-        // ---------------------------------------------------------------------------------
-
-        /// <summary>
-        /// Should the below-band forbidden X be drawn? Mirrors TO's
-        /// <c>Patch_OverlayDrawer_RenderForbiddenOverlay.CheckRenderForbiddenOverlay</c> and
-        /// <c>Patch_OverlayDrawer_RenderForbiddenBigOverlay.Prefix</c>, evaluated against the
-        /// substituted mouse cell - so this MUST be called between a
-        /// <see cref="PushBelowMouse"/> and its <see cref="PopMouse"/>.
-        ///
-        /// Their settings are read LIVE rather than snapshotted, which is correct here even
-        /// though their patches are gated by <c>Prepare()</c>: their WriteSettings does
-        /// UnpatchAll + PatchAll on every settings write, so their own behaviour tracks the
-        /// live values too.
-        /// </summary>
-        internal static bool AllowForbiddenBelow(Thing t)
-        {
-            if (!present || t == null)
-            {
-                return true;
-            }
-            try
-            {
-                if (quickView != null && quickView())
-                {
-                    return true; // their see-everything key
-                }
-                bool hideItems = hideForbidden != null && hideForbidden();
-                bool hideBuildings = hideForbiddenBuildings != null && hideForbiddenBuildings();
-                if (!hideItems && !hideBuildings)
-                {
-                    return true; // neither transpiler was installed: vanilla behaviour
-                }
-                // Their zoom gate is injected at the TOP of RenderForbiddenOverlay, so once
-                // either setting is on it applies to every category, not just the hidden one.
-                CameraDriver cam = Find.CameraDriver;
-                if (cam == null || cam.CurrentZoom > CameraZoomRange.Middle)
-                {
-                    return false;
-                }
-                ThingCategory cat = t.def.category;
-                if (cat == ThingCategory.Item)
-                {
-                    // sizeOne: true in their call - an item is compared cell-to-cell even if
-                    // its def claims a bigger footprint.
-                    return !hideItems || MouseOverCell(t.Position);
-                }
-                if (hideBuildings
-                    && (cat == ThingCategory.Building || cat == ThingCategory.Ethereal))
-                {
-                    return MouseOverThing(t);
-                }
-                return true;
-            }
-            catch
-            {
-                return true; // a cosmetic gate must never suppress a marker on a throw
-            }
-        }
-
-        private static bool MouseOverCell(IntVec3 c)
-        {
-            return c.x == mouseX() && c.z == mouseZ();
-        }
-
-        private static bool MouseOverThing(Thing t)
-        {
-            IntVec2 size = t.def.size;
-            if (size.x == 1 && size.z == 1)
-            {
-                return MouseOverCell(t.Position);
-            }
-            return GenAdj.IsInside(mousePos(), t.Position, t.Rotation, size);
-        }
-
-        // ---------------------------------------------------------------------------------
-        // 4. BLUEPRINT ALPHA
+        // 3. BLUEPRINT ALPHA
         // ---------------------------------------------------------------------------------
 
         /// <summary>

@@ -49,6 +49,15 @@ using Verse.AI.Group;
 //             the map change and the resize.
 //   interact  Click-through, selection, overlays, lift-target highlight, fleck mirror up and not down.
 //   brackets  The selection bracket and the targeting highlight of a thing below an opening draw over it (pixels).
+//   uimarks   UI marks on the floor below an opening: a mine designation, a thing overlay (broken down), a
+//             forbidden item, the home area and (Odyssey) a vacuum warning icon are not drawn through the
+//             opening from +1, and show when that floor is viewed. A lit shell's burning wick shows from both.
+//             A stockpile zone is reported only (its section layer is drawn with the floor's other layers).
+//             Runs with the UI on: vanilla draws no area overlay in screenshot mode.
+//   uiseam    Designations on the floor below's top playable row (a hauled chunk, floor paint, building paint),
+//             which vanilla's view rect grown by 3 cells reaches across the 2-row gutter: not drawn past +1's
+//             south edge at close zoom, nor (when the whole band fits on screen, e.g. width=110 unclamp=1)
+//             through an opening over that row; shown when floor 0 is viewed.
 //   glow      Campfires (day and night), sun lamps (day) and standing lamps (night) below an opening are as
 //             bright through it as directly.
 //   colour    Plain, drop shadow, depth dim (0.8 per floor) and a fog edge below an opening, against the direct
@@ -147,6 +156,8 @@ public sealed class StackedFixture : FixtureProvider
     public override void Setup(Context c)
     {
         var settings = ABMod.Settings;
+        // Bands smaller than the map size chooser allows (uiseam's small band).
+        if (c.Parameter("unclamp", "0") == "1") settings.unclampMapSize = true;
         bool old = settings.multiLevel;
         settings.multiLevel = false;
         try
@@ -546,10 +557,15 @@ public sealed class StackedRender : Rwtf.Scenario
         return top >= 25 && air >= 150 && tg.TerrainAt(Up(x, 1)) == ABDefOf.AB_OpenAir;
     }
 
-    void FindSites()
+    void Bands()
     {
         m = c.Map; b = ABBands.CompOf(m); step = IntVec3.North * b.Slot;
         s0 = b.surfaceBand; ups = b.bandCount - 1 - s0;
+    }
+
+    void FindSites()
+    {
+        Bands();
         CellRect surf = b.RectOfBand(s0).ContractedBy(14);
         at = IntVec3.Invalid;
         foreach (IntVec3 x in surf.Cells) if ((x.x + x.z) % 3 == 0 && SiteOk(x)) { at = x; break; }
@@ -666,9 +682,10 @@ public sealed class StackedRender : Rwtf.Scenario
     {
         this.c = c;
         Prefs.PauseOnLoad = false;
-        FindSites();
-        Rendering(true);
         string set = c.Parameter("set", "check");
+        // uiseam on its own runs on a small band, where the other sets' sites need not fit.
+        if (set == "uiseam") Bands(); else FindSites();
+        Rendering(true);
         if (c.Parameter("shade", "1") == "0") ABStacked.DropShadow = false;
         if (c.Parameter("nosunpatch", "0") == "1")
         {
@@ -698,6 +715,8 @@ public sealed class StackedRender : Rwtf.Scenario
         if (set.Contains("outer")) AddOuter();
         if (set.Contains("shadowfar")) AddShadowFar();
         if (set.Contains("brackets")) AddBrackets();
+        if (set.Contains("uimarks")) AddUiMarks();
+        if (set.Contains("uiseam")) AddUiSeam();
         if (set.Contains("water")) AddWater();
         if (set.Contains("corners")) AddCorners();
         if (set.Contains("media")) AddMedia();
@@ -2197,6 +2216,206 @@ public sealed class StackedRender : Rwtf.Scenario
                 post = () => Find.Selector.ClearSelection(),
             });
         }
+    }
+
+    // uiseam: see the header.
+    void AddUiSeam()
+    {
+        CellRect lower = b.RectOfBand(s0), upper = b.RectOfBand(s0 + 1);
+        IntVec3 g = new IntVec3(lower.CenterCell.x, 0, lower.maxZ);
+        var cells = new[] { g, g + IntVec3.East * 4, g + IntVec3.East * 8, g + IntVec3.East * 12 };
+        string[] names = { "haul", "paint-floor", "paint-building", "control" };
+        ColorDef paint = DefDatabase<ColorDef>.AllDefsListForReading.OrderByDescending(cd => cd.color.r - cd.color.g - cd.color.b).First();
+        var marks = new List<Designation>();
+        // The whole band on screen (vanilla's zoom reaches about 120 rows) puts the opening over that row in view.
+        bool wide = b.bandHeight <= 110;
+        var views = new List<(string name, int band, IntVec3 centre, float size, int shift, bool shown)>
+        {
+            ("south", s0 + 1, new IntVec3(g.x, 0, upper.minZ), 11f, 0, false),
+            ("direct", s0, g, 11f, 0, true),
+        };
+        if (wide) views.Insert(0, ("opening", s0 + 1, new IntVec3(g.x, 0, upper.minZ + b.bandHeight / 2), b.bandHeight / 2f, 1, false));
+        c.Event("uiseam-views", new { bandHeight = b.bandHeight, wide, row = g.z });
+        bool first = true;
+        foreach (var (view, band, centre, size, shift, shown) in views)
+        {
+            string v = view;
+            int sh = shift;
+            bool sw = shown;
+            StackedPixels.Image off = null;
+            Add(new StackedStep
+            {
+                name = "uiseam-" + v + "-off", band = band, centre = centre, size = size, settle = 70,
+                pre = () =>
+                {
+                    if (!first) return;
+                    first = false;
+                    // Floor 0's top three rows: wood, under open air on +1.
+                    foreach (IntVec3 p in new CellRect(g.x - 3, g.z - 2, 20, 3))
+                        foreach (IntVec3 q in new[] { p, Up(p, 1) })
+                        {
+                            m.roofGrid.SetRoof(q, null);
+                            foreach (Thing t in q.GetThingList(m).ToList()) if (t.def.destroyable) t.Destroy(DestroyMode.Vanish);
+                            m.terrainGrid.SetTerrain(q, q == p ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir);
+                            m.fogGrid.Unfog(q);
+                        }
+                    Thing chunk = Spawn(m, "ChunkGranite", cells[0]);
+                    Thing wall = Spawn(m, "Wall", cells[2], ThingDefOf.WoodLog);
+                    marks.Add(new Designation(chunk, DesignationDefOf.Haul));
+                    marks.Add(new Designation(cells[1], DefDatabase<DesignationDef>.GetNamed("PaintFloor"), paint));
+                    marks.Add(new Designation(wall, DefDatabase<DesignationDef>.GetNamed("PaintBuilding"), paint));
+                },
+                check = img => off = img,
+            });
+            Add(new StackedStep
+            {
+                // The designations throw meta puffs (flecks); they are gone after about two seconds.
+                name = "uiseam-" + v + "-on", band = band, centre = centre, size = size, settle = 230,
+                pre = () => { foreach (Designation d in marks) m.designationManager.AddDesignation(d); },
+                check = img =>
+                {
+                    for (int i = 0; i < cells.Length; i++)
+                    {
+                        int changed = StackedPixels.Diff(off, img, StackedPixels.Cells(CellRect.SingleCell(Up(cells[i], sh)), 0f), 3, out int total, out _);
+                        c.Event("uiseam", new { view = v, mark = names[i], changed, total, rect = Find.CameraDriver.CurrentViewRect.ToString() });
+                        bool compared = total > 0 && changed >= 0;
+                        if (i == 3) Check("uiseam-" + v + ": the unmarked cell does not change", compared && changed == 0, new { changed, total });
+                        else if (sw) Check("uiseam-" + names[i] + ": shows when its own floor is viewed", compared && changed > total / 10, new { changed, total });
+                        else Check("uiseam-" + names[i] + ": a mark on the floor below's top row is not drawn " + (v == "south" ? "past the viewed floor's south edge" : "through the opening"),
+                            compared && changed <= total / 50, new { changed, total });
+                    }
+                },
+                post = () => { foreach (Designation d in marks) m.designationManager.RemoveDesignation(d); },
+            });
+        }
+    }
+
+    // uimarks: see the header.
+    void AddUiMarks()
+    {
+        IntVec3 g = Up(bug, -1);
+        IntVec3 rock = g + new IntVec3(1, 0, 1), item = g + new IntVec3(1, 0, -2), zone = g + new IntVec3(3, 0, 2);
+        IntVec3 forbidAt = g + new IntVec3(0, 0, -3), shellAt = g + new IntVec3(0, 0, 3), warnAt = g + new IntVec3(2, 0, -1);
+        CellRect home = CellRect.FromLimits(g.x + 3, g.z - 2, g.x + 3, g.z);
+        Thing steel = null, forbidden = null, shell = null;
+        Zone_Stockpile pile = null;
+        bool marks = false, area = false;
+        bool odyssey = ModsConfig.OdysseyActive;
+        // Odyssey's warning icon needs a vacuum map; this draws it the way VacuumComponent.MapComponentDraw does.
+        Material warningMat = (Material)AccessTools.Field(typeof(VacuumComponent), "IntWarningMat").GetValue(null);
+        var warnRows = new List<Matrix4x4> { Matrix4x4.Translate(warnAt.ToVector3ShiftedWithAltitude(AltitudeLayer.MapDataOverlay)) };
+        // Which picture each mark is in, the pixel tolerance, the region's inset, the share of the region a
+        // shown mark must change (1/shown) and what is expected: "viewed" marks show only for their own
+        // floor, "both" show from above too, "report" is not checked. The mine icon over rock is faint: it
+        // changes pixels by 3 to 8 levels. The forbidden X covers about 7% of its cell.
+        var regions = new List<(string name, CellRect r, bool areaStep, int tolerance, float inset, int shown, string expect)>
+        {
+            ("designation", CellRect.SingleCell(rock), false, 2, 0.2f, 10, "viewed"),
+            ("overlay", CellRect.SingleCell(item), false, 16, 0.2f, 10, "viewed"),
+            ("forbidden", CellRect.SingleCell(forbidAt), false, 16, 0f, 20, "viewed"),
+            ("wick", CellRect.SingleCell(shellAt), false, 16, 0.2f, 10, "both"),
+            ("zone", CellRect.SingleCell(zone), false, 2, 0.2f, 10, "report"),
+            ("area", home, true, 16, 0.2f, 10, "viewed"),
+        };
+        if (odyssey) regions.Add(("vacuum-warning", CellRect.SingleCell(warnAt), false, 16, 0.2f, 10, "viewed"));
+        void Marks(bool on)
+        {
+            marks = on;
+            forbidden.SetForbidden(on, false);
+            if (on)
+            {
+                m.designationManager.AddDesignation(new Designation(rock, DesignationDefOf.Mine));
+                pile = new Zone_Stockpile(StorageSettingsPreset.DefaultStockpile, m.zoneManager);
+                m.zoneManager.RegisterZone(pile);
+                pile.AddCell(zone);
+                shell.TryGetComp<CompExplosive>().StartWick();
+            }
+            else
+            {
+                m.designationManager.TryRemoveDesignation(rock, DesignationDefOf.Mine);
+                pile?.Delete();
+                pile = null;
+                shell.TryGetComp<CompExplosive>().StopWick();
+            }
+        }
+        void Each()
+        {
+            if (marks)
+            {
+                m.overlayDrawer.DrawOverlay(steel, OverlayTypes.BrokenDown);
+                // Keep the shell's wick lit without letting it go off.
+                shell.TryGetComp<CompExplosive>().wickTicksLeft = 100000;
+            }
+            if (area) m.areaManager.Home.MarkForDraw();
+        }
+        foreach (var (view, band, centre, k) in new[] { ("up1", s0 + 1, bug, 1), ("direct", s0, g, 0) })
+        {
+            StackedPixels.Image off = null;
+            string v = view;
+            int kk = k;
+            Add(new StackedStep
+            {
+                name = "uimarks-" + v + "-off", band = band, centre = centre, size = 11f, settle = kk == 1 ? 40 : 20, ui = true,
+                pre = () =>
+                {
+                    if (kk == 1)
+                    {
+                        Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : lvl == 1 ? (o.x <= -2 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir);
+                        GenSpawn.Spawn(ThingDefOf.Granite, rock, m);
+                        steel = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Steel), item, m);
+                        steel.SetForbidden(false, false);
+                        forbidden = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Steel), forbidAt, m);
+                        forbidden.SetForbidden(false, false);
+                        shell = GenSpawn.Spawn(ThingMaker.MakeThing(DefDatabase<ThingDef>.GetNamed("Shell_HighExplosive")), shellAt, m);
+                        shell.SetForbidden(false, false);
+                        foreach (IntVec3 h in home) m.areaManager.Home[h] = true;
+                        if (odyssey)
+                        {
+                            StackedDraws.Install();
+                            StackedDraws.afterMap = () => { if (marks) Graphics.DrawMeshInstanced(MeshPool.plane08, 0, warningMat, warnRows); };
+                        }
+                    }
+                },
+                check = img => off = img,
+            });
+            foreach (bool areaStep in new[] { false, true })
+            {
+                bool a = areaStep;
+                Add(new StackedStep
+                {
+                    // The designation throws meta puffs (flecks); they are gone after about two seconds.
+                    name = "uimarks-" + v + (a ? "-area" : "-on"), band = band, centre = centre, size = 11f, settle = a ? 20 : 240, ui = true,
+                    pre = () =>
+                    {
+                        if (a) area = true; else Marks(true);
+                        ABStackedWaylith.LogStrayNames = true; ABStackedWaylith.StrayNames.Clear(); ABStackedWaylith.ViewOnlyNames.Clear();
+                    },
+                    each = Each,
+                    check = img =>
+                    {
+                        ABStackedWaylith.LogStrayNames = false;
+                        c.Event("uimarks-names", new { view = v, area = a, odyssey, strays = ABStackedWaylith.StrayNames.ToArray(), viewOnly = ABStackedWaylith.ViewOnlyNames.ToArray() });
+                        foreach (var (name, r, inArea, tolerance, inset, shown, expect) in regions)
+                        {
+                            if (inArea != a) continue;
+                            int changed = StackedPixels.Diff(off, img, StackedPixels.Cells(r.MovedBy(step.ToIntVec2 * kk), inset), tolerance, out int total, out _);
+                            c.Event("uimarks", new { view = v, mark = name, changed, total, expect });
+                            if (expect == "report") continue;
+                            // A comparison that could not be made (no image, empty region) passes nothing.
+                            bool compared = total > 0 && changed >= 0;
+                            if (kk == 0 || expect == "both") Check("uimarks-" + name + ": shows " + (kk == 0 ? "when its own floor is viewed" : "through the opening from +1"), compared && changed > total / shown, new { changed, total });
+                            else Check("uimarks-" + name + ": a mark on the floor below is not drawn through the opening", compared && changed <= total / 50, new { changed, total });
+                        }
+                    },
+                    post = () => { if (a) area = false; else Marks(false); },
+                });
+            }
+        }
+        Add(new StackedStep
+        {
+            name = "uimarks-end", band = s0, centre = g, settle = 2, shot = false,
+            pre = () => { if (odyssey) StackedDraws.afterMap = null; shell?.Destroy(DestroyMode.Vanish); },
+        });
     }
 
     // water: deep, shallow and moving water and a shore below an opening against the direct view (the

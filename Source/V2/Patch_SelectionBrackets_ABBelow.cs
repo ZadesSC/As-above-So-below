@@ -132,7 +132,7 @@ public static class Patch_SelectionBrackets_ABBelow
         liftDelta = Vector3.zero;
         try
         {
-            if (ABBelowSelectionDraw.TryLocalize(Find.CurrentMap, worldPos, out var localizedPosition))
+            if (ABBelowOverlays.TryLocalizeToView(Find.CurrentMap, worldPos, out var localizedPosition))
             {
                 liftDelta = localizedPosition - worldPos;
                 worldPos = localizedPosition;

@@ -826,7 +826,7 @@ namespace AsAboveSoBelow
                 {
                     if (selectedObject is Thing { Spawned: not false } thing)
                     {
-                        bool flag = ABBelowSelectionDraw.TryLocalize(currentMap, thing.DrawPos, out var localized2);
+                        bool flag = ABBelowOverlays.TryLocalizeToView(currentMap, thing.DrawPos, out var localized2);
                         Patch_SelectionBrackets_ABBelow.Calc(array, thing, thing.DrawPos, thing.RotatedSize.ToVector2(), selectTimes, Vector2.one, 1f, 1f);
                         stringBuilder.Append("\n  selected ").Append(thing.LabelShort).Append(" at ").Append(thing.Position).Append(" band ").Append(ABBands.CompOf(currentMap)?.BandOf(thing.Position)).Append(", DrawPos ").Append(thing.DrawPos).Append(", TryLocalize ").Append(flag ? ("-> " + localized2) : "no").Append(", bracket[0] ").Append(array[0]).Append(Find.CameraDriver.CurrentViewRect.Contains(array[0].ToIntVec3()) ? " (in view)" : " (OUT OF VIEW)");
                     }
