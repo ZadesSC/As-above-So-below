@@ -238,10 +238,11 @@ namespace AsAboveSoBelow
             if (map != lastMap)
             {
                 ABStackedWaylith.DropKept("map");
-                // The reach masks and the sun-shadow rect name the map they were made for; let go
+                // The reach masks, the sun-shadow rect and the section extents name the map they were made for; let go
                 // of it (a game start or load, the main menu, another map).
                 ABStackedReach.Forget(null);
                 Patch_SunShadows_ABStackedRect.Forget();
+                ABStackedCull.Forget();
             }
             lastMap = map;
             if (!On)
@@ -455,6 +456,12 @@ namespace AsAboveSoBelow
                 {
                     Log.ErrorOnce(ABLog.Tag + " Stacked rendering could not clean up after its error: " + e2, 762195999);
                 }
+            }
+            finally
+            {
+                // Nothing of this frame's sections and things is held past it.
+                plan.Clear();
+                ABStackedCull.EndFrame();
             }
             LastPassTicks = Stopwatch.GetTimestamp() - start;
             TotalPassTicks += LastPassTicks;

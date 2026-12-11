@@ -24,10 +24,12 @@ namespace AsAboveSoBelow
             AccessTools.FieldRefAccess<DynamicDrawManager, List<Thing>>("drawThings");
 
         private static readonly List<Thing>[] floorThings = new List<Thing>[32];
+        private static int firstFloor, endFloor;
 
         /// <summary>The map's list while a floor's list stands in for it.</summary>
         private static List<Thing> mapThings;
         private static DynamicDrawManager swapped;
+        private static int swappedBand;
 
         // Shadows land this far from what casts them this frame, in cells (vanilla's
         // SectionLayer_SunShadows.GetSunShadowsViewRect reach).
@@ -55,6 +57,8 @@ namespace AsAboveSoBelow
             {
                 (floorThings[b] ??= new List<Thing>(64)).Clear();
             }
+            firstFloor = lowest;
+            endFloor = viewBand;
             int slot = bands.Slot;
             List<Thing> all = ThingsRef(map.dynamicDrawManager);
             for (int i = 0; i < all.Count; i++)
@@ -85,6 +89,37 @@ namespace AsAboveSoBelow
             }
         }
 
+        /// <summary>After the floors: lets go of this frame's things.</summary>
+        internal static void EndFrame()
+        {
+            for (int b = firstFloor; b < endFloor; b++)
+            {
+                floorThings[b]?.Clear();
+            }
+            firstFloor = endFloor = 0;
+        }
+
+        /// <summary>The map changed or went away: lets go of it.</summary>
+        internal static void Forget()
+        {
+            EndFrame();
+            extentMap = null;
+            extents = null;
+            extentValid = null;
+        }
+
+        /// <summary>A thing left the map's list during floor <paramref name="band"/>'s call: it
+        /// leaves that floor's list and the later floors' too, so it gets no draw call after
+        /// its despawn. The current floor's list shifts, as the map's own list does when vanilla's
+        /// call removes a thing mid-drawing.</summary>
+        internal static void RemovedDuringFloor(Thing t)
+        {
+            for (int b = Mathf.Max(swappedBand, firstFloor); b < endFloor; b++)
+            {
+                floorThings[b]?.Remove(t);
+            }
+        }
+
         /// <summary>Floor <paramref name="band"/>'s DrawDynamicThings call, with the floor's list
         /// standing in for the map's. The map's list is put back even if the call throws.</summary>
         internal static void DrawThings(Map map, int band)
@@ -94,6 +129,7 @@ namespace AsAboveSoBelow
             ThingsRef(manager) = floorThings[band];
             mapThings = all;
             swapped = manager;
+            swappedBand = band;
             try
             {
                 manager.DrawDynamicThings();
@@ -297,11 +333,15 @@ namespace AsAboveSoBelow
             }
         }
 
-        private static Exception Finalizer(Exception __exception, DynamicDrawManager __instance, List<Thing> __state)
+        private static Exception Finalizer(Exception __exception, DynamicDrawManager __instance, List<Thing> __state, Thing t, System.Reflection.MethodBase __originalMethod)
         {
             if (__state != null)
             {
                 ThingsRef(__instance) = __state;
+                if (__originalMethod.Name == nameof(DynamicDrawManager.DeRegisterDrawable) && __exception == null)
+                {
+                    ABStackedCull.RemovedDuringFloor(t);
+                }
             }
             return __exception;
         }
