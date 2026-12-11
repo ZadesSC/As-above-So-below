@@ -382,6 +382,8 @@ namespace AsAboveSoBelow
             ABStackedWaylith.BeginFrame(map);
             try
             {
+                // Placement tools' link lines (GenDraw's meta overlay line).
+                ABStackedWaylith.ViewOnly(ABFloorNoBuildMats.Line);
                 for (int b = lowest; b < viewBand; b++)
                 {
                     int dz = (b - viewBand) * slot;
@@ -399,7 +401,10 @@ namespace AsAboveSoBelow
                     wide.ClipInsideRect(r);
                     r = wide;
                     PassRect = r;
+                    RegenerateDirty(map, r);
                     InBandPass = true;
+                    // UI section layers stay out of the lower floors' images (#169).
+                    ABStackedUiLayers.Hide();
                     ABStackedWaylith.BeginFloor(b);
                     try
                     {
@@ -414,6 +419,7 @@ namespace AsAboveSoBelow
                     finally
                     {
                         InBandPass = false;
+                        ABStackedUiLayers.Restore();
                         ABStackedWaylith.EndFloor();
                     }
                     MarkUsed(img);
@@ -437,13 +443,46 @@ namespace AsAboveSoBelow
             catch (Exception e)
             {
                 InBandPass = false;
-                ABStackedWaylith.EndFloor();
                 ABStackedWaylith.Requests.Clear();
                 ABGuard.Disable(ABGuard.Rendering, e, "stacked rendering");
+                try
+                {
+                    ABStackedUiLayers.Restore();
+                    ABStackedWaylith.EndFloor();
+                }
+                catch (Exception e2)
+                {
+                    Log.ErrorOnce(ABLog.Tag + " Stacked rendering could not clean up after its error: " + e2, 762195999);
+                }
             }
             LastPassTicks = Stopwatch.GetTimestamp() - start;
             TotalPassTicks += LastPassTicks;
             PassFrames++;
+        }
+
+        /// <summary>Rebuilds the dirty sections <see cref="DrawSections"/> will draw whole, before
+        /// the UI gates are hidden (<see cref="ABStackedUiLayers.RegenerateIfDirty"/>).</summary>
+        private static void RegenerateDirty(Map map, CellRect area)
+        {
+            Section[,] sections = SectionsRef(map.mapDrawer);
+            if (sections == null || !ABStackedUiLayers.On)
+            {
+                return;
+            }
+            CellRect view = area.ExpandedBy(1).ClipInsideMap(map);
+            int x1 = Mathf.Min(sections.GetLength(0) - 1, view.maxX / Section.Size);
+            int z1 = Mathf.Min(sections.GetLength(1) - 1, view.maxZ / Section.Size);
+            for (int x = view.minX / Section.Size; x <= x1; x++)
+            {
+                for (int z = view.minZ / Section.Size; z <= z1; z++)
+                {
+                    Section section = sections[x, z];
+                    if (section != null)
+                    {
+                        ABStackedUiLayers.RegenerateIfDirty(section);
+                    }
+                }
+            }
         }
 
         /// <summary>MapDrawer.DrawMapMesh's section loop for one floor's area. The map-wide
