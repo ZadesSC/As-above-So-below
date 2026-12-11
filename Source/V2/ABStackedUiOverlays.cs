@@ -170,12 +170,4 @@ namespace AsAboveSoBelow
             }
         }
     }
-
-    /// <summary>GenDraw's meta overlay line, which placement tools draw (pipe mods' links, for
-    /// one). DrawLowerFloors tags it each frame.</summary>
-    [StaticConstructorOnStartup]
-    public static class ABGenDrawLine
-    {
-        internal static readonly Material Line = (Material)AccessTools.Field(typeof(GenDraw), "LineMatMetaOverlay").GetValue(null);
-    }
 }

@@ -379,10 +379,11 @@ namespace AsAboveSoBelow
             float tint = TintPerLevel;
             // The whole-map plane carries map-wide overlays that belong to the view.
             ABStackedWaylith.ViewOnly(MeshPool.wholeMapPlane);
-            ABStackedWaylith.ViewOnly(ABGenDrawLine.Line);
             ABStackedWaylith.BeginFrame(map);
             try
             {
+                // Placement tools' link lines (GenDraw's meta overlay line).
+                ABStackedWaylith.ViewOnly(ABFloorNoBuildMats.Line);
                 for (int b = lowest; b < viewBand; b++)
                 {
                     int dz = (b - viewBand) * slot;
@@ -442,10 +443,17 @@ namespace AsAboveSoBelow
             catch (Exception e)
             {
                 InBandPass = false;
-                ABStackedUiLayers.Restore();
-                ABStackedWaylith.EndFloor();
                 ABStackedWaylith.Requests.Clear();
                 ABGuard.Disable(ABGuard.Rendering, e, "stacked rendering");
+                try
+                {
+                    ABStackedUiLayers.Restore();
+                    ABStackedWaylith.EndFloor();
+                }
+                catch (Exception e2)
+                {
+                    Log.ErrorOnce(ABLog.Tag + " Stacked rendering could not clean up after its error: " + e2, 762195999);
+                }
             }
             LastPassTicks = Stopwatch.GetTimestamp() - start;
             TotalPassTicks += LastPassTicks;
