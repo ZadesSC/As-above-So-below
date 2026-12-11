@@ -61,7 +61,11 @@ using Verse.AI.Group;
 //             image. The UI gates (drawWorldOverlays, showZones, the overlay stamps, the selected designator)
 //             read as off inside every lower pass and have their own values before and after it, also when the
 //             pass throws. With the gates left alone (the old behaviour) and hidden, every other layer draws
-//             the same into the floor's image, mod world-art layers included.
+//             the same into the floor's image, mod world-art layers included (the ground and floor 0's things
+//             must be counted both times). A zone and a plan added on floor 0 while +1 is viewed show when
+//             floor 0 is viewed, and are gone after the same for their removal. Odyssey's landing outline's draw
+//             is patched (not drawn: it needs a launched gravship). At the end the set's hooks come off and the
+//             lower floors are kept again.
 //   uiseam    Designations on the floor below's top playable row (a hauled chunk, floor paint, building paint),
 //             which vanilla's view rect grown by 3 cells reaches across the 2-row gutter: not drawn past +1's
 //             south edge at close zoom, nor (when the whole band fits on screen, e.g. width=110 unclamp=1)
@@ -2577,6 +2581,7 @@ public sealed class StackedRender : Rwtf.Scenario
         });
         // Each layer's draws into the floor below's image, old behaviour (gates left alone) against new.
         Dictionary<string, double> before = null;
+        int framesBefore = 0;
         Add(new StackedStep
         {
             name = "uilayers-layers-old", band = s0 + 1, centre = bug, size = 11f, settle = 60, ui = true, shot = false,
@@ -2586,7 +2591,11 @@ public sealed class StackedRender : Rwtf.Scenario
                 StackedUiGates.Install(); StackedUiGates.keepGates = true; StackedLayerDraws.Install(); StackedLayerDraws.Reset();
             },
             each = () => OverlayDrawHandler.DrawPowerGridOverlayThisFrame(),
-            check = _ => before = StackedLayerDraws.PerFrame(),
+            check = _ =>
+            {
+                before = StackedLayerDraws.PerFrame(); framesBefore = StackedLayerDraws.Frames;
+                c.Event("uilayers-layers-area", new { pass = ABStacked.PassRectNow.ToString(), view = Find.CameraDriver.CurrentViewRect.ToString(), zoneAt = zoneAt.ToString(), planAt = planAt.ToString() });
+            },
         });
         Add(new StackedStep
         {
@@ -2600,11 +2609,89 @@ public sealed class StackedRender : Rwtf.Scenario
                 var rows = before.Keys.Union(after.Keys).OrderBy(x => x).Select(t => new { type = t, old = before.TryGetValue(t, out double o) ? o : 0, now = after.TryGetValue(t, out double a) ? a : 0 }).ToList();
                 c.Event("uilayers-layers", new { gates = gatesType != null, rows });
                 var changedWorld = rows.Where(x => !ui.Contains(x.type) && Math.Abs(x.old - x.now) > 0.5).ToList();
-                var shownUi = rows.Where(x => ui.Contains(x.type) && (x.old < 0.5 || x.now > 0.5)).ToList();
-                Check("uilayers-layers: every other layer draws the same into the floor below", gatesType != null && changedWorld.Count == 0, changedWorld);
-                Check("uilayers-layers: zones, plans and the power grid draw before and not after", gatesType != null && shownUi.Count == 0, shownUi);
+                // Floor 0's ground and its conduits and pipes: drawn both times, or nothing was recorded.
+                var world = new[] { "Verse.SectionLayer_Terrain", "Verse.SectionLayer_ThingsGeneral" };
+                var missingWorld = world.Where(t => !rows.Any(x => x.type == t && x.old > 0.5 && x.now > 0.5)).ToList();
+                var shownUi = ui.Where(t => !rows.Any(x => x.type == t && x.old > 0.5 && x.now < 0.5)).ToList();
+                var counted = new { oldFrames = framesBefore, newFrames = StackedLayerDraws.Frames, oldDraws = before.Values.Sum(), newDraws = after.Values.Sum() };
+                c.Event("uilayers-layers-counted", counted);
+                bool recorded = framesBefore > 0 && StackedLayerDraws.Frames > 0 && counted.oldDraws > 0 && counted.newDraws > 0;
+                Check("uilayers-layers: every other layer draws the same into the floor below", gatesType != null && recorded && missingWorld.Count == 0 && changedWorld.Count == 0,
+                    new { counted, missingWorld, changedWorld });
+                Check("uilayers-layers: zones, plans and the power grid draw before and not after", gatesType != null && recorded && shownUi.Count == 0, new { counted, shownUi });
             },
             post = () => { Marks(false); Select(null); ABStackedWaylith.Keep = true; StackedLayerDraws.Reset(); },
+        });
+        // A zone and a plan added on floor 0 while it is seen from +1, then floor 0 viewed; then the
+        // same for their removal. The lower pass must not leave their layers stale.
+        StackedPixels.Image bare = null;
+        void Stale(string what, bool add)
+        {
+            int n = 0;
+            var passMs = new List<double>();
+            Add(new StackedStep
+            {
+                name = "uilayers-stale-up1-" + what, band = s0 + 1, centre = bug, size = 11f, settle = 60, ui = true, shot = false,
+                pre = () => { n = 0; passMs.Clear(); },
+                // Mid-settle, so lower passes run both before and after the change. Each frame's
+                // last pass time is kept: the frames after the change rebuild the dirty section.
+                each = () =>
+                {
+                    passMs.Add(ABStacked.LastPassTicks * 1000.0 / Stopwatch.Frequency);
+                    if (++n == 15) Marks(add);
+                },
+                check = _ =>
+                {
+                    var rest = passMs.Skip(5).OrderBy(x => x).ToList();
+                    c.Event("uilayers-stale-cost", new { what, median = rest.Count > 0 ? rest[rest.Count / 2] : 0, around = passMs.Skip(13).Take(6).Select(x => Math.Round(x, 3)).ToArray() });
+                },
+            });
+            Add(new StackedStep
+            {
+                name = "uilayers-stale-direct-" + what, band = s0, centre = g, size = 11f, settle = 60, ui = true,
+                check = img =>
+                {
+                    foreach (var (mark, at, tol) in new[] { ("zone", zoneAt, 2), ("plan", planAt, 16) })
+                    {
+                        int changed = StackedPixels.Diff(bare, img, StackedPixels.Cells(CellRect.SingleCell(at)), tol, out int total, out _);
+                        c.Event("uilayers-stale", new { what, mark, changed, total });
+                        Check("uilayers-stale: a " + mark + " " + what + " from +1 " + (add ? "shows" : "is gone") + " when its floor is viewed",
+                            total > 0 && changed >= 0 && (changed > total / 10) == add, new { changed, total });
+                    }
+                },
+            });
+        }
+        // Another mesh change in those cells rebuilds every layer still marked dirty, so each case
+        // starts from what the cells really hold, whichever build runs.
+        void Refresh()
+        {
+            m.mapDrawer.MapMeshDirty(zoneAt, (ulong)MapMeshFlagDefOf.Things);
+            m.mapDrawer.MapMeshDirty(planAt, (ulong)MapMeshFlagDefOf.Things);
+        }
+        Add(new StackedStep { name = "uilayers-stale-direct-bare", band = s0, centre = g, size = 11f, settle = 30, ui = true, pre = Refresh, check = img => bare = img });
+        Stale("added", true);
+        Add(new StackedStep { name = "uilayers-stale-direct-refresh", band = s0, centre = g, size = 11f, settle = 30, ui = true, shot = false, pre = Refresh });
+        Stale("removed", false);
+        Add(new StackedStep
+        {
+            name = "uilayers-gravship-marker", band = s0, centre = g, settle = 2, shot = false,
+            check = _ =>
+            {
+                // Odyssey's landing outline needs a launched gravship to draw, so only the patch is checked.
+                MethodInfo drawAt = AccessTools.DeclaredMethod(typeof(GravshipLandingMarker), "DrawAt");
+                var owners = drawAt == null ? new string[0] : Harmony.GetPatchInfo(drawAt)?.Prefixes.Select(x => x.owner).ToArray() ?? new string[0];
+                Check("uilayers-gravship-marker: the landing outline's draw is skipped in lower passes", owners.Contains(HarmonyBoot.Harmony.Id), owners);
+            },
+        });
+        // The set's hooks come off, so later sets keep section items again (a patch on the draw path turns keeping off).
+        Add(new StackedStep
+        {
+            name = "uilayers-end", band = s0 + 1, centre = bug, size = 11f, settle = 150, ui = true, shot = false,
+            pre = () => { StackedUiGates.Uninstall(); StackedLayerDraws.Uninstall(); },
+            check = _ => Check("uilayers-end: the set's hooks are gone and lower floors are kept again",
+                !Harmony.GetAllPatchedMethods().Any(mb => Harmony.GetPatchInfo(mb).Owners.Any(o => o.StartsWith("aasb.stacked-render.", StringComparison.Ordinal)))
+                && ABStackedWaylith.KeepOff.Length == 0 && KeptNow() > 0,
+                new { ABStackedWaylith.KeepOff, kept = KeptNow() }),
         });
     }
 
@@ -4983,11 +5070,19 @@ public static class StackedUiGates
     static string Now() => DebugViewSettings.drawWorldOverlays + "/" + Find.PlaySettings.showZones + "/" + powerStamp.GetValue(null) + "/" + zoneStamp.GetValue(null) + "/" + Id(selected.GetValue(Find.DesignatorManager));
     static string Id(object o) => o == null ? "none" : o.GetType().Name + "#" + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(o);
     public static object Report() => new { calls, changed, passes, openInPass, thrown, now = Now() };
+    const string HarmonyId = "aasb.stacked-render.uigates";
+    public static void Uninstall()
+    {
+        new Harmony(HarmonyId).UnpatchAll(HarmonyId);
+        installed = false;
+        keepGates = false;
+        Reset();
+    }
     public static void Install()
     {
         if (installed) return;
         installed = true;
-        var h = new Harmony("aasb.stacked-render.uigates");
+        var h = new Harmony(HarmonyId);
         h.Patch(AccessTools.Method(typeof(ABStacked), "DrawLowerFloors"), prefix: new HarmonyMethod(typeof(StackedUiGates), nameof(Before)), finalizer: new HarmonyMethod(typeof(StackedUiGates), nameof(After)));
         h.Patch(AccessTools.Method(typeof(DynamicDrawManager), nameof(DynamicDrawManager.DrawDynamicThings)), prefix: new HarmonyMethod(typeof(StackedUiGates), nameof(InPass)));
         Type gates = AccessTools.TypeByName("AsAboveSoBelow.ABStackedUiLayers");
@@ -5026,12 +5121,20 @@ public static class StackedLayerDraws
     static readonly FieldInfo target = AccessTools.Field(typeof(Waylith.Rendering.MeshDrawSubmission), "captureTarget");
     static readonly Stack<object> open = new Stack<object>();
     public static void Reset() { counts.Clear(); frames = 0; open.Clear(); }
+    public static int Frames => frames;
     public static Dictionary<string, double> PerFrame() => counts.ToDictionary(k => k.Key, k => (double)k.Value / Math.Max(1, frames));
+    const string HarmonyId = "aasb.stacked-render.layerdraws";
+    public static void Uninstall()
+    {
+        new Harmony(HarmonyId).UnpatchAll(HarmonyId);
+        installed = false;
+        Reset();
+    }
     public static void Install()
     {
         if (installed) return;
         installed = true;
-        var h = new Harmony("aasb.stacked-render.layerdraws");
+        var h = new Harmony(HarmonyId);
         var seen = new HashSet<MethodBase>();
         foreach (Type t in typeof(SectionLayer).AllSubclasses())
         {
