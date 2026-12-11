@@ -363,12 +363,14 @@ namespace AsAboveSoBelow
                 return;
             }
             CellRect view = driver.CurrentViewRect;
+            long start = Stopwatch.GetTimestamp();
             int lowest = ABStackedReach.Compute(map, bands, viewBand, view);
             if (lowest >= viewBand)
             {
+                LastPassTicks = Stopwatch.GetTimestamp() - start;
+                TotalPassTicks += LastPassTicks;
                 return;
             }
-            long start = Stopwatch.GetTimestamp();
             SectionLayer_ABMountainCap.SetClearShade(DropShadow && DebugViewSettings.drawShadows ? SectionLayer_ABStackedShade.ShadowStrength : 0f);
             int slot = bands.Slot;
             Vector3 camPos = main.transform.position;
