@@ -11,4 +11,32 @@
   <ShaderDef><defName>StackedGrab7</defName><shaderProgram><fragmentShaderFileName>StackedGrab7.frag.glsl</fragmentShaderFileName><useTexture>false</useTexture><transparent>true</transparent><depthTest>false</depthTest><depthWrite>false</depthWrite><cullMode>None</cullMode><renderQueue>3207</renderQueue><sceneGrab><name>StackedGrab7</name><queue>3207</queue></sceneGrab></shaderProgram></ShaderDef>
   <ShaderDef><defName>StackedGrab8</defName><shaderProgram><fragmentShaderFileName>StackedGrab8.frag.glsl</fragmentShaderFileName><useTexture>false</useTexture><transparent>true</transparent><depthTest>false</depthTest><depthWrite>false</depthWrite><cullMode>None</cullMode><renderQueue>3208</renderQueue><sceneGrab><name>StackedGrab8</name><queue>3208</queue></sceneGrab></shaderProgram></ShaderDef>
   <ShaderDef><defName>StackedGrab9</defName><shaderProgram><fragmentShaderFileName>StackedGrab9.frag.glsl</fragmentShaderFileName><useTexture>false</useTexture><transparent>true</transparent><depthTest>false</depthTest><depthWrite>false</depthWrite><cullMode>None</cullMode><renderQueue>3209</renderQueue><sceneGrab><name>StackedGrab9</name><queue>3209</queue></sceneGrab></shaderProgram></ShaderDef>
+  <!-- Large sprites drawn away from their cell (#171): one printed into its section's mesh, one drawn each frame. -->
+  <ThingDef Name="StackedBigBase" Abstract="True">
+    <thingClass>Building</thingClass>
+    <category>Building</category>
+    <altitudeLayer>Building</altitudeLayer>
+    <useHitPoints>false</useHitPoints>
+    <selectable>true</selectable>
+    <rotatable>false</rotatable>
+    <statBases><MaxHitPoints>100</MaxHitPoints></statBases>
+    <building><isEdifice>false</isEdifice></building>
+    <graphicData>
+      <texPath>Things/Item/Equipment/WeaponMelee/Mace</texPath>
+      <graphicClass>Graphic_Single</graphicClass>
+      <drawSize>(4,4)</drawSize>
+    </graphicData>
+  </ThingDef>
+  <ThingDef ParentName="StackedBigBase">
+    <defName>StackedBigPrinted</defName>
+    <label>big printed test sprite</label>
+    <drawerType>MapMeshOnly</drawerType>
+    <graphicData><drawOffset>(5,0,0)</drawOffset></graphicData>
+  </ThingDef>
+  <ThingDef ParentName="StackedBigBase">
+    <defName>StackedBigDynamic</defName>
+    <label>big dynamic test sprite</label>
+    <drawerType>RealtimeOnly</drawerType>
+    <graphicData><drawOffset>(0,0,6)</drawOffset></graphicData>
+  </ThingDef>
 </Defs>
