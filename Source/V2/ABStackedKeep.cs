@@ -157,7 +157,6 @@ namespace AsAboveSoBelow
 
         internal static void SectionChanged(Section section)
         {
-            ABStackedCull.SectionChanged(section);
             if (installed)
             {
                 State.SectionChanged(section);

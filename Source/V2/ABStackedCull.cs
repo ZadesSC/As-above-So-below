@@ -35,8 +35,8 @@ namespace AsAboveSoBelow
         // SectionLayer_SunShadows.GetSunShadowsViewRect reach).
         private static int shadowMinX, shadowMaxX, shadowMinZ, shadowMaxZ;
 
-        // What each section's things reach, by section index; measured again after a change
-        // marks the section dirty or it regenerates.
+        // What each section's things reach, by section index; measured again after a change to
+        // a cell's things or buildings.
         private static Map extentMap;
         private static CellRect[] extents;
         private static bool[] extentValid;
@@ -174,19 +174,6 @@ namespace AsAboveSoBelow
             Whole,
         }
 
-        /// <summary>A section's things may have changed.</summary>
-        internal static void SectionChanged(Section section)
-        {
-            if (extentValid != null && section.map == extentMap)
-            {
-                int i = IndexOf(section);
-                if (i >= 0 && i < extentValid.Length)
-                {
-                    extentValid[i] = false;
-                }
-            }
-        }
-
         /// <summary>What the section draws reaches: vanilla's bounds and the draw extent of every
         /// thing it prints. Measured from the things there now, so a change not yet printed
         /// counts too.</summary>
@@ -300,14 +287,19 @@ namespace AsAboveSoBelow
     {
         private static readonly AccessTools.FieldRef<MapDrawer, Map> MapRef = AccessTools.FieldRefAccess<MapDrawer, Map>("map");
 
-        private static void Postfix(MapDrawer __instance, IntVec3 loc)
+        private static void Postfix(MapDrawer __instance, IntVec3 loc, ulong dirtyFlags)
         {
-            ABStackedCull.CellChanged(MapRef(__instance), loc);
+            // Snow, terrain, fog and the like don't move what is printed.
+            if ((dirtyFlags & ((ulong)MapMeshFlagDefOf.Things | (ulong)MapMeshFlagDefOf.Buildings)) != 0)
+            {
+                ABStackedCull.CellChanged(MapRef(__instance), loc);
+            }
         }
     }
 
     /// <summary>A thing spawned or despawned inside a floor's DrawDynamicThings call (vanilla
-    /// warns that it shouldn't happen) changes the map's list, not the floor's.</summary>
+    /// warns that it shouldn't happen) changes the map's list; one despawned also leaves the
+    /// floors' lists still to be drawn.</summary>
     [HarmonyPatch]
     public static class Patch_DynamicDrawManager_ABStackedCullList
     {
