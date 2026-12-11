@@ -18,14 +18,38 @@ namespace AsAboveSoBelow
     /// </summary>
     public static class ABStackedUiLayers
     {
-        private static readonly AccessTools.FieldRef<int> PowerGridFrame =
-            AccessTools.StaticFieldRefAccess<int>(AccessTools.Field(typeof(OverlayDrawHandler), "lastPowerGridDrawFrame"));
+        private static AccessTools.FieldRef<int> powerGridFrameRef, zoneFrameRef;
+        private static AccessTools.FieldRef<DesignatorManager, Designator> selectedRef;
 
-        private static readonly AccessTools.FieldRef<int> ZoneFrame =
-            AccessTools.StaticFieldRefAccess<int>(AccessTools.Field(typeof(OverlayDrawHandler), "lastZoneDrawFrame"));
+        /// <summary>0 until the lookups are tried, then 1 when they resolved and -1 when they
+        /// failed (the rule is off for the session).</summary>
+        private static int lookupState;
 
-        private static readonly AccessTools.FieldRef<DesignatorManager, Designator> Selected =
-            AccessTools.FieldRefAccess<DesignatorManager, Designator>("selectedDesignator");
+        /// <summary>Whether the rule runs: the vanilla members it reads and writes resolve.
+        /// Looked up on first use; if the engine renamed one, one error, and the lower floors
+        /// draw their UI layers as they did before #169.</summary>
+        internal static bool On => lookupState > 0 || (lookupState == 0 && Resolve());
+
+        private static bool Resolve()
+        {
+            try
+            {
+                powerGridFrameRef = AccessTools.StaticFieldRefAccess<int>(Field(typeof(OverlayDrawHandler), "lastPowerGridDrawFrame"));
+                zoneFrameRef = AccessTools.StaticFieldRefAccess<int>(Field(typeof(OverlayDrawHandler), "lastZoneDrawFrame"));
+                selectedRef = AccessTools.FieldRefAccess<DesignatorManager, Designator>(Field(typeof(DesignatorManager), "selectedDesignator"));
+                lookupState = 1;
+            }
+            catch (Exception e)
+            {
+                lookupState = -1;
+                Log.Error(ABLog.Tag + " Lower floors will show zones, plans and overlays for this session: "
+                    + "a vanilla member the hiding rule uses was not found. Details: " + e);
+            }
+            return lookupState > 0;
+        }
+
+        private static FieldInfo Field(Type type, string name) =>
+            AccessTools.Field(type, name) ?? throw new MissingFieldException(type.Name, name);
 
         /// <summary>True while the gates read as off.</summary>
         internal static bool Hidden;
@@ -40,20 +64,20 @@ namespace AsAboveSoBelow
         /// Select and Deselect would run the designator's own hooks.</summary>
         internal static void Hide()
         {
-            if (Hidden)
+            if (Hidden || !On)
             {
                 return;
             }
             manager = Find.DesignatorManager;
             playSettings = Find.PlaySettings;
             worldOverlays = DebugViewSettings.drawWorldOverlays;
-            powerGridFrame = PowerGridFrame();
-            zoneFrame = ZoneFrame();
+            powerGridFrame = powerGridFrameRef();
+            zoneFrame = zoneFrameRef();
             Hidden = true;
             DebugViewSettings.drawWorldOverlays = false;
             // Both checks are "the stamp is this frame or the last".
-            PowerGridFrame() = int.MinValue;
-            ZoneFrame() = int.MinValue;
+            powerGridFrameRef() = int.MinValue;
+            zoneFrameRef() = int.MinValue;
             if (playSettings != null)
             {
                 showZones = playSettings.showZones;
@@ -61,8 +85,8 @@ namespace AsAboveSoBelow
             }
             if (manager != null)
             {
-                selected = Selected(manager);
-                Selected(manager) = null;
+                selected = selectedRef(manager);
+                selectedRef(manager) = null;
             }
         }
 
@@ -75,15 +99,15 @@ namespace AsAboveSoBelow
             }
             Hidden = false;
             DebugViewSettings.drawWorldOverlays = worldOverlays;
-            PowerGridFrame() = powerGridFrame;
-            ZoneFrame() = zoneFrame;
+            powerGridFrameRef() = powerGridFrame;
+            zoneFrameRef() = zoneFrame;
             if (playSettings != null)
             {
                 playSettings.showZones = showZones;
             }
             if (manager != null)
             {
-                Selected(manager) = selected;
+                selectedRef(manager) = selected;
             }
             selected = null;
             manager = null;
