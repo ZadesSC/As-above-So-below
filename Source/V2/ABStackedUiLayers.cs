@@ -20,6 +20,8 @@ namespace AsAboveSoBelow
     {
         private static AccessTools.FieldRef<int> powerGridFrameRef, zoneFrameRef;
         private static AccessTools.FieldRef<DesignatorManager, Designator> selectedRef;
+        private static AccessTools.FieldRef<Section, bool> anyDirtyRef;
+        private static Action<Section> regenerateDirty;
 
         /// <summary>0 until the lookups are tried, then 1 when they resolved and -1 when they
         /// failed (the rule is off for the session).</summary>
@@ -37,6 +39,10 @@ namespace AsAboveSoBelow
                 powerGridFrameRef = AccessTools.StaticFieldRefAccess<int>(Field(typeof(OverlayDrawHandler), "lastPowerGridDrawFrame"));
                 zoneFrameRef = AccessTools.StaticFieldRefAccess<int>(Field(typeof(OverlayDrawHandler), "lastZoneDrawFrame"));
                 selectedRef = AccessTools.FieldRefAccess<DesignatorManager, Designator>(Field(typeof(DesignatorManager), "selectedDesignator"));
+                anyDirtyRef = AccessTools.FieldRefAccess<Section, bool>(Field(typeof(Section), "anyLayerDirty"));
+                MethodInfo regen = AccessTools.Method(typeof(Section), "RegenerateDirtyLayers")
+                    ?? throw new MissingMethodException(nameof(Section), "RegenerateDirtyLayers");
+                regenerateDirty = AccessTools.MethodDelegate<Action<Section>>(regen);
                 lookupState = 1;
             }
             catch (Exception e)
@@ -50,6 +56,19 @@ namespace AsAboveSoBelow
 
         private static FieldInfo Field(Type type, string name) =>
             AccessTools.Field(type, name) ?? throw new MissingFieldException(type.Name, name);
+
+        /// <summary>Rebuilds a lower floor's dirty section with the real gates, before
+        /// <see cref="Hide"/>. Vanilla's RegenerateDirtyLayers clears the section's dirty flag
+        /// and skips the layers that are not Visible, so a zone or plan change rebuilt behind
+        /// hidden gates would stay stale when that floor is viewed. Nothing happens when the
+        /// section is clean.</summary>
+        internal static void RegenerateIfDirty(Section section)
+        {
+            if (anyDirtyRef(section))
+            {
+                regenerateDirty(section);
+            }
+        }
 
         /// <summary>True while the gates read as off.</summary>
         internal static bool Hidden;
