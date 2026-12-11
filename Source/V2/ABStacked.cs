@@ -482,9 +482,9 @@ namespace AsAboveSoBelow
 
         /// <summary>MapDrawer.DrawMapMesh's section loop for one floor's area, decided before the
         /// UI gates are hidden: which sections are drawn and how (<see cref="ABStackedCull.Decide"/>).
-        /// A dirty section drawn whole is rebuilt here with the real gates
-        /// (<see cref="ABStackedUiLayers.RegenerateIfDirty"/>), so the drawing can't rebuild it
-        /// behind hidden ones. Each section is numbered by its place in the band, which fixes its
+        /// A dirty section that is drawn, whole or for its shadows, is rebuilt here with the real
+        /// gates (<see cref="ABStackedUiLayers.RegenerateIfDirty"/>), so the drawing can't rebuild
+        /// it behind hidden ones. Each section is numbered by its place in the band, which fixes its
         /// draws' order (ABStackedKeep). Returns the rect the sections are drawn for.</summary>
         private static CellRect PlanSections(Map map, ABBandMap bands, int band, CellRect area)
         {
@@ -518,12 +518,12 @@ namespace AsAboveSoBelow
                     {
                         continue;
                     }
-                    bool whole = how == ABStackedCull.SectionDraw.Whole;
-                    if (whole && regenerate)
+                    // Drawn for its shadows only, a section isn't rebuilt by the drawing either.
+                    if (regenerate)
                     {
                         ABStackedUiLayers.RegenerateIfDirty(section);
                     }
-                    plan.Add(new PlannedSection { section = section, index = x * rows + (z - zBase), whole = whole });
+                    plan.Add(new PlannedSection { section = section, index = x * rows + (z - zBase), whole = how == ABStackedCull.SectionDraw.Whole });
                 }
             }
             return view;
