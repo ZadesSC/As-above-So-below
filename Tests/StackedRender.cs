@@ -974,6 +974,83 @@ public sealed class StackedRender : Rwtf.Scenario
                     new { despawned = cullDespawned, drawnAfter = cullDrawnDead, inMapList = m.dynamicDrawManager.DrawThings.Contains(cullVictim) });
             },
         });
+        // A wall built and removed in a section drawn for its shadows only, while +3 is viewed: its
+        // shadow falls into the opening at 16 h, and goes again.
+        var shadowWalls = new List<Thing>();
+        StackedPixels.Image shadowBefore = null, shadowBuilt = null;
+        Add(new StackedStep
+        {
+            name = "cull-shadow-before", band = s0 + 3, centre = HoleView(), size = 12f, settle = 60,
+            pre = () => Hour(16),
+            check = img => shadowBefore = img,
+        });
+        Add(new StackedStep
+        {
+            name = "cull-shadow-built", band = s0 + 3, centre = HoleView(), size = 12f, settle = 60,
+            pre = () => { for (int dz = -2; dz <= 2; dz++) shadowWalls.Add(Spawn(m, "Wall", Up(new IntVec3(bigHole.minX - 5, 0, bigHole.CenterCell.z + dz), 2), ThingDefOf.Steel)); },
+            check = img =>
+            {
+                shadowBuilt = img;
+                int changed = StackedPixels.Diff(shadowBefore, img, Opening(), 8, out int total, out _);
+                c.Event("cull-shadow", new { what = "built", section = m.mapDrawer.SectionAt(shadowWalls[0].Position).CellRect.ToString(), changed, total });
+                Check("cull-shadow: walls built in a shadows-only section cast their shadow into the opening", changed >= 20, new { changed, total });
+            },
+        });
+        Add(new StackedStep
+        {
+            name = "cull-shadow-removed", band = s0 + 3, centre = HoleView(), size = 12f, settle = 60,
+            pre = () => { foreach (Thing w in shadowWalls) w.Destroy(DestroyMode.Vanish); },
+            check = img =>
+            {
+                int changed = StackedPixels.Diff(shadowBuilt, img, Opening(), 8, out int total, out _);
+                int left = StackedPixels.Diff(shadowBefore, img, Opening(), 8, out _, out _);
+                c.Event("cull-shadow", new { what = "removed", changed, left, total });
+                Check("cull-shadow: removing them takes the shadow away", changed >= 20, new { changed, left, total });
+            },
+        });
+        // Despawns while vanilla walks a lower floor's list: in a thing's Draw (itself) and in its
+        // EnsureInitialized (a neighbour after it). The surviving neighbours draw that frame and the
+        // next, nothing logs an error and stacked rendering stays on.
+        var mids = new List<Thing>();
+        Add(new StackedStep
+        {
+            name = "cull-mid-warm", band = s0 + 3, centre = HoleView(), size = 12f, settle = 20, shot = false,
+            pre = () =>
+            {
+                cullContext = c;
+                for (int i = 0; i < 4; i++) mids.Add(Spawn(m, "StackedBigDynamic", Up(new IntVec3(bigHole.minX + 1 + i, 0, bigHole.minZ - 5), 2)));
+                cullHarmony = new Harmony("aasb.test.cull");
+                cullHarmony.Patch(AccessTools.Method(typeof(Thing), nameof(Thing.DynamicDrawPhase)), prefix: new HarmonyMethod(typeof(StackedRender), nameof(MidDrawPre)), postfix: new HarmonyMethod(typeof(StackedRender), nameof(MidDrawPost)));
+                cullHarmony.Patch(AccessTools.Method(typeof(Log), nameof(Log.Error), new[] { typeof(string) }), prefix: new HarmonyMethod(typeof(StackedRender), nameof(MidError)));
+            },
+        });
+        void Mid(string name, int trigger, int victim, DrawPhase phase)
+        {
+            Add(new StackedStep
+            {
+                name = "cull-mid-" + name, band = s0 + 3, centre = HoleView(), size = 12f, settle = 20, shot = false,
+                pre = () =>
+                {
+                    midErrors = 0; midDraws.Clear(); midFired = -1;
+                    midTrigger = mids[trigger]; midVictim = mids[victim]; midPhase = phase; midArmed = true;
+                },
+                post = () =>
+                {
+                    var survivors = mids.Where(t => t.Spawned).ToList();
+                    bool Drew(int frame) => midDraws.TryGetValue(frame, out var l) && survivors.All(l.Contains);
+                    bool ok = midFired >= 0 && Drew(midFired) && Drew(midFired + 1) && midErrors == 0 && ABStacked.On;
+                    Check("cull-mid: a despawn in " + phase + " during a lower pass leaves its neighbours drawn, logs nothing and keeps rendering on", ok,
+                        new { fired = midFired >= 0, sameFrame = Drew(midFired), nextFrame = Drew(midFired + 1), errors = midErrors, on = ABStacked.On, survivors = survivors.Count });
+                },
+            });
+        }
+        Mid("self-draw", 0, 0, DrawPhase.Draw);
+        Mid("neighbour-init", 1, 2, DrawPhase.EnsureInitialized);
+        Add(new StackedStep
+        {
+            name = "cull-mid-end", band = s0 + 3, centre = HoleView(), size = 12f, settle = 5, shot = false,
+            post = () => { cullHarmony.UnpatchAll("aasb.test.cull"); foreach (Thing t in mids) if (t.Spawned) t.DeSpawn(); },
+        });
         // Another map: the culling caches hold nothing of the colony.
         Add(new StackedStep
         {
@@ -1017,6 +1094,29 @@ public sealed class StackedRender : Rwtf.Scenario
             });
         }
     }
+
+    static Thing midTrigger, midVictim;
+    static DrawPhase midPhase;
+    static bool midArmed;
+    static int midFired = -1, midErrors;
+    static readonly Dictionary<int, List<Thing>> midDraws = new Dictionary<int, List<Thing>>();
+
+    static void MidDrawPre(Thing __instance, DrawPhase phase)
+    {
+        if (phase != DrawPhase.Draw || !ABStacked.InPassNow || !__instance.Spawned) return;
+        if (!midDraws.TryGetValue(Time.frameCount, out var l)) midDraws[Time.frameCount] = l = new List<Thing>();
+        l.Add(__instance);
+    }
+
+    static void MidDrawPost(Thing __instance, DrawPhase phase)
+    {
+        if (!midArmed || phase != midPhase || __instance != midTrigger || !ABStacked.InPassNow) return;
+        midArmed = false;
+        midFired = Time.frameCount;
+        midVictim.DeSpawn();
+    }
+
+    static void MidError() => midErrors++;
 
     static Thing cullVictim;
     static Context cullContext;
