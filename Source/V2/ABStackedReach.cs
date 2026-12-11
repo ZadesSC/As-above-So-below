@@ -19,6 +19,12 @@ namespace AsAboveSoBelow
         private static int words, rows, sizeX;
         private static ulong[] cur, wide;
 
+        // Each reached band's bits from the last Compute, rows counted from the band's first
+        // row, set only inside the view's window (maskX0..maskX1, maskZ0..maskZ1).
+        private static ulong[][] reached;
+        private static readonly int[] reachedMinZ = new int[32];
+        private static int maskX0, maskX1 = -1, maskZ0, maskZ1 = -1;
+
         /// <summary>The reached rectangle per band, in that band's map cells.
         /// <see cref="CellRect.Empty"/> when the band isn't reached.</summary>
         public static readonly CellRect[] Rect = new CellRect[32];
@@ -90,6 +96,11 @@ namespace AsAboveSoBelow
                 }
                 cur = new ulong[rows * words];
                 wide = new ulong[rows * words];
+                reached = new ulong[n][];
+                for (int b = 0; b < n; b++)
+                {
+                    reached[b] = new ulong[rows * words];
+                }
             }
             TerrainGrid grid = m.terrainGrid;
             for (int b = 0; b < n; b++)
@@ -147,6 +158,10 @@ namespace AsAboveSoBelow
                     }
                 }
                 SeedRimEdges(m, bands, top.minZ, x0, x1, z0, z1);
+                maskX0 = x0;
+                maskX1 = x1;
+                maskZ0 = z0;
+                maskZ1 = z1;
                 for (int b = viewBand - 1; b >= 0; b--)
                 {
                     // Widen by one cell, inside the view.
@@ -190,6 +205,12 @@ namespace AsAboveSoBelow
                     CellRect br = bands.RectOfBand(b);
                     Rect[b] = CellRect.FromLimits(minX, br.minZ + minZ, maxX, br.minZ + maxZ);
                     lowest = b;
+                    reachedMinZ[b] = br.minZ;
+                    ulong[] kept = reached[b];
+                    for (int z = z0; z <= z1; z++)
+                    {
+                        Array.Copy(cur, z * words + w0, kept, z * words + w0, w1 - w0 + 1);
+                    }
                     // What this floor lets through to the next one down.
                     ulong[] ob = open[b];
                     for (int z = z0; z <= z1; z++)
@@ -205,6 +226,40 @@ namespace AsAboveSoBelow
             TotalTicks += LastTicks;
             Calls++;
             return lowest;
+        }
+
+        /// <summary>Whether the last <see cref="Compute"/> reached any cell of
+        /// <paramref name="r"/>, in band <paramref name="band"/>'s map cells.</summary>
+        public static bool AnyReached(int band, CellRect r)
+        {
+            if (band < 0 || band >= Rect.Length || reached == null || band >= reached.Length || !Rect[band].Overlaps(r))
+            {
+                return false;
+            }
+            int bandMinZ = reachedMinZ[band];
+            ulong[] mask = reached[band];
+            int x0 = Math.Max(r.minX, maskX0), x1 = Math.Min(r.maxX, maskX1);
+            int z0 = Math.Max(r.minZ - bandMinZ, maskZ0), z1 = Math.Min(r.maxZ - bandMinZ, maskZ1);
+            if (x0 > x1 || z0 > z1)
+            {
+                return false;
+            }
+            int w0 = x0 >> 6, w1 = x1 >> 6;
+            ulong first = ~0UL << (x0 & 63), last = (x1 & 63) == 63 ? ~0UL : (1UL << ((x1 & 63) + 1)) - 1;
+            for (int z = z0; z <= z1; z++)
+            {
+                for (int w = w0; w <= w1; w++)
+                {
+                    ulong v = mask[z * words + w];
+                    if (w == w0) v &= first;
+                    if (w == w1) v &= last;
+                    if (v != 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         /// <summary>

@@ -238,10 +238,11 @@ namespace AsAboveSoBelow
             if (map != lastMap)
             {
                 ABStackedWaylith.DropKept("map");
-                // The reach masks and the sun-shadow rect name the map they were made for; let go
+                // The reach masks, the sun-shadow rect and the section extents name the map they were made for; let go
                 // of it (a game start or load, the main menu, another map).
                 ABStackedReach.Forget(null);
                 Patch_SunShadows_ABStackedRect.Forget();
+                ABStackedCull.Forget();
             }
             lastMap = map;
             if (!On)
@@ -362,12 +363,14 @@ namespace AsAboveSoBelow
                 return;
             }
             CellRect view = driver.CurrentViewRect;
+            long start = Stopwatch.GetTimestamp();
             int lowest = ABStackedReach.Compute(map, bands, viewBand, view);
             if (lowest >= viewBand)
             {
+                LastPassTicks = Stopwatch.GetTimestamp() - start;
+                TotalPassTicks += LastPassTicks;
                 return;
             }
-            long start = Stopwatch.GetTimestamp();
             SectionLayer_ABMountainCap.SetClearShade(DropShadow && DebugViewSettings.drawShadows ? SectionLayer_ABStackedShade.ShadowStrength : 0f);
             int slot = bands.Slot;
             Vector3 camPos = main.transform.position;
@@ -384,6 +387,7 @@ namespace AsAboveSoBelow
             {
                 // Placement tools' link lines (GenDraw's meta overlay line).
                 ABStackedWaylith.ViewOnly(ABFloorNoBuildMats.Line);
+                ABStackedCull.BeginFrame(map, bands, lowest, viewBand);
                 for (int b = lowest; b < viewBand; b++)
                 {
                     int dz = (b - viewBand) * slot;
@@ -401,7 +405,7 @@ namespace AsAboveSoBelow
                     wide.ClipInsideRect(r);
                     r = wide;
                     PassRect = r;
-                    RegenerateDirty(map, r);
+                    CellRect drawn = PlanSections(map, bands, b, r);
                     InBandPass = true;
                     // UI section layers stay out of the lower floors' images (#169).
                     ABStackedUiLayers.Hide();
@@ -409,11 +413,11 @@ namespace AsAboveSoBelow
                     try
                     {
                         long t1 = Stopwatch.GetTimestamp();
-                        DrawSections(map, bands, b, r);
+                        DrawSections(b, drawn);
                         long t2 = Stopwatch.GetTimestamp();
                         SectionTicks += t2 - t1;
                         ABStackedWaylith.BeginDynamic(b);
-                        map.dynamicDrawManager.DrawDynamicThings();
+                        ABStackedCull.DrawThings(map, b);
                         DynamicTicks += Stopwatch.GetTimestamp() - t2;
                     }
                     finally
@@ -455,47 +459,43 @@ namespace AsAboveSoBelow
                     Log.ErrorOnce(ABLog.Tag + " Stacked rendering could not clean up after its error: " + e2, 762195999);
                 }
             }
+            finally
+            {
+                // Nothing of this frame's sections and things is held past it.
+                plan.Clear();
+                ABStackedCull.EndFrame();
+            }
             LastPassTicks = Stopwatch.GetTimestamp() - start;
             TotalPassTicks += LastPassTicks;
             PassFrames++;
         }
 
-        /// <summary>Rebuilds the dirty sections <see cref="DrawSections"/> will draw whole, before
-        /// the UI gates are hidden (<see cref="ABStackedUiLayers.RegenerateIfDirty"/>).</summary>
-        private static void RegenerateDirty(Map map, CellRect area)
+        private struct PlannedSection
         {
-            Section[,] sections = SectionsRef(map.mapDrawer);
-            if (sections == null || !ABStackedUiLayers.On)
-            {
-                return;
-            }
-            CellRect view = area.ExpandedBy(1).ClipInsideMap(map);
-            int x1 = Mathf.Min(sections.GetLength(0) - 1, view.maxX / Section.Size);
-            int z1 = Mathf.Min(sections.GetLength(1) - 1, view.maxZ / Section.Size);
-            for (int x = view.minX / Section.Size; x <= x1; x++)
-            {
-                for (int z = view.minZ / Section.Size; z <= z1; z++)
-                {
-                    Section section = sections[x, z];
-                    if (section != null)
-                    {
-                        ABStackedUiLayers.RegenerateIfDirty(section);
-                    }
-                }
-            }
+            public Section section;
+            public int index;
+            public bool whole;
         }
 
-        /// <summary>MapDrawer.DrawMapMesh's section loop for one floor's area. The map-wide
-        /// layers are drawn once, by the viewed floor's own call. Each section is numbered by
-        /// its place in the band, which fixes its draws' order (ABStackedKeep).</summary>
-        private static void DrawSections(Map map, ABBandMap bands, int band, CellRect view)
+        private static readonly List<PlannedSection> plan = new List<PlannedSection>(64);
+        private static int planCount;
+
+        /// <summary>MapDrawer.DrawMapMesh's section loop for one floor's area, decided before the
+        /// UI gates are hidden: which sections are drawn and how (<see cref="ABStackedCull.Decide"/>).
+        /// A dirty section that is drawn, whole or for its shadows, is rebuilt here with the real
+        /// gates (<see cref="ABStackedUiLayers.RegenerateIfDirty"/>), so the drawing can't rebuild
+        /// it behind hidden ones. Each section is numbered by its place in the band, which fixes its
+        /// draws' order (ABStackedKeep). Returns the rect the sections are drawn for.</summary>
+        private static CellRect PlanSections(Map map, ABBandMap bands, int band, CellRect area)
         {
+            plan.Clear();
             Section[,] sections = SectionsRef(map.mapDrawer);
+            CellRect view = area.ExpandedBy(1).ClipInsideMap(map);
             if (sections == null)
             {
-                return;
+                return view;
             }
-            view = view.ExpandedBy(1).ClipInsideMap(map);
+            bool regenerate = ABStackedUiLayers.On;
             int nx = sections.GetLength(0), nz = sections.GetLength(1);
             // Sections a row outside the area for their dynamic layers: sun shadows reach in.
             int z0 = Mathf.Max(0, view.minZ / Section.Size - 1), z1 = Mathf.Min(nz - 1, view.maxZ / Section.Size + 1);
@@ -503,7 +503,7 @@ namespace AsAboveSoBelow
             CellRect bandRect = bands.RectOfBand(band);
             int zBase = Mathf.Max(0, (bandRect.minZ - 1) / Section.Size - 1);
             int rows = Mathf.Min(nz - 1, (bandRect.maxZ + 1) / Section.Size + 1) - zBase + 1;
-            int count = nx * Mathf.Max(1, rows);
+            planCount = nx * Mathf.Max(1, rows);
             for (int x = x0; x <= x1; x++)
             {
                 for (int z = z0; z <= z1; z++)
@@ -513,8 +513,30 @@ namespace AsAboveSoBelow
                     {
                         continue;
                     }
-                    ABStackedWaylith.DrawSection(section, band, x * rows + (z - zBase), count, view.Overlaps(section.Bounds), view);
+                    ABStackedCull.SectionDraw how = ABStackedCull.Decide(section, band, view);
+                    if (how == ABStackedCull.SectionDraw.None)
+                    {
+                        continue;
+                    }
+                    // Drawn for its shadows only, a section isn't rebuilt by the drawing either.
+                    if (regenerate)
+                    {
+                        ABStackedUiLayers.RegenerateIfDirty(section);
+                    }
+                    plan.Add(new PlannedSection { section = section, index = x * rows + (z - zBase), whole = how == ABStackedCull.SectionDraw.Whole });
                 }
+            }
+            return view;
+        }
+
+        /// <summary>Draws the sections <see cref="PlanSections"/> chose. The map-wide layers are
+        /// drawn once, by the viewed floor's own call.</summary>
+        private static void DrawSections(int band, CellRect view)
+        {
+            for (int i = 0; i < plan.Count; i++)
+            {
+                PlannedSection p = plan[i];
+                ABStackedWaylith.DrawSection(p.section, band, p.index, planCount, p.whole, view);
             }
         }
 
