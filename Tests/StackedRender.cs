@@ -740,6 +740,9 @@ public sealed class StackedRender : Rwtf.Scenario
         GenSpawn.Spawn(thrumbo, Up(new IntVec3(bigHole.maxX + 1, 0, mid), 2), m);
         Put("thrumbo", thrumbo);
         Put("turret", Spawn(m, "Turret_Autocannon", Up(new IntVec3(hx0 + 2, 0, bigHole.maxZ + 1), 2)));
+        // Printed two sections east of the opening's (hx0 + 30 starts one), drawn 24 cells west into
+        // the opening: that section is past the lower pass's area, so it is drawn whole only for the sprite.
+        Put("far", Spawn(m, "StackedBigFar", Up(new IntVec3(hx0 + 30, 0, mid), 2)));
         c.Event("big-built", new { hole = bigHole.ToString(), boundary, things = bigThings.Select(e => e.name + "@" + e.thing.Position).ToArray() });
     }
 
@@ -830,12 +833,43 @@ public sealed class StackedRender : Rwtf.Scenario
         StackedPixels.Image last = null;
         RectInt Opening() => StackedPixels.Cells(Shift(bigHole.ExpandedBy(1), 3), 0f);
         IntVec3 HoleView() => Up(bigHole.CenterCell, 3);
+        // A zone added in the far sprite's section while +3 is viewed: the lower pass draws that section
+        // whole, so it must rebuild it with the real UI gates first, or +2 never shows the zone.
+        IntVec3 edgeZone = Up(new IntVec3(bigHole.minX + 30, 0, bigHole.CenterCell.z - 3), 2);
+        CellRect edgeRect = new CellRect(edgeZone.x, edgeZone.z, 2, 2);
+        Add(new StackedStep
+        {
+            name = "cull-edge-before", band = s0 + 2, centre = edgeZone + new IntVec3(1, 0, 1), size = 12f, settle = 40, ui = true,
+            check = img => last = img,
+        });
+        // The view is on +3 before the change, so vanilla doesn't rebuild that section for the view.
+        Add(new StackedStep { name = "cull-edge-warm", band = s0 + 3, centre = HoleView(), size = 12f, settle = 20, ui = true, shot = false });
+        Add(new StackedStep
+        {
+            name = "cull-edge-change", band = s0 + 3, centre = HoleView(), size = 12f, settle = 40, ui = true,
+            pre = () =>
+            {
+                var pile = new Zone_Stockpile(StorageSettingsPreset.DefaultStockpile, m.zoneManager);
+                m.zoneManager.RegisterZone(pile);
+                foreach (IntVec3 p in edgeRect) pile.AddCell(p);
+            },
+        });
+        Add(new StackedStep
+        {
+            name = "cull-edge-after", band = s0 + 2, centre = edgeZone + new IntVec3(1, 0, 1), size = 12f, settle = 40, ui = true,
+            check = img =>
+            {
+                int changed = StackedPixels.Diff(last, img, StackedPixels.Cells(edgeRect, 0f), 8, out int total, out _);
+                c.Event("cull-edge", new { section = m.mapDrawer.SectionAt(edgeZone).CellRect.ToString(), changed, total });
+                Check("cull-edge: a zone added on +2 in a section drawn whole for a far sprite shows when +2 is viewed", changed >= total / 4, new { changed, total });
+            },
+        });
         foreach (int hour in new[] { 17, 12 })
         {
             int h = hour;
             Add(new StackedStep { name = "cull-big-h" + h, band = s0 + 3, centre = HoleView(), size = 12f, settle = 60, pre = () => Hour(h), check = img => last = img });
         }
-        foreach (string what in new[] { "printed", "dynamic", "poplar", "thrumbo", "turret" })
+        foreach (string what in new[] { "printed", "dynamic", "poplar", "thrumbo", "turret", "far" })
         {
             string w = what;
             Add(new StackedStep
@@ -920,6 +954,87 @@ public sealed class StackedRender : Rwtf.Scenario
             },
             post = () => StackedTiming.speed = TimeSpeed.Normal,
         });
+        // A thing despawned inside a lower floor's DrawDynamicThings call gets no draw call after it.
+        Harmony cullHarmony = null;
+        Add(new StackedStep
+        {
+            name = "cull-despawn", band = s0 + 3, centre = HoleView(), size = 12f, settle = 20, shot = false,
+            pre = () =>
+            {
+                cullVictim = Spawn(m, "StackedBigDynamic", Up(new IntVec3(bigHole.minX + 1, 0, bigHole.minZ - 6), 2));
+                cullContext = c;
+                cullHarmony = new Harmony("aasb.test.cull");
+                cullHarmony.Patch(AccessTools.Method(typeof(DynamicDrawManager), nameof(DynamicDrawManager.DrawDynamicThings)), prefix: new HarmonyMethod(typeof(StackedRender), nameof(DespawnInPass)));
+                cullHarmony.Patch(AccessTools.Method(typeof(Thing), nameof(Thing.DynamicDrawPhase)), prefix: new HarmonyMethod(typeof(StackedRender), nameof(DrawAfterDespawn)));
+            },
+            post = () =>
+            {
+                cullHarmony.UnpatchAll("aasb.test.cull");
+                Check("cull-despawn: a thing despawned during a lower pass is not drawn after it", cullDespawned && cullDrawnDead == 0,
+                    new { despawned = cullDespawned, drawnAfter = cullDrawnDead, inMapList = m.dynamicDrawManager.DrawThings.Contains(cullVictim) });
+            },
+        });
+        // Another map: the culling caches hold nothing of the colony.
+        Add(new StackedStep
+        {
+            name = "cull-away", band = -1, settle = 30, shot = false,
+            pre = () =>
+            {
+                if (StackedFixture.Other == null) return;
+                c.ReleaseForNativeTransition();
+                Current.Game.CurrentMap = StackedFixture.Other;
+            },
+            post = () =>
+            {
+                // By name: the build before culling has no such type.
+                Type cull = AccessTools.TypeByName("AsAboveSoBelow.ABStackedCull");
+                if (StackedFixture.Other != null && cull != null)
+                {
+                    var lists = (List<Thing>[])AccessTools.Field(cull, "floorThings").GetValue(null);
+                    object extentMap = AccessTools.Field(cull, "extentMap").GetValue(null);
+                    int held = lists.Where(l => l != null).Sum(l => l.Count);
+                    Check("cull-away: nothing of the colony is held on another map", extentMap == null && held == 0, new { extentMapHeld = extentMap != null, held });
+                }
+                Current.Game.CurrentMap = m;
+                c.AcquireNativeMap();
+                c.ConfigureEnvironment(new EnvironmentPolicy { Weather = "Clear", Storyteller = false, RandomDiseases = false, RandomMentalStates = false, SuppressWildlife = true });
+            },
+        });
+        // Mods with a DrawDynamicThings postfix, when loaded (reported; compared between builds):
+        // Camera+ draws its pawn markers from the list each call reads, Photo Mode its scene dressing.
+        if (ModsConfig.IsActive("brrainz.cameraplus"))
+            foreach (float size in new[] { 12f, 30f, 60f })
+                Add(new StackedStep { name = "cull-mod-camplus-" + size, band = s0 + 3, centre = HoleView(), size = size, settle = 60, ui = true });
+        if (ModsConfig.IsActive("sk.photomode"))
+        {
+            object Manager() => AccessTools.Property(AccessTools.TypeByName("Photo_Mode.PhotoModeManager"), "Current").GetValue(null);
+            Add(new StackedStep
+            {
+                name = "cull-mod-photo", band = s0 + 3, centre = HoleView(), size = 12f, settle = 60,
+                pre = () => AccessTools.Method(Manager().GetType(), "Enter").Invoke(Manager(), null),
+                check = img => c.Event("cull-mod-photo", new { active = (bool)AccessTools.Property(AccessTools.TypeByName("Photo_Mode.PhotoModeManager"), "IsRenderingThisCurrentMap").GetValue(null) }),
+                post = () => AccessTools.Method(Manager().GetType(), "Exit").Invoke(Manager(), new object[] { "test" }),
+            });
+        }
+    }
+
+    static Thing cullVictim;
+    static Context cullContext;
+    static bool cullDespawned;
+    static int cullDrawnDead;
+
+    static void DespawnInPass(DynamicDrawManager __instance)
+    {
+        if (!cullDespawned && ABStacked.InPassNow && cullVictim != null && __instance.DrawThings.Contains(cullVictim))
+        {
+            cullDespawned = true;
+            cullVictim.DeSpawn();
+        }
+    }
+
+    static void DrawAfterDespawn(Thing __instance, DrawPhase phase)
+    {
+        if (cullDespawned && __instance == cullVictim && phase == DrawPhase.Draw) cullDrawnDead++;
     }
 
     void Walk()
@@ -5164,7 +5279,7 @@ public sealed class StackedRender : Rwtf.Scenario
         // speed=ultrafast measures ticks per second under load; normal measures main-thread time.
         TimeSpeed speed = c.Parameter("speed", "normal") == "ultrafast" ? TimeSpeed.Ultrafast : TimeSpeed.Normal;
         var acc = new Dictionary<string, Dictionary<string, List<double>>>();
-        long ml = 0, fc = 0, hc = 0, ours = 0, pass = 0, sw = 0, sec = 0, dyn = 0, fl = 0, wk = 0, kc = 0, kl = 0, kv = 0, rec = 0, rfr = 0;
+        long ml = 0, fc = 0, hc = 0, ours = 0, pass = 0, sw = 0, sec = 0, dyn = 0, fl = 0, wk = 0, kc = 0, kl = 0, kv = 0, rec = 0, rfr = 0, rch = 0;
         int ticks0 = 0;
         // #171's culling counters, on builds that have them.
         Type cullType = AccessTools.TypeByName("AsAboveSoBelow.ABStackedCull");
@@ -5201,6 +5316,7 @@ public sealed class StackedRender : Rwtf.Scenario
             ticks0 = Find.TickManager.TicksGame;
             sec = ABStacked.SectionTicks; dyn = ABStacked.DynamicTicks;
             fl = Counter(typeof(ABStackedWaylith), "FloorListTicks"); wk = Counter(typeof(ABStackedWaylith), "WalkTicks");
+            rch = ABStackedReach.TotalTicks;
             kc = Counter(typeof(ABStackedWaylith), "KeepCheckTicks"); kl = Counter(typeof(ABStackedWaylith), "KeptLiveLayerTicks");
             kv = Counter(typeof(ABStackedWaylith), "KeepValidateTicks");
             rec = Counter(typeof(ABStackedWaylith), "KeptRecords"); rfr = Counter(typeof(ABStackedWaylith), "KeptRefreshes");
@@ -5226,6 +5342,8 @@ public sealed class StackedRender : Rwtf.Scenario
             Put("passSections", (ABStacked.SectionTicks - sec) * f);
             Put("passDynamic", (ABStacked.DynamicTicks - dyn) * f);
             Put("listFloors", (Counter(typeof(ABStackedWaylith), "FloorListTicks") - fl) * f);
+            // The reach masks: inside "ours" since #172, outside it before.
+            Put("reach", (ABStackedReach.TotalTicks - rch) * f);
             Put("listWalk", (Counter(typeof(ABStackedWaylith), "WalkTicks") - wk) * f);
             Put("keepCheck", (Counter(typeof(ABStackedWaylith), "KeepCheckTicks") - kc) * f);
             Put("keptLiveLayers", (Counter(typeof(ABStackedWaylith), "KeptLiveLayerTicks") - kl) * f);
