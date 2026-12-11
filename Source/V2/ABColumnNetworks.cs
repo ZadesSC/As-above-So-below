@@ -999,7 +999,7 @@ namespace AsAboveSoBelow
     /// layers at boot. §62.M's original note classified "each pipe mod's own layer" as
     /// overlay; field run #330 disproved that for the Dubs lineage: DBH and Rimefeller
     /// (and Rimatomics, same shared code) print their pipe things' normal map-mesh art
-    /// through their OWN SectionLayer_Things subclasses, so carrier art at riser cells
+    /// through their OWN SectionLayer subclasses (see the note on Hosts), so carrier art at riser cells
     /// sailed straight past the SectionLayer_ThingsGeneral patch (rule 16: count the
     /// foreign mod's write paths). Their *Overlay layers stay untouched - overlays are
     /// where connectivity is read (rule 34). VEF PipeSystem needs nothing here: its
@@ -1041,7 +1041,7 @@ namespace AsAboveSoBelow
             ("DubsBadHygiene.HygienePipeMapComp", "DubsBadHygiene.Building_Pipe",
                 new[] { "DubsBadHygiene.SectionLayer_ThingsSewagePipe" }),
             ("Rimefeller.MapComponent_Rimefeller", "Rimefeller.Building_Pipe",
-                new[] { "Rimefeller.SectionLayer_ThingsPipe", "Rimefeller.SectionLayer_SewagePipe" }),
+                new[] { "Rimefeller.SectionLayer_ThingsPipe" }),
             ("Rimatomics.MapComponent_Rimatomics", "Rimatomics.Building_Pipe",
                 new[] { "Rimatomics.SectionLayer_ThingsPipe" }),
         };
