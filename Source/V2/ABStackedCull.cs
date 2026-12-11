@@ -108,17 +108,27 @@ namespace AsAboveSoBelow
             extentValid = null;
         }
 
-        /// <summary>A thing left the map's list during floor <paramref name="band"/>'s call: it
-        /// leaves that floor's list and the later floors' too, so it gets no draw call after
-        /// its despawn. The current floor's list shifts, as the map's own list does when vanilla's
-        /// call removes a thing mid-drawing.</summary>
-        internal static void RemovedDuringFloor(Thing t)
+        /// <summary>A thing left the map's list during a floor's DrawDynamicThings call: it leaves
+        /// the lists of the floors not drawn yet, so it gets no draw call after its despawn. The
+        /// list vanilla is walking keeps it: vanilla's arrays are sized and indexed by that list,
+        /// so shortening it would skip or misdraw its neighbours. A removal before vanilla starts
+        /// walking (a prefix on the call) leaves that floor's list too.</summary>
+        internal static void RemovedDuringFloor(DynamicDrawManager manager, Thing t)
         {
-            for (int b = Mathf.Max(swappedBand, firstFloor); b < endFloor; b++)
+            if (mapThings == null || mapThings.Contains(t))
+            {
+                // Not removed after all (a mod's prefix may have declined it).
+                return;
+            }
+            int first = DrawingNowRef(manager) ? swappedBand + 1 : swappedBand;
+            for (int b = Mathf.Max(first, firstFloor); b < endFloor; b++)
             {
                 floorThings[b]?.Remove(t);
             }
         }
+
+        private static readonly AccessTools.FieldRef<DynamicDrawManager, bool> DrawingNowRef =
+            AccessTools.FieldRefAccess<DynamicDrawManager, bool>("drawingNow");
 
         /// <summary>Floor <paramref name="band"/>'s DrawDynamicThings call, with the floor's list
         /// standing in for the map's. The map's list is put back even if the call throws.</summary>
@@ -332,7 +342,7 @@ namespace AsAboveSoBelow
                 ThingsRef(__instance) = __state;
                 if (__originalMethod.Name == nameof(DynamicDrawManager.DeRegisterDrawable) && __exception == null)
                 {
-                    ABStackedCull.RemovedDuringFloor(t);
+                    ABStackedCull.RemovedDuringFloor(__instance, t);
                 }
             }
             return __exception;
