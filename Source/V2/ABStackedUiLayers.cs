@@ -134,7 +134,7 @@ namespace AsAboveSoBelow
         }
     }
 
-    /// <summary>Mod UI layers whose gate is their own rather than one of
+    /// <summary>UI layers and things whose gate is their own rather than one of
     /// <see cref="ABStackedUiLayers"/>' gates: they draw nothing while the gates are hidden.
     /// A type that is not loaded is skipped without a word.</summary>
     [StaticConstructorOnStartup]
@@ -148,6 +148,14 @@ namespace AsAboveSoBelow
             "ProjectRimFactory.AutoMachineTool.SectionLayer_UGConveyor",
             // Signs and Comments: world-space comment labels, a setting and a toggle.
             "Dark.Signs.SectionLayer_SignLabels",
+        };
+
+        /// <summary>Things drawn each frame whose draw is a UI mark.</summary>
+        private static readonly string[] ThingNames =
+        {
+            // Odyssey's landing outline: hidden while its move tool is selected, so the pass's
+            // "no designator" would show it.
+            "RimWorld.GravshipLandingMarker",
         };
 
         static ABStackedUiLayerList()
@@ -171,6 +179,14 @@ namespace AsAboveSoBelow
                 if (visible != null)
                 {
                     HarmonyBoot.Harmony.Patch(visible, postfix: hide);
+                }
+            }
+            foreach (string name in ThingNames)
+            {
+                MethodInfo drawAt = AccessTools.TypeByName(name) is Type t ? AccessTools.DeclaredMethod(t, "DrawAt") : null;
+                if (drawAt != null)
+                {
+                    HarmonyBoot.Harmony.Patch(drawAt, prefix: skip);
                 }
             }
         }
