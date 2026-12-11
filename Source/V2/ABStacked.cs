@@ -384,6 +384,7 @@ namespace AsAboveSoBelow
             {
                 // Placement tools' link lines (GenDraw's meta overlay line).
                 ABStackedWaylith.ViewOnly(ABFloorNoBuildMats.Line);
+                ABStackedCull.BeginFrame(map, bands, lowest, viewBand);
                 for (int b = lowest; b < viewBand; b++)
                 {
                     int dz = (b - viewBand) * slot;
@@ -413,7 +414,7 @@ namespace AsAboveSoBelow
                         long t2 = Stopwatch.GetTimestamp();
                         SectionTicks += t2 - t1;
                         ABStackedWaylith.BeginDynamic(b);
-                        map.dynamicDrawManager.DrawDynamicThings();
+                        ABStackedCull.DrawThings(map, b);
                         DynamicTicks += Stopwatch.GetTimestamp() - t2;
                     }
                     finally
@@ -513,7 +514,11 @@ namespace AsAboveSoBelow
                     {
                         continue;
                     }
-                    ABStackedWaylith.DrawSection(section, band, x * rows + (z - zBase), count, view.Overlaps(section.Bounds), view);
+                    ABStackedCull.SectionDraw how = ABStackedCull.Decide(section, band, view);
+                    if (how != ABStackedCull.SectionDraw.None)
+                    {
+                        ABStackedWaylith.DrawSection(section, band, x * rows + (z - zBase), count, how == ABStackedCull.SectionDraw.Whole, view);
+                    }
                 }
             }
         }
