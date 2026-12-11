@@ -439,6 +439,50 @@ public static class StackedTiming
     public static void PostHost(long __state) { hostCapture += Stopwatch.GetTimestamp() - __state; }
 }
 
+/// <summary>Spike: the lower passes' dynamic drawing split into vanilla's whole-map cull setup, the
+/// pre-draw job and each kind of thing's draw.</summary>
+public static class StackedBreakdown
+{
+    static bool installed;
+    static int depth;
+    static readonly Dictionary<string, long> acc = new Dictionary<string, long>();
+    public static Dictionary<string, long> Take() { var r = new Dictionary<string, long>(acc); acc.Clear(); return r; }
+    static void Add(string k, long v) { acc.TryGetValue(k, out long n); acc[k] = n + v; }
+    public static void Install()
+    {
+        if (installed) return;
+        installed = true;
+        var h = new Harmony("aasb.stacked-render.breakdown");
+        h.Patch(AccessTools.Method(typeof(DynamicDrawManager), "ComputeCulledThings"), new HarmonyMethod(typeof(StackedBreakdown), nameof(Pre)), new HarmonyMethod(typeof(StackedBreakdown), nameof(PostCull)));
+        h.Patch(AccessTools.Method(typeof(DynamicDrawManager), "PreDrawVisibleThings"), new HarmonyMethod(typeof(StackedBreakdown), nameof(Pre)), new HarmonyMethod(typeof(StackedBreakdown), nameof(PostPreDraw)));
+        foreach (Type t in typeof(Thing).AllSubclasses().Append(typeof(Thing)))
+        {
+            MethodInfo mi = t.GetMethod("DynamicDrawPhaseAt", BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+            if (mi != null && !mi.IsAbstract) h.Patch(mi, new HarmonyMethod(typeof(StackedBreakdown), nameof(ThingPre)), new HarmonyMethod(typeof(StackedBreakdown), nameof(ThingPost)));
+        }
+    }
+    static void Pre(out long __state) { __state = ABStacked.InPassNow ? Stopwatch.GetTimestamp() : 0; }
+    static void PostCull(long __state) { if (__state != 0) Add("cullSetup", Stopwatch.GetTimestamp() - __state); }
+    static void PostPreDraw(long __state) { if (__state != 0) Add("preDrawJob", Stopwatch.GetTimestamp() - __state); }
+    public static string Kind(Thing t) => t is Pawn p ? (p.RaceProps.Humanlike ? "colonist" : "animal") : t is Mote ? "mote" : t is Plant ? "plant"
+        : t is Building ? "building" : t.def.category == ThingCategory.Item ? "item" : "other";
+    static void ThingPre(Thing __instance, DrawPhase phase, out long __state)
+    {
+        __state = 0;
+        if (phase != DrawPhase.Draw || !ABStacked.InPassNow || !UnityData.IsInMainThread) return;
+        __state = depth++ == 0 ? Stopwatch.GetTimestamp() : -1;
+    }
+    static void ThingPost(Thing __instance, long __state)
+    {
+        if (__state == 0) return;
+        depth--;
+        if (__state < 0) return;
+        string k = Kind(__instance);
+        Add("draw_" + k, Stopwatch.GetTimestamp() - __state);
+        Add("n_" + k, 1);
+    }
+}
+
 /// <summary>Draw hooks for the instanced test: one runs inside every DrawDynamicThings (so a
 /// lower floor's pass captures it in that floor's list), one after the map's update (so only
 /// the frame-list walk can hand it to a lower floor).</summary>
@@ -626,6 +670,175 @@ public sealed class StackedRender : Rwtf.Scenario
         for (int i = 0; i < 4; i++)
             walkers.Add(Colonist(i < 3 ? new IntVec3(at.x - 1 + i, 0, at.z - 1) : Up(new IntVec3(at.x, 0, at.z + 6), 1), false));
         c.Event("court-built", new { at = at.ToString(), pawns = m.mapPawns.AllPawnsSpawned.Count });
+    }
+
+    // Busy perf scene: the viewed floor (+3) mostly floored with four normal openings, the floors below
+    // floored with openings under some of them, and each lower floor holding pawns, animals, items,
+    // plants and animated buildings across the whole area (seen or not).
+    void BuildBusy()
+    {
+        // Centred in the surface band, wider and taller than the s24 view (about 77 x 48 cells).
+        CellRect sb = b.RectOfBand(s0);
+        CellRect area = CellRect.CenteredOn(at, 92, 60).ClipInsideRect(sb.ContractedBy(3));
+        var holes3 = new[] { new IntVec3(-26, 0, -12), new IntVec3(-8, 0, 10), new IntVec3(12, 0, -10), new IntVec3(28, 0, 12) };
+        bool In(IntVec3 o, IntVec3[] hs, int r) => hs.Any(h => Math.Abs(o.x - h.x) <= r && Math.Abs(o.z - h.z) <= r);
+        TerrainDef wood = TerrainDefOf.WoodPlankFloor, soil = TerrainDefOf.Soil;
+        foreach (IntVec3 p in area)
+        {
+            IntVec3 o = p - at;
+            for (int k = 0; k <= 3 && k <= ups; k++)
+            {
+                IntVec3 q = Up(p, k);
+                m.roofGrid.SetRoof(q, null);
+                foreach (Thing t in q.GetThingList(m).ToList()) if (!(t is Pawn) && !t.Destroyed && t.def.destroyable && (k > 0 || t.def.category == ThingCategory.Building)) t.Destroy(DestroyMode.Vanish);
+                TerrainDef want = k == 3 ? (In(o, holes3, 3) ? ABDefOf.AB_OpenAir : wood)
+                    : k == 2 ? (In(o, new[] { holes3[0], holes3[1], holes3[3] }, 4) ? ABDefOf.AB_OpenAir : wood)
+                    : k == 1 ? (In(o, new[] { holes3[0], holes3[3] }, 4) ? ABDefOf.AB_OpenAir : wood)
+                    : (q.GetTerrain(m).passability == Traversability.Standable && !q.GetTerrain(m).IsWater ? null : soil);
+                if (want != null && m.terrainGrid.TerrainAt(q) != want) m.terrainGrid.SetTerrain(q, want);
+                m.fogGrid.Unfog(q);
+            }
+        }
+        var rnd = new System.Random(11);
+        IntVec3 Free(int k)
+        {
+            for (int tries = 0; tries < 200; tries++)
+            {
+                IntVec3 q = Up(new IntVec3(area.minX + rnd.Next(area.Width), 0, area.minZ + rnd.Next(area.Height)), k);
+                if (q.Standable(m) && q.GetFirstPawn(m) == null && q.GetThingList(m).All(t => t.def.category == ThingCategory.Plant && k == 0 || t.def.category == ThingCategory.Filth)) return q;
+            }
+            return IntVec3.Invalid;
+        }
+        string[] items = { "Steel", "WoodLog", "MealSimple", "MedicineIndustrial", "ComponentIndustrial", "Silver", "RawPotatoes", "Cloth" };
+        string[] plants = { "Plant_Grass", "Plant_Bush", "Plant_TreeOak", "Plant_Dandelion", "Plant_Potato" };
+        string[] animals = { "Muffalo", "Cow", "Chicken", "Cat", "Husky" };
+        var counts = new Dictionary<string, int>();
+        void Count(string k) { counts.TryGetValue(k, out int n); counts[k] = n + 1; }
+        for (int k = 0; k <= 2 && k < ups; k++)
+        {
+            for (int i = 0; i < 24; i++) { IntVec3 q = Free(k); if (!q.IsValid) continue; Thing t = Spawn(m, items[i % items.Length], q); if (t != null) { t.stackCount = Math.Min(t.def.stackLimit, 10 + i); Count("item"); } }
+            for (int i = 0; i < 16; i++)
+            {
+                IntVec3 q = Free(k); if (!q.IsValid) continue;
+                if (k > 0) m.terrainGrid.SetTerrain(q, soil);
+                if (Spawn(m, plants[i % plants.Length], q) is Plant pl) { pl.Growth = 0.5f + (i % 5) * 0.1f; Count("plant"); }
+            }
+            foreach (string bd in new[] { "Campfire", "TorchLamp", "TorchLamp", "WindTurbine", "Door", "Door", "Turret_MiniTurret", "StandingLamp" })
+            {
+                IntVec3 q = Free(k); if (!q.IsValid) continue;
+                if (bd == "WindTurbine") { CellRect wr = GenAdj.OccupiedRect(q, Rot4.North, new IntVec2(5, 2)); if (!wr.InBounds(m) || !wr.Cells.All(x => x.Standable(m))) continue; }
+                if (Spawn(m, bd, q) != null) Count("building");
+            }
+            for (int i = 0; i < 6; i++) { IntVec3 q = Free(k); if (q.IsValid) { walkers.Add(Colonist(q, false)); Count("colonist"); } }
+            for (int i = 0; i < 6; i++)
+            {
+                IntVec3 q = Free(k); if (!q.IsValid) continue;
+                Pawn a = PawnGenerator.GeneratePawn(PawnKindDef.Named(animals[i % animals.Length]), i % 2 == 0 ? Faction.OfPlayer : null);
+                GenSpawn.Spawn(a, q, m); walkers.Add(a); Count("animal");
+            }
+        }
+        c.Event("busy-built", new { at = at.ToString(), area = area.ToString(), counts, pawns = m.mapPawns.AllPawnsSpawned.Count, drawThings = m.dynamicDrawManager.DrawThings.Count });
+    }
+
+    void AddReuseChanges()
+    {
+        // chgCfg=kept runs the same steps without reuse: the control for state drift between steps.
+        string rc = c.Parameter("chgCfg", "reuse");
+        IntVec3 hole = at + new IntVec3(12, 0, -10), x = Up(hole, 2);
+        int band2 = s0 + 2;
+        IntVec3 view = Up(at, 3);
+        CellRect seen = CellRect.CenteredOn(Up(hole, 3), 3);
+        Pawn pawn = null;
+        Building_Door door = null;
+        Thing lamp = null;
+        Zone_Stockpile pile = null;
+        StackedPixels.Image still = null, after = null;
+        int afterFrame = -1;
+        var firstFrames = new List<int[]>();
+        int lastSeen = -1, t0 = 0;
+        Add(new StackedStep
+        {
+            name = "chg-setup", band = s0 + 3, centre = view, size = 24f, settle = 30, shot = false,
+            pre = () =>
+            {
+                StackedTiming.speed = TimeSpeed.Paused;
+                Hour(12);
+                pawn = Colonist(x + new IntVec3(-2, 0, 0), true);
+                door = Spawn(m, "Door", x + new IntVec3(2, 0, -2), ThingDefOf.WoodLog) as Building_Door;
+                lamp = Spawn(m, "TorchLamp", x + new IntVec3(-2, 0, 2));
+                Spike(rc);
+            },
+        });
+        void Change(string what, Action apply, int ticks = 0)
+        {
+            Add(new StackedStep
+            {
+                name = "chg-" + what + "-still", band = s0 + 3, centre = view, size = 24f, settle = 40,
+                pre = () => { Spike(rc); StackedTiming.speed = TimeSpeed.Paused; },
+                check = img =>
+                {
+                    still = img;
+                    c.Event("chg-still", new { what, reused = ABStacked.FrameReused, redrawn = ABStacked.FrameRedrawn, band2, why = (int[])ABStacked.RedrawWhy.Clone(), ABStackedWaylith.KeepGeneration, frame = Time.frameCount, ABStacked.FrameOf });
+                    Check("chg-" + what + ": floor +2 is reused while nothing changes", (ABStacked.FrameReused & (1 << band2)) != 0, new { ABStacked.FrameReused, ABStacked.FrameRedrawn });
+                },
+            });
+            Add(new StackedStep
+            {
+                name = "chg-" + what + "-next", band = s0 + 3, centre = view, size = 24f, settle = 20,
+                pre = () => { apply(); afterFrame = Time.frameCount; lastSeen = -1; firstFrames.Clear(); t0 = Find.TickManager.TicksGame; if (ticks > 0) StackedTiming.speed = TimeSpeed.Normal; },
+                each = () =>
+                {
+                    if (ticks > 0 && Find.TickManager.TicksGame >= t0 + ticks) StackedTiming.speed = TimeSpeed.Paused;
+                    // The first stacked draws after the change. Steps advance after the frame's draw, so a
+                    // draw in the change's own frame came before it.
+                    if (firstFrames.Count < 3 && ABStacked.FrameOf > afterFrame && ABStacked.FrameOf != lastSeen)
+                    {
+                        lastSeen = ABStacked.FrameOf;
+                        firstFrames.Add(new[] { ABStacked.FrameOf - afterFrame, ABStacked.FrameReused, ABStacked.FrameRedrawn });
+                    }
+                },
+                check = img =>
+                {
+                    after = img;
+                    c.Event("chg-next", new { what, firstFrames, band2 });
+                    bool ok = firstFrames.Count > 0 && (firstFrames[0][2] & (1 << band2)) != 0;
+                    Check("chg-" + what + ": floor +2 is redrawn on the first frame after the change", ok, new { firstFrames });
+                },
+                post = () => StackedTiming.speed = TimeSpeed.Paused,
+            });
+            Add(new StackedStep
+            {
+                name = "chg-" + what + "-ref", band = s0 + 3, centre = view, size = 24f, settle = 20,
+                pre = () => Spike("kept"),
+                check = img =>
+                {
+                    RectInt r = StackedPixels.Cells(seen, 0f);
+                    int vsRef = StackedPixels.Diff(after, img, r, 8, out int total, out _);
+                    int vsStill = StackedPixels.Diff(still, after, r, 8, out _, out _);
+                    c.Event("chg-diff", new { what, vsRef, vsStill, total });
+                    Check("chg-" + what + ": with reuse, the opening matches the baseline after the change", vsRef >= 0 && vsRef <= total / 200, new { vsRef, vsStill, total });
+                },
+                post = () => Spike(rc),
+            });
+        }
+        // A pawn's drawn position and a door's opening only move on ticks: those run a few ticks, then pause.
+        Change("pawn", () => { pawn.Position = x + new IntVec3(1, 0, 1); pawn.Notify_Teleported(true, false); }, ticks: 2);
+        Change("item", () => { Thing t = Spawn(m, "Steel", x + new IntVec3(0, 0, -2)); if (t != null) t.stackCount = 50; });
+        Change("zone", () => { pile = new Zone_Stockpile(StorageSettingsPreset.DefaultStockpile, m.zoneManager); m.zoneManager.RegisterZone(pile); pile.AddCell(x + new IntVec3(1, 0, -1)); });
+        Change("door", () => { if (door == null) return; AccessTools.Field(typeof(Building_Door), "holdOpenInt").SetValue(door, true); door.StartManualOpenBy(null); }, ticks: 30);
+        Change("lamp", () => lamp?.TryGetComp<CompRefuelable>()?.ConsumeFuel(1000f));
+        Change("hour", () => Hour(21));
+        Add(new StackedStep { name = "chg-end", band = s0 + 3, centre = view, size = 24f, settle = 2, shot = false, pre = () => { Spike("kept"); StackedTiming.speed = TimeSpeed.Normal; Hour(12); } });
+    }
+
+    /// <summary>Spike switches by config name: "band" (per-floor dynamic lists), "cull" (option 1:
+    /// per-floor lists and visibility culling), "reuse" (option 3), "both". Others: all off.</summary>
+    static void Spike(string cf)
+    {
+        void Set(Type t, string f, bool v) => AccessTools.Field(t, f)?.SetValue(null, v);
+        Set(typeof(ABStacked), "BandLists", cf == "band" || cf == "cull" || cf == "both");
+        Set(typeof(ABStacked), "CullHidden", cf == "cull" || cf == "both");
+        Set(typeof(ABStacked), "Reuse", cf == "reuse" || cf == "both");
     }
 
     void Walk()
@@ -4856,6 +5069,12 @@ public sealed class StackedRender : Rwtf.Scenario
 
     void AddPerf()
     {
+        if (c.Parameter("scene", "") == "busy")
+        {
+            // The busy scene is centred in the surface band (BuildBusy); the views are set up from it.
+            CellRect sb = b.RectOfBand(s0);
+            at = new IntVec3(sb.CenterCell.x, 0, sb.CenterCell.z);
+        }
         int frames = int.Parse(c.Parameter("perfFrames", "90"));
         int cycles = int.Parse(c.Parameter("cycles", "3"));
         string[] cfgs = c.Parameter("cfgs", "kept,live").Split(',');
@@ -4865,6 +5084,7 @@ public sealed class StackedRender : Rwtf.Scenario
         var acc = new Dictionary<string, Dictionary<string, List<double>>>();
         long ml = 0, fc = 0, hc = 0, ours = 0, pass = 0, sw = 0, sec = 0, dyn = 0, fl = 0, wk = 0, kc = 0, kl = 0, kv = 0, rec = 0, rfr = 0;
         int ticks0 = 0;
+        long[] floorSec0 = new long[4], floorDyn0 = new long[4];
         // Counters a build may not have read as zero.
         long Counter(Type t, string name) => AccessTools.Field(t, name)?.GetValue(null) is long v ? v : 0;
         // The configuration, by reflection so the same set runs on builds with and without each switch:
@@ -4877,6 +5097,7 @@ public sealed class StackedRender : Rwtf.Scenario
         {
             FieldInfo keep = AccessTools.Field(typeof(ABStackedWaylith), "Keep");
             keep?.SetValue(null, cf != "live");
+            Spike(cf);
             if (cacheField != null && cf != "kept" && cf != "live")
             {
                 cacheField.SetValue(ABMod.Settings, cf != "off");
@@ -4899,6 +5120,8 @@ public sealed class StackedRender : Rwtf.Scenario
             kc = Counter(typeof(ABStackedWaylith), "KeepCheckTicks"); kl = Counter(typeof(ABStackedWaylith), "KeptLiveLayerTicks");
             kv = Counter(typeof(ABStackedWaylith), "KeepValidateTicks");
             rec = Counter(typeof(ABStackedWaylith), "KeptRecords"); rfr = Counter(typeof(ABStackedWaylith), "KeptRefreshes");
+            Array.Copy(ABStacked.FloorSectionTicks, floorSec0, 4); Array.Copy(ABStacked.FloorDynamicTicks, floorDyn0, 4);
+            StackedBreakdown.Take();
         };
         Action<string> sample = key =>
         {
@@ -4913,6 +5136,7 @@ public sealed class StackedRender : Rwtf.Scenario
             Put("hostList", (StackedTiming.hostCapture - hc) * f);
             Put("ourList", (ABStackedWaylith.CaptureTicks - ours) * f);
             Put("ourPass", (ABStacked.TotalPassTicks - pass) * f);
+            Put("ours", (ABStacked.TotalPassTicks - pass + ABStackedWaylith.CaptureTicks - ours) * f);
             Put("mainThread", mu + fcap);
             Put("ticks", Find.TickManager.TicksGame - ticks0);
             Put("passSections", (ABStacked.SectionTicks - sec) * f);
@@ -4924,11 +5148,34 @@ public sealed class StackedRender : Rwtf.Scenario
             Put("keepValidate", (Counter(typeof(ABStackedWaylith), "KeepValidateTicks") - kv) * f);
             Put("records", Counter(typeof(ABStackedWaylith), "KeptRecords") - rec);
             Put("refreshes", Counter(typeof(ABStackedWaylith), "KeptRefreshes") - rfr);
+            // Spike breakdown: per floor below the view, per kind of dynamic thing, reached cells.
+            int vb = ABBandView.RenderBand(m);
+            for (int dd = 1; dd <= 3; dd++)
+            {
+                Put("floorSec" + dd, (ABStacked.FloorSectionTicks[dd] - floorSec0[dd]) * f);
+                Put("floorDyn" + dd, (ABStacked.FloorDynamicTicks[dd] - floorDyn0[dd]) * f);
+                int band = vb - dd;
+                if (band >= 0)
+                {
+                    Put("reached" + dd, ABStackedReach.ReachedCells[band]);
+                    Put("reachRect" + dd, ABStackedReach.Rect[band].IsEmpty ? 0 : ABStackedReach.Rect[band].Area);
+                }
+            }
+            int Bits(int x) { int n = 0; while (x != 0) { n += x & 1; x >>= 1; } return n; }
+            if (ABStacked.FrameOf == Time.frameCount)
+            {
+                Put("redrawnFloors", Bits(ABStacked.FrameRedrawn));
+                Put("reusedFloors", Bits(ABStacked.FrameReused));
+            }
+            foreach (var kv in StackedBreakdown.Take())
+                Put(kv.Key, kv.Key.StartsWith("n_") ? kv.Value : kv.Value * f);
             start(key);
         };
         Add(new StackedStep { name = "perf-build", band = s0, centre = at, size = 13f, settle = 3, shot = false, pre = () =>
         {
-            if (walkers.Count == 0) BuildCourt();
+            if (c.Parameter("scene", "") == "busy") BuildBusy();
+            else if (walkers.Count == 0) BuildCourt();
+            if (c.Parameter("breakdown", "0") == "1") StackedBreakdown.Install();
             int busy = int.Parse(c.Parameter("busy", "170"));
             var rnd = new System.Random(7);
             for (int i = 0; i < busy; i++)
@@ -4963,6 +5210,44 @@ public sealed class StackedRender : Rwtf.Scenario
             // uncap=1: no frame rate cap, so the frame time shows the whole frame's cost.
             if (c.Parameter("uncap", "0") == "1") Application.targetFrameRate = 0;
         } });
+        if (c.Parameter("scene", "") == "busy")
+            for (int lk = 3; lk >= 0; lk--)
+            {
+                int kk = lk;
+                Add(new StackedStep { name = "perf-look-up" + kk, band = s0 + kk, centre = Up(at, kk), size = 24f, settle = 60, each = () => Walk() });
+            }
+        // visual=CFG[,CFG]: paused shots from +1..+3 at noon and late afternoon, baseline twice (the noise
+        // floor) and then each named config, compared over the whole screen.
+        string[] visual = c.Parameter("visual", "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+        if (visual.Length > 0)
+            foreach (int hour in new[] { 12, 17 })
+                for (int vk = 3; vk >= 1; vk--)
+                {
+                    int k = vk, h = hour;
+                    string id = "vis-up" + k + "-h" + h;
+                    StackedPixels.Image baseImg = null;
+                    void Cmp(string what, StackedPixels.Image img)
+                    {
+                        var all = new RectInt(0, 0, Screen.width, Screen.height);
+                        int n8 = StackedPixels.Diff(baseImg, img, all, 8, out int total, out int exact);
+                        int n2 = StackedPixels.Diff(baseImg, img, all, 2, out _, out _);
+                        c.Event("vis-diff", new { id, what, exact, over2 = n2, over8 = n8, total });
+                    }
+                    Add(new StackedStep { name = id + "-kept", band = s0 + k, centre = Up(at, k), size = 24f, settle = 90,
+                        pre = () => { Spike("kept"); Hour(h); StackedTiming.speed = TimeSpeed.Paused; }, check = img => baseImg = img });
+                    Add(new StackedStep { name = id + "-kept2", band = s0 + k, centre = Up(at, k), size = 24f, settle = 60,
+                        pre = () => Spike("kept"), check = img => Cmp("kept2", img) });
+                    foreach (string vc in visual)
+                    {
+                        string cc = vc;
+                        Add(new StackedStep { name = id + "-" + cc, band = s0 + k, centre = Up(at, k), size = 24f, settle = 60,
+                            pre = () => Spike(cc), check = img => Cmp(cc, img),
+                            post = cc == visual.Last() ? () => { Spike("kept"); StackedTiming.speed = TimeSpeed.Normal; } : (Action)null });
+                    }
+                }
+        // changes=1: with option 3 on and the game paused, each change on floor +2 under an opening of +3
+        // redraws that floor the next frame and matches a baseline shot.
+        if (c.Parameter("changes", "0") == "1") AddReuseChanges();
         // Each view starts with an unmeasured step, and the configs take turns going first: the first
         // step after a camera move pays for things coming into view.
         // A view name ending "-seam" centres on the band's top row where it has the most solid cells with an
@@ -4989,7 +5274,10 @@ public sealed class StackedRender : Rwtf.Scenario
         for (int cy = 0; cy < cycles; cy++)
             foreach (string v in views)
             {
-                string vn = v.EndsWith("-seam") ? v.Substring(0, v.Length - 5) : v;
+                // "-paused": the game paused (nothing below moves); "-pan": the camera drifts east
+                // about a cell a second, back and forth.
+                bool paused = v.EndsWith("-paused"), pan = v.EndsWith("-pan");
+                string vn = v.EndsWith("-seam") ? v.Substring(0, v.Length - 5) : paused ? v.Substring(0, v.Length - 7) : pan ? v.Substring(0, v.Length - 4) : v;
                 float vsize = float.Parse(vn.Substring(1, vn.IndexOf('-') - 1));
                 int vk = int.Parse(vn.Substring(vn.IndexOf("up") + 2));
                 if (vk > ups) continue;
@@ -5007,11 +5295,18 @@ public sealed class StackedRender : Rwtf.Scenario
                     float size = vsize;
                     int k = vk;
                     string key = v + "|" + cf, cc = cf;
+                    bool pz = paused, pn = pan;
+                    IntVec3 vcc = vc;
                     Add(new StackedStep
                     {
                         name = "perf-" + v + "-" + cf + "-" + cy, band = s0 + k, centre = vc, size = size, settle = 30, sample = frames, shot = false,
-                        pre = () => { Hour(12); Apply(cc); StackedTiming.speed = speed; },
-                        each = () => { if (phase == 1 && frame == 30) start(key); else if (phase == 1 && frame > 30) sample(key); Walk(); },
+                        pre = () => { Hour(12); Apply(cc); StackedTiming.speed = pz ? TimeSpeed.Paused : speed; c.Event("perf-step", new { key, pawns = m.mapPawns.AllPawnsSpawned.Count, drawThings = m.dynamicDrawManager.DrawThings.Count }); },
+                        each = () =>
+                        {
+                            if (pn) Find.CameraDriver.SetRootPosAndSize(vcc.ToVector3Shifted() + new Vector3(Mathf.PingPong(frame / 60f, 6f) - 3f, 0, 0), size);
+                            if (phase == 1 && frame == 30) start(key); else if (phase == 1 && frame > 30) sample(key);
+                            if (!pz) Walk();
+                        },
                         post = () => StackedTiming.speed = TimeSpeed.Normal,
                     });
                 }

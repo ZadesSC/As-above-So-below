@@ -161,7 +161,28 @@ namespace AsAboveSoBelow
             {
                 State.SectionChanged(section);
             }
+            // Spike (option 3): a floor's change count, so a reused floor list is redrawn.
+            ABBandMap bands = section?.map != null ? ABBands.CompOf(section.map) : null;
+            if (bands != null && bands.Banded)
+            {
+                int band = section.botLeft.z / bands.Slot;
+                if (band >= 0 && band < BandSectionChanges.Length)
+                {
+                    BandSectionChanges[band]++;
+                }
+            }
         }
+
+        /// <summary>Spike: section changes seen per band.</summary>
+        public static readonly int[] BandSectionChanges = new int[32];
+
+        /// <summary>Spike: the keep cache's drop generation.</summary>
+        public static int KeepGeneration => State.generation;
+
+        /// <summary>Spike: whether band's list from the last frame can be built again without
+        /// drawing the floor: it was captured into the floor's own arena and holds no record.</summary>
+        public static bool FloorListReusable(int band) =>
+            installed && State.floorArenaUsed[band] && !State.floorHadRecord[band] && State.marks[band].Count > 0;
 
         // Queue order space (19 bits): what a pass draws before its sections (the floor
         // below's image), then the sections' slices, then dynamic things and the frame's

@@ -57,11 +57,15 @@ namespace AsAboveSoBelow
         private static FieldInfo Field(Type type, string name) =>
             AccessTools.Field(type, name) ?? throw new MissingFieldException(type.Name, name);
 
+        /// <summary>Spike: the section's dirty flag.</summary>
+        internal static bool IsDirty(Section section) => On && anyDirtyRef(section);
+
         /// <summary>Rebuilds a lower floor's dirty section with the real gates, before
         /// <see cref="Hide"/>. Vanilla's RegenerateDirtyLayers clears the section's dirty flag
         /// and skips the layers that are not Visible, so a zone or plan change rebuilt behind
         /// hidden gates would stay stale when that floor is viewed. Nothing happens when the
         /// section is clean.</summary>
+
         internal static void RegenerateIfDirty(Section section)
         {
             if (anyDirtyRef(section))

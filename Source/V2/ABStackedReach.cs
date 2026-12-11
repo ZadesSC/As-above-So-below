@@ -24,6 +24,48 @@ namespace AsAboveSoBelow
         public static readonly CellRect[] Rect = new CellRect[32];
 
         public static long LastTicks, RebuildTicks, TotalTicks;
+
+        /// <summary>Spike counter: cells reached per band in the last <see cref="Compute"/>.</summary>
+        public static readonly int[] ReachedCells = new int[32];
+
+        /// <summary>Spike: each reached band's cell mask from the last <see cref="Compute"/>
+        /// (rows from the band's first row), valid inside maskX0..maskX1, maskZ0..maskZ1.</summary>
+        private static ulong[][] masks = new ulong[32][];
+        private static readonly int[] maskBandMinZ = new int[32];
+        private static int maskX0, maskX1, maskZ0, maskZ1;
+
+        /// <summary>Spike: whether any cell of <paramref name="r"/> (map cells of band
+        /// <paramref name="band"/>) was reached in the last <see cref="Compute"/>.</summary>
+        public static bool AnyReached(int band, CellRect r)
+        {
+            ulong[] mk = band >= 0 && band < masks.Length ? masks[band] : null;
+            if (mk == null || Rect[band].IsEmpty)
+            {
+                return false;
+            }
+            int x0 = Math.Max(r.minX, maskX0), x1 = Math.Min(r.maxX, maskX1);
+            int z0 = Math.Max(r.minZ - maskBandMinZ[band], maskZ0), z1 = Math.Min(r.maxZ - maskBandMinZ[band], maskZ1);
+            if (x0 > x1 || z0 > z1)
+            {
+                return false;
+            }
+            int w0 = x0 >> 6, w1 = x1 >> 6;
+            ulong first = ~0UL << (x0 & 63), last = (x1 & 63) == 63 ? ~0UL : (1UL << ((x1 & 63) + 1)) - 1;
+            for (int z = z0; z <= z1; z++)
+            {
+                for (int w = w0; w <= w1; w++)
+                {
+                    ulong v = mk[z * words + w];
+                    if (w == w0) v &= first;
+                    if (w == w1) v &= last;
+                    if (v != 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
         public static int Rebuilds, Calls, CellUpdates, RimSeeds;
 
         /// <summary>Drops the masks; the next <see cref="Compute"/> rebuilds them.</summary>
@@ -130,6 +172,7 @@ namespace AsAboveSoBelow
             for (int b = 0; b < viewBand && b < Rect.Length; b++)
             {
                 Rect[b] = CellRect.Empty;
+                ReachedCells[b] = 0;
             }
             if (x0 <= x1 && z0 <= z1 && viewBand > 0)
             {
@@ -147,10 +190,11 @@ namespace AsAboveSoBelow
                     }
                 }
                 SeedRimEdges(m, bands, top.minZ, x0, x1, z0, z1);
+                maskX0 = x0; maskX1 = x1; maskZ0 = z0; maskZ1 = z1;
                 for (int b = viewBand - 1; b >= 0; b--)
                 {
                     // Widen by one cell, inside the view.
-                    int minX = int.MaxValue, maxX = -1, minZ = int.MaxValue, maxZ = -1;
+                    int minX = int.MaxValue, maxX = -1, minZ = int.MaxValue, maxZ = -1, reached = 0;
                     for (int z = z0; z <= z1; z++)
                     {
                         for (int w = w0; w <= w1; w++)
@@ -174,6 +218,7 @@ namespace AsAboveSoBelow
                             cur[z * words + w] = v;
                             if (v != 0)
                             {
+                                reached += System.Numerics.BitOperations.PopCount(v);
                                 if (z < minZ) minZ = z;
                                 maxZ = z;
                                 int lo = (w << 6) + System.Numerics.BitOperations.TrailingZeroCount(v);
@@ -189,6 +234,13 @@ namespace AsAboveSoBelow
                     }
                     CellRect br = bands.RectOfBand(b);
                     Rect[b] = CellRect.FromLimits(minX, br.minZ + minZ, maxX, br.minZ + maxZ);
+                    ReachedCells[b] = reached;
+                    if (masks[b] == null || masks[b].Length != cur.Length)
+                    {
+                        masks[b] = new ulong[cur.Length];
+                    }
+                    Array.Copy(cur, masks[b], cur.Length);
+                    maskBandMinZ[b] = br.minZ;
                     lowest = b;
                     // What this floor lets through to the next one down.
                     ulong[] ob = open[b];

@@ -559,18 +559,33 @@ namespace AsAboveSoBelow
                 lists[band].Clear();
                 marks[band].Clear();
                 Mark(band, MarkKind.Pre, null, 0, 0, PreCap);
-                Capture(lists[band]);
+                DrawPropertyArena fa = null;
+                if (ABStacked.Reuse)
+                {
+                    // Spike (option 3): the floor's draw properties outlive the frame, so its list
+                    // can be built again next frame without drawing the floor.
+                    fa = floorArenas[band] ??= new DrawPropertyArena();
+                    fa.Clear();
+                }
+                floorArenaUsed[band] = fa != null;
+                Capture(lists[band], fa);
             }
 
-            private static void Capture(List<MeshDrawCommand> into)
+            public static readonly DrawPropertyArena[] floorArenas = new DrawPropertyArena[MaxFloors];
+            public static readonly bool[] floorArenaUsed = new bool[MaxFloors];
+            /// <summary>Spike: whether the floor's last list holds a record (a kept entry being made).</summary>
+            public static readonly bool[] floorHadRecord = new bool[MaxFloors];
+
+            private static void Capture(List<MeshDrawCommand> into, DrawPropertyArena floorArena = null)
             {
                 if (depth++ == 0)
                 {
                     outerTarget = (List<MeshDrawCommand>)captureTargetField.GetValue(null);
                     outerArena = (DrawPropertyArena)captureArenaField.GetValue(null);
                 }
-                // Properties go to the frame's arena, which the snapshot hands to Build.
-                MeshDrawSubmission.UsePropertyArena(null);
+                // Properties go to the frame's arena, which the snapshot hands to Build (or, for
+                // the reuse spike, to the floor's own arena).
+                MeshDrawSubmission.UsePropertyArena(floorArena);
                 MeshDrawSubmission.BeginCapture(into);
             }
 
@@ -977,6 +992,13 @@ namespace AsAboveSoBelow
                     List<MeshDrawCommand> list = State.lists[band];
                     List<Mark> ms = State.marks[band];
                     FloorPass fp = p.floors[k];
+                    DrawPropertyArena fa = State.floorArenaUsed[band] ? State.floorArenas[band] : arena;
+                    bool hadRecord = false;
+                    for (int q = 0; q < ms.Count && !hadRecord; q++)
+                    {
+                        hadRecord = ms[q].kind == MarkKind.Record;
+                    }
+                    State.floorHadRecord[band] = hadRecord;
                     int count = list.Count;
                     captured += count;
                     int dyn = DynamicStart;
@@ -988,7 +1010,7 @@ namespace AsAboveSoBelow
                         {
                             return;
                         }
-                        FinalDrawItem item = maker.TryMake(in c, arena, keywords, queueOrder, null, Rank(in c));
+                        FinalDrawItem item = maker.TryMake(in c, fa, keywords, queueOrder, null, Rank(in c));
                         if (item != null)
                         {
                             made++;
@@ -1107,7 +1129,7 @@ namespace AsAboveSoBelow
                                         }
                                     }
                                 }
-                                State.Remake(e, maker, arena, keywords);
+                                State.Remake(e, maker, fa, keywords);
                                 e.ready = true;
                                 AddKept(e.set);
                                 mi = last;
@@ -1123,7 +1145,7 @@ namespace AsAboveSoBelow
                                     for (int i = 0; i < e.cmds.Count; i++)
                                     {
                                         MeshDrawCommand c = e.cmds[i];
-                                        FinalDrawItem item = maker.TryMake(in c, arena, keywords, e.orders[i], null, Rank(in c));
+                                        FinalDrawItem item = maker.TryMake(in c, fa, keywords, e.orders[i], null, Rank(in c));
                                         if (item != null)
                                         {
                                             made++;
@@ -1136,7 +1158,7 @@ namespace AsAboveSoBelow
                                     long tv = Stopwatch.GetTimestamp();
                                     if (!State.StillGood(e, maker, arena, keywords, frame))
                                     {
-                                        State.Remake(e, maker, arena, keywords);
+                                        State.Remake(e, maker, fa, keywords);
                                         KeptRemakes++;
                                     }
                                     AddKept(e.set);
@@ -1174,8 +1196,11 @@ namespace AsAboveSoBelow
                         }
                     }
                     order[k] = dyn;
-                    list.Clear();
-                    ms.Clear();
+                    if (!State.floorArenaUsed[band])
+                    {
+                        list.Clear();
+                        ms.Clear();
+                    }
                 }
 
                 long tWalk = Stopwatch.GetTimestamp();

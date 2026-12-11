@@ -50,6 +50,47 @@ namespace AsAboveSoBelow
 
         // Counters for tests and measurements.
         public static long LastPassTicks, TotalPassTicks, PassFrames, SectionTicks, DynamicTicks;
+
+        /// <summary>Spike switches. CullHidden: sections and dynamic things no opening shows are
+        /// skipped (option 1). BandLists: each lower pass hands DrawDynamicThings only its own
+        /// floor's things instead of the whole map's.</summary>
+        public static bool CullHidden, BandLists;
+
+        /// <summary>Spike switch (option 3): a lower floor whose view, sections and drawn things
+        /// are unchanged since last frame is not drawn again; last frame's list is built again.</summary>
+        public static bool Reuse;
+
+        public static int ReusedFloors, RedrawnFloors;
+
+        /// <summary>Spike: bands reused and redrawn in the last pass (bit per band).</summary>
+        public static int FrameReused, FrameRedrawn, FrameOf;
+        public static readonly int[] RedrawWhy = new int[9];
+
+        private struct FloorState
+        {
+            public bool valid;
+            public CellRect rect;
+            public int dz, viewBand, changes, generation, ticks, things, thingHash;
+            public Vector3 cam;
+            public float size;
+        }
+
+        private static readonly FloorState[] floorStates = new FloorState[32];
+
+        /// <summary>Spike margins, in cells, around reached cells: a section within SectionNear is
+        /// drawn whole, within SectionShadow only its dynamic layers (sun shadows reach in); a
+        /// thing is drawn if its draw rect is within ThingNear.</summary>
+        public static int SectionNear = 2, SectionShadow = 6, ThingNear = 2;
+
+        public static int CulledSections, ShadowOnlySections, CulledThings;
+
+        private static readonly List<Thing>[] bandThings = new List<Thing>[32];
+        private static readonly CellRect[] passRects = new CellRect[32];
+        private static AccessTools.FieldRef<DynamicDrawManager, List<Thing>> drawThingsRef;
+
+        /// <summary>Spike counters: section and dynamic ticks per depth below the view (1 = the
+        /// floor right below).</summary>
+        public static readonly long[] FloorSectionTicks = new long[32], FloorDynamicTicks = new long[32];
         public static int LastFloors, LastLowest = -1, OuterCaptureSkips, PassFailures;
         public static int SkyOverlayDraws;
         public static int ImagesMade, ImagesReleased;
@@ -401,6 +442,32 @@ namespace AsAboveSoBelow
                     wide.ClipInsideRect(r);
                     r = wide;
                     PassRect = r;
+                    passRects[b] = r;
+                    if (b == lowest)
+                    {
+                        FrameReused = FrameRedrawn = 0;
+                        FrameOf = Time.frameCount;
+                    }
+                    if ((BandLists || Reuse) && b == lowest)
+                    {
+                        BucketThings(map, bands, lowest, viewBand, view);
+                    }
+                    if (Reuse && TryReuse(map, b, r, dz, viewBand, camPos, halfH))
+                    {
+                        MarkUsed(img);
+                        img.drawn = new Vector4(u0, v0, u1, v1);
+                        ABStackedWaylith.Requests.Add(new ABStackedRequest
+                        {
+                            band = b,
+                            dz = dz,
+                            image = img,
+                            clear = Color.clear,
+                            minX = r.minX - 2f, maxX = r.maxX + 3f, minZ = r.minZ - 2f, maxZ = r.maxZ + 3f,
+                            u0 = u0, v0 = v0, u1 = u1, v1 = v1,
+                        });
+                        LastFloors++;
+                        continue;
+                    }
                     RegenerateDirty(map, r);
                     InBandPass = true;
                     // UI section layers stay out of the lower floors' images (#169).
@@ -412,9 +479,31 @@ namespace AsAboveSoBelow
                         DrawSections(map, bands, b, r);
                         long t2 = Stopwatch.GetTimestamp();
                         SectionTicks += t2 - t1;
+                        FloorSectionTicks[viewBand - b] += t2 - t1;
                         ABStackedWaylith.BeginDynamic(b);
-                        map.dynamicDrawManager.DrawDynamicThings();
-                        DynamicTicks += Stopwatch.GetTimestamp() - t2;
+                        if (BandLists && drawThingsRef != null)
+                        {
+                            List<Thing> all = drawThingsRef(map.dynamicDrawManager);
+                            drawThingsRef(map.dynamicDrawManager) = bandThings[b];
+                            try
+                            {
+                                if (bandThings[b].Count > 0)
+                                {
+                                    map.dynamicDrawManager.DrawDynamicThings();
+                                }
+                            }
+                            finally
+                            {
+                                drawThingsRef(map.dynamicDrawManager) = all;
+                            }
+                        }
+                        else
+                        {
+                            map.dynamicDrawManager.DrawDynamicThings();
+                        }
+                        long t3 = Stopwatch.GetTimestamp();
+                        DynamicTicks += t3 - t2;
+                        FloorDynamicTicks[viewBand - b] += t3 - t2;
                     }
                     finally
                     {
@@ -458,6 +547,148 @@ namespace AsAboveSoBelow
             LastPassTicks = Stopwatch.GetTimestamp() - start;
             TotalPassTicks += LastPassTicks;
             PassFrames++;
+        }
+
+        /// <summary>Spike: splits the map's dynamic things by floor, once a frame, keeping each lower
+        /// floor's things whose draw rect meets that floor's pass area (and, with CullHidden, comes
+        /// within ThingNear of a reached cell). Things drawn off screen go to every floor, as
+        /// vanilla's cull lets them through every pass. Order is kept.</summary>
+        private static void BucketThings(Map map, ABBandMap bands, int lowest, int viewBand, CellRect view)
+        {
+            if (drawThingsRef == null)
+            {
+                drawThingsRef = AccessTools.FieldRefAccess<DynamicDrawManager, List<Thing>>("drawThings");
+            }
+            int slot = bands.Slot;
+            for (int b = lowest; b < viewBand; b++)
+            {
+                (bandThings[b] ??= new List<Thing>(64)).Clear();
+                if (b != lowest)
+                {
+                    // Not yet computed for the floors above the lowest: the same formula.
+                    passRects[b] = PassRectFor(bands, b, viewBand, view);
+                }
+            }
+            List<Thing> all = drawThingsRef(map.dynamicDrawManager);
+            for (int i = 0; i < all.Count; i++)
+            {
+                Thing t = all[i];
+                if (t.def.drawOffscreen)
+                {
+                    for (int b = lowest; b < viewBand; b++)
+                    {
+                        bandThings[b].Add(t);
+                    }
+                    continue;
+                }
+                IntVec3 cell = t is Pawn ? t.DrawPos.ToIntVec3() : t.Position;
+                int band = cell.z / slot;
+                if (band < lowest || band >= viewBand)
+                {
+                    continue;
+                }
+                CellRect occ = t.OccupiedDrawRect();
+                if (!passRects[band].ExpandedBy(1).Overlaps(occ))
+                {
+                    continue;
+                }
+                if (CullHidden && !ABStackedReach.AnyReached(band, occ.ExpandedBy(ThingNear)))
+                {
+                    CulledThings++;
+                    continue;
+                }
+                bandThings[band].Add(t);
+            }
+        }
+
+        /// <summary>Spike (option 3): whether floor b can skip its pass this frame and have last
+        /// frame's list built again. Otherwise notes what this frame's pass will draw from, so
+        /// the next frame can compare. A floor is redrawn when the camera or its area moved,
+        /// a section on it changed or is dirty, the keep cache dropped entries, its last list
+        /// made a kept entry, or it draws a dynamic thing while the game ticks (things animate
+        /// and move with ticks) or a different set of them.</summary>
+        private static bool TryReuse(Map map, int b, CellRect r, int dz, int viewBand, Vector3 cam, float size)
+        {
+            ref FloorState st = ref floorStates[b];
+            int changes = ABStackedWaylith.BandSectionChanges[b], gen = ABStackedWaylith.KeepGeneration;
+            // TicksAbs too: the time of day can move without a game tick (dev tools, tests).
+            int ticks = Find.TickManager.TicksGame * 31 + Find.TickManager.TicksAbs;
+            List<Thing> things = bandThings[b];
+            int count = things?.Count ?? 0, hash = 17;
+            bool tweening = false;
+            for (int i = 0; i < count; i++)
+            {
+                Thing t = things[i];
+                // A pawn's tween moves each drawn frame, paused or not, and only a draw moves it on.
+                // Skipping the draw would freeze it part way: redraw until it has settled.
+                if (t is Pawn pawn && pawn.Drawer?.tweener != null && pawn.Drawer.tweener.LastTickTweenedVelocity.sqrMagnitude > 1e-8f)
+                {
+                    tweening = true;
+                }
+                Vector3 p = t.DrawPos;
+                hash = ((hash * 31 + t.thingIDNumber) * 31 + (int)(p.x * 64f)) * 31 + (int)(p.z * 64f);
+                hash = hash * 31 + t.Rotation.AsInt;
+            }
+            int why = !st.valid ? 1
+                : st.rect != r || st.dz != dz || st.viewBand != viewBand || st.cam != cam || st.size != size ? 2
+                : st.changes != changes ? 3 : AnyDirty(map, r) ? 7
+                : st.generation != gen || !ABStackedWaylith.FloorListReusable(b) ? 4
+                : count != st.things || hash != st.thingHash ? 5
+                : count > 0 && ticks != st.ticks ? 6
+                : tweening ? 8
+                : 0;
+            if (why == 0)
+            {
+                ReusedFloors++;
+                FrameReused |= 1 << b;
+                return true;
+            }
+            RedrawWhy[why]++;
+            RedrawnFloors++;
+            FrameRedrawn |= 1 << b;
+            st = new FloorState
+            {
+                valid = true, rect = r, dz = dz, viewBand = viewBand, cam = cam, size = size,
+                changes = changes, generation = gen, ticks = ticks, things = count, thingHash = hash,
+            };
+            return false;
+        }
+
+        /// <summary>Spike: any section in the pass area with a change not yet turned into layers.</summary>
+        private static bool AnyDirty(Map map, CellRect area)
+        {
+            Section[,] sections = SectionsRef(map.mapDrawer);
+            if (sections == null)
+            {
+                return false;
+            }
+            // The sections RegenerateDirty would rebuild. The ring outside it is drawn but never
+            // rebuilt here, so its dirty flags stay set and must not block reuse.
+            CellRect v = area.ExpandedBy(1).ClipInsideMap(map);
+            int x1 = Mathf.Min(sections.GetLength(0) - 1, v.maxX / Section.Size);
+            int z1 = Mathf.Min(sections.GetLength(1) - 1, v.maxZ / Section.Size);
+            for (int x = v.minX / Section.Size; x <= x1; x++)
+            {
+                for (int z = v.minZ / Section.Size; z <= z1; z++)
+                {
+                    Section s = sections[x, z];
+                    if (s != null && (s.dirtyFlags != 0 || ABStackedUiLayers.IsDirty(s)))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static CellRect PassRectFor(ABBandMap bands, int b, int viewBand, CellRect view)
+        {
+            int dz = (b - viewBand) * bands.Slot;
+            CellRect r = new CellRect(view.minX, view.minZ + dz, view.Width, view.Height);
+            r.ClipInsideRect(bands.RectOfBand(b));
+            CellRect wide = ABStackedReach.Rect[b].ExpandedBy(1).ExpandedBy(4);
+            wide.ClipInsideRect(r);
+            return wide;
         }
 
         /// <summary>Rebuilds the dirty sections <see cref="DrawSections"/> will draw whole, before
@@ -513,7 +744,22 @@ namespace AsAboveSoBelow
                     {
                         continue;
                     }
-                    ABStackedWaylith.DrawSection(section, band, x * rows + (z - zBase), count, view.Overlaps(section.Bounds), view);
+                    bool whole = view.Overlaps(section.Bounds);
+                    if (CullHidden)
+                    {
+                        CellRect cells = section.CellRect;
+                        if (!ABStackedReach.AnyReached(band, cells.ExpandedBy(SectionNear)))
+                        {
+                            if (!ABStackedReach.AnyReached(band, cells.ExpandedBy(SectionShadow)))
+                            {
+                                CulledSections++;
+                                continue;
+                            }
+                            ShadowOnlySections++;
+                            whole = false;
+                        }
+                    }
+                    ABStackedWaylith.DrawSection(section, band, x * rows + (z - zBase), count, whole, view);
                 }
             }
         }
