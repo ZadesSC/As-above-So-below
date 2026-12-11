@@ -769,6 +769,24 @@ public sealed class StackedRender : Rwtf.Scenario
         }
     }
 
+    /// <summary>Which cells of the view show the floor below, for comparing only those pixels: the
+    /// view rect and the camera, and one row of 0/1 per cell row, bottom first.</summary>
+    void OpenCells(string id)
+    {
+        CellRect vr = Find.CameraDriver.CurrentViewRect.ClipInsideMap(m);
+        Camera cam = Find.Camera;
+        var rows = new List<string>();
+        var sb = new System.Text.StringBuilder();
+        for (int z = vr.minZ; z <= vr.maxZ; z++)
+        {
+            sb.Clear();
+            for (int x = vr.minX; x <= vr.maxX; x++) sb.Append(ABBands.ShowsBelow(m.terrainGrid.TerrainAt(new IntVec3(x, 0, z))) ? '1' : '0');
+            rows.Add(sb.ToString());
+        }
+        Vector3 p = cam.transform.position;
+        c.Event("cull-open", new { id, minX = vr.minX, minZ = vr.minZ, camX = p.x, camZ = p.z, halfH = cam.orthographicSize, w = Screen.width, h = Screen.height, rows });
+    }
+
     // cull: what the lower floors show with culling (#171). Paused from the start, so two runs of
     // the same build give the same pictures:
     // - cull-upK-hH: the scene from +K at hour H (compared between builds by the caller);
@@ -806,7 +824,8 @@ public sealed class StackedRender : Rwtf.Scenario
             {
                 int k = vk, h = hour;
                 if (k > ups) continue;
-                Add(new StackedStep { name = "cull-up" + k + "-h" + h, band = s0 + k, centre = Up(at, k), size = 24f, settle = 60, pre = () => Hour(h) });
+                string id = "cull-up" + k + "-h" + h;
+                Add(new StackedStep { name = id, band = s0 + k, centre = Up(at, k), size = 24f, settle = 60, pre = () => Hour(h), check = img => OpenCells(id) });
             }
         StackedPixels.Image last = null;
         RectInt Opening() => StackedPixels.Cells(Shift(bigHole.ExpandedBy(1), 3), 0f);
