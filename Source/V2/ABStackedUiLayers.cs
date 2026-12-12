@@ -87,11 +87,15 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            manager = Find.DesignatorManager;
-            playSettings = Find.PlaySettings;
-            worldOverlays = DebugViewSettings.drawWorldOverlays;
+            var currentManager = Find.DesignatorManager;
+            var settings = Find.PlaySettings;
             powerGridFrame = powerGridFrameRef();
             zoneFrame = zoneFrameRef();
+            selected = currentManager == null ? null : selectedRef(currentManager);
+            showZones = settings != null && settings.showZones;
+            manager = currentManager;
+            playSettings = settings;
+            worldOverlays = DebugViewSettings.drawWorldOverlays;
             Hidden = true;
             DebugViewSettings.drawWorldOverlays = false;
             // Both checks are "the stamp is this frame or the last".
@@ -99,12 +103,10 @@ namespace AsAboveSoBelow
             zoneFrameRef() = int.MinValue;
             if (playSettings != null)
             {
-                showZones = playSettings.showZones;
                 playSettings.showZones = false;
             }
             if (manager != null)
             {
-                selected = selectedRef(manager);
                 selectedRef(manager) = null;
             }
         }
@@ -116,7 +118,6 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            Hidden = false;
             DebugViewSettings.drawWorldOverlays = worldOverlays;
             powerGridFrameRef() = powerGridFrame;
             zoneFrameRef() = zoneFrame;
@@ -131,6 +132,7 @@ namespace AsAboveSoBelow
             selected = null;
             manager = null;
             playSettings = null;
+            Hidden = false;
         }
     }
 

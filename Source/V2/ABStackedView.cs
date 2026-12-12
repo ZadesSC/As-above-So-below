@@ -60,6 +60,47 @@ namespace AsAboveSoBelow
         public static int ViewSkips, RecordSkips;
         public static string LastViewSkip, LastRecordSkip;
         public static int RedirectedFrames, BackdropFrames, ScopedPipelines, LayeredGrabCount;
+        private static int previousLower, previousView, previousRecord, previousFrame = -1;
+        private static int previousWidth, previousHeight, refusedFrames;
+        private static double firstRefusal, nextSkipWarning;
+
+        // Main thread, before the next capture. Record can lag capture, so these deltas
+        // indicate persistent trouble, never which payload should be redirected.
+        internal static void ObserveSkips(bool drawingMap)
+        {
+            int frame = UnityEngine.Time.frameCount;
+            int record = Volatile.Read(ref RecordSkips);
+            int width = UnityEngine.Screen.width, height = UnityEngine.Screen.height;
+            bool issued = drawingMap && Requests.Count > 0 && RequestFrame == frame;
+            string stage = Skipped != previousLower ? "lower" : ViewSkips != previousView ? "view"
+                : record != previousRecord ? "record" : null;
+            bool continuous = issued && previousFrame == frame - 1 && width == previousWidth && height == previousHeight;
+            previousFrame = issued ? frame : -1;
+            previousWidth = width;
+            previousHeight = height;
+            previousLower = Skipped;
+            previousView = ViewSkips;
+            previousRecord = record;
+            if (!continuous || stage == null)
+            {
+                refusedFrames = 0;
+                return;
+            }
+            double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
+            if (++refusedFrames == 1)
+            {
+                firstRefusal = now;
+            }
+            if (refusedFrames >= 30 && now - firstRefusal >= 1 && now >= nextSkipWarning)
+            {
+                nextSkipWarning = now + 30;
+                string reason = stage == "lower" ? LastSkip : stage == "view" ? LastViewSkip : LastRecordSkip;
+                Log.Warning(ABLog.Tag + " Stacked rendering skipped for " + refusedFrames + " consecutive frames. Latest "
+                    + stage + " refusal: " + reason + " (frame " + frame + ", " + CheckedBuild
+                    + ", lower/view/record skips " + Skipped + "/" + ViewSkips + "/" + record + ").");
+            }
+        }
+
         /// <summary>For tests: compositor renderers made (one at most), and composites recorded
         /// per frame slot.</summary>
         public static int CompositorsMade;
@@ -166,19 +207,20 @@ namespace AsAboveSoBelow
             return state && pass && mat ? m : null;
         }
 
-        /// <summary>Main thread, while the frame's lower floors are issued: hands the
-        /// composite's quads to the view feature instead of the map pass. False when there is
-        /// no view feature or its images could not be made.</summary>
+        /// <summary>Captures composite quads on the main thread. Returns false if the
+        /// view is unavailable. Call <see cref="EndComposite"/> only after a successful begin.</summary>
+        /// <exception cref="InvalidOperationException">Another stacked capture is open
+        /// or the renderer is issuing lower floors.</exception>
         public static bool BeginComposite()
         {
-            return installed && State.BeginComposite();
+            return installed && State.BeginComposite(CaptureOwner.Composite);
         }
 
         public static void EndComposite()
         {
             if (installed)
             {
-                EndFloor();
+                State.EndCapture(CaptureOwner.Composite);
             }
         }
 
@@ -232,15 +274,16 @@ namespace AsAboveSoBelow
                 scopeCache = scope > 0 ? prev : null;
             }
 
-            public static bool BeginComposite()
+            public static bool BeginComposite(CaptureOwner requested)
             {
+                CheckOwner(requested);
                 ViewFeature v = view;
                 if (v == null || !v.EnsureImages())
                 {
                     return false;
                 }
                 compositeCmds.Clear();
-                Capture(compositeCmds);
+                Capture(compositeCmds, requested);
                 return true;
             }
 
