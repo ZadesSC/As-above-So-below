@@ -442,8 +442,10 @@ namespace AsAboveSoBelow
         /// Renderer's export, for one). Its drawing is not the viewed frame.</summary>
         public static bool OuterCaptureOpen => installed && State.OuterOpen();
 
-        /// <summary>Sends the draws issued from now on to <paramref name="band"/>'s list,
-        /// keeping whatever capture was open to restore at <see cref="EndFloor"/>.</summary>
+        /// <summary>Captures draws for <paramref name="band"/> on the main thread.
+        /// Call <see cref="EndFloor"/> after a successful begin to restore the previous target.</summary>
+        /// <exception cref="InvalidOperationException">Another stacked capture is open
+        /// or the renderer is issuing lower floors.</exception>
         public static void BeginFloor(int band)
         {
             if (installed)

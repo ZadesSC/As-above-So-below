@@ -29,8 +29,10 @@ namespace AsAboveSoBelow
         /// <summary>The map's list while a floor's list stands in for it.</summary>
         private static List<Thing> mapThings;
         private static DynamicDrawManager swapped;
-        private static int swappedBand;
+        internal static DynamicDrawManager FrameManager { get; private set; }
+        private static int nextFloor;
         internal static bool DynamicFaulted;
+        private static Exception interruptedWalk;
         private static bool outerWalk;
 
         // Inner calls clear drawingNow before their postfixes run. Remember any walk
@@ -49,10 +51,16 @@ namespace AsAboveSoBelow
                 }
             }
 
-            private static void Finalizer(ref bool ___drawingNow, (bool drawing, bool outer)? __state)
+            private static void Finalizer(Exception __exception, ref bool ___drawingNow, (bool drawing, bool outer)? __state)
             {
                 if (__state.HasValue)
                 {
+                    // The outer Draw loop may catch a nested initialization fault.
+                    // Vanilla clears drawingNow after disposal, before postfixes.
+                    if (__exception != null && ___drawingNow)
+                    {
+                        interruptedWalk ??= __exception;
+                    }
                     ___drawingNow = __state.Value.drawing;
                     outerWalk = __state.Value.outer;
                 }
@@ -115,11 +123,14 @@ namespace AsAboveSoBelow
                 floorThings[band].Add(t);
                 DrawnThings++;
             }
+            nextFloor = lowest;
+            FrameManager = map.dynamicDrawManager;
         }
 
         /// <summary>After the floors: lets go of this frame's things.</summary>
         internal static void EndFrame()
         {
+            FrameManager = null;
             for (int b = firstFloor; b < endFloor; b++)
             {
                 floorThings[b]?.Clear();
@@ -136,20 +147,17 @@ namespace AsAboveSoBelow
             extentValid = null;
         }
 
-        /// <summary>A thing left the map's list during a floor's DrawDynamicThings call: it leaves
-        /// the lists of the floors not drawn yet, so it gets no draw call after its despawn. The
-        /// list vanilla is walking keeps it: vanilla's arrays are sized and indexed by that list,
-        /// so shortening it would skip or misdraw its neighbours. A removal before vanilla starts
-        /// walking (a prefix on the call) leaves that floor's list too.</summary>
+        /// <summary>Remove from pending floors, including during planning and section drawing.
+        /// Keep the current list intact while vanilla indexes it alongside its cull array.</summary>
         internal static void RemovedDuringFloor(DynamicDrawManager manager, Thing t)
         {
-            if (mapThings == null || mapThings.Contains(t))
+            if ((mapThings ?? ThingsRef(manager)).Contains(t))
             {
                 // Not removed after all (a mod's prefix may have declined it).
                 return;
             }
-            int first = outerWalk || DrawingNowRef(manager) ? swappedBand + 1 : swappedBand;
-            for (int b = Mathf.Max(first, firstFloor); b < endFloor; b++)
+            bool pinned = manager == swapped && (outerWalk || DrawingNowRef(manager));
+            for (int b = pinned ? nextFloor + 1 : nextFloor; b < endFloor; b++)
             {
                 floorThings[b]?.Remove(t);
             }
@@ -167,18 +175,24 @@ namespace AsAboveSoBelow
             ThingsRef(manager) = floorThings[band];
             mapThings = all;
             swapped = manager;
-            swappedBand = band;
+            nextFloor = band;
             try
             {
                 // Stays set if vanilla's call throws: its walk may not have disposed its
                 // temporary array, so calling it again could leak again.
                 DynamicFaulted = true;
                 manager.DrawDynamicThings();
+                if (interruptedWalk != null)
+                {
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(interruptedWalk);
+                }
                 DynamicFaulted = false;
             }
             finally
             {
                 ThingsRef(manager) = all;
+                interruptedWalk = null;
+                nextFloor = band + 1;
                 mapThings = null;
                 swapped = null;
             }
@@ -354,7 +368,7 @@ namespace AsAboveSoBelow
         private static readonly AccessTools.FieldRef<DynamicDrawManager, List<Thing>> ThingsRef =
             AccessTools.FieldRefAccess<DynamicDrawManager, List<Thing>>("drawThings");
 
-        // First, so a mod that replaces these methods with a prefix of its own changes the map's list too.
+        // Prefixes that run after this one see the real map list.
         [HarmonyPriority(Priority.First)]
         private static void Prefix(DynamicDrawManager __instance, out List<Thing> __state)
         {
@@ -372,10 +386,12 @@ namespace AsAboveSoBelow
             if (__state != null)
             {
                 ThingsRef(__instance) = __state;
-                if (__originalMethod.Name == nameof(DynamicDrawManager.DeRegisterDrawable) && __exception == null)
-                {
-                    ABStackedCull.RemovedDuringFloor(__instance, t);
-                }
+            }
+            // A postfix can throw after removal. RemovedDuringFloor checks actual membership.
+            if ((__state != null || __instance == ABStackedCull.FrameManager)
+                && __originalMethod.Name == nameof(DynamicDrawManager.DeRegisterDrawable))
+            {
+                ABStackedCull.RemovedDuringFloor(__instance, t);
             }
             return __exception;
         }

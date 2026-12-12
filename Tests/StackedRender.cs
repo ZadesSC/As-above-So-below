@@ -26,9 +26,9 @@ using Verse.AI.Group;
 //
 //   scope     Run alone at 1280x800 with Tests/TestDefs. Nested lower walks and real despawns,
 //             planning recursion, capture ownership, partial setup, cleanup and next-frame recovery.
-//   persist   Run separately for each failure=sections, dynamic (postfix) or init (EnsureInitialized).
-//             Each process must be invalid from one deliberate ABGuard error. Inspect the semantic
-//             checks and the full game log. Only init should leave one vanilla TempJob array live.
+//   persist   Run separately for failure=sections, dynamic (postfix), init, nested, format or restore.
+//             Each process logs one deliberate guard error. Vanilla also logs the caught nested
+//             fault. Check the full log. Only init, nested and format should leave one TempJob array.
 //   refusals  Run separately for refusal=target, short or omit. Exercise the atomic hooks for
 //             long enough to warn once, with a healthy interval and an idle interval.
 //   atomic    Run alone at 1280x800 with Tests/TestDefs. Check consecutive fault and recovery frames,
@@ -1551,7 +1551,9 @@ public sealed class StackedRender : Rwtf.Scenario
         {
             public string mode;
             public bool latest, owned = true;
-            public int nestedBegins;
+            public int nestedBegins, live, escaped, restoreAttempts, victimDraws;
+            public long liveBytes;
+            public string shutdown;
             public bool done, gatesOk, cameraOk, targetOk, arenaOk, listOk, flagOk, on, cleared, lower, composite, during = true, planLive = true, recursiveSafe, outerSafe;
             public int frame, fired, plans, floors, restores, requests, failures, before, after, captured, seen, warningCount;
             public IReadOnlyList<Thing> floor;
@@ -1560,12 +1562,13 @@ public sealed class StackedRender : Rwtf.Scenario
             public long allocated;
             public int inner, outer, laterDraws, nestedCalls, caught, dead, vetoes, later;
             public bool registerReal, deregisterReal = true, registered, vetoKept, absent, same, pinned, preContained, laterClean, queued, resumed;
-            public bool Restored => done && gatesOk && cameraOk && targetOk && arenaOk && listOk && flagOk && seen == 1 && during && planLive;
+            public bool Restored => escaped == 0 && done && gatesOk && cameraOk && targetOk && arenaOk && listOk && flagOk && seen == 1 && during && planLive;
             public bool Complete => requests == 2 && floors == 2 && restores == 2 && plans == 2 && lower && captured == 2 && composite && failures == 0;
             public bool Failed => failures == 1 && latest && cleared && !lower && captured == 0 && !composite;
             public object Data => new
             {
                 mode, frame, done, fired, plans, floors, restores, requests, failures, cleared, latest, on,
+                live, liveBytes, escaped, restoreAttempts, shutdown, victimDraws,
                 gatesOk, cameraOk, targetOk, arenaOk, listOk, flagOk, lower, composite, during, planLive,
                 recursiveSafe, outerSafe, owned, nestedBegins, captured, seen, warningCount, dual, allocated,
                 single, other, nestedPrefix, repeated, before, after, inner, outer, laterDraws, recoveredDraw,
@@ -1588,7 +1591,7 @@ public sealed class StackedRender : Rwtf.Scenario
             Hook(typeof(ABStacked), "DrawLowerFloors", nameof(Enter), null, nameof(Leave));
             Hook(typeof(ABStacked), "PlanSections", nameof(Plan));
             Hook(gates, "Hide", null, nameof(Hide));
-            Hook(gates, "Restore", null, nameof(Restore));
+            Hook(gates, "Restore", nameof(Restoring), nameof(Restore));
             Hook(typeof(SW), "BeginIssuedFloor", null, nameof(Began));
             Hook(typeof(SW), "BeginIssuedComposite", null, nameof(Composite));
             Hook(typeof(ABStacked), "DrawSections", nameof(Sections));
@@ -1600,7 +1603,7 @@ public sealed class StackedRender : Rwtf.Scenario
             InstallWalk();
         }
 
-        static void Warn(string text) { if (text != null && text.Contains("SCOPE-INJECT")) warnings++; }
+        static void Warn(string text) { if (text != null && (text.Contains("SCOPE-INJECT") || text.Contains(nameof(BrokenFormatter)))) warnings++; }
         public static void Arm(string mode) { armed = new Row { mode = mode }; rows.Add(armed); PrepareWalk(armed); }
         static void Enter(Map map, out bool __state)
         {
@@ -1649,12 +1652,15 @@ public sealed class StackedRender : Rwtf.Scenario
         }
         static bool Live() => !Hidden && DebugViewSettings.drawWorldOverlays && Find.PlaySettings.showZones &&
             ReferenceEquals(Find.DesignatorManager.SelectedDesignator, designator) && (int)zone.GetValue(null) == 12345 && (int)power.GetValue(null) == 54321;
-        static void Leave(bool __state)
+        static Exception Leave(bool __state, Exception __exception)
         {
-            if (!__state) return;
+            if (!__state) return __exception;
             var r = active;
             try
             {
+                (r.live, r.liveBytes) = TempJob();
+                r.shutdown = ABGuard.Rendering.LastContext;
+                if (__exception != null) r.escaped++;
                 r.done = true; r.failures += ABStacked.PassFailures; r.warningCount += warnings;
                 r.gatesOk = Live();
                 r.cameraOk = !ABStacked.InPassNow && view.Equals(Find.CameraDriver.CurrentViewRect) && rect.Equals(ABStacked.PassRectNow);
@@ -1666,7 +1672,10 @@ public sealed class StackedRender : Rwtf.Scenario
                 r.cleared = r.requests == 0 && SW.RequestFrame != Time.frameCount && ABStacked.CompositeFrame != Time.frameCount && ((System.Collections.IList)Read(state, "compositeCmds")).Count == 0;
                 if (r.mode == "foreign") r.outerSafe = ABStacked.OuterCaptureSkips == r.before + 1 && r.plans == 0 && r.floors == 0;
                 if (r.failures > 0)
-                    r.latest = SW.LastError?.Contains("SCOPE-INJECT " + r.mode) == true && ABStacked.Report().Contains("SCOPE-INJECT " + r.mode);
+                {
+                    string label = r.mode == "format" || r.mode == "message" ? nameof(BrokenFormatter) : "SCOPE-INJECT " + r.mode;
+                    r.latest = SW.LastError?.Contains(label) == true && ABStacked.Report().Contains(label);
+                }
                 if (r.mode == "dual")
                     r.dual = SW.LastError != null && SW.LastError.Contains("SCOPE-INJECT dual") && SW.LastError.Contains("SCOPE-INJECT cleanup");
                 EndWalk(r);
@@ -1675,17 +1684,27 @@ public sealed class StackedRender : Rwtf.Scenario
             }
             finally
             {
-                // Restore the test sentinels only after recording production cleanup.
+                // Record failed restoration before repairing the fixture on a broken build.
+                if (r.mode == "restore" && Hidden) AccessTools.Method(gates, "Restore").Invoke(null, null);
                 target.SetValue(null, oldTarget); arena.SetValue(null, oldArena);
                 selected.SetValue(Find.DesignatorManager, oldSelected); zone.SetValue(null, oldZone); power.SetValue(null, oldPower);
                 DebugViewSettings.drawWorldOverlays = world; Find.PlaySettings.showZones = zones;
                 active = null; capture = r;
             }
+            // Keep the negative control running if the formatter escaped the game-facing entry.
+            return ReferenceEquals(__exception, formatterFailure) ? null : __exception;
+        }
+        static readonly Exception formatterFailure = new InvalidOperationException("SCOPE-FORMATTER");
+        sealed class BrokenFormatter : Exception
+        {
+            public override string Message => throw formatterFailure;
+            public override string ToString() => throw formatterFailure;
         }
         static void Fault(string name)
         {
             if (active == null || active.mode != name || active.fired != 0) return;
             active.fired++;
+            if (name == "format" || name == "message") throw new BrokenFormatter();
             throw new InvalidOperationException("SCOPE-INJECT " + name);
         }
         static void Plan()
@@ -1693,6 +1712,8 @@ public sealed class StackedRender : Rwtf.Scenario
             if (active == null) return;
             var r = active; r.plans++; r.planLive &= Live() && !ABStacked.InPassNow && view.Equals(Find.CameraDriver.CurrentViewRect);
             Fault("plan");
+            Fault("message");
+            if (r.mode == "remove-plan" && r.plans == 1) RemoveQueued(r);
             if (r.mode == "recursion" && r.fired == 0)
             {
                 r.fired++;
@@ -1702,6 +1723,11 @@ public sealed class StackedRender : Rwtf.Scenario
             }
         }
         static void Hide() { Fault("hide"); }
+        static void Restoring()
+        {
+            if (active != null) active.restoreAttempts++;
+            Fault("restore");
+        }
         static void Restore() { if (active != null) active.restores++; Fault("restore-ui"); }
         static void Began(int band)
         {
@@ -1743,7 +1769,11 @@ public sealed class StackedRender : Rwtf.Scenario
                 && W.MeshDrawSubmission.IsCapturing && arena.GetValue(null) == null;
             Fault("dual");
             Fault("sections");
-            if (r.floors == 2) Fault("second");
+            if (r.floors == 2)
+            {
+                Fault("second");
+                if (Removing(r) && r.fired == 0) RemoveQueued(r);
+            }
         }
         static void Use(W.DrawPropertyArena arena) { if (ReferenceEquals(arena, sentinel)) Fault("restore-arena"); }
         static void Used(W.DrawPropertyArena arena)
@@ -1778,13 +1808,15 @@ public sealed class StackedRender : Rwtf.Scenario
         static int nested;
         static readonly InvalidOperationException thrown = new InvalidOperationException("SCOPE-NESTED");
         static bool Walking(Row r) => r.mode.StartsWith("walk-");
+        static bool Removing(Row r) => r.mode.StartsWith("remove-");
+        static bool Initializing(Row r) => r.mode == "init" || r.mode == "format" || r.mode == "nested";
         static void InstallWalk()
         {
             void H(Type type, string name, string pre, string post = null) =>
                 h.Patch(AccessTools.DeclaredMethod(type, name), prefix: pre == null ? null : new HarmonyMethod(typeof(ScopeProbe), pre) { priority = Priority.Last }, postfix: post == null ? null : new HarmonyMethod(typeof(ScopeProbe), post));
             H(typeof(DynamicDrawManager), "DrawDynamicThings", nameof(Drawing), nameof(Drawn));
             H(typeof(DynamicDrawManager), "RegisterDrawable", nameof(Registration));
-            H(typeof(DynamicDrawManager), "DeRegisterDrawable", nameof(Deregistration));
+            H(typeof(DynamicDrawManager), "DeRegisterDrawable", nameof(Deregistration), nameof(Deregistered));
             H(typeof(Thing), "DynamicDrawPhase", null, nameof(Phase));
             dyn = DefDatabase<ThingDef>.GetNamed("StackedBigDynamic");
             offscreen = dyn.drawOffscreen;
@@ -1793,12 +1825,13 @@ public sealed class StackedRender : Rwtf.Scenario
         {
             // Put the victim on both floor lists. Its removal during a walk
             // must leave this list pinned while taking it out of the later one.
-            if (!Walking(r) && r.mode != "init") return;
+            if (!Walking(r) && !Removing(r) && !Initializing(r)) return;
             dyn.drawOffscreen = true;
             IntVec3 cell = test.Up(test.bug, -1);
             if (a == null) a = Spawn(test.m, dyn.defName, cell + IntVec3.West);
-            if (r.mode == "init") return;
+            if (r.mode == "init" || r.mode == "format") return;
             if (b == null) b = Spawn(test.m, dyn.defName, cell + IntVec3.East);
+            if (r.mode == "nested") return;
             victim = Spawn(test.m, dyn.defName, cell);
             temp = ThingMaker.MakeThing(dyn);
         }
@@ -1806,12 +1839,13 @@ public sealed class StackedRender : Rwtf.Scenario
         static void StartWalk(Row r)
         {
             savedSingle = DebugViewSettings.singleThreadedDrawing;
-            if (Walking(r) || r.mode == "init") DebugViewSettings.singleThreadedDrawing = r.mode == "walk-single";
+            if (Walking(r) || Removing(r) || Initializing(r)) DebugViewSettings.singleThreadedDrawing = r.mode == "walk-single";
             r.single = DebugViewSettings.singleThreadedDrawing;
         }
         static void EndWalk(Row r)
         {
             DebugViewSettings.singleThreadedDrawing = savedSingle;
+            if (Removing(r)) victim.DeSpawn();
             if (!Walking(r)) return;
             r.absent = !mapList.Contains(victim) && !victim.Spawned && !mapList.Contains(temp);
             r.listOk &= mapList.Contains(a) && mapList.Contains(b) && !ReferenceEquals(r.floor, mapList);
@@ -1825,10 +1859,38 @@ public sealed class StackedRender : Rwtf.Scenario
         {
             if (active != null && interacting && (t == temp || t == victim))
             {
-                active.deregisterReal &= ReferenceEquals(__instance.DrawThings, mapList);
+                if (__instance == manager) active.deregisterReal &= ReferenceEquals(__instance.DrawThings, mapList);
                 if (veto && t == victim) { active.vetoes++; return false; }
             }
             return true;
+        }
+        static void Deregistered(DynamicDrawManager __instance, Thing t)
+        {
+            if (interacting && t == victim && __instance == manager && Removing(active) && active.mode != "remove-sections")
+                throw thrown;
+        }
+
+        static void RemoveQueued(Row r)
+        {
+            r.fired++;
+            var lists = (List<Thing>[])Read(typeof(ABStackedCull), "floorThings");
+            var floor = manager.DrawThings;
+            r.queued = lists[test.s0 + 1].Contains(victim);
+            r.before = floor.Count;
+            var owner = r.mode == "remove-other" ? StackedFixture.Other.dynamicDrawManager : manager;
+            var original = owner.DrawThings;
+            if (owner != manager) owner.RegisterDrawable(victim);
+            interacting = true;
+            veto = r.mode == "remove-veto";
+            try { owner.DeRegisterDrawable(victim); }
+            catch (Exception ex) when (ReferenceEquals(ex, thrown)) { r.caught++; }
+            finally { veto = interacting = false; }
+            r.after = floor.Count;
+            r.same = ReferenceEquals(manager.DrawThings, floor) && ReferenceEquals(owner.DrawThings, original);
+            r.absent = !mapList.Contains(victim);
+            r.other = owner != manager && !owner.DrawThings.Contains(victim);
+            r.pinned = floor.Contains(victim) && (bool)drawing.GetValue(manager);
+            r.laterClean = !lists[test.s0 + 1].Contains(victim);
         }
         static void RegisterAndVeto(Row r)
         {
@@ -1918,7 +1980,28 @@ public sealed class StackedRender : Rwtf.Scenario
         {
             if (phase == DrawPhase.ParallelPreDraw || active == null || !ABStacked.InPassNow) return;
             var r = active;
-            if (__instance == a && phase == DrawPhase.EnsureInitialized) Fault("init");
+            if (__instance == a && phase == DrawPhase.EnsureInitialized)
+            {
+                Fault("init");
+                Fault("format");
+                if (nested > 0) Fault("nested");
+                if (r.mode == "remove-pinned" && r.floors == 1 && r.fired == 0) RemoveQueued(r);
+            }
+            if ((r.mode == "nested" || Removing(r)) && phase == DrawPhase.Draw)
+            {
+                if (__instance == victim) r.victimDraws++;
+                int bit = __instance == a ? 1 : __instance == b ? 2 : 0;
+                if (r.floors == 1) r.outer |= bit;
+                if (r.floors == 2) r.laterDraws |= bit;
+                if (r.mode == "nested" && __instance == a && r.floors == 1 && nested == 0)
+                {
+                    // Let vanilla catch the interrupted initialization in its outer Draw loop.
+                    r.nestedCalls++;
+                    nested++;
+                    try { manager.DrawDynamicThings(); }
+                    finally { nested--; r.resumed = (bool)drawing.GetValue(manager); }
+                }
+            }
             if (r.mode == "recovered" && phase == DrawPhase.Draw && a != null)
             {
                 int bit = __instance == a ? 1 : __instance == b ? 2 : 0;
@@ -2013,7 +2096,8 @@ public sealed class StackedRender : Rwtf.Scenario
         string fault = c.Parameter("failure", "sections");
         if (persistent)
         {
-            if (fault != "sections" && fault != "dynamic" && fault != "init") throw new ArgumentException(fault);
+            if (!new[] { "sections", "dynamic", "init", "nested", "format", "restore" }.Contains(fault))
+                throw new ArgumentException(fault);
             Arm("plan");
             Arm("recovered"); // Must reset the consecutive failure count.
             for (int i = 0; i < hold; i++) Arm(fault);
@@ -2027,10 +2111,11 @@ public sealed class StackedRender : Rwtf.Scenario
             foreach (string name in new[]
             {
                 "healthy", "foreign", "recursion", "public", "owner", "alloc",
-                "dual", "plan", "hide", "began", "partial", "target", "sections", "second",
+                "message", "dual", "plan", "hide", "began", "partial", "target", "sections", "second",
                 "composite", "restore-ui", "restore-target", "restore-arena",
                 "walk-prefix", "walk-normal", "walk-postfix", "walk-throw", "walk-deep",
-                "walk-repeat", "walk-nested-prefix", "walk-other", "walk-single"
+                "walk-repeat", "walk-nested-prefix", "walk-other", "walk-single",
+                "remove-pinned", "remove-plan", "remove-sections", "remove-veto", "remove-throw", "remove-other"
             })
             {
                 Arm(name);
@@ -2050,7 +2135,7 @@ public sealed class StackedRender : Rwtf.Scenario
                 var live = ScopeProbe.TempJob();
                 int leaks = ScopeProbe.LeakWarnings;
                 ScopeProbe.Stop();
-                bool init = persistent && fault == "init";
+                bool init = persistent && (fault == "init" || fault == "nested" || fault == "format");
                 Check("scope native TempJob lifetime and four-frame warnings",
                     live.count - baseline.count == (init ? 1 : 0) && (init ? live.bytes > baseline.bytes : live.bytes == baseline.bytes)
                     && leaks == (init ? 1 : 0),
@@ -2069,6 +2154,12 @@ public sealed class StackedRender : Rwtf.Scenario
                         ok = r.on == (attempt < limit) && (attempt <= limit
                             ? r.fired == 1 && r.Failed
                             : r.fired == 0 && r.failures == 0 && r.floors == 0 && r.cleared && !r.lower && !r.composite);
+                        string cause = fault == "restore" ? "restoring lower draw state" :
+                            fault == "sections" ? "repeated lower draw failures" : "unsafe dynamic draw";
+                        if (!r.on) ok &= r.shutdown == cause;
+                        if (attempt == 1 && fault == "restore") ok &= r.restoreAttempts == 2 && r.restores == 1;
+                        if (attempt == 1 && fault == "nested") ok &= r.nestedCalls == 1 && r.resumed && r.outer == 3 && r.laterDraws == 0;
+                        ok &= r.live == live.count && r.liveBytes == live.bytes;
                     }
                     else
                     {
@@ -2077,12 +2168,14 @@ public sealed class StackedRender : Rwtf.Scenario
                             "alloc" => r.Complete && r.fired == 1 && r.allocated == 0,
                             "dual" => r.dual && r.fired == 2 && r.Failed,
                             "healthy" => r.Complete,
-                            "recovered" => r.Complete && (!rows[i - 1].mode.StartsWith("walk-") || (r.recoveredDraw == 3 && r.recoveredLater == 3)),
+                            "recovered" => r.Complete && (!(rows[i - 1].mode.StartsWith("walk-") || rows[i - 1].mode.StartsWith("remove-")
+                                || (persistent && fault == "nested" && i > 2)) || (r.recoveredDraw == 3 && r.recoveredLater == 3)),
                             "foreign" => r.outerSafe && !r.lower && !r.composite,
                             "recursion" => r.Complete && r.recursiveSafe && r.fired == 1,
                             "owner" => r.Complete && r.owned && r.nestedBegins == 6,
                             "public" => r.Complete && r.owned && r.outerSafe && r.fired == 1,
-                            string mode when mode.StartsWith("walk-") => WalkPassed(r),
+                            string mode when mode.StartsWith("walk-") => WalkPassed(r) && r.live == baseline.count && r.liveBytes == baseline.bytes,
+                            string mode when mode.StartsWith("remove-") => RemovalPassed(r),
                             _ => r.fired == 1 && r.Failed
                         });
                     }
@@ -2090,6 +2183,17 @@ public sealed class StackedRender : Rwtf.Scenario
                 }
             }
         });
+    }
+
+    static bool RemovalPassed(ScopeProbe.Row r)
+    {
+        bool kept = r.mode == "remove-veto" || r.mode == "remove-other";
+        bool pinned = r.mode == "remove-pinned";
+        return r.Complete && r.fired == 1 && r.queued && r.same && r.deregisterReal && r.pinned == pinned
+            && r.other == (r.mode == "remove-other") && r.vetoes == (r.mode == "remove-veto" ? 1 : 0)
+            && r.caught == (r.mode == "remove-sections" || r.mode == "remove-other" ? 0 : 1)
+            && r.absent == !kept && r.laterClean == !kept && r.after == r.before - (kept || pinned ? 0 : 1)
+            && r.outer == 3 && r.laterDraws == 3 && r.victimDraws == (kept ? 2 : r.mode == "remove-plan" ? 0 : 1);
     }
 
     static bool WalkPassed(ScopeProbe.Row r)

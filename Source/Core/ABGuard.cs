@@ -104,6 +104,19 @@ namespace AsAboveSoBelow
 
         public static bool On(ABGuardSwitch subsystem) => subsystem.on;
 
+        // Both formatters can run third-party code while we are handling its failure.
+        internal static string ExceptionText(Exception e, bool messageOnly = false)
+        {
+            try
+            {
+                return messageOnly ? e.Message : e.ToString();
+            }
+            catch
+            {
+                return e?.GetType().FullName ?? "Unknown exception";
+            }
+        }
+
         /// <summary>Trip a subsystem's kill switch after an error. Pass a
         /// <paramref name="subject"/> (the Thing/Def/Pawn the failing code was
         /// working on) whenever the call site knows it, so the log line AND the
@@ -122,9 +135,16 @@ namespace AsAboveSoBelow
                 string culprit = ABBlame.Cause(subject, e);
                 subsystem.lastCulprit = culprit;
                 string blame = culprit != null ? " Likely cause: " + culprit + "." : string.Empty;
-                Log.Error(ABLog.Tag + " Subsystem '" + subsystem.name + "' hit an error in " + context
-                    + " and shut itself down to protect your game. Other features keep running." + blame
-                    + " Details: " + e);
+                try
+                {
+                    Log.Error(ABLog.Tag + " Subsystem '" + subsystem.name + "' hit an error in " + context
+                        + " and shut itself down to protect your game. Other features keep running." + blame
+                        + " Details: " + ExceptionText(e));
+                }
+                catch
+                {
+                    // A failing log hook must not prevent the in-game notification.
+                }
                 // A tripped switch used to be invisible outside the dev log,
                 // and players read the resulting silence (no cross-level
                 // hauling, no column stuff picker) as separate bugs. One

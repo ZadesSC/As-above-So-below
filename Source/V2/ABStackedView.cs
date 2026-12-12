@@ -207,9 +207,10 @@ namespace AsAboveSoBelow
             return state && pass && mat ? m : null;
         }
 
-        /// <summary>Main thread, while the frame's lower floors are issued: hands the
-        /// composite's quads to the view feature instead of the map pass. False when there is
-        /// no view feature or its images could not be made.</summary>
+        /// <summary>Captures composite quads on the main thread. Returns false if the
+        /// view is unavailable. Call <see cref="EndComposite"/> only after a successful begin.</summary>
+        /// <exception cref="InvalidOperationException">Another stacked capture is open
+        /// or the renderer is issuing lower floors.</exception>
         public static bool BeginComposite()
         {
             return installed && State.BeginComposite(CaptureOwner.Composite);

@@ -359,7 +359,7 @@ namespace AsAboveSoBelow
             {
                 // The renderer side could not even load: the floors below stay blank.
                 ResetStats();
-                Log.ErrorOnce(ABLog.Tag + " Stacked rendering cannot run on this game build's renderer. Lower floors will not be drawn. " + e, 762195991);
+                Log.ErrorOnce(ABLog.Tag + " Stacked rendering cannot run on this game build's renderer. Lower floors will not be drawn. " + ABGuard.ExceptionText(e), 762195991);
                 return;
             }
             // Planning, section regeneration and the composite can all call mod code.
@@ -378,21 +378,36 @@ namespace AsAboveSoBelow
                 ResetIssue();
                 NotePassFailure();
                 bool restored = ABStackedWaylith.AbortIssue() && ABStackedUiLayers.Hidden == wasHidden;
+                if (!wasHidden && ABStackedUiLayers.Hidden)
+                {
+                    // The first restore was interrupted. Try the saved snapshot once
+                    // more for the player's UI, but still stop lower draws.
+                    try { ABStackedUiLayers.Restore(); }
+                    catch (Exception retry) { e = new AggregateException(e, retry); }
+                }
                 // Keep the latest cause even during the warning cooldown. An exception
                 // object may reference a map through a mod's fields or Exception.Data.
-                ABStackedWaylith.LastError = e.ToString();
+                ABStackedWaylith.LastError = ABGuard.ExceptionText(e);
                 if (!restored || ABStackedCull.DynamicFaulted || ++failedIssues >= MaxFailedIssues)
                 {
                     failedIssues = 0;
-                    ABGuard.Disable(ABGuard.Rendering, e, restored ? "stacked rendering" : "restoring lower draw state");
+                    ABGuard.Disable(ABGuard.Rendering, e, !restored ? "restoring lower draw state"
+                        : ABStackedCull.DynamicFaulted ? "unsafe dynamic draw" : "repeated lower draw failures");
                     return;
                 }
                 double now = Time.realtimeSinceStartupAsDouble;
                 if (now >= nextFailureLog)
                 {
                     nextFailureLog = now + 30;
-                    Log.Warning(ABLog.Tag + " Skipped lower floors on frame " + Time.frameCount
-                        + " (" + suppressedFailures + " earlier warnings suppressed). " + e.Message);
+                    try
+                    {
+                        Log.Warning(ABLog.Tag + " Skipped lower floors on frame " + Time.frameCount
+                            + " (" + suppressedFailures + " earlier warnings suppressed). " + ABGuard.ExceptionText(e, messageOnly: true));
+                    }
+                    catch
+                    {
+                        // A warning hook must not turn a skipped frame into another failure.
+                    }
                     suppressedFailures = 0;
                 }
                 else
