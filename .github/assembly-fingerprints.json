@@ -1,6 +1,6 @@
 {
   "assemblies": {
-    "1.7/Assemblies/AsAboveSoBelow.dll": "af06afca167c3712b5f37488c35bb0a17c180d93a3d399ce4ae622aa4424cbb3",
+    "1.7/Assemblies/AsAboveSoBelow.dll": "ef6e241aa3f87e3895b4969130bf1d072539f0d18bf8825d78fba50151603c69",
     "1.7/VehicleFramework/Assemblies/AASBVehicleRamps.dll": "3209a2aefbd5205e40b4b6dd4a5e38347e18a62223eb73fda4f33a8fad898047"
   },
   "provenance": "Committed source/assembly baseline; not proof of compilation. Refresh only after rebuilding and validating the assemblies.",
@@ -185,13 +185,13 @@
     "Source/V2/ABSpaceBackdrop.cs": "0899ac3ac96fdecd531a6fbf2303feb5e00c881f3f6df0943b6a3845f70d53a1",
     "Source/V2/ABStacked.cs": "a0f88a4573325422315d65efb86d390d1803bda40fd75332a116cbf7ee56886f",
     "Source/V2/ABStackedCull.cs": "8f099a2ce39f4fd5e0da9e7ddc65ba9ea1108b02beb8f2f137b7538367b9d681",
-    "Source/V2/ABStackedKeep.cs": "28bc6cbc1f9f97dcb8566655a81e6d2835bec67d000e66a5cd2a255aec9db603",
+    "Source/V2/ABStackedKeep.cs": "fb34b73cfe9e0d11d29c02766353275068c2adf28815c393ebed4ff71ef13965",
     "Source/V2/ABStackedReach.cs": "650c870b10831fe43b695db4815044e80acebaf5a552794d4372a751cdfd7ed3",
     "Source/V2/ABStackedRimSignal.cs": "59357c30f7e8d9915221bbfdcbce569f1e3e65f16fcad0d693084af2fda2fe0a",
     "Source/V2/ABStackedUiLayers.cs": "75a4d45e8b4f70ce04e136d8d8a157f513434a533030b150aa224573f746f593",
     "Source/V2/ABStackedUiOverlays.cs": "72ab0f2b5de080b539b6ea116fe4ab5486261fc7764fc8de6761272c7a887eb2",
-    "Source/V2/ABStackedView.cs": "52047f416a5bac828620a1cc9ddb848dc90b52b2287fb3813caeb037403543ad",
-    "Source/V2/ABStackedWaylith.cs": "01b5f049750e209b672283a1ae427d2eb4a7272d24831bc08ea5dddd30e08ea3",
+    "Source/V2/ABStackedView.cs": "0774163c4049c51d315aab1d299860a8cc38b720088e34c6fc8e777cb4906f61",
+    "Source/V2/ABStackedWaylith.cs": "ed6e1fa803661edacfc31169948937f79d56c8165b3a4aae13f68ad4435ea918",
     "Source/V2/ABStairAnim.cs": "88fe3c74c4b4a4bd50b9ce5f8acfe603b7085aba2ca91b8c70fe403a6b7073a8",
     "Source/V2/ABStairsForbid.cs": "4f85355a8b2653f760357e60d888c633934919c2bbb9a2f1da8b74e0374c6c7f",
     "Source/V2/ABStairsOrders.cs": "fef1871d7dee7e714793715c1247517eac532e73b6ab48da73e0aa35414388c4",

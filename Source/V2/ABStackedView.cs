@@ -55,8 +55,11 @@ namespace AsAboveSoBelow
     /// </summary>
     public static partial class ABStackedWaylith
     {
-        // Counters for tests. Written on the render thread.
-        public static int RedirectedFrames, BackdropFrames, ScopedPipelines, ViewSkips, LayeredGrabCount;
+        // Capture skips are written on the main thread. Record skips count prepared views
+        // refused on the render thread. Keep the last reason without logging every frame.
+        public static int ViewSkips, RecordSkips;
+        public static string LastViewSkip, LastRecordSkip;
+        public static int RedirectedFrames, BackdropFrames, ScopedPipelines, LayeredGrabCount;
         /// <summary>For tests: compositor renderers made (one at most), and composites recorded
         /// per frame slot.</summary>
         public static int CompositorsMade;
@@ -185,7 +188,9 @@ namespace AsAboveSoBelow
             public static readonly List<MeshDrawCommand> compositeCmds = new List<MeshDrawCommand>(32);
             /// <summary>The map feature's frame of the capture in progress.</summary>
             public static MeshDrawFrame mapFrame;
-            /// <summary>Frames whose map pass goes to the mod's image.</summary>
+            // Main-thread handoff to ViewFeature. Waylith owns both payloads until retirement.
+            public static Payload prepared;
+            /// <summary>Prepared views. A pooled map frame may still have a retired entry.</summary>
             public static readonly ConditionalWeakTable<MeshDrawFrame, ViewPayload> redirect = new ConditionalWeakTable<MeshDrawFrame, ViewPayload>();
 
             // Per recording thread: the renderer whose pipelines keep alpha as coverage, and the
@@ -277,15 +282,35 @@ namespace AsAboveSoBelow
                 mapFrame = __result as MeshDrawFrame;
             }
 
-            /// <summary>Render thread, before the map pass is recorded. A marked frame's pass
-            /// gets the mod's images as its scene images for the length of the call.</summary>
-            private static void RecordPre(object __instance, ref FrameContext ctx, object featurePayload, out SceneColorTargets __state)
+            private struct MapState
             {
-                __state = null;
+                public MeshDrawFrame map;
+                public SceneColorTargets targets;
+                public System.Numerics.Vector4 background;
+                public bool preserve;
+                public MeshPipelineCache outer;
+            }
+
+            /// <summary>Decide before changing the host's targets, clear or scene grabs. The
+            /// lower pass has now run on this command buffer, even if capture has moved on.</summary>
+            private static void RecordPre(object __instance, ref FrameContext ctx, object featurePayload, out MapState __state)
+            {
+                __state = default;
                 ViewFeature v = view;
+                MeshDrawFrame map = featurePayload as MeshDrawFrame;
                 ViewPayload p = null;
-                bool marked = v != null && featurePayload is MeshDrawFrame f && redirect.TryGetValue(f, out p)
-                    && p.mapFrameNumber == f.FrameNumber && p.frame != null && v.ImagesReady;
+                bool marked = v != null && map != null && redirect.TryGetValue(map, out p)
+                    && p.frame != null && p.lower.captureNumber == map.FrameNumber;
+                if (marked)
+                {
+                    string failure = v.CheckRedirect(p, map, passTargets(__instance), ctx.SubmissionFrameIndex);
+                    if (failure != null)
+                    {
+                        LastRecordSkip = failure;
+                        RecordSkips++;
+                        marked = false;
+                    }
+                }
                 MeshBatchRenderer main = passRenderer(__instance);
                 if (marked != mainRedirected)
                 {
@@ -298,28 +323,36 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
-                __state = passTargets(__instance);
+                __state = new MapState
+                {
+                    map = map,
+                    targets = passTargets(__instance),
+                    background = map.BackgroundColor,
+                    preserve = map.PreserveSceneColor,
+                    outer = EnterScope(main),
+                };
                 passTargets(__instance) = v.Targets;
+                map.PreserveSceneColor = false;
+                map.BackgroundColor = System.Numerics.Vector4.Zero;
                 current = p;
                 currentCtx = ctx;
                 currentMain = main;
                 currentGrabs = passGrabs(__instance);
-                p.redirected = true;
-                p.mainScope = EnterScope(main);
                 RedirectedFrames++;
             }
 
-            private static Exception RecordFinal(object __instance, SceneColorTargets __state, Exception __exception)
+            private static Exception RecordFinal(object __instance, MapState __state, Exception __exception)
             {
-                if (__state != null)
+                if (__state.map != null)
                 {
-                    passTargets(__instance) = __state;
-                    ViewPayload p = current;
+                    passTargets(__instance) = __state.targets;
+                    __state.map.PreserveSceneColor = __state.preserve;
+                    __state.map.BackgroundColor = __state.background;
                     current = null;
                     currentMain = null;
                     currentGrabs = null;
                     currentCtx = default;
-                    ExitScope(p?.mainScope);
+                    ExitScope(__state.outer);
                 }
                 return __exception;
             }
@@ -418,12 +451,12 @@ namespace AsAboveSoBelow
         private sealed class ViewPayload : IDisposable
         {
             public MeshDrawFrame frame;
-            public int mapFrameNumber;
+            // Borrowed until retirement. Only Waylith disposes the lower feature's payload.
+            public Payload lower;
             public bool backdrop;
             public UnityEngine.Color clear;
-            /// <summary>Set on the render thread once the map pass went to the mod's image.</summary>
-            public bool redirected;
-            public MeshPipelineCache mainScope;
+            /// <summary>The exact scene attachment selected when committing the redirect.</summary>
+            public PassAttachment destination;
             private int disposed;
 
             public void Dispose()
@@ -432,6 +465,8 @@ namespace AsAboveSoBelow
                 {
                     frame?.Dispose();
                     frame = null;
+                    lower = null;
+                    destination = null;
                 }
             }
         }
@@ -517,8 +552,6 @@ namespace AsAboveSoBelow
             }
 
             public SceneColorTargets Targets => mine;
-
-            public bool ImagesReady => imagesReady;
 
             public bool IsActive => active;
 
@@ -653,34 +686,54 @@ namespace AsAboveSoBelow
                 CompositorsMade++;
             }
 
+            private static object SkipView(string reason)
+            {
+                LastViewSkip = reason;
+                ViewSkips++;
+                return null;
+            }
+
             public object CaptureFrame(in FrameTiming timing)
             {
                 active = false;
                 MeshDrawFrame map = State.mapFrame;
                 State.mapFrame = null;
+                Payload lower = State.prepared;
+                State.prepared = null;
+                MeshDrawFrame pending = null;
                 List<MeshDrawCommand> cmds = State.compositeCmds;
                 try
                 {
-                    if (cmds.Count == 0 || shutDown || !imagesReady)
+                    if (cmds.Count == 0)
                     {
                         return null;
                     }
-                    if (map == null || ABStacked.CompositeFrame != UnityEngine.Time.frameCount)
+                    if (shutDown || !imagesReady)
                     {
-                        ViewSkips++;
-                        return null;
+                        return SkipView("view targets");
+                    }
+                    if (map == null || map.FrameNumber != timing.FrameNumber || ABStacked.CompositeFrame != UnityEngine.Time.frameCount)
+                    {
+                        return SkipView("map capture");
+                    }
+                    if (lower == null || lower.captureNumber != timing.FrameNumber)
+                    {
+                        return SkipView("lower capture");
+                    }
+                    // One quad per request (including clipped-out regions) and one per slot.
+                    if (cmds.Count != lower.floors.Count + slots)
+                    {
+                        return SkipView("layer count");
                     }
                     MeshDrawSubmissionSnapshot snap = MeshDrawSubmission.CaptureFlushedSnapshot(gd);
                     DrawItemFactory maker = MeshDrawSubmission.DrawItemMaker;
                     if (maker == null)
                     {
-                        ViewSkips++;
-                        return null;
+                        return SkipView("view draw factory");
                     }
                     EnsureCompositor();
                     string keywords = UnityEngine.Shader.GlobalKeywordKey;
-                    List<FinalDrawItem> items = MeshDrawFrame.RentList();
-                    List<FinalDrawItem> persistent = MeshDrawFrame.RentList();
+                    pending = MeshDrawFrame.Rent(map.FrameNumber, map.View, MeshDrawFrame.RentList(), MeshDrawFrame.RentList(), map.SunDirection);
                     for (int i = 0; i < cmds.Count; i++)
                     {
                         MeshDrawCommand c = cmds[i];
@@ -688,23 +741,18 @@ namespace AsAboveSoBelow
                         if (item == null)
                         {
                             // A layer short would show a wrong picture: leave the frame alone.
-                            ViewSkips++;
-                            return null;
+                            return SkipView("layer draw item");
                         }
-                        items.Add(item);
+                        pending.Draws.Add(item);
                     }
                     var p = new ViewPayload
                     {
-                        frame = MeshDrawFrame.Rent(map.FrameNumber, map.View, items, persistent, map.SunDirection),
-                        backdrop = map.PreserveSceneColor,
+                        frame = pending,
+                        lower = lower,
                         clear = ABStacked.CompositeBackground,
-                        mapFrameNumber = map.FrameNumber,
                     };
-                    // From here the frame is whole: the map pass may go to the mod's image,
-                    // drawn on transparent black.
-                    map.PreserveSceneColor = false;
-                    map.BackgroundColor = System.Numerics.Vector4.Zero;
                     State.redirect.AddOrUpdate(map, p);
+                    pending = null;
                     active = true;
                     return p;
                 }
@@ -714,12 +762,48 @@ namespace AsAboveSoBelow
                     LastError = e.ToString();
                     Log.ErrorOnce(ABLog.Tag + " stacked rendering: building the layers failed: " + e, 0x5ab57ad);
                     ABStacked.NotePassFailure();
-                    return null;
+                    return SkipView("view build exception");
                 }
                 finally
                 {
+                    pending?.Dispose();
                     cmds.Clear();
                 }
+            }
+
+            /// <summary>The pre-backbuffer passes run in order on one render thread. Commit
+            /// only when both the redirected pass and the final composite can be recorded.</summary>
+            public string CheckRedirect(ViewPayload p, MeshDrawFrame map, SceneColorTargets targets, int slot)
+            {
+                if (p.lower.recorded != p.lower.required)
+                {
+                    return "incomplete lower passes";
+                }
+                if (!imagesReady || compositor == null || !ReferenceEquals(targets, real))
+                {
+                    return "compositor or targets";
+                }
+                if ((uint)slot >= (uint)slots)
+                {
+                    return "submission slot";
+                }
+                bool backdrop = map.PreserveSceneColor;
+                PassAttachment scene = backdrop ? real.BackdropAttachment : real.Attachment;
+                if (!Usable(scene, slot) || !Usable(mine.Attachment, slot)
+                    || (map.SceneGrabs?.Count > 0 && !Usable(mine.LoadAttachment, slot)))
+                {
+                    return "scene attachment";
+                }
+                p.backdrop = backdrop;
+                p.destination = scene;
+                return null;
+            }
+
+            private bool Usable(PassAttachment attachment, int slot)
+            {
+                return attachment != null && attachment.Extent.Width == width && attachment.Extent.Height == height
+                    && slot < attachment.Framebuffers.Length && !attachment.Framebuffers[slot].IsNull()
+                    && !attachment.RenderPass.IsNull();
             }
 
             /// <summary>Render thread: the composite frame's layers through the compositor
@@ -757,7 +841,7 @@ namespace AsAboveSoBelow
                 {
                     return false;
                 }
-                bool backdrop = p.backdrop && real.BackdropAttachment != null;
+                bool backdrop = p.backdrop;
                 if (backdrop)
                 {
                     // Also leaves the grab's image attached to its texture and ready to load.
@@ -800,14 +884,13 @@ namespace AsAboveSoBelow
             {
                 MeshDrawFrame frame = p.frame;
                 int slot = ctx.SubmissionFrameIndex;
-                bool backdrop = p.backdrop && real.BackdropAttachment != null;
-                PassAttachment att = backdrop ? real.BackdropAttachment : real.Attachment;
-                if (frame == null || att == null || !p.redirected || compositor == null || (uint)slot >= (uint)slots)
+                PassAttachment att = p.destination;
+                if (att == null)
                 {
                     // The map pass drew into the scene image itself: nothing to layer.
                     return;
                 }
-                if (backdrop)
+                if (p.backdrop)
                 {
                     BackdropFrames++;
                 }

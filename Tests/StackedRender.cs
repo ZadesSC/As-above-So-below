@@ -1,4 +1,6 @@
 using System;
+using W = Waylith.Rendering;
+using SW = AsAboveSoBelow.ABStackedWaylith;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -22,6 +24,10 @@ using Verse.AI.Group;
 //
 // One scenario, aasb.stacked-render; parameter "set" picks the parts (comma separated).
 //
+//   atomic    Run alone at 1280x800 with Tests/TestDefs. Check consecutive fault and recovery frames,
+//             partial preparation and recording, grabs, backdrop, overlap, resize and map changes.
+//             Optional atomicThrow=1 exercises the real ErrorOnce path. Run separately and expect
+//             the harness to report the one injected target creation error even on the fixed build.
 //   check     The renderer check passed and the feature sits ahead of the host's map feature. With
 //             expectCheck=fail (the 4985 game) the check must fail, name what is missing, show a message, and
 //             draw nothing below. On 4985 the harness stops the run at its startup log review, on the
@@ -138,7 +144,9 @@ using Verse.AI.Group;
 //   perf      Main-thread cost per frame at normal and full zoom-out from +1/+2/+3, for each config in "cfgs":
 //             "kept"/"live" (ABStackedWaylith.Keep), "off" (cache setting off), "norefresh", "refresh" (1 s)
 //             and "fast" (0.25 s). Each view starts with an unmeasured step and the configs take turns going
-//             first. speed=ultrafast measures ticks per second; perfGrabs=N draws N scene grab effects.
+//             first. speed=ultrafast measures ticks per second. perfGrabs=N draws N scene grab effects.
+//             stackTotal includes both feature captures. The historical ours measure omits view capture.
+//             lowerBytes and viewBytes are main-thread allocations inside those two captures.
 public sealed class StackedFixture : FixtureProvider
 {
     public override FixtureContract Contract => new FixtureContract
@@ -375,7 +383,7 @@ public static class StackedPixels
 /// <summary>Per-frame timing hooks for the perf part.</summary>
 public static class StackedTiming
 {
-    public static long mapUpdate, frameCapture, hostCapture;
+    public static long mapUpdate, frameCapture, hostCapture, lowerCapture, viewCapture, lowerBytes, viewBytes;
     static bool installed;
 
     /// <summary>The speed the perf steps want. The host's frame callback sets Normal after the
@@ -404,6 +412,14 @@ public static class StackedTiming
                 postfix: new HarmonyMethod(typeof(StackedTiming), nameof(PostFrame)));
             h.Patch(AccessTools.Method(mf, "CaptureFrame"), prefix: new HarmonyMethod(typeof(StackedTiming), nameof(Pre)),
                 postfix: new HarmonyMethod(typeof(StackedTiming), nameof(PostHost)));
+            void TimeFeature(string name, string post)
+            {
+                Type feature = AccessTools.Inner(typeof(ABStackedWaylith), name);
+                h.Patch(AccessTools.Method(feature, "CaptureFrame"), prefix: new HarmonyMethod(typeof(StackedTiming), nameof(PreFeature)),
+                    postfix: new HarmonyMethod(typeof(StackedTiming), post));
+            }
+            TimeFeature("Feature", nameof(PostLower));
+            TimeFeature("ViewFeature", nameof(PostView));
             // Uncapped and without vsync, so frame time is the work and not the display.
             Type win = AccessTools.TypeByName("Waylith.EngineWindow");
             Type vs = AccessTools.TypeByName("Waylith.Graphics.VSyncMode");
@@ -431,6 +447,19 @@ public static class StackedTiming
         {
             return e.GetType().Name;
         }
+    }
+
+    public static void PreFeature(out (long time, long bytes) __state) =>
+        __state = (Stopwatch.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread());
+    public static void PostLower((long time, long bytes) __state)
+    {
+        lowerCapture += Stopwatch.GetTimestamp() - __state.time;
+        lowerBytes += GC.GetAllocatedBytesForCurrentThread() - __state.bytes;
+    }
+    public static void PostView((long time, long bytes) __state)
+    {
+        viewCapture += Stopwatch.GetTimestamp() - __state.time;
+        viewBytes += GC.GetAllocatedBytesForCurrentThread() - __state.bytes;
     }
 
     public static void Pre(out long __state) { __state = Stopwatch.GetTimestamp(); }
@@ -1199,6 +1228,497 @@ public sealed class StackedRender : Rwtf.Scenario
         return per;
     }
 
+    // Faults are injected by the adapter only. Track the actual payload across the thread
+    // boundary, since the next main-thread step can start before this frame is recorded.
+    static class Atomic
+    {
+        public sealed class Row
+        {
+            public string stage, fault, reason;
+            public int frame, unity, refs, targets, partial, abortedItems, passes, draws, injections, recorded, scene, redirects, composites, grabs;
+            public int retired, viewRetired, slot, recordSkips, skipped, viewSkips, width;
+            public bool view, original, restored, empty, overlap, backdrop, targetMatched;
+            public System.Numerics.Vector4 background;
+            public object Data => new
+            {
+                stage, fault, frame, unity, refs, slot, width, targets, targetMatched, partial, abortedItems, passes, draws, injections,
+                recorded, scene, redirects, composites, grabs, view, backdrop, original, restored, retired, viewRetired,
+                empty, overlap, skipped, viewSkips, recordSkips, reason
+            };
+        }
+
+        static readonly Type state = AccessTools.Inner(typeof(SW), "State");
+        static readonly Type feature = AccessTools.Inner(typeof(SW), "Feature");
+        static readonly Type mapFeature = typeof(RimWorldWaylith.Rendering.MapRenderFeature);
+        static readonly Harmony hooks = new Harmony("aasb.stacked-render.atomic");
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, Row> tracked = new();
+        static readonly FieldInfo recordSkips = typeof(SW).GetField("RecordSkips");
+        public static readonly List<Row> rows = new();
+        public static readonly HashSet<ABStacked.Image> images = new();
+        public static readonly HashSet<object> sets = new();
+        public static string stage, fault;
+        public static bool clip;
+        public static Action cleanup;
+        static int index, commands, remake;
+        static volatile int latest;
+        [ThreadStatic] static Row capture;
+        [ThreadStatic] static object lower;
+        [ThreadStatic] static bool makingView;
+        [ThreadStatic] static Row record;
+        [ThreadStatic] static bool inFloors;
+
+        static object Field(object o, string name) => AccessTools.Field(o.GetType(), name).GetValue(o);
+        static System.Collections.IList List(object o, string name) => (System.Collections.IList)Field(o, name);
+        public static int Held => sets.Count(s => (int)Field(s, "refs") != 0);
+
+        public static void Install()
+        {
+            void Hook(Type type, string method, string pre, string post = null) =>
+                hooks.Patch(AccessTools.DeclaredMethod(type, method) ?? throw new MissingMethodException(type.Name, method),
+                    prefix: pre == null ? null : new HarmonyMethod(typeof(Atomic), pre),
+                    postfix: post == null ? null : new HarmonyMethod(typeof(Atomic), post));
+
+            Hook(typeof(ABStacked), "DrawComposite", nameof(Quads));
+            Hook(feature, "Build", nameof(Build));
+            Hook(feature, "CaptureFrame", null, nameof(Built));
+            Hook(typeof(RimWorldWaylith.Rendering.CameraTextureBaker), "GetOrCreateTarget", nameof(Target));
+            Hook(mapFeature, "CaptureFrame", nameof(MapCapture));
+            Hook(AccessTools.Inner(typeof(SW), "ViewFeature"), "CaptureFrame", nameof(View), nameof(Viewed));
+            Hook(state, "Remake", nameof(Remake));
+            Hook(typeof(W.DrawItemFactory), "TryMake", nameof(Item));
+            Hook(typeof(W.MeshDrawFrame), "Dispose", nameof(Returned));
+            Hook(typeof(W.FrameRenderer), "RecordFrame", nameof(Record), nameof(End));
+            Hook(AccessTools.Inner(typeof(SW), "Pass"), "Record", nameof(Pass));
+            Hook(feature, "RecordFloors", nameof(Floors), nameof(Finished));
+            Hook(typeof(W.MeshBatchRenderer), "RecordPass", nameof(Mesh));
+            Hook(AccessTools.Inner(mapFeature, "MapMainPass"), "RecordScene", nameof(Scene));
+            Hook(AccessTools.Inner(typeof(SW), "Payload"), "Dispose", null, nameof(Retire));
+            Hook(AccessTools.Inner(typeof(SW), "ViewPayload"), "Dispose", null, nameof(ViewRetire));
+        }
+
+        public static void Stop()
+        {
+            stage = null;
+            StackedDraws.inDynamic = null;
+            hooks.UnpatchAll(hooks.Id);
+            hooks.UnpatchAll("aasb.stacked-render.draws");
+            cleanup?.Invoke();
+            cleanup = null;
+        }
+
+        // Clip at issue time so the shader receives the very same empty rectangle. Other
+        // faults are armed at capture, after the map has issued this frame's draw calls.
+        static void Quads()
+        {
+            if (!clip || SW.Requests.Count != 2) return;
+            var q = SW.Requests[1];
+            q.u1 = q.u0 = 0;
+            q.image.drawn = new Vector4(0, q.v0, 0, q.v1);
+        }
+
+        static void Build(object p)
+        {
+            if (stage == null) return;
+            lower = p;
+            capture = new Row
+            {
+                stage = stage, fault = fault, width = Screen.width, unity = Time.frameCount, refs = List(p, "images").Count,
+                skipped = -SW.Skipped, viewSkips = -SW.ViewSkips
+            };
+            tracked.Add(p, capture);
+            rows.Add(capture);
+            foreach (var q in SW.Requests) images.Add(q.image);
+            if (fault == "camera")
+            {
+                AccessTools.Field(state, "haveSnapView").SetValue(null, false);
+                capture.injections++;
+            }
+            if (fault == "clip" && SW.Requests[1].u1 == 0) capture.injections++;
+        }
+
+        static bool Target(RenderTexture target)
+        {
+            if (lower == null || ++capture.targets != 2) return true;
+            capture.targetMatched = ReferenceEquals(SW.Requests[1].image.rt, target) && List(lower, "floors").Count == 1;
+            if (capture.fault != "target" && capture.fault != "throw") return true;
+            capture.injections++;
+            if (capture.fault == "throw") throw new InvalidOperationException("atomic test target creation failure");
+            return false;
+        }
+
+        static void Built()
+        {
+            if (lower == null) return;
+            remake = 0;
+            foreach (object set in List(lower, "kept")) sets.Add(set);
+            capture.skipped += SW.Skipped;
+            capture.passes = SW.PassCount;
+            lower = null;
+        }
+
+        static bool MapCapture(ref bool ___isActive)
+        {
+            if (capture?.fault != "inactive") return true;
+            capture.injections++;
+            ___isActive = false;
+            return false;
+        }
+
+        static void View()
+        {
+            if (capture == null) return;
+            var map = (W.MeshDrawFrame)AccessTools.Field(state, "mapFrame").GetValue(null);
+            if (map != null)
+            {
+                capture.frame = map.FrameNumber;
+                capture.background = map.BackgroundColor;
+                capture.backdrop = map.PreserveSceneColor;
+            }
+            var cmds = (System.Collections.IList)AccessTools.Field(state, "compositeCmds").GetValue(null);
+            if (capture.fault == "control") cmds.Clear();
+            if (capture.fault == "short") { cmds.RemoveAt(0); capture.injections++; }
+            var fr = Waylith.EngineApplication.Instance.FrameRenderer;
+            index = Enumerable.Range(0, fr.GetFeatureCount()).First(i => fr.GetFeatureAt(i).GetType() == feature);
+            makingView = true;
+            commands = 0;
+        }
+
+        static void Remake(object e)
+        {
+            if (capture?.fault == "kept" && List(e, "cmds").Count >= 2) remake = 2;
+        }
+
+        static bool Item()
+        {
+            if (remake > 0 && --remake == 0)
+            {
+                capture.injections++;
+                throw new InvalidOperationException("atomic test kept item creation failure");
+            }
+            if (!makingView || ++commands != 2 || capture.fault != "item") return true;
+            capture.injections++;
+            return false;
+        }
+
+        static void Returned(W.MeshDrawFrame __instance)
+        {
+            if (lower != null) capture.partial++;
+            if (makingView) capture.abortedItems += __instance.Draws.Count;
+        }
+
+        static void Viewed(object __result)
+        {
+            if (capture == null) return;
+            makingView = false;
+            capture.viewSkips += SW.ViewSkips;
+            if (__result != null) { capture.view = true; tracked.Add(__result, capture); }
+            latest = capture.frame;
+            capture = null;
+        }
+
+        static void Record(W.RenderFrame frame, ref W.FrameContext frameContext)
+        {
+            object p = frame.GetFeaturePayload(index);
+            if (p == null || !tracked.TryGetValue(p, out record)) return;
+            record.recorded++;
+            if (record.fault == "inactive") record.frame = frame.Timing.FrameNumber;
+            record.slot = frameContext.SubmissionFrameIndex;
+            record.redirects = -SW.RedirectedFrames;
+            record.composites = -SW.SlotComposites.Sum();
+            record.grabs = -SW.LayeredGrabCount;
+            record.recordSkips = -(int)(recordSkips?.GetValue(null) ?? 0);
+        }
+
+        static bool Pass()
+        {
+            if (record?.fault != "omit") return true;
+            record.injections++;
+            return false;
+        }
+
+        static void Floors(object p, out Action __state)
+        {
+            __state = null;
+            if (record == null) return;
+            inFloors = true;
+            if (record.fault != "renderer" && record.fault != "area") return;
+            object second = List(p, "floors")[1];
+            FieldInfo field = AccessTools.Field(second.GetType(), record.fault);
+            object old = field.GetValue(second);
+            __state = () => field.SetValue(second, old);
+            field.SetValue(second, null); // zero-initialize the value type for the area fault
+            record.injections++;
+        }
+
+        static void Finished(Action __state)
+        {
+            __state?.Invoke();
+            inFloors = false;
+            if (record?.stage == "held")
+            {
+                // Wait between the lower and map passes, outside an open GPU pass.
+                System.Threading.Thread.Sleep(55);
+                record.overlap = latest > record.frame;
+            }
+        }
+        static void Mesh() { if (inFloors) record.draws++; }
+        static bool Original(W.MeshDrawFrame map) => map.BackgroundColor == record.background && map.PreserveSceneColor == record.backdrop;
+
+        static void Scene(W.MeshDrawFrame meshFrame)
+        {
+            if (record == null) return;
+            record.scene++;
+            record.original = Original(meshFrame);
+        }
+
+        static void End(W.RenderFrame frame)
+        {
+            if (record == null) return;
+            record.redirects += SW.RedirectedFrames;
+            record.composites += SW.SlotComposites.Sum();
+            record.grabs += SW.LayeredGrabCount;
+            record.recordSkips += (int)(recordSkips?.GetValue(null) ?? 0);
+            if (record.recordSkips > 0) record.reason = (string)typeof(SW).GetField("LastRecordSkip")?.GetValue(null);
+            if (frame.GetFeaturePayload(index + 1) is W.MeshDrawFrame map) record.restored = Original(map);
+            record = null;
+        }
+
+        static void Retire(object __instance)
+        {
+            if (!tracked.TryGetValue(__instance, out var row)) return;
+            row.empty = List(__instance, "floors").Count + List(__instance, "images").Count + List(__instance, "kept").Count == 0;
+            row.retired++;
+        }
+
+        static void ViewRetire(object __instance)
+        {
+            if (tracked.TryGetValue(__instance, out var row) && Field(__instance, "frame") == null) row.viewRetired++;
+        }
+    }
+
+    void AddAtomic()
+    {
+        c.Event("atomic-scope", new { evidenceLevel = "direct-api", faultInjection = true });
+        Atomic.Install();
+        StackedDraws.Install();
+        IntVec3 v = Up(bug, 1);
+        Material Marker(Color color) => MaterialPool.MatFrom(BaseContent.WhiteTex, ShaderDatabase.Transparent, color, 3000);
+        var magenta = Marker(Color.magenta); var cyan = Marker(Color.cyan);
+        var green = Marker(Color.green); var red = Marker(Color.red);
+        var white = Marker(Color.white); var yellow = Marker(Color.yellow);
+        var grab = new Material(DefDatabase<ShaderDef>.GetNamed("StackedGrab1").Shader);
+        var def = m.generatorDef;
+        bool oldWorld = def.renderWorld, oldDim = ABMod.Settings.depthFalloff, oldShadow = ABStacked.DropShadow;
+        Atomic.cleanup = () =>
+        {
+            def.renderWorld = oldWorld;
+            ABMod.Settings.depthFalloff = oldDim;
+            ABStacked.DropShadow = oldShadow;
+            UnityEngine.Object.Destroy(grab);
+        };
+
+        bool fresh = false, throwing = c.Parameter("atomicThrow", "0") == "1";
+        Material flag = white;
+        void Draw(IntVec3 p, Material mat, float size) => Graphics.DrawMesh(MeshPool.plane10, Matrix4x4.TRS(
+            p.ToVector3ShiftedWithAltitude(AltitudeLayer.MoteOverhead), Quaternion.identity, Vector3.one * size), mat, 0);
+        void Markers()
+        {
+            Draw(Up(v, -2) + IntVec3.West * 3, fresh ? green : magenta, 3);
+            Draw(Up(v, -1) + IntVec3.East * 3, fresh ? red : cyan, 3);
+            // Small swatches on the viewed floor show the submitted colours even on fallback.
+            Draw(v + IntVec3.South * 6 + IntVec3.West * 3, fresh ? green : magenta, 1.5f);
+            Draw(v + IntVec3.South * 6 + IntVec3.East * 3, fresh ? red : cyan, 1.5f);
+            Draw(v + IntVec3.South * 6, flag, 2);
+            Draw(v + IntVec3.East * 3 + IntVec3.North, grab, .6f);
+        }
+        void Prime()
+        {
+            DimOff(true);
+            Hour(12);
+            LayWide(9, (o, k) => k == 0 || (k == 1 && o.x > 0) ? TerrainDefOf.Concrete :
+                k == 2 && o.z < -3 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir);
+            m.mapDrawer.RegenerateEverythingNow();
+            StackedDraws.inDynamic = Markers;
+        }
+
+        // AdvanceNative runs after MapUpdate but before feature capture. For consecutive PNGs
+        // request the current screenshot now and set the swatches for the next draw.
+        var expected = new HashSet<string> { "map-leave" };
+        void Step(string id, string fault = null, bool next = false, int settle = 8, Action pre = null)
+        {
+            expected.Add(id);
+            Add(new StackedStep
+            {
+                name = id, band = s0 + 2, centre = v, size = 11f, settle = settle, shot = settle > 0,
+                pre = () =>
+                {
+                    pre?.Invoke();
+                    Atomic.stage = id;
+                    Atomic.fault = fault;
+                    fresh = next;
+                    flag = fault == null ? white : yellow;
+                    if (id == "before") flag = yellow;
+                    if (id == "fault") flag = white;
+                    if (settle == 0) ScreenCapture.CaptureScreenshot(Shot(id));
+                }
+            });
+        }
+        Step("prime", settle: 40, pre: Prime);
+        Step("control", "control");
+        Step("warm");
+        Step("before", next: true, settle: 0);
+        Step("fault", "target", true, 0);
+        Step("next", next: true, settle: 0);
+        Step("fresh", next: true);
+        Step("record", "renderer");
+        Step("record-back");
+        Step("omitted", "omit", true);
+        Step("omit-back", next: true);
+        Step("partial", "item");
+        Step("item-back");
+        Step("short", "short", true);
+        Step("short-back", next: true);
+        Step("camera", "camera");
+        Step("camera-back");
+        Step("empty", "area", true);
+        Step("empty-back", next: true);
+        Step("held", "renderer");
+        Step("held-back");
+        Step("world", settle: 30, pre: () => def.renderWorld = true);
+        Step("world-target", "target", true, 20);
+        Step("world-record", "renderer", true, 20);
+        Step("world-control", "control", true, 20);
+        Step("inactive", "inactive", true, 0);
+        Step("world-back", next: true, settle: 15);
+
+        // Read adjacent PNGs at the original camera and size, once the writes have drained.
+        Add(new StackedStep
+        {
+            name = "pixels", band = s0 + 2, centre = v, size = 11f, settle = 6, shot = false,
+            pre = () => { Atomic.stage = null; def.renderWorld = oldWorld; },
+            post = () =>
+            {
+                double[] At(StackedPixels.Image img, int x, int z) => Rgb(img,
+                    StackedPixels.ScreenRect(v.x + x + .15f, v.z + z + .15f, v.x + x + .85f, v.z + z + .85f));
+                var plain = StackedPixels.Load(Shot("control"));
+                var sky = StackedPixels.Load(Shot("world-control"));
+                foreach (string id in new[] { "before", "fault", "next", "record", "omitted", "partial", "camera", "empty", "world-target", "world-record" })
+                {
+                    var img = StackedPixels.Load(Shot(id));
+                    var control = id.StartsWith("world") ? sky : plain;
+                    bool healthy = id == "before" || id == "next";
+                    var a = At(img, -3, 0); var b = At(img, 3, 0); var flagRgb = At(img, 0, -6);
+                    bool Same(double[] x, double[] y) => MaxDiff(x, y) <= 5;
+                    bool correct = healthy
+                        ? Same(a, At(img, -3, -6)) && Same(b, At(img, 3, -6))
+                        : Same(a, At(control, -3, 0)) && Same(b, At(control, 3, 0));
+                    if (id == "before" || id == "fault" || id == "next")
+                    {
+                        correct &= Same(At(img, -3, -6), id == "before" ? new double[] { 255, 0, 255 } : new double[] { 0, 255, 0 })
+                            && Same(At(img, 3, -6), id == "before" ? new double[] { 0, 255, 255 } : new double[] { 255, 0, 0 })
+                            && flagRgb[2] == (healthy ? 255 : 0);
+                    }
+                    Check("atomic pixels " + id, correct, new { a, b, flagRgb });
+                }
+                Atomic.clip = true;
+            }
+        });
+        Step("clip", "clip", false, 0, () => Atomic.clip = false);
+        Step("clip-back");
+        if (throwing)
+        {
+            Step("exception", "throw", true);
+            Step("exception-back", next: true);
+            Step("refresh", next: true, settle: 0, pre: () => SW.DropKept("atomic-test-refresh"));
+            Step("kept-throw", "kept", false, 0);
+            Step("kept-back");
+        }
+        Step("resize", "target", true, 35, () => Screen.SetResolution(1600, 1000, FullScreenMode.Windowed));
+        Step("resize-back", next: true);
+        Add(new StackedStep
+        {
+            name = "other-map", band = -1, settle = 20, shot = false,
+            pre = () =>
+            {
+                // The outgoing map has already issued this frame's quads.
+                Atomic.stage = "map-leave";
+                Atomic.fault = "target";
+                StackedDraws.inDynamic = null;
+                c.ReleaseForNativeTransition();
+                Current.Game.CurrentMap = StackedFixture.Other;
+            },
+            post = () =>
+            {
+                Atomic.stage = null;
+                Check("atomic other map released images", Find.CurrentMap == StackedFixture.Other && ABStacked.LiveImages == 0);
+                Current.Game.CurrentMap = m;
+                c.AcquireNativeMap();
+                c.ConfigureEnvironment(new EnvironmentPolicy { Weather = "Clear", Storyteller = false, RandomDiseases = false, RandomMentalStates = false, SuppressWildlife = true });
+                StackedDraws.inDynamic = Markers;
+            }
+        });
+        Step("map-return", "target", false, 25);
+        Step("map-back");
+        Add(new StackedStep
+        {
+            name = "drain", band = s0, centre = Up(v, -2), size = 11f, settle = 30, shot = false,
+            pre = () => { Atomic.stage = null; StackedDraws.inDynamic = null; SW.DropKept("atomic-test-drain"); },
+            post = () =>
+            {
+                var rows = Atomic.rows;
+                foreach (var row in rows) c.Event("atomic-frame", row.Data);
+                Check("atomic captured every stage", expected.SetEquals(rows.Select(r => r.stage)),
+                    new { missing = expected.Except(rows.Select(r => r.stage)).ToArray() });
+                foreach (var group in rows.GroupBy(r => r.stage))
+                {
+                    var first = group.First();
+                    string fault = first.fault;
+                    bool missing = fault == "target" || fault == "throw", inactive = fault == "inactive";
+                    bool reject = fault == "renderer" || fault == "area" || fault == "omit";
+                    int commit = fault == null || fault == "clip" ? 1 : 0;
+                    int passes = missing || fault == "kept" || fault == "camera" ? 0 : fault == "clip" ? 1 : 2;
+                    int draws = fault == "omit" ? 0 : reject ? 1 : passes;
+                    var seen = group.Where(r => r.recorded == 1).ToArray();
+                    bool Valid(Atomic.Row r) => r.refs == 2 && r.injections == (fault == null || fault == "control" ? 0 : 1) &&
+                        r.passes == passes && r.draws == draws && (!missing || (r.targetMatched && r.partial == 1)) &&
+                        r.redirects == commit && r.composites == commit && r.grabs == commit &&
+                        r.scene == (inactive ? 0 : 1) && (inactive ? !r.view : r.restored && (commit == 1 || r.original)) &&
+                        r.skipped == (passes == 0 ? 1 : 0) && r.viewSkips == (fault == "control" || commit == 1 || reject ? 0 : 1) &&
+                        r.recordSkips == (reject ? 1 : 0) && (!reject || !string.IsNullOrEmpty(r.reason)) &&
+                        (fault != "item" || r.abortedItems == 1);
+                    var bad = seen.FirstOrDefault(r => !Valid(r));
+                    Check("atomic frame " + first.stage, seen.Length > 0 && bad == null,
+                        new { sample = (bad ?? first).Data, count = seen.Length });
+                }
+                Atomic.Row Only(string id) => rows.Single(r => r.stage == id);
+                Check("atomic adjacent PNGs", Only("before").frame + 1 == Only("fault").frame && Only("fault").frame + 1 == Only("next").frame &&
+                    Only("before").unity + 1 == Only("fault").unity && Only("fault").unity + 1 == Only("next").unity);
+                Check("atomic later capture during recording fault", rows.Any(r => r.stage == "held" && r.overlap));
+                Check("atomic backdrop active", rows.Any(r => r.stage == "world-target" && r.backdrop) && rows.Any(r => r.stage == "world-record" && r.backdrop));
+                Check("atomic fault on outgoing map", rows.Any(r => r.stage == "map-leave" && r.injections == 1));
+                Check("atomic new targets during fault", rows.Any(r => r.stage == "resize" && r.width == 1600 && r.recorded == 1));
+                foreach (string id in expected.Where(s => s == "next" || s.EndsWith("-back")))
+                {
+                    int i = rows.FindIndex(r => r.stage == id);
+                    Check("atomic first healthy capture " + id, i > 0 && rows[i].composites == 1 && rows[i - 1].injections == 1 &&
+                        rows[i - 1].frame + 1 == rows[i].frame);
+                }
+                Check("atomic retirement", rows.All(r => r.retired == 1 && r.empty && r.viewRetired == (r.view ? 1 : 0))
+                    && Atomic.images.Count >= 4 && Atomic.images.All(im => im.refs == 0) && Atomic.sets.Count > 0 && Atomic.Held == 0 && SW.KeptSetsAlive == 0,
+                    new { images = Atomic.images.Count, sets = Atomic.sets.Count, Atomic.Held, SW.KeptSetsAlive });
+                int errors = rows.Count(r => r.fault == "throw" || r.fault == "kept");
+                if (throwing)
+                {
+                    Check("atomic kept build exception", Only("kept-throw").partial == 2 && SW.LastError.Contains("atomic test kept item creation failure"));
+                }
+                Check("atomic exception accounting and guard", ABStacked.On && ABStacked.PassFailures == errors &&
+                    (throwing ? errors > 1 && SW.LastError.Contains("atomic test") : string.IsNullOrEmpty(SW.LastError)),
+                    new { ABStacked.On, errors, ABStacked.PassFailures, SW.LastError });
+                Atomic.Stop();
+            }
+        });
+    }
+
     public override void Setup(Context c)
     {
         this.c = c;
@@ -1215,6 +1735,7 @@ public sealed class StackedRender : Rwtf.Scenario
             new Harmony("aasb.stacked-render.nosunpatch").Unpatch(rect, HarmonyPatchType.Prefix, "astryl.asabovesobelow");
             c.Event("nosunpatch", new { left = Harmony.GetPatchInfo(rect)?.Prefixes.Select(x => x.owner).ToArray() });
         }
+        if (set == "atomic") AddAtomic();
         if (set.Contains("check")) AddCheck();
         if (set.Contains("hidden")) AddHidden();
         if (set.Contains("bugs")) AddBugs();
@@ -1353,6 +1874,8 @@ public sealed class StackedRender : Rwtf.Scenario
     /// from wherever FinalizeInit ran and taken on the main thread.</summary>
     public override void AfterReload(Context c)
     {
+        if (c.Parameter("set", "") == "atomic")
+            c.Check("atomic payloads retired before reload", Atomic.rows.Count > 0 && Atomic.rows.All(x => x.retired == 1 && x.empty));
         if (!reloadAsked) return;
         c.Event("reload-reset", new { resets = KeptResets() - resetsBefore, ask = ResetAsk(), take = ResetTake(), main = mainThread });
         c.Check("away: the real save load reaches the kept-item reset, taken on the main thread",
@@ -1362,6 +1885,7 @@ public sealed class StackedRender : Rwtf.Scenario
 
     public override void Teardown(Context c)
     {
+        if (c.Parameter("set", "") == "atomic") Atomic.Stop();
         ((UIRoot_Play)Find.UIRoot).screenshotMode.Active = false;
     }
 
@@ -5380,6 +5904,7 @@ public sealed class StackedRender : Rwtf.Scenario
         TimeSpeed speed = c.Parameter("speed", "normal") == "ultrafast" ? TimeSpeed.Ultrafast : TimeSpeed.Normal;
         var acc = new Dictionary<string, Dictionary<string, List<double>>>();
         long ml = 0, fc = 0, hc = 0, ours = 0, pass = 0, sw = 0, sec = 0, dyn = 0, fl = 0, wk = 0, kc = 0, kl = 0, kv = 0, rec = 0, rfr = 0, rch = 0;
+        long lower = 0, view = 0, lowerBytes = 0, viewBytes = 0;
         int ticks0 = 0;
         // #171's culling counters, on builds that have them.
         Type cullType = AccessTools.TypeByName("AsAboveSoBelow.ABStackedCull");
@@ -5412,6 +5937,8 @@ public sealed class StackedRender : Rwtf.Scenario
         Action<string> start = key =>
         {
             ml = StackedTiming.mapUpdate; fc = StackedTiming.frameCapture; hc = StackedTiming.hostCapture;
+            lower = StackedTiming.lowerCapture; view = StackedTiming.viewCapture;
+            lowerBytes = StackedTiming.lowerBytes; viewBytes = StackedTiming.viewBytes;
             ours = ABStackedWaylith.CaptureTicks; pass = ABStacked.TotalPassTicks; sw = Stopwatch.GetTimestamp();
             ticks0 = Find.TickManager.TicksGame;
             sec = ABStacked.SectionTicks; dyn = ABStacked.DynamicTicks;
@@ -5437,6 +5964,13 @@ public sealed class StackedRender : Rwtf.Scenario
             Put("ourList", (ABStackedWaylith.CaptureTicks - ours) * f);
             Put("ourPass", (ABStacked.TotalPassTicks - pass) * f);
             Put("ours", (ABStacked.TotalPassTicks - pass + ABStackedWaylith.CaptureTicks - ours) * f);
+            double lowerMs = (StackedTiming.lowerCapture - lower) * f, viewMs = (StackedTiming.viewCapture - view) * f;
+            Put("lowerCapture", lowerMs);
+            Put("viewCapture", viewMs);
+            Put("lowerBytes", StackedTiming.lowerBytes - lowerBytes);
+            Put("viewBytes", StackedTiming.viewBytes - viewBytes);
+            Put("stackTotal", (ABStacked.TotalPassTicks - pass) * f + lowerMs + viewMs);
+            Put("floors", ABStacked.LastFloors);
             Put("mainThread", mu + fcap);
             Put("ticks", Find.TickManager.TicksGame - ticks0);
             Put("passSections", (ABStacked.SectionTicks - sec) * f);
