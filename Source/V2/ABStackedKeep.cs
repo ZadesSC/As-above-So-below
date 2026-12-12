@@ -971,26 +971,37 @@ namespace AsAboveSoBelow
             public static void Remake(Entry e, DrawItemFactory maker, DrawPropertyArena arena, string keywords)
             {
                 int n = e.cmds.Count;
+                var set = new KeptSet(n);
+                try
+                {
+                    int frame = UnityEngine.Time.frameCount;
+                    for (int i = 0; i < n; i++)
+                    {
+                        MeshDrawCommand c = e.cmds[i];
+                        set.seenIndex[i] = c.Mesh.GpuResource.IndexBuffer;
+                        FinalDrawItem item = maker.TryMake(in c, arena, keywords, e.orders[i], null, Feature.Rank(in c));
+                        set.items[i] = item;
+                        if (!probes.TryGetValue(c.Material, out Probe p))
+                        {
+                            p = new Probe();
+                            probes[c.Material] = p;
+                        }
+                        p.lastUsed = frame;
+                        set.probes[i] = p;
+                    }
+                }
+                catch
+                {
+                    // The frame cannot retire this unpublished set. Return its partial items
+                    // and invalidate the entry so the next capture records it again.
+                    set.Release();
+                    Release(e);
+                    throw;
+                }
                 if (e.set != null)
                 {
                     KeptItems -= e.set.items.Length;
                     e.set.Release();
-                }
-                var set = new KeptSet(n);
-                int frame = UnityEngine.Time.frameCount;
-                for (int i = 0; i < n; i++)
-                {
-                    MeshDrawCommand c = e.cmds[i];
-                    set.seenIndex[i] = c.Mesh.GpuResource.IndexBuffer;
-                    FinalDrawItem item = maker.TryMake(in c, arena, keywords, e.orders[i], null, Feature.Rank(in c));
-                    set.items[i] = item;
-                    if (!probes.TryGetValue(c.Material, out Probe p))
-                    {
-                        p = new Probe();
-                        probes[c.Material] = p;
-                    }
-                    p.lastUsed = frame;
-                    set.probes[i] = p;
                 }
                 KeptProbes = probes.Count;
                 e.set = set;

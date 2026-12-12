@@ -39,7 +39,7 @@ namespace AsAboveSoBelow
 
     /// <summary>
     /// The Waylith side of stacked rendering: the mod's own render feature, inserted ahead of
-    /// the host's map feature, records one off-screen pass per lower floor into the frame's
+    /// the host's map feature, records one off-screen pass per visible lower region into the frame's
     /// command buffer on the render thread, deepest first.
     ///
     /// Each floor's list is the draws captured while that floor's vanilla drawing ran, plus
@@ -67,6 +67,7 @@ namespace AsAboveSoBelow
         // Counters for tests and measurements.
         public static long CaptureTicks, RecordTicks, FloorListTicks, WalkTicks;
         public static int Commands, Captured, Made, Items, PassCount, Instanced, Strays, Skipped;
+        public static string LastSkip;
         public static int LiveRenderers, ViewOnlyDropped;
 
         /// <summary>For tests: the debug names of the materials each frame's walk adds to a lower floor.</summary>
@@ -624,6 +625,7 @@ namespace AsAboveSoBelow
             public MeshBatchRenderer renderer;
             public int width, height;
             public VkRect2D area;
+            public bool empty;
             public UnityEngine.Color clear;
         }
 
@@ -636,8 +638,19 @@ namespace AsAboveSoBelow
             public readonly List<ABStacked.Image> images = new List<ABStacked.Image>();
             /// <summary>Kept item sets this frame draws.</summary>
             public readonly List<KeptSet> kept = new List<KeptSet>();
-            public int frameNumber;
+            // Capture and recording share this payload, including when a later capture
+            // overtakes this one. Only EndRenderPass advances recorded.
+            public int captureNumber, required, recorded;
             private int disposed;
+
+            public void DisposeFloors()
+            {
+                for (int i = 0; i < floors.Count; i++)
+                {
+                    floors[i].frame?.Dispose();
+                }
+                floors.Clear();
+            }
 
             public void Dispose()
             {
@@ -645,11 +658,7 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
-                for (int i = 0; i < floors.Count; i++)
-                {
-                    floors[i].frame?.Dispose();
-                }
-                floors.Clear();
+                DisposeFloors();
                 for (int i = 0; i < kept.Count; i++)
                 {
                     kept[i].Release();
@@ -773,6 +782,9 @@ namespace AsAboveSoBelow
             public object CaptureFrame(in FrameTiming timing)
             {
                 active = false;
+                State.prepared = null;
+                State.mapFrame = null;
+                PassCount = 0;
                 Payload p = null;
                 try
                 {
@@ -790,16 +802,30 @@ namespace AsAboveSoBelow
                         return Finish(p);
                     }
                     long start = Stopwatch.GetTimestamp();
-                    Build(p);
-                    active = p.floors.Count > 0;
+                    p.captureNumber = timing.FrameNumber;
+                    string failure = Build(p);
+                    if (failure == null)
+                    {
+                        State.prepared = p;
+                        PassCount = p.required;
+                        active = p.required > 0;
+                    }
+                    else
+                    {
+                        LastSkip = failure;
+                        Skipped++;
+                        p.DisposeFloors();
+                    }
                     CaptureTicks += Stopwatch.GetTimestamp() - start;
                     return Finish(p);
                 }
                 catch (Exception e)
                 {
                     active = false;
-                    p?.floors.ForEach(f => f.frame?.Dispose());
-                    p?.floors.Clear();
+                    State.prepared = null;
+                    p?.DisposeFloors();
+                    LastSkip = "lower build exception";
+                    Skipped++;
                     LastError = e.ToString();
                     Log.ErrorOnce(ABLog.Tag + " stacked rendering: building the lower floors' passes failed: " + e, 0x5ab57ac);
                     ABStacked.NotePassFailure();
@@ -823,6 +849,7 @@ namespace AsAboveSoBelow
 
             private static void ClearFrame()
             {
+                State.haveSnapView = false;
                 State.viewOnlyMaterials.Clear();
                 State.viewOnlyMeshes.Clear();
                 Requests.Clear();
@@ -876,16 +903,19 @@ namespace AsAboveSoBelow
                 return State.viewOnlyMaterials.Contains(c.Material) || State.viewOnlyMeshes.Contains(c.Mesh);
             }
 
-            private void Build(Payload p)
+            /// <summary>Null on success, otherwise the reason to leave this capture to the host.
+            /// The caller returns partial draw frames, retaining image and kept-set references
+            /// on the payload until Waylith retires it.</summary>
+            private string Build(Payload p)
             {
                 MeshDrawSubmissionSnapshot snap = MeshDrawSubmission.CaptureFlushedSnapshot(gd);
                 DrawItemFactory maker = MeshDrawSubmission.DrawItemMaker;
                 UnityEngine.Camera cam = Find.Camera;
                 if (maker == null || cam == null)
                 {
-                    return;
+                    return maker == null ? "lower draw factory" : "camera";
                 }
-                p.frameNumber = ++frameCounter;
+                int frameNumber = ++frameCounter;
                 Vector3 sun = Vector3.UnitY;
                 if (UnityEngine.Shader.TryGetGlobalVector(ShaderPropertyIDs.MapSunLightDirection, out UnityEngine.Vector4 s))
                 {
@@ -893,31 +923,27 @@ namespace AsAboveSoBelow
                 }
                 if (!State.haveSnapView)
                 {
-                    Skipped++;
-                    DisposeFloors(p);
-                    return;
+                    return "camera snapshot";
                 }
                 CameraView main = State.snapView;
-                State.haveSnapView = false;
-                int n = Math.Min(Requests.Count, MaxFloors);
+                int n = Requests.Count;
+                if (n > MaxFloors)
+                {
+                    return "floor count";
+                }
                 for (int i = 0; i < n; i++)
                 {
                     ABStackedRequest q = Requests[i];
                     ABStacked.Image img = q.image;
                     if (img?.rt == null)
                     {
-                        // A partial stack would show a stale or empty image: none at all.
-                        Skipped++;
-                        DisposeFloors(p);
-                        return;
+                        return "lower image";
                     }
                     targetArgs[0] = img.rt;
                     object res = getTarget.Invoke(baker, targetArgs);
                     if (res == null)
                     {
-                        Skipped++;
-                        DisposeFloors(p);
-                        return;
+                        return "lower target";
                     }
                     if (!ReferenceEquals(img.target, res) || img.offscreen == null)
                     {
@@ -932,8 +958,6 @@ namespace AsAboveSoBelow
                     var cv = new CameraView(view, main.Projection, Matrix4x4.Multiply(main.Projection, view), -1);
                     var f = new FloorPass
                     {
-                        items = MeshDrawFrame.RentList(),
-                        persistent = MeshDrawFrame.RentList(),
                         clearPass = (VkRenderPass)tClearPass.GetValue(res),
                         framebuffer = (VkFramebuffer)tFramebuffer.GetValue(res),
                         width = (int)tWidth.GetValue(res),
@@ -941,7 +965,14 @@ namespace AsAboveSoBelow
                         offscreen = (IRenderContext)img.offscreen,
                         clear = q.clear,
                     };
-                    f.frame = MeshDrawFrame.Rent(p.frameNumber, cv, f.items, f.persistent, sun);
+                    if (f.width != img.width || f.height != img.height || f.clearPass.IsNull() || f.framebuffer.IsNull())
+                    {
+                        return "incompatible lower target";
+                    }
+                    p.floors.Add(f);
+                    f.items = MeshDrawFrame.RentList();
+                    f.persistent = MeshDrawFrame.RentList();
+                    f.frame = MeshDrawFrame.Rent(frameNumber, cv, f.items, f.persistent, sun);
                     MeshBatchRenderer r = renderers[q.band];
                     if (r == null)
                     {
@@ -950,6 +981,14 @@ namespace AsAboveSoBelow
                         LiveRenderers++;
                     }
                     f.renderer = r;
+                    // A clipped-out _Rect discards the entire quad. It still has a command
+                    // and an image, but contributes no pixels and needs no recorded pass.
+                    f.empty = q.u0 >= q.u1 || q.v0 >= q.v1;
+                    if (f.empty)
+                    {
+                        continue;
+                    }
+                    p.required++;
                     int x0 = Math.Clamp((int)MathF.Floor(q.u0 * f.width), 0, f.width);
                     int x1 = Math.Clamp((int)MathF.Ceiling(q.u1 * f.width), 0, f.width);
                     int y0 = Math.Clamp((int)MathF.Floor((1f - q.v1) * f.height), 0, f.height);
@@ -959,7 +998,6 @@ namespace AsAboveSoBelow
                         Offset = new VkOffset2D { X = x0, Y = y0 },
                         Extent = new VkExtent2D { Width = Math.Max(0, x1 - x0), Height = Math.Max(0, y1 - y0) },
                     };
-                    p.floors.Add(f);
                 }
 
                 string keywords = UnityEngine.Shader.GlobalKeywordKey;
@@ -1238,17 +1276,8 @@ namespace AsAboveSoBelow
                 Items = count2;
                 Instanced = instanced;
                 Strays = strays;
-                PassCount = n;
                 ViewOnlyDropped = dropped;
-            }
-
-            private static void DisposeFloors(Payload p)
-            {
-                for (int i = 0; i < p.floors.Count; i++)
-                {
-                    p.floors[i].frame?.Dispose();
-                }
-                p.floors.Clear();
+                return null;
             }
 
             /// <summary>The world x and z limits of a draw, from its mesh bounds and matrix.
@@ -1356,18 +1385,24 @@ namespace AsAboveSoBelow
                     && !float.IsInfinity(minZ) && !float.IsInfinity(maxZ);
             }
 
-            /// <summary>Records every floor's pass, deepest first, on the render thread. Each
-            /// pass leaves its image ready to sample, so the next pass, and the map pass, can
-            /// read it.</summary>
+            /// <summary>Record nonempty floors deepest first. Stop before beginning an
+            /// unusable pass. A short count prevents the map from sampling any of this stack.
+            /// Failures inside a command buffer still propagate to the host.</summary>
             public unsafe void RecordFloors(CommandBuffer cb, FrameResources resources, Payload p)
             {
+                VkExtent2D extent = rc.GetExtent();
                 VkClearValue* clear = stackalloc VkClearValue[2];
                 for (int i = 0; i < p.floors.Count; i++)
                 {
                     FloorPass f = p.floors[i];
-                    if (f.area.Extent.Width == 0 || f.area.Extent.Height == 0 || f.renderer == null)
+                    if (f.empty)
                     {
                         continue;
+                    }
+                    if (f.width != extent.Width || f.height != extent.Height || f.renderer == null
+                        || f.area.Extent.Width == 0 || f.area.Extent.Height == 0)
+                    {
+                        return;
                     }
                     FrameContext fc = new FrameContext(f.offscreen, resources, cb);
                     clear[0] = new VkClearValue
@@ -1416,6 +1451,7 @@ namespace AsAboveSoBelow
                         State.ExitScope(outer);
                     }
                     cb.EndRenderPass();
+                    p.recorded++;
                 }
             }
         }
