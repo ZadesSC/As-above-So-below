@@ -448,15 +448,31 @@ namespace AsAboveSoBelow
         {
             if (installed)
             {
-                State.BeginFloor(band);
+                State.BeginFloor(band, CaptureOwner.Floor);
             }
+        }
+
+        // The public pairs cannot clear or end a capture owned by DrawLowerFloors.
+        // This also covers a nested caller running its End in a finally after a rejected Begin.
+        private enum CaptureOwner { None, Issue, Floor, Composite }
+
+        internal static void BeginIssuedFloor(int band) => State.BeginFloor(band, CaptureOwner.Issue);
+        internal static bool BeginIssuedComposite() => State.BeginComposite(CaptureOwner.Issue);
+        internal static void EndIssuedCapture() => State.EndCapture(CaptureOwner.Issue);
+
+        internal static bool AbortIssue()
+        {
+            State.compositeCmds.Clear();
+            State.haveSnapView = false;
+            DropKept("interrupted lower draw");
+            return State.owner == CaptureOwner.None;
         }
 
         public static void EndFloor()
         {
             if (installed)
             {
-                State.EndFloor();
+                State.EndCapture(CaptureOwner.Floor);
             }
         }
 
@@ -497,8 +513,10 @@ namespace AsAboveSoBelow
             public static readonly HashSet<Material> viewOnlyMaterials = new HashSet<Material>();
             public static readonly HashSet<Mesh> viewOnlyMeshes = new HashSet<Mesh>();
 
-            private static readonly FieldInfo captureTargetField = AccessTools.Field(typeof(MeshDrawSubmission), "captureTarget");
-            private static readonly FieldInfo captureArenaField = AccessTools.Field(typeof(MeshDrawSubmission), "captureArena");
+            private static readonly AccessTools.FieldRef<List<MeshDrawCommand>> captureTarget =
+                AccessTools.StaticFieldRefAccess<List<MeshDrawCommand>>(AccessTools.Field(typeof(MeshDrawSubmission), "captureTarget"));
+            private static readonly AccessTools.FieldRef<DrawPropertyArena> captureArena =
+                AccessTools.StaticFieldRefAccess<DrawPropertyArena>(AccessTools.Field(typeof(MeshDrawSubmission), "captureArena"));
 
             // Engine-typed statics live here, not in the outer class, so a build missing
             // the type still lets the outer class load and Check() report it.
@@ -513,7 +531,7 @@ namespace AsAboveSoBelow
 
             private static List<MeshDrawCommand> outerTarget;
             private static DrawPropertyArena outerArena;
-            private static int depth;
+            public static CaptureOwner owner;
 
             public static void Install()
             {
@@ -552,41 +570,76 @@ namespace AsAboveSoBelow
 
             public static bool OuterOpen()
             {
-                return depth == 0 && MeshDrawSubmission.IsCapturing;
+                return owner != CaptureOwner.None || MeshDrawSubmission.IsCapturing;
             }
 
-            public static void BeginFloor(int band)
+            // One main-thread owner. Refuse before touching an existing list or its marks.
+            private static void CheckOwner(CaptureOwner requested)
             {
+                if (owner != CaptureOwner.None || (requested != CaptureOwner.Issue && ABStacked.DrawingLower))
+                {
+                    throw new InvalidOperationException("A stacked capture is already in progress");
+                }
+            }
+
+            public static void BeginFloor(int band, CaptureOwner requested)
+            {
+                CheckOwner(requested);
                 lists[band].Clear();
                 marks[band].Clear();
                 Mark(band, MarkKind.Pre, null, 0, 0, PreCap);
-                Capture(lists[band]);
+                Capture(lists[band], requested);
             }
 
-            private static void Capture(List<MeshDrawCommand> into)
+            private static void Capture(List<MeshDrawCommand> into, CaptureOwner requested)
             {
-                if (depth++ == 0)
+                var target = captureTarget();
+                outerArena = captureArena();
+                outerTarget = target;
+                owner = requested;
+                try
                 {
-                    outerTarget = (List<MeshDrawCommand>)captureTargetField.GetValue(null);
-                    outerArena = (DrawPropertyArena)captureArenaField.GetValue(null);
+                    // Properties go to the frame's arena, which the snapshot hands to Build.
+                    MeshDrawSubmission.UsePropertyArena(null);
+                    MeshDrawSubmission.BeginCapture(into);
                 }
-                // Properties go to the frame's arena, which the snapshot hands to Build.
-                MeshDrawSubmission.UsePropertyArena(null);
-                MeshDrawSubmission.BeginCapture(into);
+                catch (Exception failure)
+                {
+                    // Even a public caller that never reached its try/finally gets rollback.
+                    try
+                    {
+                        EndCapture(requested);
+                    }
+                    catch (Exception cleanup)
+                    {
+                        throw new AggregateException(failure, cleanup);
+                    }
+                    throw;
+                }
             }
 
-            public static void EndFloor()
+            public static void EndCapture(CaptureOwner requested)
             {
-                if (depth == 0)
+                if (owner != requested)
                 {
                     return;
                 }
-                if (--depth == 0)
+                // Resolve both refs while we still own the capture. Patched setters can
+                // fail before or after a write. Always put both thread-static fields back.
+                ref var target = ref captureTarget();
+                ref var arena = ref captureArena();
+                try
                 {
                     MeshDrawSubmission.BeginCapture(outerTarget);
                     MeshDrawSubmission.UsePropertyArena(outerArena);
+                }
+                finally
+                {
+                    target = outerTarget;
+                    arena = outerArena;
                     outerTarget = null;
                     outerArena = null;
+                    owner = CaptureOwner.None;
                 }
             }
 

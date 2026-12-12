@@ -30,6 +30,34 @@ namespace AsAboveSoBelow
         private static List<Thing> mapThings;
         private static DynamicDrawManager swapped;
         private static int swappedBand;
+        internal static bool DynamicFaulted;
+        private static bool outerWalk;
+
+        // Inner calls clear drawingNow before their postfixes run. Remember any walk
+        // they interrupted until the caller's flag is restored.
+        [HarmonyPatch(typeof(DynamicDrawManager), nameof(DynamicDrawManager.DrawDynamicThings))]
+        private static class FloorWalk
+        {
+            [HarmonyPriority(Priority.First)]
+            private static void Prefix(DynamicDrawManager __instance, bool ___drawingNow, out (bool drawing, bool outer)? __state)
+            {
+                __state = null;
+                if (__instance == swapped)
+                {
+                    __state = (___drawingNow, outerWalk);
+                    outerWalk |= ___drawingNow;
+                }
+            }
+
+            private static void Finalizer(ref bool ___drawingNow, (bool drawing, bool outer)? __state)
+            {
+                if (__state.HasValue)
+                {
+                    ___drawingNow = __state.Value.drawing;
+                    outerWalk = __state.Value.outer;
+                }
+            }
+        }
 
         // Shadows land this far from what casts them this frame, in cells (vanilla's
         // SectionLayer_SunShadows.GetSunShadowsViewRect reach).
@@ -120,7 +148,7 @@ namespace AsAboveSoBelow
                 // Not removed after all (a mod's prefix may have declined it).
                 return;
             }
-            int first = DrawingNowRef(manager) ? swappedBand + 1 : swappedBand;
+            int first = outerWalk || DrawingNowRef(manager) ? swappedBand + 1 : swappedBand;
             for (int b = Mathf.Max(first, firstFloor); b < endFloor; b++)
             {
                 floorThings[b]?.Remove(t);
@@ -142,7 +170,11 @@ namespace AsAboveSoBelow
             swappedBand = band;
             try
             {
+                // Stays set if vanilla's call throws: its walk may not have disposed its
+                // temporary array, so calling it again could leak again.
+                DynamicFaulted = true;
                 manager.DrawDynamicThings();
+                DynamicFaulted = false;
             }
             finally
             {

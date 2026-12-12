@@ -235,6 +235,7 @@ namespace AsAboveSoBelow
         {
             Map map = Find.CurrentMap;
             bool drop = !On || map != lastMap;
+            ABStackedWaylith.ObserveSkips(!drop && map != null && !map.Disposed && WorldRendererUtility.DrawingMap);
             if (map != lastMap)
             {
                 ABStackedWaylith.DropKept("map");
@@ -312,13 +313,19 @@ namespace AsAboveSoBelow
             LastPassTicks = 0;
         }
 
+        internal static bool DrawingLower { get; private set; }
+        private static int failedIssues;
+        private const int MaxFailedIssues = 3;
+        private static double nextFailureLog;
+        private static int suppressedFailures;
+
         /// <summary>Issues the lower floors' draw calls and draws the image of the floor right
         /// below the view. Called once a frame after the viewed floor's own dynamic drawing.</summary>
         internal static void DrawLowerFloors(Map map)
         {
             // Calls that are not the frame's own drawing (another map, a pass in progress)
             // return before touching this frame's requests or stats.
-            if (InBandPass || map == null || map != Find.CurrentMap || !WorldRendererUtility.DrawingMap)
+            if (DrawingLower || InBandPass || map == null || map != Find.CurrentMap || !WorldRendererUtility.DrawingMap)
             {
                 return;
             }
@@ -355,8 +362,59 @@ namespace AsAboveSoBelow
                 Log.ErrorOnce(ABLog.Tag + " Stacked rendering cannot run on this game build's renderer. Lower floors will not be drawn. " + e, 762195991);
                 return;
             }
+            // Planning, section regeneration and the composite can all call mod code.
+            // Only the actual floor draw changes what CurrentViewRect returns.
+            bool wasHidden = ABStackedUiLayers.Hidden;
+            DrawingLower = true;
+            try
+            {
+                ResetIssue();
+                ABStackedCull.DynamicFaulted = false;
+                IssueFloors(map, bands, main, driver);
+                failedIssues = 0;
+            }
+            catch (Exception e)
+            {
+                ResetIssue();
+                NotePassFailure();
+                bool restored = ABStackedWaylith.AbortIssue() && ABStackedUiLayers.Hidden == wasHidden;
+                // Keep the latest cause even during the warning cooldown. An exception
+                // object may reference a map through a mod's fields or Exception.Data.
+                ABStackedWaylith.LastError = e.ToString();
+                if (!restored || ABStackedCull.DynamicFaulted || ++failedIssues >= MaxFailedIssues)
+                {
+                    failedIssues = 0;
+                    ABGuard.Disable(ABGuard.Rendering, e, restored ? "stacked rendering" : "restoring lower draw state");
+                    return;
+                }
+                double now = Time.realtimeSinceStartupAsDouble;
+                if (now >= nextFailureLog)
+                {
+                    nextFailureLog = now + 30;
+                    Log.Warning(ABLog.Tag + " Skipped lower floors on frame " + Time.frameCount
+                        + " (" + suppressedFailures + " earlier warnings suppressed). " + e.Message);
+                    suppressedFailures = 0;
+                }
+                else
+                {
+                    suppressedFailures++;
+                }
+            }
+            finally
+            {
+                DrawingLower = false;
+            }
+        }
+
+        private static void ResetIssue()
+        {
             ResetStats();
             ABStackedWaylith.Requests.Clear();
+            ABStackedWaylith.RequestFrame = CompositeFrame = -1;
+        }
+
+        private static void IssueFloors(Map map, ABBandMap bands, Camera main, CameraDriver driver)
+        {
             int viewBand = ABBandView.RenderBand(map);
             if (viewBand <= 0 || viewBand >= ABStackedWaylith.MaxFloors || !bands.AnyUnfoggedBelow(viewBand))
             {
@@ -404,28 +462,8 @@ namespace AsAboveSoBelow
                     CellRect wide = reach.ExpandedBy(4);
                     wide.ClipInsideRect(r);
                     r = wide;
-                    PassRect = r;
                     CellRect drawn = PlanSections(map, bands, b, r);
-                    InBandPass = true;
-                    // UI section layers stay out of the lower floors' images (#169).
-                    ABStackedUiLayers.Hide();
-                    ABStackedWaylith.BeginFloor(b);
-                    try
-                    {
-                        long t1 = Stopwatch.GetTimestamp();
-                        DrawSections(b, drawn);
-                        long t2 = Stopwatch.GetTimestamp();
-                        SectionTicks += t2 - t1;
-                        ABStackedWaylith.BeginDynamic(b);
-                        ABStackedCull.DrawThings(map, b);
-                        DynamicTicks += Stopwatch.GetTimestamp() - t2;
-                    }
-                    finally
-                    {
-                        InBandPass = false;
-                        ABStackedUiLayers.Restore();
-                        ABStackedWaylith.EndFloor();
-                    }
+                    DrawFloor(map, b, r, drawn);
                     MarkUsed(img);
                     img.drawn = new Vector4(u0, v0, u1, v1);
                     ABStackedWaylith.Requests.Add(new ABStackedRequest
@@ -444,21 +482,6 @@ namespace AsAboveSoBelow
                 LastLowest = lowest;
                 DrawComposite(viewBand, lowest, tint, background, camPos, halfW, halfH);
             }
-            catch (Exception e)
-            {
-                InBandPass = false;
-                ABStackedWaylith.Requests.Clear();
-                ABGuard.Disable(ABGuard.Rendering, e, "stacked rendering");
-                try
-                {
-                    ABStackedUiLayers.Restore();
-                    ABStackedWaylith.EndFloor();
-                }
-                catch (Exception e2)
-                {
-                    Log.ErrorOnce(ABLog.Tag + " Stacked rendering could not clean up after its error: " + e2, 762195999);
-                }
-            }
             finally
             {
                 // Nothing of this frame's sections and things is held past it.
@@ -468,6 +491,65 @@ namespace AsAboveSoBelow
             LastPassTicks = Stopwatch.GetTimestamp() - start;
             TotalPassTicks += LastPassTicks;
             PassFrames++;
+        }
+
+        private static void DrawFloor(Map map, int band, CellRect area, CellRect drawn)
+        {
+            CellRect previous = PassRect;
+            bool hidden = ABStackedUiLayers.Hidden;
+            Exception failure = null;
+            PassRect = area;
+            InBandPass = true;
+            try
+            {
+                ABStackedUiLayers.Hide();
+                ABStackedWaylith.BeginIssuedFloor(band);
+                long t1 = Stopwatch.GetTimestamp();
+                DrawSections(band, drawn);
+                long t2 = Stopwatch.GetTimestamp();
+                SectionTicks += t2 - t1;
+                ABStackedWaylith.BeginDynamic(band);
+                ABStackedCull.DrawThings(map, band);
+                DynamicTicks += Stopwatch.GetTimestamp() - t2;
+            }
+            catch (Exception e)
+            {
+                failure = e;
+            }
+            finally
+            {
+                InBandPass = false;
+                PassRect = previous;
+                FinishCapture(failure, restoreUi: !hidden);
+            }
+        }
+
+        // Run each cleanup even after an earlier failure. Keep the cause if cleanup also fails.
+        private static void FinishCapture(Exception failure, bool restoreUi)
+        {
+            try
+            {
+                ABStackedWaylith.EndIssuedCapture();
+            }
+            catch (Exception e)
+            {
+                failure = failure == null ? e : new AggregateException(failure, e);
+            }
+            if (restoreUi)
+            {
+                try
+                {
+                    ABStackedUiLayers.Restore();
+                }
+                catch (Exception e)
+                {
+                    failure = failure == null ? e : new AggregateException(failure, e);
+                }
+            }
+            if (failure != null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+            }
         }
 
         private struct PlannedSection
@@ -547,12 +629,13 @@ namespace AsAboveSoBelow
         /// by screen position.</summary>
         private static void DrawComposite(int viewBand, int lowest, float tint, Color background, Vector3 camPos, float halfW, float halfH)
         {
-            if (!ABStackedWaylith.BeginComposite())
-            {
-                return;
-            }
+            Exception failure = null;
             try
             {
+                if (!ABStackedWaylith.BeginIssuedComposite())
+                {
+                    return;
+                }
                 // Below everything, so a camera zoomed in closer than vanilla allows (its height drops
                 // with the zoom) never clips the quads. They draw in queue order with no depth test.
                 const float y = -0.05f;
@@ -594,9 +677,13 @@ namespace AsAboveSoBelow
                     Graphics.DrawMesh(Quad, wide, mat, 0);
                 }
             }
+            catch (Exception e)
+            {
+                failure = e;
+            }
             finally
             {
-                ABStackedWaylith.EndComposite();
+                FinishCapture(failure, restoreUi: false);
             }
             CompositeBackground = background;
             CompositeFrame = Time.frameCount;
@@ -606,6 +693,10 @@ namespace AsAboveSoBelow
         {
             var sb = new System.Text.StringBuilder();
             sb.Append("stacked on=").Append(On).Append(" installed=").Append(ABStackedWaylith.Installed)
+                .Append(" failures=").Append(PassFailures).Append(" consecutive=").Append(failedIssues)
+                .Append(" lowerSkips=").Append(ABStackedWaylith.Skipped).Append(" lastLower=").Append(ABStackedWaylith.LastSkip)
+                .Append(" viewSkips=").Append(ABStackedWaylith.ViewSkips).Append(" lastView=").Append(ABStackedWaylith.LastViewSkip)
+                .Append(" recordSkips=").Append(Volatile.Read(ref ABStackedWaylith.RecordSkips)).Append(" lastRecord=").Append(ABStackedWaylith.LastRecordSkip)
                 .Append(" floors=").Append(LastFloors).Append(" lowest=").Append(LastLowest)
                 .Append(" passMs=").Append((LastPassTicks * 1000.0 / Stopwatch.Frequency).ToString("F3"))
                 .Append(" images=").Append(LiveImages).Append(" made=").Append(ImagesMade).Append(" released=").Append(ImagesReleased)
@@ -623,6 +714,10 @@ namespace AsAboveSoBelow
                     sb.Append(" [").Append(i).Append(": ").Append(img.width).Append('x').Append(img.height)
                         .Append(" refs=").Append(Volatile.Read(ref img.refs)).Append(']');
                 }
+            }
+            if (!string.IsNullOrEmpty(ABStackedWaylith.LastError))
+            {
+                sb.Append(" lastError=").Append(ABStackedWaylith.LastError);
             }
             return sb.ToString();
         }
