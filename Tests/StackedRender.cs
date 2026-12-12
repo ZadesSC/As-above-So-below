@@ -24,6 +24,13 @@ using Verse.AI.Group;
 //
 // One scenario, aasb.stacked-render; parameter "set" picks the parts (comma separated).
 //
+//   scope     Run alone at 1280x800 with Tests/TestDefs. Nested lower walks and real despawns,
+//             planning recursion, capture ownership, partial setup, cleanup and next-frame recovery.
+//   persist   Run separately for each failure=sections, dynamic (postfix) or init (EnsureInitialized).
+//             Each process must be invalid from one deliberate ABGuard error. Inspect the semantic
+//             checks and the full game log. Only init should leave one vanilla TempJob array live.
+//   refusals  Run separately for refusal=target, short or omit. Exercise the atomic hooks for
+//             long enough to warn once, with a healthy interval and an idle interval.
 //   atomic    Run alone at 1280x800 with Tests/TestDefs. Check consecutive fault and recovery frames,
 //             partial preparation and recording, grabs, backdrop, overlap, resize and map changes.
 //             Optional atomicThrow=1 exercises the real ErrorOnce path. Run separately and expect
@@ -1496,6 +1503,683 @@ public sealed class StackedRender : Rwtf.Scenario
         }
     }
 
+    // A test-only probe. Each row observes one actual lower pass and the feature captures
+    // following it. Never run the destructive controls with a gameplay profile.
+    static class ScopeProbe
+    {
+        static readonly Harmony h = new Harmony("aasb.stacked-render.scope");
+        static readonly Type gates = typeof(ABStackedUiLayers);
+        static readonly Type state = AccessTools.Inner(typeof(SW), "State");
+        static readonly FieldInfo target = AccessTools.Field(typeof(W.MeshDrawSubmission), "captureTarget"),
+            arena = AccessTools.Field(typeof(W.MeshDrawSubmission), "captureArena"),
+            selected = AccessTools.Field(typeof(DesignatorManager), "selectedDesignator"),
+            zone = AccessTools.Field(typeof(OverlayDrawHandler), "lastZoneDrawFrame"),
+            power = AccessTools.Field(typeof(OverlayDrawHandler), "lastPowerGridDrawFrame"),
+            drawing = AccessTools.Field(typeof(DynamicDrawManager), "drawingNow");
+        static object Read(Type t, string key) => AccessTools.Field(t, key).GetValue(null);
+        static bool Hidden => (bool)Read(gates, "Hidden");
+        static readonly W.DrawPropertyArena sentinel = new W.DrawPropertyArena(16);
+        static readonly List<W.MeshDrawCommand> caller = new();
+        static Designator designator;
+        static bool world, zones;
+        static object oldTarget, oldArena, oldSelected, oldZone, oldPower;
+        static CellRect view, rect;
+        static IReadOnlyList<Thing> mapList;
+        static DynamicDrawManager manager;
+        static StackedRender test;
+        static Row armed, active, capture;
+        public static readonly List<Row> rows = new();
+        static int warnings, leaks;
+        static bool installed;
+        public static (int count, long bytes) TempJob()
+        {
+            var snap = Waylith.Runtime.NativeAllocationRuntime.GetDiagnosticsSnapshot();
+            foreach (var bucket in snap.Buckets)
+                if (bucket.Kind == Waylith.Runtime.AllocationKind.TempJob) return (bucket.Count, bucket.Bytes);
+            return (0, 0L);
+        }
+
+        public static int LeakWarnings => System.Threading.Volatile.Read(ref leaks);
+        static void OnLog(string text, string stack, LogType type)
+        {
+            // The framework accepts these as warnings even if they recur every frame.
+            if (type == LogType.Warning && text != null && text.Contains("TempJob allocation") && text.Contains("has not been disposed"))
+                System.Threading.Interlocked.Increment(ref leaks);
+        }
+
+        public sealed class Row
+        {
+            public string mode;
+            public bool latest, owned = true;
+            public int nestedBegins;
+            public bool done, gatesOk, cameraOk, targetOk, arenaOk, listOk, flagOk, on, cleared, lower, composite, during = true, planLive = true, recursiveSafe, outerSafe;
+            public int frame, fired, plans, floors, restores, requests, failures, before, after, captured, seen, warningCount;
+            public IReadOnlyList<Thing> floor;
+            public int recoveredDraw, recoveredLater;
+            public bool single, other, nestedPrefix, repeated, dual;
+            public long allocated;
+            public int inner, outer, laterDraws, nestedCalls, caught, dead, vetoes, later;
+            public bool registerReal, deregisterReal = true, registered, vetoKept, absent, same, pinned, preContained, laterClean, queued, resumed;
+            public bool Restored => done && gatesOk && cameraOk && targetOk && arenaOk && listOk && flagOk && seen == 1 && during && planLive;
+            public bool Complete => requests == 2 && floors == 2 && restores == 2 && plans == 2 && lower && captured == 2 && composite && failures == 0;
+            public bool Failed => failures == 1 && latest && cleared && !lower && captured == 0 && !composite;
+            public object Data => new
+            {
+                mode, frame, done, fired, plans, floors, restores, requests, failures, cleared, latest, on,
+                gatesOk, cameraOk, targetOk, arenaOk, listOk, flagOk, lower, composite, during, planLive,
+                recursiveSafe, outerSafe, owned, nestedBegins, captured, seen, warningCount, dual, allocated,
+                single, other, nestedPrefix, repeated, before, after, inner, outer, laterDraws, recoveredDraw,
+                recoveredLater, nestedCalls, caught, dead, vetoes, later, registerReal, deregisterReal,
+                registered, vetoKept, absent, same, pinned, preContained, laterClean, queued, resumed
+            };
+        }
+        public static void Install(StackedRender t)
+        {
+            installed = true;
+            Application.logMessageReceivedThreaded += OnLog;
+            test = t;
+            manager = t.m.dynamicDrawManager;
+            designator = new Designator_Build(ThingDefOf.PowerConduit);
+            void Hook(Type type, string name, string pre = null, string post = null, string final = null)
+            {
+                HarmonyMethod M(string method) => method == null ? null : new HarmonyMethod(typeof(ScopeProbe), method);
+                h.Patch(AccessTools.DeclaredMethod(type, name) ?? throw new MissingMethodException(type.Name, name), prefix: M(pre), postfix: M(post), finalizer: M(final));
+            }
+            Hook(typeof(ABStacked), "DrawLowerFloors", nameof(Enter), null, nameof(Leave));
+            Hook(typeof(ABStacked), "PlanSections", nameof(Plan));
+            Hook(gates, "Hide", null, nameof(Hide));
+            Hook(gates, "Restore", null, nameof(Restore));
+            Hook(typeof(SW), "BeginIssuedFloor", null, nameof(Began));
+            Hook(typeof(SW), "BeginIssuedComposite", null, nameof(Composite));
+            Hook(typeof(ABStacked), "DrawSections", nameof(Sections));
+            Hook(typeof(W.MeshDrawSubmission), "UsePropertyArena", nameof(Use), nameof(Used));
+            Hook(typeof(W.MeshDrawSubmission), "BeginCapture", nameof(Begin), nameof(Begun));
+            Hook(AccessTools.Inner(typeof(SW), "Feature"), "CaptureFrame", null, nameof(Lower));
+            Hook(AccessTools.Inner(typeof(SW), "ViewFeature"), "CaptureFrame", null, nameof(View));
+            h.Patch(AccessTools.Method(typeof(Log), nameof(Log.Warning), new[] { typeof(string) }), prefix: new HarmonyMethod(typeof(ScopeProbe), nameof(Warn)));
+            InstallWalk();
+        }
+
+        static void Warn(string text) { if (text != null && text.Contains("SCOPE-INJECT")) warnings++; }
+        public static void Arm(string mode) { armed = new Row { mode = mode }; rows.Add(armed); PrepareWalk(armed); }
+        static void Enter(Map map, out bool __state)
+        {
+            __state = false;
+            if (armed == null || active != null || ABStacked.InPassNow || map != test.m) return;
+            __state = true;
+            active = armed; armed = null;
+            var r = active; r.frame = Time.frameCount; r.failures = -ABStacked.PassFailures;
+            r.warningCount = -warnings;
+            oldArena = arena.GetValue(null); oldTarget = target.GetValue(null);
+            oldSelected = selected.GetValue(Find.DesignatorManager);
+            oldZone = zone.GetValue(null); oldPower = power.GetValue(null);
+            world = DebugViewSettings.drawWorldOverlays; zones = Find.PlaySettings.showZones;
+            view = Find.CameraDriver.CurrentViewRect; rect = ABStacked.PassRectNow;
+            mapList = manager.DrawThings;
+            arena.SetValue(null, sentinel);
+            DebugViewSettings.drawWorldOverlays = true; Find.PlaySettings.showZones = true;
+            selected.SetValue(Find.DesignatorManager, designator);
+            power.SetValue(null, 54321); zone.SetValue(null, 12345);
+            if (r.mode == "foreign")
+            {
+                target.SetValue(null, caller);
+                r.before = ABStacked.OuterCaptureSkips;
+            }
+            if (r.mode == "public")
+            {
+                target.SetValue(null, caller);
+                try
+                {
+                    SW.BeginFloor(test.s0);
+                    var into = target.GetValue(null);
+                    SW.EndComposite(); // unmatched
+                    r.owned = !ReferenceEquals(into, caller) && ReferenceEquals(target.GetValue(null), into);
+                    SW.EndFloor();
+                    r.owned &= ReferenceEquals(target.GetValue(null), caller) && ReferenceEquals(arena.GetValue(null), sentinel);
+                    try { SW.BeginFloor(test.s0); }
+                    catch (InvalidOperationException e) when (e.Message == "SCOPE-INJECT public")
+                    {
+                        // No EndFloor after a failed Begin. Rollback must be complete already.
+                        r.outerSafe = ReferenceEquals(target.GetValue(null), caller) && ReferenceEquals(arena.GetValue(null), sentinel);
+                    }
+                }
+                finally { target.SetValue(null, oldTarget); }
+            }
+            StartWalk(r);
+        }
+        static bool Live() => !Hidden && DebugViewSettings.drawWorldOverlays && Find.PlaySettings.showZones &&
+            ReferenceEquals(Find.DesignatorManager.SelectedDesignator, designator) && (int)zone.GetValue(null) == 12345 && (int)power.GetValue(null) == 54321;
+        static void Leave(bool __state)
+        {
+            if (!__state) return;
+            var r = active;
+            try
+            {
+                r.done = true; r.failures += ABStacked.PassFailures; r.warningCount += warnings;
+                r.gatesOk = Live();
+                r.cameraOk = !ABStacked.InPassNow && view.Equals(Find.CameraDriver.CurrentViewRect) && rect.Equals(ABStacked.PassRectNow);
+                r.targetOk = ReferenceEquals(target.GetValue(null), r.mode == "foreign" ? caller : oldTarget);
+                r.arenaOk = ReferenceEquals(arena.GetValue(null), sentinel);
+                r.listOk = ReferenceEquals(mapList, manager.DrawThings) && Read(typeof(ABStackedCull), "swapped") == null && Read(typeof(ABStackedCull), "mapThings") == null;
+                r.flagOk = !(bool)drawing.GetValue(manager);
+                r.on = ABStacked.On; r.requests = SW.Requests.Count;
+                r.cleared = r.requests == 0 && SW.RequestFrame != Time.frameCount && ABStacked.CompositeFrame != Time.frameCount && ((System.Collections.IList)Read(state, "compositeCmds")).Count == 0;
+                if (r.mode == "foreign") r.outerSafe = ABStacked.OuterCaptureSkips == r.before + 1 && r.plans == 0 && r.floors == 0;
+                if (r.failures > 0)
+                    r.latest = SW.LastError?.Contains("SCOPE-INJECT " + r.mode) == true && ABStacked.Report().Contains("SCOPE-INJECT " + r.mode);
+                if (r.mode == "dual")
+                    r.dual = SW.LastError != null && SW.LastError.Contains("SCOPE-INJECT dual") && SW.LastError.Contains("SCOPE-INJECT cleanup");
+                EndWalk(r);
+                if (r.mode == "second" || r.mode == "healthy" || (r.mode == "recovered" && rows[rows.Count - 2].mode == "second"))
+                    ScreenCapture.CaptureScreenshot(test.Shot("scope-" + r.frame + "-" + r.mode));
+            }
+            finally
+            {
+                // Restore the test sentinels only after recording production cleanup.
+                target.SetValue(null, oldTarget); arena.SetValue(null, oldArena);
+                selected.SetValue(Find.DesignatorManager, oldSelected); zone.SetValue(null, oldZone); power.SetValue(null, oldPower);
+                DebugViewSettings.drawWorldOverlays = world; Find.PlaySettings.showZones = zones;
+                active = null; capture = r;
+            }
+        }
+        static void Fault(string name)
+        {
+            if (active == null || active.mode != name || active.fired != 0) return;
+            active.fired++;
+            throw new InvalidOperationException("SCOPE-INJECT " + name);
+        }
+        static void Plan()
+        {
+            if (active == null) return;
+            var r = active; r.plans++; r.planLive &= Live() && !ABStacked.InPassNow && view.Equals(Find.CameraDriver.CurrentViewRect);
+            Fault("plan");
+            if (r.mode == "recursion" && r.fired == 0)
+            {
+                r.fired++;
+                int count = SW.Requests.Count, plans = r.plans;
+                manager.DrawDynamicThings();
+                r.recursiveSafe = plans == r.plans && count == SW.Requests.Count && Live() && !ABStacked.InPassNow && ReferenceEquals(mapList, manager.DrawThings);
+            }
+        }
+        static void Hide() { Fault("hide"); }
+        static void Restore() { if (active != null) active.restores++; Fault("restore-ui"); }
+        static void Began(int band)
+        {
+            Fault("began");
+            if (active?.mode == "owner") ChallengeOwner(band);
+        }
+        static void Composite()
+        {
+            Fault("composite");
+            if (active?.mode == "owner") ChallengeOwner(test.s0);
+        }
+
+        // Both public APIs are called during the real issue, including End after a failed
+        // Begin. Even a begin that clears its list before refusing must fail this check.
+        static void ChallengeOwner(int band)
+        {
+            var r = active;
+            var into = (List<W.MeshDrawCommand>)target.GetValue(null);
+            var marks = (System.Collections.IList)((Array)Read(state, "marks")).GetValue(band);
+            int count = into.Count, markCount = marks.Count;
+            into.Add(default);
+            try { SW.BeginFloor(band); }
+            catch (InvalidOperationException) { r.nestedBegins++; }
+            finally { SW.EndFloor(); }
+            try { SW.BeginComposite(); }
+            catch (InvalidOperationException) { r.nestedBegins++; }
+            finally { SW.EndComposite(); }
+            r.owned &= into.Count == count + 1 && marks.Count == markCount && ReferenceEquals(target.GetValue(null), into)
+                && arena.GetValue(null) == null;
+            if (into.Count == count + 1) into.RemoveAt(count);
+        }
+        static void Sections()
+        {
+            if (active == null) return;
+            var r = active; r.floors++;
+            r.during &= Hidden && !DebugViewSettings.drawWorldOverlays && !Find.PlaySettings.showZones && Find.DesignatorManager.SelectedDesignator == null
+                && (int)zone.GetValue(null) == int.MinValue && (int)power.GetValue(null) == int.MinValue
+                && ABStacked.InPassNow && Find.CameraDriver.CurrentViewRect.Equals(ABStacked.PassRectNow) && !view.Equals(ABStacked.PassRectNow)
+                && W.MeshDrawSubmission.IsCapturing && arena.GetValue(null) == null;
+            Fault("dual");
+            Fault("sections");
+            if (r.floors == 2) Fault("second");
+        }
+        static void Use(W.DrawPropertyArena arena) { if (ReferenceEquals(arena, sentinel)) Fault("restore-arena"); }
+        static void Used(W.DrawPropertyArena arena)
+        {
+            if (arena == null && ABStacked.InPassNow) Fault("partial");
+            if (arena == null && active?.mode == "public" && ++active.before == 2) Fault("public");
+        }
+        static void Begin(List<W.MeshDrawCommand> into)
+        {
+            if (into != null) return;
+            if (active != null && active.mode == "dual" && active.fired == 1)
+            {
+                active.fired++;
+                throw new InvalidOperationException("SCOPE-INJECT cleanup");
+            }
+            Fault("restore-target");
+        }
+        static void Begun(List<W.MeshDrawCommand> into) { if (into != null && ABStacked.InPassNow) Fault("target"); }
+        static void Lower(object __result)
+        {
+            if (capture == null) return;
+            capture.captured = SW.PassCount; capture.lower = __result != null && SW.PassCount > 0;
+        }
+        static void View(object __result)
+        {
+            if (capture == null) return;
+            capture.composite = __result != null; capture.seen++; capture = null;
+        }
+        static ThingDef dyn;
+        static Thing a, b, victim, temp;
+        static bool offscreen, veto, interacting;
+        static int nested;
+        static readonly InvalidOperationException thrown = new InvalidOperationException("SCOPE-NESTED");
+        static bool Walking(Row r) => r.mode.StartsWith("walk-");
+        static void InstallWalk()
+        {
+            void H(Type type, string name, string pre, string post = null) =>
+                h.Patch(AccessTools.DeclaredMethod(type, name), prefix: pre == null ? null : new HarmonyMethod(typeof(ScopeProbe), pre) { priority = Priority.Last }, postfix: post == null ? null : new HarmonyMethod(typeof(ScopeProbe), post));
+            H(typeof(DynamicDrawManager), "DrawDynamicThings", nameof(Drawing), nameof(Drawn));
+            H(typeof(DynamicDrawManager), "RegisterDrawable", nameof(Registration));
+            H(typeof(DynamicDrawManager), "DeRegisterDrawable", nameof(Deregistration));
+            H(typeof(Thing), "DynamicDrawPhase", null, nameof(Phase));
+            dyn = DefDatabase<ThingDef>.GetNamed("StackedBigDynamic");
+            offscreen = dyn.drawOffscreen;
+        }
+        static void PrepareWalk(Row r)
+        {
+            // Put the victim on both floor lists. Its removal during a walk
+            // must leave this list pinned while taking it out of the later one.
+            if (!Walking(r) && r.mode != "init") return;
+            dyn.drawOffscreen = true;
+            IntVec3 cell = test.Up(test.bug, -1);
+            if (a == null) a = Spawn(test.m, dyn.defName, cell + IntVec3.West);
+            if (r.mode == "init") return;
+            if (b == null) b = Spawn(test.m, dyn.defName, cell + IntVec3.East);
+            victim = Spawn(test.m, dyn.defName, cell);
+            temp = ThingMaker.MakeThing(dyn);
+        }
+        static bool savedSingle;
+        static void StartWalk(Row r)
+        {
+            savedSingle = DebugViewSettings.singleThreadedDrawing;
+            if (Walking(r) || r.mode == "init") DebugViewSettings.singleThreadedDrawing = r.mode == "walk-single";
+            r.single = DebugViewSettings.singleThreadedDrawing;
+        }
+        static void EndWalk(Row r)
+        {
+            DebugViewSettings.singleThreadedDrawing = savedSingle;
+            if (!Walking(r)) return;
+            r.absent = !mapList.Contains(victim) && !victim.Spawned && !mapList.Contains(temp);
+            r.listOk &= mapList.Contains(a) && mapList.Contains(b) && !ReferenceEquals(r.floor, mapList);
+        }
+        static void Registration(DynamicDrawManager __instance, Thing t)
+        {
+            if (active == null || t != temp || !interacting) return;
+            active.registerReal = ReferenceEquals(__instance.DrawThings, mapList);
+        }
+        static bool Deregistration(DynamicDrawManager __instance, Thing t)
+        {
+            if (active != null && interacting && (t == temp || t == victim))
+            {
+                active.deregisterReal &= ReferenceEquals(__instance.DrawThings, mapList);
+                if (veto && t == victim) { active.vetoes++; return false; }
+            }
+            return true;
+        }
+        static void RegisterAndVeto(Row r)
+        {
+            var floor = manager.DrawThings;
+            interacting = true;
+            try
+            {
+                manager.RegisterDrawable(temp);
+                r.registered = mapList.Contains(temp) && !floor.Contains(temp) && ReferenceEquals(manager.DrawThings, floor);
+                manager.DeRegisterDrawable(temp);
+                veto = true;
+                manager.DeRegisterDrawable(victim);
+                r.vetoKept = mapList.Contains(victim) && floor.Contains(victim) && ReferenceEquals(manager.DrawThings, floor);
+            }
+            finally { veto = interacting = false; }
+        }
+        static void Remove(Row r)
+        {
+            var floor = manager.DrawThings;
+            r.before = floor.Count;
+            r.preContained = floor.Contains(victim);
+            interacting = true;
+            try { victim.DeSpawn(); }
+            finally { interacting = false; }
+            r.after = floor.Count;
+            r.pinned = floor.Contains(victim);
+            r.same = ReferenceEquals(floor, r.floor) && ReferenceEquals(manager.DrawThings, floor);
+        }
+        // A real outer prefix removes only AFTER an inner call returns. We do not
+        // simulate a despawn inside a nested walk started by a pre-walk prefix.
+        static void Nested(Row r)
+        {
+            nested++;
+            try { manager.DrawDynamicThings(); }
+            catch (Exception ex) when (ReferenceEquals(ex, thrown)) { r.caught++; }
+            finally { nested--; }
+            r.resumed = (bool)drawing.GetValue(manager);
+        }
+        static void Drawing(DynamicDrawManager __instance)
+        {
+            if (active == null || !ABStacked.InPassNow || manager != __instance) return;
+            var r = active;
+            if (r.mode == "alloc" && r.floors == 1 && r.fired == 0)
+            {
+                r.fired++;
+                bool old = DebugViewSettings.drawThingsDynamic;
+                try
+                {
+                    DebugViewSettings.drawThingsDynamic = false;
+                    for (int i = 0; i < 128; i++) manager.DrawDynamicThings();
+                    long start = GC.GetAllocatedBytesForCurrentThread();
+                    for (int i = 0; i < 1024; i++) manager.DrawDynamicThings();
+                    r.allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+                }
+                finally { DebugViewSettings.drawThingsDynamic = old; }
+            }
+            if (!Walking(r)) return;
+            if (nested > 0)
+            {
+                r.nestedCalls++;
+                if (r.mode == "walk-nested-prefix") { r.nestedPrefix = true; Remove(r); }
+                return;
+            }
+            if (r.floors == 2) { r.later++; r.laterClean = !manager.DrawThings.Contains(victim) && manager.DrawThings.Contains(a) && manager.DrawThings.Contains(b); return; }
+            if (r.floors != 1 || r.fired != 0) return;
+            r.floor = manager.DrawThings;
+            var lists = (List<Thing>[])Read(typeof(ABStackedCull), "floorThings");
+            r.queued = lists[test.s0 + 1].Contains(victim);
+            if (r.mode == "walk-prefix")
+            {
+                r.fired++;
+                Nested(r);
+                RegisterAndVeto(r);
+                Remove(r);
+            }
+        }
+        static void Drawn(DynamicDrawManager __instance)
+        {
+            if (active == null || !ABStacked.InPassNow || manager != __instance) return;
+            var r = active;
+            Fault("dynamic");
+            if (nested == 0) return;
+            if (r.mode == "walk-postfix") Remove(r);
+            if (r.mode == "walk-throw") throw thrown;
+        }
+        static void Phase(Thing __instance, DrawPhase phase)
+        {
+            if (phase == DrawPhase.ParallelPreDraw || active == null || !ABStacked.InPassNow) return;
+            var r = active;
+            if (__instance == a && phase == DrawPhase.EnsureInitialized) Fault("init");
+            if (r.mode == "recovered" && phase == DrawPhase.Draw && a != null)
+            {
+                int bit = __instance == a ? 1 : __instance == b ? 2 : 0;
+                if (r.floors == 1) r.recoveredDraw |= bit;
+                if (r.floors == 2) r.recoveredLater |= bit;
+            }
+            if (!Walking(r)) return;
+            if (phase == DrawPhase.Draw)
+            {
+                int bit = __instance == a ? 1 : __instance == b ? 2 : 0;
+                if (nested > 0) r.inner |= bit;
+                else if (r.floors == 1) r.outer |= bit;
+                else if (r.floors == 2) { r.laterDraws |= bit; if (__instance == victim) r.dead++; }
+            }
+            if (__instance != a || phase != (r.mode == "walk-single" ? DrawPhase.Draw : DrawPhase.EnsureInitialized) || r.floors != 1) return;
+            if (r.mode == "walk-deep" && nested == 1 && r.nestedCalls == 1) { Nested(r); return; }
+            if (r.fired != 0 || nested != 0) return;
+            r.fired++;
+            RegisterAndVeto(r);
+            Nested(r);
+            if (r.mode == "walk-repeat") { Nested(r); r.repeated = true; }
+            if (r.mode == "walk-other")
+            {
+                var other = StackedFixture.Other.dynamicDrawManager;
+                var list = other.DrawThings;
+                other.DrawDynamicThings();
+                r.other = other != manager && ReferenceEquals(list, other.DrawThings) && ReferenceEquals(r.floor, manager.DrawThings) && (bool)drawing.GetValue(manager);
+            }
+            if (r.mode != "walk-postfix" && r.mode != "walk-nested-prefix") Remove(r);
+        }
+        static void ReleaseWalk()
+        {
+            if (dyn != null) dyn.drawOffscreen = offscreen;
+            foreach (var t in new[] { a, b, victim }) if (t != null && t.Spawned) t.DeSpawn();
+        }
+        public static void Stop()
+        {
+            if (!installed) return;
+            installed = false;
+            Application.logMessageReceivedThreaded -= OnLog;
+            armed = active = capture = null;
+            h.UnpatchAll(h.Id);
+            ReleaseWalk();
+        }
+    }
+
+    void PrimeScope()
+    {
+        DimOff(true);
+        Hour(12);
+        LayWide(9, (o, k) => k == 0 ? TerrainDefOf.Concrete :
+            k == 2 && o.z < -3 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir);
+        m.mapDrawer.RegenerateEverythingNow();
+    }
+
+    void AddScope(bool persistent)
+    {
+        c.Event("scope-intent", new { level = "direct-api", injection = true, persistent });
+        IntVec3 v = Up(bug, 1);
+        (int count, long bytes) baseline = default;
+        Add(new StackedStep
+        {
+            name = "scope-prime",
+            band = s0 + 2,
+            centre = v,
+            settle = 26,
+            shot = false,
+            pre = () => { PrimeScope(); ScopeProbe.Install(this); },
+            post = () => baseline = ScopeProbe.TempJob()
+        });
+
+        int seq = 0;
+        void Arm(string name, bool rearm = false)
+        {
+            // One step per frame. No settling between the injection and the next draw.
+            Add(new StackedStep
+            {
+                name = "scope-" + (++seq).ToString("D2") + "-" + name,
+                band = s0 + 2,
+                centre = v,
+                settle = 0,
+                shot = false,
+                pre = () =>
+                {
+                    if (rearm) ABGuard.ReArm(ABGuard.Rendering);
+                    ScopeProbe.Arm(name);
+                }
+            });
+        }
+
+        const int hold = 64;
+        string fault = c.Parameter("failure", "sections");
+        if (persistent)
+        {
+            if (fault != "sections" && fault != "dynamic" && fault != "init") throw new ArgumentException(fault);
+            Arm("plan");
+            Arm("recovered"); // Must reset the consecutive failure count.
+            for (int i = 0; i < hold; i++) Arm(fault);
+            // Re-arm only after observing the full disabled interval. The next
+            // recoverable failure must get a fresh budget, even after a guard trip.
+            Arm("second", rearm: true);
+            Arm("recovered");
+        }
+        else
+        {
+            foreach (string name in new[]
+            {
+                "healthy", "foreign", "recursion", "public", "owner", "alloc",
+                "dual", "plan", "hide", "began", "partial", "target", "sections", "second",
+                "composite", "restore-ui", "restore-target", "restore-arena",
+                "walk-prefix", "walk-normal", "walk-postfix", "walk-throw", "walk-deep",
+                "walk-repeat", "walk-nested-prefix", "walk-other", "walk-single"
+            })
+            {
+                Arm(name);
+                Arm("recovered");
+            }
+        }
+
+        Add(new StackedStep
+        {
+            name = "scope-end",
+            band = s0 + 2,
+            centre = v,
+            settle = 16,
+            shot = false,
+            post = () =>
+            {
+                var live = ScopeProbe.TempJob();
+                int leaks = ScopeProbe.LeakWarnings;
+                ScopeProbe.Stop();
+                bool init = persistent && fault == "init";
+                Check("scope native TempJob lifetime and four-frame warnings",
+                    live.count - baseline.count == (init ? 1 : 0) && (init ? live.bytes > baseline.bytes : live.bytes == baseline.bytes)
+                    && leaks == (init ? 1 : 0),
+                    new { start = baseline.count, bytes = baseline.bytes, live = live.count, deltaBytes = live.bytes - baseline.bytes, leaks });
+                var rows = ScopeProbe.rows;
+                Check("scope consecutive frames", rows.Count == seq && rows.Select((r, i) => r.frame == rows[0].frame + i).All(x => x));
+                Check("scope warning cooldown", rows.Sum(r => r.warningCount) == 1);
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    var r = rows[i];
+                    c.Event("scope-observed", r.Data);
+                    bool ok;
+                    if (persistent && i >= 2 && i < 2 + hold)
+                    {
+                        int attempt = i - 1, limit = fault == "sections" ? 3 : 1;
+                        ok = r.on == (attempt < limit) && (attempt <= limit
+                            ? r.fired == 1 && r.Failed
+                            : r.fired == 0 && r.failures == 0 && r.floors == 0 && r.cleared && !r.lower && !r.composite);
+                    }
+                    else
+                    {
+                        ok = r.on && (r.mode switch
+                        {
+                            "alloc" => r.Complete && r.fired == 1 && r.allocated == 0,
+                            "dual" => r.dual && r.fired == 2 && r.Failed,
+                            "healthy" => r.Complete,
+                            "recovered" => r.Complete && (!rows[i - 1].mode.StartsWith("walk-") || (r.recoveredDraw == 3 && r.recoveredLater == 3)),
+                            "foreign" => r.outerSafe && !r.lower && !r.composite,
+                            "recursion" => r.Complete && r.recursiveSafe && r.fired == 1,
+                            "owner" => r.Complete && r.owned && r.nestedBegins == 6,
+                            "public" => r.Complete && r.owned && r.outerSafe && r.fired == 1,
+                            string mode when mode.StartsWith("walk-") => WalkPassed(r),
+                            _ => r.fired == 1 && r.Failed
+                        });
+                    }
+                    Check("scope " + r.frame + " " + r.mode, r.Restored && ok, r.Data);
+                }
+            }
+        });
+    }
+
+    static bool WalkPassed(ScopeProbe.Row r)
+    {
+        // Bit 1 and bit 2 identify the two survivors. The inner draw must never
+        // count as proof that vanilla also reached them on the interrupted walk.
+        return r.Complete && r.fired == 1 && r.same && r.preContained && r.queued && r.later == 1
+            && r.laterClean && r.dead == 0 && r.absent && r.registerReal && r.deregisterReal
+            && r.registered && r.vetoKept && r.vetoes == 1 && r.inner == 3 && r.outer == 3 && r.laterDraws == 3
+            && r.caught == (r.mode == "walk-throw" ? 1 : 0)
+            && r.nestedCalls == (r.mode == "walk-deep" || r.mode == "walk-repeat" ? 2 : 1)
+            && (r.mode != "walk-other" || r.other) && (r.mode != "walk-repeat" || r.repeated)
+            && (r.mode != "walk-nested-prefix" || r.nestedPrefix) && r.single == (r.mode == "walk-single")
+            && (r.mode == "walk-prefix" ? !r.resumed && !r.pinned && r.after + 1 == r.before : r.resumed && r.pinned && r.after == r.before);
+    }
+
+    // Keep the existing atomic fault hooks armed across many captures. Log on
+    // the main thread only, even for a refusal decided by RecordPre.
+    void AddRefusals()
+    {
+        string fault = c.Parameter("refusal", "target");
+        string reason = fault switch
+        {
+            "target" => "lower target",
+            "short" => "layer count",
+            "omit" => "incomplete lower passes",
+            _ => throw new ArgumentException(fault)
+        };
+        int warnings = 0, thread = Environment.CurrentManagedThreadId;
+        string message = "";
+        bool main = true;
+        void Observe(string text, string stack, LogType type)
+        {
+            if (type != LogType.Warning || text == null || !text.Contains("Stacked rendering skipped for")) return;
+            main &= thread == Environment.CurrentManagedThreadId;
+            message = text;
+            warnings++;
+        }
+        Atomic.Install();
+        Atomic.cleanup = () => Application.logMessageReceivedThreaded -= Observe;
+        Application.logMessageReceivedThreaded += Observe;
+        void Phase(string stage, string injection, int frames, bool idle = false)
+        {
+            Add(new StackedStep
+            {
+                name = stage,
+                band = idle ? s0 : s0 + 2,
+                centre = idle ? Up(bug, -1) : Up(bug, 1),
+                settle = frames,
+                shot = false,
+                pre = () => { Atomic.fault = injection; Atomic.stage = stage; },
+                post = () =>
+                {
+                    if (stage == "idle" || stage == "reset")
+                        Check(stage + " clears refusal streak", warnings == 0 && (int)AccessTools.Field(typeof(SW), "refusedFrames").GetValue(null) == 0);
+                }
+            });
+        }
+        Add(new StackedStep { name = "prime", band = s0 + 2, centre = Up(bug, 1), settle = 28, shot = false, pre = PrimeScope });
+        Phase("brief", fault, 12);
+        Phase("reset", null, 10);
+        Phase("idle", null, 40, true);
+        Phase("persistent", fault, 180);
+        Phase("recovery", null, 12);
+        Phase("cooldown", fault, 120);
+        Phase("end", null, 20);
+        Add(new StackedStep
+        {
+            name = "verify",
+            band = s0 + 2,
+            centre = Up(bug, 1),
+            shot = false,
+            pre = () => Atomic.stage = null,
+            post = () =>
+            {
+                Atomic.Stop();
+                var refused = Atomic.rows.Where(x => x.fault == fault).ToArray();
+                string report = ABStacked.Report();
+                Check("refused attempts reached the real stage", refused.Length >= 300 && refused.All(x => x.injections == 1
+                    && x.redirects == 0 && x.composites == 0 && (fault == "target" ? x.skipped == 1 && x.targetMatched
+                        : fault == "short" ? x.viewSkips == 1 : x.recordSkips == 1)), new { refused.Length, report });
+                Check("one rate-limited main-thread warning", main && warnings == 1 && message.Contains(reason) && report.Contains(reason),
+                    new { warnings, message, report });
+                Check("healthy redirects resume without intervention", ABStacked.On && ABStacked.PassFailures == 0
+                    && Atomic.rows.Count(x => x.stage == "end" && x.redirects == 1 && x.composites == 1) >= 15);
+            }
+        });
+    }
+
+
     void AddAtomic()
     {
         c.Event("atomic-scope", new { evidenceLevel = "direct-api", faultInjection = true });
@@ -1735,6 +2419,8 @@ public sealed class StackedRender : Rwtf.Scenario
             new Harmony("aasb.stacked-render.nosunpatch").Unpatch(rect, HarmonyPatchType.Prefix, "astryl.asabovesobelow");
             c.Event("nosunpatch", new { left = Harmony.GetPatchInfo(rect)?.Prefixes.Select(x => x.owner).ToArray() });
         }
+        if (set == "scope" || set == "persist") AddScope(set == "persist");
+        if (set == "refusals") AddRefusals();
         if (set == "atomic") AddAtomic();
         if (set.Contains("check")) AddCheck();
         if (set.Contains("hidden")) AddHidden();
@@ -1885,7 +2571,9 @@ public sealed class StackedRender : Rwtf.Scenario
 
     public override void Teardown(Context c)
     {
-        if (c.Parameter("set", "") == "atomic") Atomic.Stop();
+        string set = c.Parameter("set", "");
+        if (set == "scope" || set == "persist") ScopeProbe.Stop();
+        if (set == "atomic" || set == "refusals") Atomic.Stop();
         ((UIRoot_Play)Find.UIRoot).screenshotMode.Active = false;
     }
 
