@@ -281,8 +281,7 @@ namespace AsAboveSoBelow
                     return;
                 }
 
-                ThingOwner contents = pod.GetDirectlyHeldThings();
-                Rot4 landingRotation = pod.def.rotatable && contents.Count > 0 ? contents[0].Rotation : rot;
+                Rot4 landingRotation = ABSkyLanding.LandingRotation(pod, rot);
                 Flight flight = flights.GetOrCreateValue(pod);
                 flight.canRoofPunch = pod.def.skyfaller.hitRoof && !forbidRoofPunch;
                 flight.nextUpperBand = bands.bandCount - 1;

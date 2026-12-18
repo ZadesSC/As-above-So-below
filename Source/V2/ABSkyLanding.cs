@@ -90,6 +90,39 @@ namespace AsAboveSoBelow
             return map.terrainGrid.TerrainAt(c) == ABDefOf.AB_WallTop;
         }
 
+        /// <summary>True when the cell is a bare wall top or a drop falling to it would pass one: a wall top on
+        /// any floor above it in its column. With "Ground floor only" this keeps drops off the walls under wall
+        /// tops; a floor above a wall top is not affected.</summary>
+        public static bool WallTopOnPath(Map map, ABBandMap bands, IntVec3 c)
+        {
+            if (IsWallTop(map, c))
+            {
+                return true;
+            }
+            if (bands == null || !bands.Banded || !c.InBounds(map))
+            {
+                return false;
+            }
+            int slot = bands.Slot;
+            int localZ = LocalZ(bands, c);
+            for (int band = bands.BandOf(c) + 1; band < bands.bandCount; band++)
+            {
+                if (IsWallTop(map, new IntVec3(c.x, 0, band * slot + localZ)))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>The rotation a skyfaller really lands with: Skyfaller.SpawnSetup gives a rotatable one
+        /// the rotation of its first content, whatever rotation it was spawned with.</summary>
+        public static Rot4 LandingRotation(Skyfaller skyfaller, Rot4 rot)
+        {
+            ThingOwner contents = skyfaller.GetDirectlyHeldThings();
+            return skyfaller.def.rotatable && contents != null && contents.Count > 0 ? contents[0].Rotation : rot;
+        }
+
         /// <summary>True when sky floors can take drops: "All floors" mode, and not while the map
         /// is being generated.</summary>
         public static bool SkyFloorsLand(Map map)
@@ -124,7 +157,7 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>True when a drop at this cell's column lands on this cell. Never true in the
-        /// basement, a gap or on a wall top. Always true on a map that is not banded.</summary>
+        /// basement, a gap, on a wall top or under one. Always true on a map that is not banded.</summary>
         public static bool IsLanding(Map map, ABBandMap bands, IntVec3 c)
         {
             if (bands == null || !bands.Banded)
@@ -137,7 +170,7 @@ namespace AsAboveSoBelow
             }
             int band = bands.BandOf(c);
             return band >= bands.surfaceBand && HitBand(map, bands, c.x, c.z % bands.Slot) == band
-                && !IsWallTop(map, c);
+                && !WallTopOnPath(map, bands, c);
         }
 
         /// <summary>True when every floor above the cell lets a drop through.</summary>
@@ -230,7 +263,7 @@ namespace AsAboveSoBelow
                 int x = Rand.Range(0, width);
                 int localZ = Rand.Range(0, height);
                 IntVec3 c = new IntVec3(x, 0, HitBand(map, bands, x, localZ) * slot + localZ);
-                if (IsWallTop(map, c) || (validator != null && !validator(c)))
+                if (WallTopOnPath(map, bands, c) || (validator != null && !validator(c)))
                 {
                     continue;
                 }
@@ -317,7 +350,7 @@ namespace AsAboveSoBelow
                         continue;
                     }
                     IntVec3 c = new IntVec3(x, 0, HitBand(map, bands, x, localZ) * slot + localZ);
-                    if (!IsWallTop(map, c) && (validator == null || validator(c)))
+                    if (!WallTopOnPath(map, bands, c) && (validator == null || validator(c)))
                     {
                         found = c;
                         break;
@@ -617,12 +650,14 @@ namespace AsAboveSoBelow
             return !ClearAbove(map, bands, c);
         }
 
-        /// <summary>True when any cell of the footprint is a wall top or lies under one.</summary>
+        /// <summary>True when any cell of the footprint is a wall top or lies under one on any floor
+        /// above it. Each cell is checked on the footprint's own floor, not where its column's drop
+        /// would stop.</summary>
         public static bool FootprintMeetsWallTop(Map map, ABBandMap bands, CellRect r)
         {
             foreach (IntVec3 c in r)
             {
-                if (c.InBounds(map) && !bands.InGutter(c) && IsWallTop(map, Resolve(map, bands, c)))
+                if (c.InBounds(map) && !bands.InGutter(c) && WallTopOnPath(map, bands, c))
                 {
                     return true;
                 }
@@ -674,10 +709,10 @@ namespace AsAboveSoBelow
         /// <summary>
         /// Where the backstop moves a skyfaller whose callers did not check its cell: the landing
         /// in this cell's column, or a standable landing near it on the same floor, a standable
-        /// ground-floor cell near the column, or any standable landing on the map. If no
-        /// standable footprint exists, any footprint of landings on one floor that nothing
-        /// blocks. Every cell of the footprint must be a landing on one floor, so no part rests
-        /// on a wall top or falls into the wall below. False when there is no such footprint.
+        /// ground-floor cell near the column, or any standable landing on the map. Every cell of
+        /// the footprint (for <paramref name="rot"/>, the rotation it lands with) must be a
+        /// standable landing on one floor that nothing blocks, so no part rests on a wall top or
+        /// falls into the wall below. False when there is no such footprint.
         /// </summary>
         public static bool TryResolveLanding(Map map, ABBandMap bands, IntVec3 c, Rot4 rot, IntVec2 size,
             out IntVec3 result)
@@ -1081,10 +1116,12 @@ namespace AsAboveSoBelow
     /// <summary>
     /// R3, the backstop: an incoming skyfaller spawned where nothing could have fallen (the
     /// basement, a gap, open air, under a floor that stops drops), with part of its footprint
-    /// off its floor, or with any part of its footprint on or under a wall top, is moved to a
+    /// off its floor, or with any part of its footprint on or under a wall top (in either landing
+    /// mode), is moved to a
     /// footprint of landings (see `TryResolveLanding`). If none exists on the map it does not
     /// fall yet: ABHeldSkyfallers keeps it whole and unspawned, and spawns it once a footprint
-    /// frees up, and GenSpawn returns it unspawned. Catches unchecked fallbacks, quest and dev
+    /// frees up, and GenSpawn returns it unspawned. The footprint uses the rotation it lands with
+    /// (LandingRotation), not the one it is spawned with. Catches unchecked fallbacks, quest and dev
     /// spawns, flying animals and mods that spawn vanilla skyfallers. Leaving skyfallers, loads
     /// and generation are left alone.
     /// </summary>
@@ -1114,27 +1151,29 @@ namespace AsAboveSoBelow
                 {
                     return true;
                 }
+                Skyfaller skyfaller = (Skyfaller)newThing;
                 IntVec2 size = newThing.def.size;
-                CellRect rect = GenAdj.OccupiedRect(loc, rot, size);
+                Rot4 landRot = ABSkyLanding.LandingRotation(skyfaller, rot);
+                CellRect rect = GenAdj.OccupiedRect(loc, landRot, size);
                 if (!ABSkyLanding.CannotFallTo(map, bands, loc)
                     && !ABSkyLanding.FootprintLeavesFloor(map, bands, loc, rect)
-                    && !(ABSkyLanding.SkyFloorsLand(map) && ABSkyLanding.FootprintMeetsWallTop(map, bands, rect)))
+                    && !ABSkyLanding.FootprintMeetsWallTop(map, bands, rect))
                 {
                     return true;
                 }
-                if (ABSkyLanding.TryResolveLanding(map, bands, loc, rot, size, out IntVec3 moved))
+                if (ABSkyLanding.TryResolveLanding(map, bands, loc, landRot, size, out IntVec3 moved))
                 {
                     ABLog.Dev("Incoming " + newThing.def.defName + " moved to a landing: " + loc + " -> " + moved + ".");
                     loc = moved;
                     return true;
                 }
-                if (!ABHeldSkyfallers.Of(map).TryHold((Skyfaller)newThing, loc, rot))
+                if (!ABHeldSkyfallers.Of(map).TryHold(skyfaller, loc, landRot))
                 {
                     Log.Error(ABLog.Tag + " V2: could not hold " + newThing.def.defName + " that fits nowhere; spawning where asked.");
                     return true;
                 }
                 Log.Message(ABLog.Tag + " V2: no landing fits " + newThing.def.defName + " (" + size.x + "x" + size.z
-                    + ") aimed at " + loc + "; it is held, with its contents, until a landing frees up.");
+                    + ", " + landRot.ToStringHuman() + ") aimed at " + loc + "; it is held, with its contents, until a landing frees up.");
                 __result = newThing;
                 return false;
             }

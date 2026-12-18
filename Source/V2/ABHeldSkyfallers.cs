@@ -7,8 +7,8 @@ namespace AsAboveSoBelow
 {
     /// <summary>
     /// Incoming skyfallers the backstop found no landing for (issue #163). Each is kept whole and
-    /// unspawned, contents and all, with the cell and rotation it was spawned with as its own
-    /// Position and Rotation, which it saves. Every
+    /// unspawned, contents and all, with the cell it was aimed at and the rotation it lands with
+    /// (ABSkyLanding.LandingRotation) as its own Position and Rotation, which it saves. Every
     /// <see cref="RetryInterval"/> ticks each one looks for a footprint of landings near its aim
     /// again and, when one exists, is spawned there and falls as usual.
     ///
@@ -69,7 +69,7 @@ namespace AsAboveSoBelow
             {
                 Skyfaller skyfaller = held[i];
                 IntVec3 aim = skyfaller.Position;
-                Rot4 rot = skyfaller.Rotation;
+                Rot4 rot = ABSkyLanding.LandingRotation(skyfaller, skyfaller.Rotation);
                 IntVec3 cell = aim;
                 if (bands != null && bands.Banded
                     && !ABSkyLanding.TryResolveLanding(map, bands, aim, rot, skyfaller.def.size, out cell))
