@@ -65,7 +65,10 @@ using Verse.AI.Group;
 //   aasb.sky-landing.pod-placement  A pod keeps its caller's cell when the fall ends there (vanilla's random fallback on
 //                                 shallow water or sandbags, a direct pod on water, an ordinary group drop); a moved
 //                                 landing, a wall top, open air and a floor built during the fall are still handled by
-//                                 geometry. Spawn and impact cells, named cargo after release and the air guard's counts.
+//                                 geometry. A landing the mod picks must also take the cargo: a one-cell floor built over
+//                                 water or dry ground during the fall, or there before the spawn, moves the pod; a two-cell
+//                                 floor whose spare cell only takes the cargo by stacking keeps it. Spawn and impact cells,
+//                                 the cargo stack itself and the map's steel total after release, and the air guard's counts.
 //
 // Map: FloorEdgesFixture, 192 x 192, three floors of 62 rows in 64-row slots. Floor 0 (z 0..61) is the basement, floor 1
 // (z 64..125) the ground floor, floor 2 (z 128..189) the sky. Gaps are rows 62-63, 126-127 and 190-191.
@@ -5159,10 +5162,14 @@ public static class PodPerm
         Nested = null;
     }
 
+    /// <summary>The last steel stack made for each marker, to follow the cargo itself after release.</summary>
+    public static readonly Dictionary<int, Thing> Made = new Dictionary<int, Thing>();
+
     public static Thing Steel(int n)
     {
         var t = ThingMaker.MakeThing(ThingDefOf.Steel);
         t.stackCount = n;
+        Made[n] = t;
         return t;
     }
 
@@ -5728,6 +5735,8 @@ public sealed class SkyLandingPodPlacementScenario : SkyLandingCase
         public string Guard;
         public string[] Finds;
         public int Fallbacks = -1;
+        public int SteelBefore;
+        public Thing Made;
         public object Result;
         public bool Ok;
     }
@@ -5761,6 +5770,8 @@ public sealed class SkyLandingPodPlacementScenario : SkyLandingCase
     private List<Thing> Cargo(int marker) =>
         Map.listerThings.ThingsOfDef(ThingDefOf.Steel).Where(t => t.Spawned && t.stackCount == marker).ToList();
 
+    private int SteelTotal() => Map.listerThings.ThingsOfDef(ThingDefOf.Steel).Where(t => t.Spawned).Sum(t => t.stackCount);
+
     private void SetSky(Action set)
     {
         var sync = AccessTools.Field(AccessTools.TypeByName("AsAboveSoBelow.ABSkySync"), "Suspended");
@@ -5777,7 +5788,10 @@ public sealed class SkyLandingPodPlacementScenario : SkyLandingCase
     }
 
     /// <summary>Expect: "caller" (lands on the caller's cell), "as-asked" (lands where it was spawned), "moved" (a standable landing elsewhere on Want's floor, never
-    /// on Want), "fall-end" (exactly Want), "late-floor" (redirected at impact away from Aim).</summary>
+    /// on Want), "fall-end" (exactly Want), "late-floor" (redirected at impact away from Aim), "off" (impact elsewhere than Want,
+    /// on a standable cell where a no-punch fall ends, as FindOpenLanding picks), "kept" (impact exactly on Want, the cargo merged into the stack of 10 placed there).
+    /// Every row needs the map's steel to rise by exactly the cargo; all but "kept" need the cargo stack itself, whole,
+    /// on the impact's floor within 4 cells.</summary>
     private void AddRow(string name, string expect, IntVec3 aim, IntVec3 want, Action<int> run, Action during = null)
     {
         var row = new Row { Name = name, Expect = expect, Marker = nextMarker++, Aim = aim, Want = want };
@@ -5795,9 +5809,12 @@ public sealed class SkyLandingPodPlacementScenario : SkyLandingCase
             }
             row.Guard = PodPerm.GuardCounts();
             PodPerm.Reset();
+            PodPerm.Made.Remove(row.Marker);
+            row.SteelBefore = SteelTotal();
             try
             {
                 run(row.Marker);
+                PodPerm.Made.TryGetValue(row.Marker, out row.Made);
                 during?.Invoke();
             }
             finally
@@ -5808,7 +5825,7 @@ public sealed class SkyLandingPodPlacementScenario : SkyLandingCase
             }
         });
         UntilLanded(name + ": pod lands", 4000);
-        Until(name + ": cargo released", () => Cargo(row.Marker).Count > 0, 2000);
+        Until(name + ": cargo released or gone", () => row.Made == null || row.Made.Spawned || row.Made.Destroyed, 2000);
         Do(() =>
         {
             var cargo = Cargo(row.Marker);
@@ -5817,8 +5834,14 @@ public sealed class SkyLandingPodPlacementScenario : SkyLandingCase
             bool impacted = PodPerm.ImpactAt.TryGetValue(row.Marker, out var impact);
             string guard = PodPerm.GuardCounts();
             bool observed = asked != null && s.def != null && impacted;
-            bool cargoNear = cargo.Count == 1 && impacted && SL.BandOf(Map, cargo[0].Position) == SL.BandOf(Map, impact)
-                && cargo[0].Position.InHorDistOf(impact, 4f);
+            int delta = SteelTotal() - row.SteelBefore - (expect == "kept" ? 10 : 0);
+            var made = row.Made;
+            bool once = made != null && delta == row.Marker;
+            bool cargoNear = expect == "kept"
+                ? once && made.Destroyed && impacted && Map.listerThings.ThingsOfDef(ThingDefOf.Steel)
+                    .Any(t => t.Spawned && t.stackCount == 10 + row.Marker && t.Position.InHorDistOf(impact, 1.5f))
+                : once && made.Spawned && made.stackCount == row.Marker && impacted
+                    && SL.BandOf(Map, made.Position) == SL.BandOf(Map, impact) && made.Position.InHorDistOf(impact, 4f);
             bool placed;
             switch (expect)
             {
@@ -5838,6 +5861,13 @@ public sealed class SkyLandingPodPlacementScenario : SkyLandingCase
                 case "late-floor":
                     placed = impact != aim && SL.BandOf(Map, impact) >= SL.BandOf(Map, aim);
                     break;
+                case "off":
+                    placed = impacted && impact != want && impact.Standable(Map)
+                        && ABSkyTrace.Column(Map, SL.Bands(Map), impact, false) is var o && o.Lands && o.Cell == impact;
+                    break;
+                case "kept":
+                    placed = impact == want;
+                    break;
                 default:
                     placed = false;
                     break;
@@ -5846,10 +5876,15 @@ public sealed class SkyLandingPodPlacementScenario : SkyLandingCase
             row.Result = new { row = name, expect, aim = aim.ToString(), want = want.ToString(), asked, spawned = s.cell.ToString(),
                 spawnedWhere = SL.Where(Map, s.cell), impact = impacted ? impact.ToString() : "none", carried = s.perm, finds = row.Finds,
                 fallbacksAccepted = row.Fallbacks, cargo = cargo.Select(t => t.Position + " " + SL.Where(Map, t.Position)).ToArray(),
+                made = made == null ? "none" : made.ThingID + " x" + made.stackCount + (made.Destroyed ? " destroyed" : "")
+                    + (made.Spawned ? " at " + made.Position + " " + SL.Where(Map, made.Position) : ""),
+                steelDelta = delta, once,
                 guardBefore = row.Guard, guardAfter = guard, observed, placed, cargoNear,
                 atImpact = impacted && impact.InBounds(Map) ? impact.GetThingList(Map).Select(t => t.def.defName).ToArray() : new string[0] };
             Ctx.Event("pod-placement-row", row.Result);
-            foreach (var t in cargo)
+            if (made != null && made.Spawned)
+                made.Destroy();
+            foreach (var t in Cargo(row.Marker))
                 t.Destroy();
         });
     }
@@ -5931,12 +5966,50 @@ public sealed class SkyLandingPodPlacementScenario : SkyLandingCase
                 foreach (var x in GenRadial.RadialCellsAround(Up(LateFloor), 1.5f, true))
                     Map.terrainGrid.SetTerrain(x, c.Def<TerrainDef>("Concrete"));
             }));
-        Do(() => SetSky(() =>
-        {
-            foreach (var x in GenRadial.RadialCellsAround(Up(LateFloor), 1.5f, true))
-                Map.terrainGrid.SetTerrain(x, ABDefOf.AB_OpenAir);
-        }));
+        RetireFloor();
+
+        // A landing the mod picks must take the cargo too. On a one-cell floor the opened pod takes the only item slot and
+        // every neighbour is open air, so vanilla's ActiveTransporter.PodOpen would destroy the cargo.
+        var concrete = c.Def<TerrainDef>("Concrete");
+        void OneCell() => SetSky(() => Map.terrainGrid.SetTerrain(Up(LateFloor), concrete));
+        AddRow("one-cell floor built over water during the fall", "off", LateFloor, Up(LateFloor), m =>
+            DropPodUtility.MakeDropPodAt(LateFloor, Map, PodPerm.Info(m)), OneCell);
+        RetireFloor();
+        Do(() => Map.terrainGrid.SetTerrain(LateFloor, c.Def<TerrainDef>("Gravel")));
+        AddRow("one-cell floor built over dry ground during the fall", "off", LateFloor, Up(LateFloor), m =>
+            DropPodUtility.MakeDropPodAt(LateFloor, Map, PodPerm.Info(m)), OneCell);
+        RetireFloor();
+        // The same floor there before the spawn: the column ends on it, so the mod moved the landing up.
+        Do(OneCell);
+        AddRow("pod moved up to a one-cell floor at spawn", "off", LateFloor, Up(LateFloor), m =>
+            DropPodUtility.MakeDropPodAt(LateFloor, Map, PodPerm.Info(m)));
+        RetireFloor();
+        // Control: a second cell whose only item slot holds steel with room. The cargo fits only by stacking, so the pod
+        // keeps the floor.
+        AddRow("two-cell floor with a steel stack built during the fall", "kept", LateFloor, Up(LateFloor), m =>
+            DropPodUtility.MakeDropPodAt(LateFloor, Map, PodPerm.Info(m)), () =>
+            {
+                SetSky(() =>
+                {
+                    Map.terrainGrid.SetTerrain(Up(LateFloor), concrete);
+                    Map.terrainGrid.SetTerrain(Up(LateFloor) + IntVec3.East, concrete);
+                });
+                var stack = ThingMaker.MakeThing(ThingDefOf.Steel);
+                stack.stackCount = 10;
+                GenSpawn.Spawn(stack, Up(LateFloor) + IntVec3.East, Map);
+            });
+        RetireFloor();
     }
+
+    private void RetireFloor() => Do(() => SetSky(() =>
+    {
+        foreach (var x in GenRadial.RadialCellsAround(Up(LateFloor), 1.5f, true))
+        {
+            foreach (var t in x.GetThingList(Map).Where(t => t.def.category == ThingCategory.Item).ToList())
+                t.Destroy();
+            Map.terrainGrid.SetTerrain(x, ABDefOf.AB_OpenAir);
+        }
+    }));
 
     protected override void Verify(Context c)
     {
@@ -5950,5 +6023,9 @@ public sealed class SkyLandingPodPlacementScenario : SkyLandingCase
         CheckRow("direct pod on a wall top", "a pod aimed at a wall top is moved to a standable landing on the same floor");
         CheckRow("direct pod on open air", "a pod aimed at open air falls to the end of its column");
         CheckRow("floor built over a kept cell during the fall", "a kept cell covered during the fall still redirects the pod at impact");
+        CheckRow("one-cell floor built over water during the fall", "a redirect skips a one-cell floor with no room for the cargo; the cargo arrives once, whole");
+        CheckRow("one-cell floor built over dry ground during the fall", "the same over dry ground");
+        CheckRow("pod moved up to a one-cell floor at spawn", "a landing moved up to a one-cell floor is replaced; the cargo arrives once, whole");
+        CheckRow("two-cell floor with a steel stack built during the fall", "a floor whose spare slot takes the cargo only by stacking keeps the pod; the cargo merges once");
     }
 }
