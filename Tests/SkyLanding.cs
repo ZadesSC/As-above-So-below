@@ -52,6 +52,8 @@ using Verse.AI.Group;
 //   aasb.sky-landing.rotation     A crashing shuttle spawned facing north but carrying an east-facing crashed shuttle: with
 //                                 only the east-facing footprint clear it lands where aimed; with only the north-facing
 //                                 footprint clear (the east-facing one meets a wall under its wall top) it is moved.
+//   aasb.sky-landing.rotation-edge The same shuttle one cell from the east edge (3x5 fits, 5x3 off the map) spawns where
+//                                 aimed, and when moved to such a root.
 //   aasb.sky-landing.stacked-wall-top  Four floors (relay fixture). 2x2 chunks whose root is a landing but whose corner is a
 //                                 bare wall top, or the wall under one, with a finished floor above it on floor 3, are
 //                                 moved; a chunk on that floor-3 floor over the wall tops lands where aimed.
@@ -1735,6 +1737,124 @@ public sealed class SkyLandingRotationScenario : SkyLandingCase
         c.Check("the south wall it was aimed across still stands",
             southWall.All(w => w.GetEdifice(Map)?.def.defName == "Wall"),
             southWall.Select(w => w + " " + w.GetEdifice(Map)?.def.defName + " " + w.GetEdifice(Map)?.HitPoints).ToArray());
+    }
+}
+
+/// <summary>Issue #163 review: GenSpawn.Spawn checks the bounds of the rotation it is given before Skyfaller.SpawnSetup
+/// turns the skyfaller to its first content's rotation. A crashing shuttle spawned north but carrying an east-facing wreck,
+/// aimed one cell from the east edge, has a legal 3x5 footprint but a 5x3 one off the map. The backstop must pass the
+/// real rotation on, both where aimed and when it moves the shuttle to such a root.</summary>
+public sealed class SkyLandingRotationEdgeScenario : SkyLandingCase
+{
+    private static readonly IntVec2 Size = new IntVec2(5, 3);
+    private static readonly MethodInfo FitsMethod = AccessTools.Method(typeof(ABSkyLanding), "FootprintFits");
+
+    private readonly List<(string name, IntVec3 aim, Skyfaller faller, Thing crashed)> drops = new List<(string, IntVec3, Skyfaller, Thing)>();
+
+    public override string Id => "aasb.sky-landing.rotation-edge";
+    public override string Intent => "A rotatable skyfaller whose landing footprint fits at the map edge but whose spawn rotation's footprint does not still spawns, where aimed or moved";
+    public override string[] RequiredDefs => base.RequiredDefs.Concat(new[] { "ShuttleCrashing", "ShuttleCrashed" }).ToArray();
+
+    private bool Fits(IntVec3 x, Rot4 rot) => (bool)FitsMethod.Invoke(null, new object[] { Map, SL.Bands(Map), x, rot, Size });
+
+    private void Crash(string name, IntVec3 aim)
+    {
+        var crashed = ThingMaker.MakeThing(ThingDefOf.ShuttleCrashed);
+        crashed.Rotation = Rot4.East;
+        var faller = SkyfallerMaker.MakeSkyfaller(ThingDefOf.ShuttleCrashing, crashed);
+        Thing result = GenSpawn.Spawn(faller, aim, Map, Rot4.North);
+        drops.Add((name, aim, faller, crashed));
+        Ctx.Event("crash-spawned", new { name, aim = aim.ToString(), result = result != null, at = faller.Position.ToString(),
+            spawned = faller.Spawned, rot = faller.Rotation.ToStringHuman(), rect = faller.Spawned ? faller.OccupiedRect().ToString() : null });
+    }
+
+    protected override void Arrange(Context c)
+    {
+        Do(() =>
+        {
+            RF.SetMode("AllFloors");
+            SL.Build(c);
+            Colonist(SL.ColonistAt);
+            var bands = SL.Bands(Map);
+            int x = Map.Size.x - 2;
+            // Clear the east strip of every landing floor that reaches the edge, so 3x5 roots exist there.
+            var edgeLandings = Enumerable.Range(0, Map.Size.z).Select(z => new IntVec3(x + 1, 0, z))
+                .Where(e => !bands.InGutter(e) && ABSkyLanding.IsLanding(Map, bands, e)).ToList();
+            var blockers = new List<string>();
+            foreach (var e in edgeLandings)
+            {
+                for (int dx = 0; dx < 6; dx++)
+                {
+                    var cell = new IntVec3(e.x - dx, 0, e.z);
+                    foreach (var t in cell.GetThingList(Map).ToList())
+                    {
+                        if (t is Pawn || t.def.category == ThingCategory.Mote) continue;
+                        blockers.Add(t.def.defName);
+                        t.Destroy();
+                    }
+                }
+            }
+            c.Event("edge-cleared", new { edgeLandings = edgeLandings.Count, blockers = blockers.GroupBy(b => b).Select(g => g.Key + " x" + g.Count()).ToArray(),
+                sample = edgeLandings.Take(3).Select(e => new { e = e.ToString(), standable = e.Standable(Map), terrain = e.GetTerrain(Map)?.defName,
+                    fitsEast = Fits(e + IntVec3.West, Rot4.East) }).ToArray() });
+            // Two clear 3x5 roots at x = width - 2, far enough apart that the first wreck does not cover the second.
+            var roots = Enumerable.Range(0, Map.Size.z).Select(z => new IntVec3(x, 0, z))
+                .Where(r => Fits(r, Rot4.East) && !GenAdj.OccupiedRect(r, Rot4.North, Size).InBounds(Map))
+                .ToList();
+            IntVec3 first = IntVec3.Invalid, second = IntVec3.Invalid;
+            foreach (var r in roots)
+            {
+                var o = roots.FirstOrDefault(q => q.z >= r.z + 12 && q.z <= r.z + 40);
+                if (o.x == x)
+                {
+                    first = r;
+                    second = o;
+                    break;
+                }
+            }
+            c.Event("edge-probe", new { width = Map.Size.x, roots = roots.Count, first = first.ToString(), second = second.ToString(),
+                rootZ = roots.Select(r => r.z).ToArray(), edgeLandings = Enumerable.Range(0, Map.Size.z).Count(z => ABSkyLanding.IsLanding(Map, bands, new IntVec3(x + 1, 0, z))),
+                firstNorthInBounds = first.IsValid && GenAdj.OccupiedRect(first, Rot4.North, Size).InBounds(Map) });
+            c.Check("fixture: a 3x5 landing root one cell from the east edge whose 5x3 footprint leaves the map", roots.Count > 0 && first.IsValid && second.IsValid, roots.Count);
+            if (first.IsValid) Crash("aimed at an edge root: 3x5 fits, 5x3 off the map", first);
+            // Aimed at the edge cell itself: no 3x5 footprint there, so the backstop moves it. Wall off every other nearby
+            // root so the only footprint within reach is the edge root (also 5x3 off the map).
+            if (second.IsValid)
+            {
+                foreach (var cell in CellRect.CenteredOn(second, 10).ClipInsideMap(Map).Cells)
+                {
+                    if (cell.x < x - 1 && bands.BandOf(cell) == bands.BandOf(second) && cell.GetEdifice(Map) == null)
+                        GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), cell, Map);
+                }
+                c.Event("redirect-probe", new { aim = new IntVec3(x + 1, 0, second.z).ToString(),
+                    roots = CellRect.CenteredOn(second, 10).ClipInsideMap(Map).Cells.Where(r => Fits(r, Rot4.East)).Select(r => r.ToString()).ToArray() });
+                Crash("aimed at the edge cell: moved to an edge root whose 5x3 footprint is off the map", new IntVec3(x + 1, 0, second.z));
+            }
+        });
+        UntilLanded("the crashing shuttles land", 3000);
+        Hold(60);
+    }
+
+    protected override void Verify(Context c)
+    {
+        var rows = drops.Select(d => new { d.name, d.aim, d.faller, d.crashed, h = Rec.ImpactOf(d.faller) }).ToList();
+        c.Event("edge-results", rows.Select(r => new { r.name, aim = r.aim.ToString(), hit = r.h?.cell.ToString() ?? "no impact",
+            rot = r.h?.rot.ToStringHuman(), rect = r.h?.rect.ToString(),
+            crashed = r.crashed.Spawned ? r.crashed.Position + " " + r.crashed.Rotation.ToStringHuman() : "not spawned" }).ToArray());
+        int x = Map.Size.x - 2;
+        c.Check("both crashing shuttles spawned and hit once, facing east, on an in-bounds 3x5 footprint",
+            rows.Count == 2 && rows.All(r => r.h != null && Rec.Impacts.Count(h => h.thing == r.faller) == 1 && r.h.rot == Rot4.East
+                && r.h.rect.InBounds(Map) && r.h.rect.Width == 3 && r.h.rect.Height == 5),
+            rows.Select(r => r.h?.cell.ToString() ?? "no impact").ToArray());
+        c.Check("the first landed where aimed", rows.Count > 0 && rows[0].h != null && rows[0].h.cell == rows[0].aim, rows.FirstOrDefault()?.h?.cell.ToString());
+        c.Check("the second was moved to a root one cell from the edge, whose 5x3 footprint is off the map",
+            rows.Count > 1 && rows[1].h != null && rows[1].h.cell.x == x && !GenAdj.OccupiedRect(rows[1].h.cell, Rot4.North, Size).InBounds(Map),
+            rows.Count > 1 ? rows[1].h?.cell.ToString() : null);
+        // The walls that force the move also block the second wreck's interaction cell, so vanilla places that wreck
+        // nearby; only the first must lie on its impact footprint.
+        c.Check("each wreck lies facing east, the first on its impact footprint",
+            rows.Count == 2 && rows.All(r => r.h != null && r.crashed.Spawned && r.crashed.Rotation == Rot4.East)
+                && rows[0].crashed.OccupiedRect() == rows[0].h.rect);
     }
 }
 

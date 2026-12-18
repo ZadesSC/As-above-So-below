@@ -1131,7 +1131,7 @@ namespace AsAboveSoBelow
     })]
     internal static class Patch_GenSpawn_ABSkyfallerLanding
     {
-        private static bool Prefix(Thing newThing, ref IntVec3 loc, Map map, Rot4 rot, bool respawningAfterLoad,
+        private static bool Prefix(Thing newThing, ref IntVec3 loc, Map map, ref Rot4 rot, bool respawningAfterLoad,
             ref Thing __result)
         {
             if (respawningAfterLoad || !(newThing is Skyfaller) || map == null)
@@ -1154,6 +1154,9 @@ namespace AsAboveSoBelow
                 Skyfaller skyfaller = (Skyfaller)newThing;
                 IntVec2 size = newThing.def.size;
                 Rot4 landRot = ABSkyLanding.LandingRotation(skyfaller, rot);
+                // GenSpawn checks bounds with the rotation it is given, before Skyfaller.SpawnSetup turns
+                // the skyfaller to landRot. Pass landRot on, or a footprint that fits only that way is refused.
+                rot = landRot;
                 CellRect rect = GenAdj.OccupiedRect(loc, landRot, size);
                 if (!ABSkyLanding.CannotFallTo(map, bands, loc)
                     && !ABSkyLanding.FootprintLeavesFloor(map, bands, loc, rect)
