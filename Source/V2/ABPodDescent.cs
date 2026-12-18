@@ -55,8 +55,12 @@ namespace AsAboveSoBelow
         private static bool CanCrossRoofLayer(Map map, ABBandMap bands, IntVec3 c, bool canRoofPunch) =>
             ABSkyTrace.Crosses(map, bands, c, canRoofPunch);
 
+        /// <summary>Whether the footprint can come down at <paramref name="center"/>. The floor, surface and roof rules
+        /// always apply. Standability, water and vacuum apply only to a landing the caller did not choose
+        /// (<paramref name="callerCell"/> false): a caller's own cell follows the caller's rules, which in vanilla's
+        /// random drop fallback and direct spawns admit water and cells that are walkable but not standable.</summary>
         private static bool LandingFits(Map map, ABBandMap bands, IntVec3 center, Rot4 rot, IntVec2 size,
-            bool canRoofPunch, bool crossedLandingRoof = false)
+            bool canRoofPunch, bool crossedLandingRoof = false, bool callerCell = false)
         {
             if (!center.IsValid)
             {
@@ -65,15 +69,22 @@ namespace AsAboveSoBelow
             int band = bands.BandOf(center);
             foreach (IntVec3 c in GenAdj.OccupiedRect(center, rot, size))
             {
-                if (bands.BandOf(c) != band || !HasLandingSurface(map, bands, c) || !c.Standable(map))
+                if (bands.BandOf(c) != band || !HasLandingSurface(map, bands, c))
                 {
                     return false;
                 }
-                TerrainDef terrain = c.GetTerrain(map);
                 bool blocked = crossedLandingRoof ? c.Roofed(map) : !CanCrossRoofLayer(map, bands, c, canRoofPunch);
-                if (blocked || terrain.IsWater || terrain.exposesToVacuum)
+                if (blocked)
                 {
                     return false;
+                }
+                if (!callerCell)
+                {
+                    TerrainDef terrain = c.GetTerrain(map);
+                    if (!c.Standable(map) || terrain.IsWater || terrain.exposesToVacuum)
+                    {
+                        return false;
+                    }
                 }
             }
             return AllowsLandingBand(map, bands, center);
@@ -119,6 +130,8 @@ namespace AsAboveSoBelow
             internal bool canRoofPunch = true;
             internal int nextUpperBand = -1;
             internal int retryAt;
+            // The pod is on the cell its caller spawned it at, which is that column's landing.
+            internal bool callerCell;
         }
 
         private static readonly ConditionalWeakTable<DropPodIncoming, Flight> flights =
@@ -257,9 +270,11 @@ namespace AsAboveSoBelow
                 flight.canRoofPunch = pod.def.skyfaller.hitRoof && !ForbidsRoofPunch(pod);
                 flight.nextUpperBand = bands.bandCount - 1;
                 IntVec3 resolved = Resolve(map, bands, loc, landingRotation, pod.def.size, flight.canRoofPunch);
-                if (!LandingFits(map, bands, resolved, landingRotation, pod.def.size, flight.canRoofPunch))
+                flight.callerCell = resolved == loc;
+                if (!LandingFits(map, bands, resolved, landingRotation, pod.def.size, flight.canRoofPunch, callerCell: flight.callerCell))
                 {
                     resolved = FindOpenLanding(map, bands, loc, landingRotation, pod.def.size);
+                    flight.callerCell = false;
                 }
                 if (resolved.IsValid)
                 {
@@ -287,6 +302,7 @@ namespace AsAboveSoBelow
                     Flight flight = flights.GetOrCreateValue(pod);
                     Scribe_Values.Look(ref flight.canRoofPunch, "abCanRoofPunch", true);
                     Scribe_Values.Look(ref flight.nextUpperBand, "abNextUpperRoofBand", -1);
+                    Scribe_Values.Look(ref flight.callerCell, "abCallerCell", false);
                 }
             }
         }
@@ -358,7 +374,7 @@ namespace AsAboveSoBelow
                 // target still requires a redirect, but a surface behind it may stay supported.
                 bool approachingImpact = ticks <= LandingRoofTicks && (!___hasHitRoof || ticks <= 0);
                 if (approachingImpact
-                    && !LandingFits(map, bands, pod.Position, pod.Rotation, pod.def.size, canRoofPunch, ___hasHitRoof))
+                    && !LandingFits(map, bands, pod.Position, pod.Rotation, pod.def.size, canRoofPunch, ___hasHitRoof, flight.callerCell))
                 {
                     return Redirect(pod, bands, flight);
                 }
@@ -380,6 +396,7 @@ namespace AsAboveSoBelow
                 }
                 pod.Position = safe;
                 flight.nextUpperBand = bands.bandCount - 1;
+                flight.callerCell = false;
                 return true;
             }
         }

@@ -62,6 +62,10 @@ using Verse.AI.Group;
 //                                 creation, a pod def without hitRoof and ground floor only. Named cargo and the room roof
 //                                 are read after release.
 //   aasb.sky-landing.pod-permission-vanilla  The same callers on an ordinary map: vanilla pods, no flight state.
+//   aasb.sky-landing.pod-placement  A pod keeps its caller's cell when the fall ends there (vanilla's random fallback on
+//                                 shallow water or sandbags, a direct pod on water, an ordinary group drop); a moved
+//                                 landing, a wall top, open air and a floor built during the fall are still handled by
+//                                 geometry. Spawn and impact cells, named cargo after release and the air guard's counts.
 //
 // Map: FloorEdgesFixture, 192 x 192, three floors of 62 rows in 64-row slots. Floor 0 (z 0..61) is the basement, floor 1
 // (z 64..125) the ground floor, floor 2 (z 128..189) the sky. Gaps are rows 62-63, 126-127 and 190-191.
@@ -5142,6 +5146,8 @@ public static class PodPerm
     public static Action Nested;
     public static readonly Dictionary<int, string> Asked = new Dictionary<int, string>();
     public static readonly Dictionary<int, (IntVec3 cell, string perm, string def)> Spawned = new Dictionary<int, (IntVec3, string, string)>();
+    /// <summary>Where each marked pod was when vanilla's Skyfaller.Impact ran.</summary>
+    public static readonly Dictionary<int, IntVec3> ImpactAt = new Dictionary<int, IntVec3>();
 
     public static void Reset()
     {
@@ -5228,6 +5234,21 @@ public static class PodPerm
             Asked[m] = loc.ToString();
     }
 
+    public static void ImpactPrefix(Skyfaller __instance)
+    {
+        int m = MarkerOf(__instance);
+        if (m >= 0 && __instance is DropPodIncoming && !ImpactAt.ContainsKey(m))
+            ImpactAt[m] = __instance.Position;
+    }
+
+    /// <summary>ABAirSpawnGuard's counts of moved loose spawns: air spawns given footing, failures, decoration moves.</summary>
+    public static string GuardCounts()
+    {
+        var t = AccessTools.TypeByName("AsAboveSoBelow.ABAirSpawnGuard");
+        return string.Join(",", new[] { "intercepted", "relocationFailures", "decorMoved" }
+            .Select(n => n + "=" + (AccessTools.Field(t, n)?.GetValue(null) ?? "missing")));
+    }
+
     public static void SpawnPostfix(Thing __result)
     {
         int m = MarkerOf(__result);
@@ -5263,6 +5284,8 @@ public static class PodPerm
             { typeof(Thing), typeof(IntVec3), typeof(Map), typeof(Rot4), typeof(WipeMode), typeof(bool), typeof(bool) });
         h.Patch(spawn, prefix: new HarmonyMethod(typeof(PodPerm), nameof(SpawnPrefix)) { priority = Priority.First },
             postfix: new HarmonyMethod(typeof(PodPerm), nameof(SpawnPostfix)) { priority = Priority.Last });
+        h.Patch(AccessTools.Method(typeof(Skyfaller), "Impact"),
+            prefix: new HarmonyMethod(typeof(PodPerm), nameof(ImpactPrefix)) { priority = Priority.First });
         return h;
     }
 }
@@ -5291,17 +5314,22 @@ public abstract class PodPermissionCase : SkyLandingCase
 
     protected readonly List<Row> Rows = new List<Row>();
     private Harmony hooks;
-    private int nextMarker = 51;
+    // Steel stacks to 75, so every marker in a case stays at or below it.
+    private int nextMarker = 41;
 
     public override string[] RequiredDefs => new[] { "AB2_LadderUp", "Granite", "Wall", "Door", "Steel", "PowerConduit" };
 
     protected abstract CellRect RoomCells { get; }
+
+    /// <summary>Whether ABPodDescent places pods here (a map with sky floors). Otherwise pods carry no flight state.</summary>
+    protected virtual bool SkyFlights => true;
 
     public override void Setup(Context c)
     {
         PodPerm.Reset();
         PodPerm.Asked.Clear();
         PodPerm.Spawned.Clear();
+        PodPerm.ImpactAt.Clear();
         hooks = PodPerm.Patch("aasb.test.pod-permission." + Id);
         base.Setup(c);
     }
@@ -5364,12 +5392,17 @@ public abstract class PodPermissionCase : SkyLandingCase
                 PodPerm.Asked.TryGetValue(p.Marker, out var asked);
                 bool inRoom = cargo.Count == 1 && RoomCells.Contains(cargo[0].Position);
                 bool aimRoofed = p.Aim.Roofed(Map);
-                bool ok = cargo.Count == 1 && (p.Punch ? inRoom && !aimRoofed : !inRoom && aimRoofed);
+                // The permission ABPodDescent recorded for the pod, read in the spawn postfix: none when it does not
+                // place pods (vanilla map, ground floor only). A pod that was never observed fails.
+                string carry = SkyFlights && row.Mode != "GroundFloorOnly" ? (p.Punch ? "punch" : "no-punch") : "none";
+                bool observed = asked != null && s.def != null;
+                bool carriedOk = observed && s.perm == carry;
+                bool ok = carriedOk && cargo.Count == 1 && (p.Punch ? inRoom && !aimRoofed : !inRoom && aimRoofed);
                 return new
                 {
-                    p.Marker, p.Role, aim = p.Aim.ToString(), want = p.Punch ? "punch" : "no-punch", asked, spawned = s.cell.ToString(),
-                    carried = s.perm, def = s.def, cargo = cargo.Select(t => t.Position + " " + SL.Where(Map, t.Position)).ToArray(),
-                    inRoom, aimRoofed, ok,
+                    p.Marker, p.Role, aim = p.Aim.ToString(), want = p.Punch ? "punch" : "no-punch", wantCarried = carry, asked,
+                    spawned = s.cell.ToString(), carried = s.perm, def = s.def, observed, carriedOk,
+                    cargo = cargo.Select(t => t.Position + " " + SL.Where(Map, t.Position)).ToArray(), inRoom, aimRoofed, ok,
                 };
             }).ToArray();
             int roomRoofsAfter = RoomCells.Cells.Count(x => x.Roofed(Map));
@@ -5521,6 +5554,15 @@ public sealed class SkyLandingPodPermissionScenario : PodPermissionCase
             DropPodUtility.DropThingsNear(A, Map, new[] { PodPerm.Steel(n5o.Marker) }, canRoofPunch: false);
         } });
 
+        Pod n6o = P(A, false, "outer group no-punch first search"), n6i = P(B, false, "nested trade before spawn");
+        AddRow(new Row { Name = "trade nested before no-punch group spawn", Mode = "AllFloors", Pods = new[] { n6o, n6i }, Run = () =>
+        {
+            PodPerm.Finds = new Queue<(bool, IntVec3)>(new[] { (true, A) });
+            PodPerm.NestBefore = n6o.Marker;
+            PodPerm.Nested = () => TradeUtility.SpawnDropPod(B, Map, PodPerm.Steel(n6i.Marker));
+            DropPodUtility.DropThingsNear(A, Map, new[] { PodPerm.Steel(n6o.Marker) }, canRoofPunch: false);
+        } });
+
         // A pod def that does not hit roofs never breaks one.
         Pod h1 = P(A, false, "hitRoof false");
         AddRow(new Row { Name = "pod def without hitRoof", Mode = "AllFloors", Pods = new[] { h1 }, Run = () =>
@@ -5585,6 +5627,8 @@ public sealed class SkyLandingPodPermissionScenario : PodPermissionCase
         CheckRow("trade nested before direct spawn", "a trade pod created inside a direct pod's creation keeps no-punch; the direct pod breaks its roof");
         CheckRow("trade nested before group retry spawn", "a trade pod nested in a retried group pod's creation keeps no-punch; the group pod breaks its roof",
             r => Finds(r) == "no-punch r16 failed; punch r16 found");
+        CheckRow("trade nested before no-punch group spawn", "a no-punch trade pod nested in a no-punch group pod's creation keeps no-punch, "
+            + "and the group pod's own no-punch survives the nested creation", r => Finds(r) == "no-punch r16 found");
         CheckRow("pod def without hitRoof", "a pod whose def does not hit roofs leaves the roof whole and releases its cargo");
         CheckRow("ground-only trade pod", "ground floor only: vanilla breaks the thin roof for a trade pod");
         CheckRow("ground-only group no-punch first search", "ground floor only: vanilla breaks the thin roof after a no-punch search",
@@ -5604,6 +5648,7 @@ public sealed class SkyLandingPodPermissionVanillaControl : PodPermissionCase
 
     private CellRect room;
     protected override CellRect RoomCells => room;
+    protected override bool SkyFlights => false;
 
     protected override void Arrange(Context c)
     {
@@ -5655,5 +5700,255 @@ public sealed class SkyLandingPodPermissionVanillaControl : PodPermissionCase
         foreach (var name in new[] { "vanilla trade pod", "vanilla group no-punch first search", "vanilla direct nested in trade" })
             CheckRow(name, "vanilla breaks the thin roof; the pod has no flight state",
                 r => ((IEnumerable<object>)r.Result.GetType().GetProperty("pods").GetValue(r.Result)).All(p => p.ToString().Contains("carried = none")));
+    }
+}
+
+/// <summary>
+/// Where incoming pods land when their caller's own cell is the end of its column's fall: vanilla's relaxed random
+/// fallback (shallow water, a walkable cell that is not standable) and direct spawns keep the caller's cell through
+/// impact; an ordinary group drop keeps vanilla's choice. Controls: a moved landing (a rooftop surface above the
+/// caller's cell) and a wall top still get a standable landing, open air falls to its column's end, and a floor built
+/// over a kept cell during the fall still redirects the pod. Named cargo is read after release.
+/// </summary>
+public sealed class SkyLandingPodPlacementScenario : SkyLandingCase
+{
+    public override string Id => "aasb.sky-landing.pod-placement";
+    public override string Intent =>
+        "A pod keeps the cell its caller chose when its fall ends there; geometry alone moves it";
+
+    public override string[] RequiredDefs => new[] { "AB2_LadderUp", "Granite", "Wall", "Door", "Steel", "PowerConduit",
+        "Sandbags" };
+
+    private sealed class Row
+    {
+        public string Name, Expect;
+        public int Marker;
+        public IntVec3 Aim, Want;
+        public Action Run;
+        public string Guard;
+        public string[] Finds;
+        public int Fallbacks = -1;
+        public object Result;
+        public bool Ok;
+    }
+
+    private readonly List<Row> rows = new List<Row>();
+    private Harmony hooks;
+    private int nextMarker = 31;
+
+    private static readonly IntVec3 Water = new IntVec3(110, 0, 95), Bags = new IntVec3(114, 0, 95),
+        DirectWater = new IntVec3(110, 0, 100), Ordinary = new IntVec3(106, 0, 110), OpenAir = new IntVec3(118, 0, 159),
+        LateFloor = new IntVec3(114, 0, 105), UnderPlateau = new IntVec3(40, 0, 90), WallTop = new IntVec3(122, 0, 150);
+    private static IntVec3 Up(IntVec3 c) => c + new IntVec3(0, 0, SL.Slot);
+
+    public override void Setup(Context c)
+    {
+        PodPerm.Reset();
+        PodPerm.Asked.Clear();
+        PodPerm.Spawned.Clear();
+        PodPerm.ImpactAt.Clear();
+        hooks = PodPerm.Patch("aasb.test.pod-placement." + Id);
+        base.Setup(c);
+    }
+
+    public override void Teardown(Context c)
+    {
+        PodPerm.Reset();
+        hooks?.UnpatchAll(hooks.Id);
+        base.Teardown(c);
+    }
+
+    private List<Thing> Cargo(int marker) =>
+        Map.listerThings.ThingsOfDef(ThingDefOf.Steel).Where(t => t.Spawned && t.stackCount == marker).ToList();
+
+    private void SetSky(Action set)
+    {
+        var sync = AccessTools.Field(AccessTools.TypeByName("AsAboveSoBelow.ABSkySync"), "Suspended");
+        var prior = sync.GetValue(null);
+        sync.SetValue(null, true);
+        try
+        {
+            set();
+        }
+        finally
+        {
+            sync.SetValue(null, prior);
+        }
+    }
+
+    /// <summary>Expect: "caller" (lands on the caller's cell), "as-asked" (lands where it was spawned), "moved" (a standable landing elsewhere on Want's floor, never
+    /// on Want), "fall-end" (exactly Want), "late-floor" (redirected at impact away from Aim).</summary>
+    private void AddRow(string name, string expect, IntVec3 aim, IntVec3 want, Action<int> run, Action during = null)
+    {
+        var row = new Row { Name = name, Expect = expect, Marker = nextMarker++, Aim = aim, Want = want };
+        rows.Add(row);
+        Do(() =>
+        {
+            int clash = Cargo(row.Marker).Count;
+            Ctx.Event("pod-placement-pre", new { row = name, aim = aim.ToString(), where = SL.Where(Map, aim), clash,
+                terrain = aim.IsValid ? aim.GetTerrain(Map).defName : "-", standable = aim.IsValid && aim.Standable(Map),
+                walkable = aim.IsValid && aim.Walkable(Map) });
+            if (clash > 0)
+            {
+                Ctx.Check(name + ": cargo marker is free", false, clash);
+                return;
+            }
+            row.Guard = PodPerm.GuardCounts();
+            PodPerm.Reset();
+            try
+            {
+                run(row.Marker);
+                during?.Invoke();
+            }
+            finally
+            {
+                row.Finds = PodPerm.FindCalls.ToArray();
+                row.Fallbacks = PodPerm.FallbackAccepted.Count(a => a);
+                PodPerm.Reset();
+            }
+        });
+        UntilLanded(name + ": pod lands", 4000);
+        Until(name + ": cargo released", () => Cargo(row.Marker).Count > 0, 2000);
+        Do(() =>
+        {
+            var cargo = Cargo(row.Marker);
+            PodPerm.Spawned.TryGetValue(row.Marker, out var s);
+            PodPerm.Asked.TryGetValue(row.Marker, out var asked);
+            bool impacted = PodPerm.ImpactAt.TryGetValue(row.Marker, out var impact);
+            string guard = PodPerm.GuardCounts();
+            bool observed = asked != null && s.def != null && impacted;
+            bool cargoNear = cargo.Count == 1 && impacted && SL.BandOf(Map, cargo[0].Position) == SL.BandOf(Map, impact)
+                && cargo[0].Position.InHorDistOf(impact, 4f);
+            bool placed;
+            switch (expect)
+            {
+                case "caller":
+                    placed = asked == aim.ToString() && s.cell == aim && impact == aim;
+                    break;
+                case "as-asked":
+                    placed = asked != null && asked == s.cell.ToString() && impact == s.cell;
+                    break;
+                case "fall-end":
+                    placed = s.cell == want && impact == want;
+                    break;
+                case "moved":
+                    placed = s.cell != want && impact == s.cell && SL.BandOf(Map, s.cell) == SL.BandOf(Map, want)
+                        && s.cell.Standable(Map) && ABSkyTrace.Column(Map, SL.Bands(Map), s.cell, false) is var t && t.Lands && t.Cell == s.cell;
+                    break;
+                case "late-floor":
+                    placed = impact != aim && SL.BandOf(Map, impact) >= SL.BandOf(Map, aim);
+                    break;
+                default:
+                    placed = false;
+                    break;
+            }
+            row.Ok = observed && s.perm == "punch" && placed && cargoNear && guard == row.Guard;
+            row.Result = new { row = name, expect, aim = aim.ToString(), want = want.ToString(), asked, spawned = s.cell.ToString(),
+                spawnedWhere = SL.Where(Map, s.cell), impact = impacted ? impact.ToString() : "none", carried = s.perm, finds = row.Finds,
+                fallbacksAccepted = row.Fallbacks, cargo = cargo.Select(t => t.Position + " " + SL.Where(Map, t.Position)).ToArray(),
+                guardBefore = row.Guard, guardAfter = guard, observed, placed, cargoNear,
+                atImpact = impacted && impact.InBounds(Map) ? impact.GetThingList(Map).Select(t => t.def.defName).ToArray() : new string[0] };
+            Ctx.Event("pod-placement-row", row.Result);
+            foreach (var t in cargo)
+                t.Destroy();
+        });
+    }
+
+    private void CheckRow(string name, string claim, Func<Row, bool> extra = null)
+    {
+        var row = rows.First(r => r.Name == name);
+        Ctx.Check(name + ": " + claim, row.Result != null && row.Ok && (extra == null || extra(row)), row.Result);
+    }
+
+    private static string Finds(Row r) => string.Join("; ", r.Finds ?? new string[0]);
+
+    protected override void Arrange(Context c)
+    {
+        Do(() =>
+        {
+            RF.SetMode("AllFloors");
+            SL.Build(c, false);
+            var gravel = c.Def<TerrainDef>("Gravel");
+            var water = c.Def<TerrainDef>("WaterShallow");
+            foreach (var cell in new[] { Water, Bags, DirectWater, Ordinary, LateFloor, new IntVec3(118, 0, 95) })
+                foreach (var x in GenRadial.RadialCellsAround(cell, 2.9f, true))
+                {
+                    FloorEdgesFixture.Clear(Map, x);
+                    Map.terrainGrid.SetTerrain(x, gravel);
+                    Map.roofGrid.SetRoof(x, null);
+                    Map.fogGrid.Unfog(x);
+                }
+            foreach (var cell in new[] { Water, DirectWater, LateFloor })
+                Map.terrainGrid.SetTerrain(cell, water);
+            RF.Spawn(c, "Sandbags", Bags);
+            FloorEdgesFixture.Clear(Map, Up(UnderPlateau));
+            RF.Spawn(c, "Sandbags", Up(UnderPlateau));
+            Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+            var probes = new[] { Water, Bags, DirectWater, Ordinary, LateFloor, OpenAir, UnderPlateau, Up(UnderPlateau), WallTop }
+                .Select(x => new { cell = x.ToString(), where = SL.Where(Map, x), terrain = x.GetTerrain(Map).defName,
+                    above = x.z + SL.Slot < Map.Size.z ? SL.Where(Map, Up(x)) : "-", roofed = x.Roofed(Map),
+                    walkable = x.Walkable(Map), standable = x.Standable(Map), landing = SL.Landing(Map, x) }).ToArray();
+            c.Event("layout", probes);
+            bool groundOpen(IntVec3 x) => SL.Where(Map, x) == "ground" && SL.Where(Map, Up(x)) == "open-air" && !x.Roofed(Map);
+            c.Check("layout: water and sandbag cells are open-sky ground, walkable, the water standable and the sandbags not",
+                new[] { Water, Bags, DirectWater, LateFloor, Ordinary }.All(groundOpen)
+                && Water.Walkable(Map) && Water.GetTerrain(Map).IsWater && Bags.Walkable(Map) && !Bags.Standable(Map)
+                && SL.Where(Map, OpenAir) == "open-air" && SL.Where(Map, UnderPlateau) == "under-plateau"
+                && SL.Where(Map, Up(UnderPlateau)) == "plateau" && !Up(UnderPlateau).Standable(Map)
+                && SL.Where(Map, WallTop) == "wall-top", probes);
+        });
+
+        // Vanilla's own relaxed choices (DropThingGroupsNear's random fallback: walkable, no thick roof).
+        AddRow("group fallback on shallow water", "caller", Water, Water, m =>
+        {
+            PodPerm.Finds = new Queue<(bool, IntVec3)>(new[] { (false, IntVec3.Invalid) });
+            PodPerm.Fallback = Water;
+            DropPodUtility.DropThingsNear(Water, Map, new[] { PodPerm.Steel(m) }, canRoofPunch: true);
+        });
+        AddRow("group fallback on sandbags", "caller", Bags, Bags, m =>
+        {
+            PodPerm.Finds = new Queue<(bool, IntVec3)>(new[] { (false, IntVec3.Invalid) });
+            PodPerm.Fallback = Bags;
+            DropPodUtility.DropThingsNear(Bags, Map, new[] { PodPerm.Steel(m) }, canRoofPunch: true);
+        });
+        // A direct spawn (mech cluster pawns, sketches, permits and other mods choose their own cells).
+        AddRow("direct pod on shallow water", "caller", DirectWater, DirectWater, m =>
+            DropPodUtility.MakeDropPodAt(DirectWater, Map, PodPerm.Info(m)));
+        // An ordinary group drop with vanilla's own search.
+        AddRow("ordinary group drop", "as-asked", IntVec3.Invalid, IntVec3.Invalid, m =>
+            DropPodUtility.DropThingsNear(Ordinary, Map, new[] { PodPerm.Steel(m) }, canRoofPunch: true));
+        // Controls: geometry still decides.
+        AddRow("direct pod under a blocked plateau cell", "moved", UnderPlateau, Up(UnderPlateau), m =>
+            DropPodUtility.MakeDropPodAt(UnderPlateau, Map, PodPerm.Info(m)));
+        AddRow("direct pod on a wall top", "moved", WallTop, WallTop, m =>
+            DropPodUtility.MakeDropPodAt(WallTop, Map, PodPerm.Info(m)));
+        AddRow("direct pod on open air", "fall-end", OpenAir, new IntVec3(118, 0, 95), m =>
+            DropPodUtility.MakeDropPodAt(OpenAir, Map, PodPerm.Info(m)));
+        AddRow("floor built over a kept cell during the fall", "late-floor", LateFloor, Up(LateFloor), m =>
+            DropPodUtility.MakeDropPodAt(LateFloor, Map, PodPerm.Info(m)),
+            () => SetSky(() =>
+            {
+                foreach (var x in GenRadial.RadialCellsAround(Up(LateFloor), 1.5f, true))
+                    Map.terrainGrid.SetTerrain(x, c.Def<TerrainDef>("Concrete"));
+            }));
+        Do(() => SetSky(() =>
+        {
+            foreach (var x in GenRadial.RadialCellsAround(Up(LateFloor), 1.5f, true))
+                Map.terrainGrid.SetTerrain(x, ABDefOf.AB_OpenAir);
+        }));
+    }
+
+    protected override void Verify(Context c)
+    {
+        CheckRow("group fallback on shallow water", "vanilla's random fallback onto shallow water keeps its cell through impact and release",
+            r => Finds(r) == "punch r16 failed" && r.Fallbacks == 1);
+        CheckRow("group fallback on sandbags", "vanilla's random fallback onto a walkable, non-standable cell keeps its cell",
+            r => Finds(r) == "punch r16 failed" && r.Fallbacks == 1);
+        CheckRow("direct pod on shallow water", "a direct MakeDropPodAt pod keeps its caller's cell on shallow water");
+        CheckRow("ordinary group drop", "an ordinary group drop lands where vanilla's search put it");
+        CheckRow("direct pod under a blocked plateau cell", "a landing moved up to a non-standable plateau cell is replaced by a standable plateau landing");
+        CheckRow("direct pod on a wall top", "a pod aimed at a wall top is moved to a standable landing on the same floor");
+        CheckRow("direct pod on open air", "a pod aimed at open air falls to the end of its column");
+        CheckRow("floor built over a kept cell during the fall", "a kept cell covered during the fall still redirects the pod at impact");
     }
 }
