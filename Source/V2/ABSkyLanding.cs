@@ -717,53 +717,6 @@ namespace AsAboveSoBelow
             result = IntVec3.Invalid;
             return false;
         }
-
-        /// <summary>A standable cell to put a refused skyfaller's contents on: a standable
-        /// landing near the column, any standable landing, or a standable ground-floor cell.
-        /// Never a wall top, which is impassable.</summary>
-        public static bool TryFindDeliveryCell(Map map, ABBandMap bands, IntVec3 c, out IntVec3 result)
-        {
-            IntVec3 r = Resolve(map, bands, c);
-            int band = bands.BandOf(r);
-            bool Ok(IntVec3 x) => x.InBounds(map) && IsLanding(map, bands, x) && x.Standable(map);
-            if (CellFinder.TryFindRandomCellNear(r, map, 8, x => bands.BandOf(x) == band && Ok(x), out result)
-                || CellFinder.TryFindRandomCell(map, Ok, out result))
-            {
-                return true;
-            }
-            return ABBandSafety.TryFindSurfaceCell(map, bands, r, true, out result);
-        }
-
-        /// <summary>
-        /// Takes a refused skyfaller's contents out and puts them near <paramref name="cell"/>,
-        /// as an impact would. A pod's contents are its active transporter, which opens there
-        /// as usual. Anything that cannot be placed is reported and destroyed.
-        /// </summary>
-        public static void DeliverContents(Skyfaller skyfaller, Map map, IntVec3 cell)
-        {
-            ThingOwner inner = skyfaller.innerContainer;
-            if (inner == null)
-            {
-                return;
-            }
-            for (int i = inner.Count - 1; i >= 0; i--)
-            {
-                Thing thing = inner[i];
-                if (!GenPlace.TryPlaceThing(thing, cell, map, ThingPlaceMode.Near))
-                {
-                    Log.Warning(ABLog.Tag + " V2: could not place " + thing.ToStringSafe() + " from "
-                        + skyfaller.def.defName + " near " + cell + "; destroyed.");
-                    if (inner.Contains(thing))
-                    {
-                        inner.Remove(thing);
-                    }
-                    if (!thing.Destroyed)
-                    {
-                        thing.Destroy();
-                    }
-                }
-            }
-        }
     }
 
     /// <summary>G1: `IsGoodDropSpot` and every finder built on it accept only landings.</summary>
@@ -1136,9 +1089,10 @@ namespace AsAboveSoBelow
     /// basement, a gap, open air, under a floor that stops drops), with part of its footprint
     /// off its floor, or with any part of its footprint on or under a wall top, is moved to a
     /// footprint of landings (see `TryResolveLanding`). If none exists on the map it does not
-    /// fall: its contents are placed on a standable cell, as an impact would, and the spawn is
-    /// skipped. Catches unchecked fallbacks, quest and dev spawns, flying animals and mods that
-    /// spawn vanilla skyfallers. Leaving skyfallers, loads and generation are left alone.
+    /// fall yet: ABHeldSkyfallers keeps it whole and unspawned, and spawns it once a footprint
+    /// frees up, and GenSpawn returns it unspawned. Catches unchecked fallbacks, quest and dev
+    /// spawns, flying animals and mods that spawn vanilla skyfallers. Leaving skyfallers, loads
+    /// and generation are left alone.
     /// </summary>
     [HarmonyPatch(typeof(GenSpawn), nameof(GenSpawn.Spawn), new Type[]
     {
@@ -1180,19 +1134,13 @@ namespace AsAboveSoBelow
                     loc = moved;
                     return true;
                 }
-                if (!ABSkyLanding.TryFindDeliveryCell(map, bands, loc, out IntVec3 drop))
+                if (!ABHeldSkyfallers.Of(map).TryHold((Skyfaller)newThing, loc, rot))
                 {
-                    Log.Warning(ABLog.Tag + " V2: no landing or standable cell for " + newThing.def.defName
-                        + " at " + loc + "; spawning where asked.");
+                    Log.Error(ABLog.Tag + " V2: could not hold " + newThing.def.defName + " that fits nowhere; spawning where asked.");
                     return true;
                 }
-                Log.Message(ABLog.Tag + " V2: no landing fits " + newThing.def.defName + " (" + size.x + "x"
-                    + size.z + ") from " + loc + "; it does not fall, its contents are placed near " + drop + ".");
-                ABSkyLanding.DeliverContents((Skyfaller)newThing, map, drop);
-                if (!newThing.Destroyed)
-                {
-                    newThing.Destroy();
-                }
+                Log.Message(ABLog.Tag + " V2: no landing fits " + newThing.def.defName + " (" + size.x + "x" + size.z
+                    + ") aimed at " + loc + "; it is held, with its contents, until a landing frees up.");
                 __result = newThing;
                 return false;
             }

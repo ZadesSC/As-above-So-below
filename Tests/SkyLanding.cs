@@ -41,7 +41,11 @@ using Verse.AI.Group;
 //                                 finder) hit a legal cell nearby and the wall stands; ground, floored rooftop and
 //                                 roof-punch controls land where aimed. Records the impact cell and where pawns came out.
 //                                 2x2 chunks forced with part of the footprint in the gap or on a wall top move whole
-//                                 onto one floor. A skyfaller no floor can hold does not fall; its contents are placed.
+//                                 onto one floor. A skyfaller no floor can hold does not fall and is held intact.
+//   aasb.sky-landing.held         Issue #163: a 5x3 crashing shuttle with a colonist and steel, aimed at a wall top while
+//                                 parked shuttles block every 5x3 footprint of landings, is held intact; freeing one
+//                                 footprint lands it there exactly once. A second one is held through the save and reload
+//                                 and lands after it.
 //   aasb.sky-landing.incidents    Real meteorite, ship chunk, resource pod and random-drop raid incidents: every skyfaller
 //                                 lands on a landing. One meteorite on the plateau (media).
 //   aasb.sky-landing.ground-only  "Ground floor only": every finder and every re-base answers the ground floor.
@@ -904,9 +908,8 @@ public sealed class SkyLandingWallTopScenario : SkyLandingCase
     private Skyfaller noFitFaller;
     private bool noFitThrew;
     private string noFitError;
-    private bool noFitPawnPlaced;
+    private bool noFitHeld;
     private int noFitSteelBefore, noFitSteelAfter;
-    private string noFitPawnAt;
 
     public override string Id => "aasb.sky-landing.wall-top";
     public override string Intent => "A bare wall top stops drops, is never a drop target, and pods or skyfallers forced at it or the wall below land on a legal cell nearby";
@@ -1119,17 +1122,14 @@ public sealed class SkyLandingWallTopScenario : SkyLandingCase
                 noFitThrew = true;
                 noFitError = e.ToString();
             }
-            // Read at once: the colonist may walk off later, and the steel may merge into a stack already there.
-            noFitPawnPlaced = Placed(noFitPawn);
-            noFitPawnAt = noFitPawn.Spawned ? SL.Recorder.Hit.At(noFitPawn, noFitPawn.Position, Map).ToString() : "not spawned";
+            noFitHeld = ABHeldSkyfallers.Of(Map).Held.Contains(noFitFaller);
             noFitSteelAfter = SteelOnMap();
             c.Event("no-fit-skyfaller", new
             {
                 steelBefore = noFitSteelBefore, steelAfter = noFitSteelAfter,
                 threw = noFitThrew, error = noFitError, result = noFitResult?.ToString(), resultSpawned = noFitResult?.Spawned,
-                fallerSpawned = noFitFaller.Spawned, fallerDestroyed = noFitFaller.Destroyed, fallerAt = noFitFaller.Position.ToString(),
-                pawn = noFitPawn.Spawned ? SL.Recorder.Hit.At(noFitPawn, noFitPawn.Position, Map).ToString() : "not spawned",
-                steel = noFitSteel.Spawned ? SL.Recorder.Hit.At(noFitSteel, noFitSteel.Position, Map).ToString() : "not spawned",
+                fallerSpawned = noFitFaller.Spawned, fallerDestroyed = noFitFaller.Destroyed, held = noFitHeld,
+                contents = noFitFaller.innerContainer.Select(t => t.ToString()).ToArray(),
             });
         });
         UntilLanded("the forced chunks land", 3000);
@@ -1195,14 +1195,21 @@ public sealed class SkyLandingWallTopScenario : SkyLandingCase
             && ChunkNear(chunks[0], GapEdge) && ChunkNear(chunks[1], WallTopCorner),
             chunks.Select(h => h?.ToString() ?? "no impact").ToArray());
 
-        c.Check("with no footprint anywhere, a forced skyfaller does not fall: GenSpawn returns it unspawned, no null and no exception",
-            !noFitThrew && noFitResult == noFitFaller && !noFitFaller.Spawned && noFitFaller.Destroyed
-            && noFitFaller.innerContainer.Count == 0 && Rec.ImpactOf(noFitFaller) == null,
+        var holder = ABHeldSkyfallers.Of(Map);
+        c.Check("with no footprint anywhere, a forced skyfaller does not fall: GenSpawn returns it unspawned and intact, no null and no exception",
+            !noFitThrew && noFitResult == noFitFaller && noFitHeld && !noFitFaller.Spawned && !noFitFaller.Destroyed
+            && Rec.ImpactOf(noFitFaller) == null,
             new { noFitThrew, noFitError, result = noFitResult?.ToString(), spawned = noFitFaller?.Spawned,
-                destroyed = noFitFaller?.Destroyed, left = noFitFaller?.innerContainer.Count });
-        c.Check("its colonist was put on a standable landing, never a wall top or the wall under it, and all 30 steel reached the map",
-            noFitPawnPlaced && !noFitPawn.Dead && noFitSteelAfter - noFitSteelBefore == 30,
-            new { pawn = noFitPawnAt, dead = noFitPawn.Dead, noFitSteelBefore, noFitSteelAfter });
+                destroyed = noFitFaller?.Destroyed, noFitHeld });
+        c.Check("it is still held at the end, with its colonist alive inside and its 30 steel, none of which reached the map",
+            holder.Held.Contains(noFitFaller) && noFitFaller.innerContainer.Contains(noFitPawn) && !noFitPawn.Spawned
+            && !noFitPawn.Dead && !noFitPawn.Destroyed && noFitFaller.innerContainer.Contains(noFitSteel) && noFitSteel.stackCount == 30
+            && noFitSteelAfter == noFitSteelBefore && SteelOnMap() == noFitSteelAfter,
+            new { held = holder.Held.Select(h => h.ToString()).ToArray(), contents = noFitFaller.innerContainer.Select(t => t.ToString()).ToArray(),
+                noFitSteelBefore, noFitSteelAfter, now = SteelOnMap() });
+        // Its def is a test copy that is not registered, so it cannot be saved: discard it before the runner's reload.
+        holder.GetDirectlyHeldThings().Remove(noFitFaller);
+        noFitFaller.Destroy();
         c.Check("the walls are still standing and undamaged at the end",
             wallHp.All(kv => kv.Key.GetEdifice(Map)?.def.defName == "Wall" && kv.Key.GetEdifice(Map).HitPoints == kv.Value),
             wallHp.Select(kv => kv.Key + " " + kv.Key.GetEdifice(Map)?.def.defName + " " + kv.Key.GetEdifice(Map)?.HitPoints).ToArray());
@@ -1213,16 +1220,248 @@ public sealed class SkyLandingWallTopScenario : SkyLandingCase
 
     private int SteelOnMap() => Map.listerThings.ThingsOfDef(ThingDefOf.Steel).Where(t => t.Spawned).Sum(t => t.stackCount);
 
-    private bool Placed(Thing t)
-    {
-        var bands = SL.Bands(Map);
-        return t != null && t.Spawned && t.Map == Map && t.Position.Standable(Map)
-            && t.Position.GetTerrain(Map) != ABDefOf.AB_WallTop && !bands.InGutter(t.Position)
-            && (ABSkyLanding.IsLanding(Map, bands, t.Position) || bands.BandOf(t.Position) == bands.surfaceBand);
-    }
-
     // Moved to the near search around the aimed column (radius 8), or the nearest ground cell when that is closer.
     private static bool ChunkNear(SL.Recorder.Hit h, IntVec3 aim) => h != null && SL2.ColumnDistance(h.cell, aim) <= 16;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+public sealed class SkyLandingHeldScenario : SkyLandingCase
+{
+    // Aimed at the room's west wall top. Parked crashed shuttles (5x3, preventSkyfallersLandingOn) block every 5x3
+    // footprint of landings on the map, so the backstop has nowhere to move it.
+    private static readonly IntVec3 WallTop = new IntVec3(122, 0, 149);
+    // Blockers touching this rect are removed after the reload to free a landing.
+    private static readonly CellRect FreeArea = CellRect.FromLimits(96, 92, 104, 100);
+    private static readonly IntVec2 Size = new IntVec2(5, 3);
+
+    private static readonly MethodInfo FitsMethod = AccessTools.Method(typeof(ABSkyLanding), "FootprintFits");
+
+    private Skyfaller faller;
+    private Thing result;
+    private bool threw;
+    private string error;
+    private int steelBefore, crashedBefore, blockers, startTick;
+    private string pawnId, steelId, fallerId;
+    // After the reload.
+    private int impactsFrom, spawnsFrom, steelAfterReload, crashedAfterReload;
+    private List<IntVec3> freedRoots;
+
+    public override string Id => "aasb.sky-landing.held";
+    public override string Intent => "A skyfaller that fits nowhere is held intact through a save and reload, and lands once when a landing frees up";
+    public override string[] RequiredDefs => base.RequiredDefs.Concat(new[] { "ShuttleCrashing", "ShuttleCrashed" }).ToArray();
+
+    private bool Fits(IntVec3 x) =>
+        (bool)FitsMethod.Invoke(null, new object[] { Map, SL.Bands(Map), x, Rot4.North, Size, false });
+
+    private List<IntVec3> FittingRoots() => Map.AllCells.Where(Fits).ToList();
+
+    private int SteelOnMap() => Map.listerThings.ThingsOfDef(ThingDefOf.Steel).Where(t => t.Spawned).Sum(t => t.stackCount);
+
+    // Spawned steel plus steel a pawn on the map carries or keeps: a colonist may haul it right after landing.
+    private int SteelWithPawns() => SteelOnMap() + Map.mapPawns.AllPawnsSpawned.Sum(p =>
+        (p.carryTracker?.CarriedThing?.def == ThingDefOf.Steel ? p.carryTracker.CarriedThing.stackCount : 0)
+        + (p.inventory?.innerContainer.Where(t => t.def == ThingDefOf.Steel).Sum(t => t.stackCount) ?? 0));
+
+    private int Crashed() => Map.listerThings.ThingsOfDef(ThingDefOf.ShuttleCrashed).Count(t => t.Spawned);
+
+    // With rock allowed, the shuttle replaces the fixture's granite seal, which the backstop's second pass would
+    // otherwise land on.
+    private bool Clean(CellRect r, int band, bool rock)
+    {
+        var bands = SL.Bands(Map);
+        return r.Cells.All(x => x.InBounds(Map) && !bands.InGutter(x) && bands.BandOf(x) == band
+            && x.GetTerrain(Map) != ABDefOf.AB_OpenAir && x.GetTerrain(Map) != ABDefOf.AB_WallTop
+            && (x.GetEdifice(Map) == null || rock && x.GetEdifice(Map).def.building?.isNaturalRock == true)
+            && x.GetFirstPawn(Map) == null);
+    }
+
+    /// <summary>Park crashed shuttles until no 5x3 footprint of landings is free. Each one goes on the free footprint
+    /// itself, or overlapping it where that would wipe a building or meet a pawn, or over natural rock.</summary>
+    private int BlockEverything(Context c)
+    {
+        var bands = SL.Bands(Map);
+        int placed = 0;
+        var stuck = new List<string>();
+        foreach (var x in Map.AllCells.OrderBy(x => x.z).ThenBy(x => x.x).ToList())
+        {
+            if (!Fits(x))
+                continue;
+            CellRect window = GenAdj.OccupiedRect(x, Rot4.North, Size);
+            int band = bands.BandOf(x);
+            IntVec3 at = IntVec3.Invalid;
+            for (int pass = 0; pass < 2 && !at.IsValid; pass++)
+            for (int d = 0; d <= 6 && !at.IsValid; d++)
+                for (int dx = -d; dx <= d && !at.IsValid; dx++)
+                    for (int dz = -d; dz <= d && !at.IsValid; dz++)
+                    {
+                        if (Math.Max(Math.Abs(dx), Math.Abs(dz)) != d)
+                            continue;
+                        var p = x + new IntVec3(dx, 0, dz);
+                        CellRect r = GenAdj.OccupiedRect(p, Rot4.North, Size);
+                        if (r.Overlaps(window) && Clean(r, band, pass == 1))
+                            at = p;
+                    }
+            if (!at.IsValid)
+            {
+                if (stuck.Count < 20)
+                    stuck.Add(x.ToString());
+                continue;
+            }
+            GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.ShuttleCrashed), at, Map, Rot4.North);
+            placed++;
+        }
+        c.Event("blockers", new { placed, stuck });
+        return placed;
+    }
+
+    protected override void Arrange(Context c)
+    {
+        Do(() =>
+        {
+            RF.SetMode("AllFloors");
+            SL.Build(c);
+            // In the basement room, where nothing can land, so no blocker is parked on it.
+            Colonist(SL.BasementRoom.CenterCell);
+            var bands = SL.Bands(Map);
+            c.Check("fixture: the aim is a bare wall top, which nothing can fall to",
+                WallTop.GetTerrain(Map) == ABDefOf.AB_WallTop && ABSkyLanding.CannotFallTo(Map, bands, WallTop));
+            int before = FittingRoots().Count;
+            var sw = Stopwatch.StartNew();
+            blockers = BlockEverything(c);
+            sw.Stop();
+            var left = FittingRoots();
+            c.Event("map-blocked", new { fittingBefore = before, blockers, fittingAfter = left.Count, ms = sw.ElapsedMilliseconds,
+                left = left.Take(10).Select(x => x.ToString()).ToArray() });
+            c.Check("fixture: parked crashed shuttles leave no 5x3 footprint of landings anywhere on the map",
+                before > 0 && blockers > 0 && left.Count == 0, new { before, blockers, left = left.Take(10).Select(x => x.ToString()).ToArray() });
+            sw.Restart();
+            bool found = ABSkyLanding.TryResolveLanding(Map, bands, WallTop, Rot4.North, Size, out IntVec3 none);
+            sw.Stop();
+            c.Event("no-fit-search", new { found, none = none.ToString(), ms = sw.Elapsed.TotalMilliseconds });
+            c.Check("fixture: the backstop's search finds no landing for a 5x3 skyfaller", !found, new { none = none.ToString() });
+
+            var pawn = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+                forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+            pawn.relations?.ClearAllRelations();
+            Track(pawn);
+            var steel = ThingMaker.MakeThing(ThingDefOf.Steel);
+            steel.stackCount = 30;
+            // A crashing shuttle with a passenger and cargo. Contents come out last first: the crashed shuttle is last
+            // so it is placed first, as an impassable building would wipe steel already lying under it.
+            faller = SkyfallerMaker.MakeSkyfaller(ThingDefOf.ShuttleCrashing,
+                new Thing[] { pawn, steel, ThingMaker.MakeThing(ThingDefOf.ShuttleCrashed) });
+            pawnId = pawn.GetUniqueLoadID();
+            steelId = steel.GetUniqueLoadID();
+            fallerId = faller.GetUniqueLoadID();
+            steelBefore = SteelOnMap();
+            crashedBefore = Crashed();
+            startTick = Find.TickManager.TicksGame;
+            try
+            {
+                result = GenSpawn.Spawn(faller, WallTop, Map);
+            }
+            catch (Exception e)
+            {
+                threw = true;
+                error = e.ToString();
+            }
+            c.Event("held", new { threw, error, result = result?.ToString(), spawned = faller.Spawned, destroyed = faller.Destroyed,
+                held = ABHeldSkyfallers.Of(Map).Held.Select(h => h.ToString()).ToArray(),
+                contents = faller.innerContainer.Select(t => t.ToString()).ToArray() });
+        });
+        // At least two retries while everything is blocked.
+        Until("two retries pass", () => Find.TickManager.TicksGame >= startTick + 2 * ABHeldSkyfallers.RetryInterval + 10, 20000);
+        View(WallTop, 40f);
+        Shot("held-blocked");
+    }
+
+    protected override void Verify(Context c)
+    {
+        var holder = ABHeldSkyfallers.Of(Map);
+        c.Check("the skyfaller that fits nowhere is not spawned: GenSpawn returned it unspawned and undestroyed, with no exception",
+            !threw && result == faller && !faller.Spawned && !faller.Destroyed, new { threw, error, result = result?.ToString() });
+        c.Check("after two retries it is still held, unspawned, with the crashed shuttle, the colonist (alive) and 30 steel inside",
+            holder.Held.Count == 1 && holder.Held[0] == faller && !faller.Spawned && faller.innerContainer.Count == 3
+            && faller.innerContainer.Any(t => t is Pawn p && p.GetUniqueLoadID() == pawnId && !p.Dead && !p.Spawned)
+            && faller.innerContainer.Any(t => t.GetUniqueLoadID() == steelId && t.stackCount == 30)
+            && faller.innerContainer.Any(t => t.def == ThingDefOf.ShuttleCrashed),
+            new { held = holder.Held.Select(h => h.ToString()).ToArray(), contents = faller.innerContainer.Select(t => t.ToString()).ToArray() });
+        var pawn = faller.innerContainer.OfType<Pawn>().FirstOrDefault();
+        c.Check("the held colonist is on the map (MapHeld, among the map's unspawned pawns) and not a world pawn",
+            pawn != null && pawn.MapHeld == Map && !pawn.IsWorldPawn() && Map.mapPawns.AllPawnsUnspawned.Contains(pawn),
+            new { mapHeld = pawn?.MapHeld?.ToString(), world = pawn?.IsWorldPawn() });
+        var spawned = Rec.Spawns.Where(s => s.def == "ShuttleCrashing").Select(s => new { s.cell, spawned = s.thing.Spawned, landing = Rec.LandingAtSpawn.TryGetValue(s.thing, out bool l) && l }).ToList();
+        c.Check("nothing fell: no shuttle skyfaller was spawned on the map, nothing hit, no steel or crashed shuttle appeared",
+            spawned.All(s => !s.spawned) && !Rec.Impacts.Any(h => h.def == "ShuttleCrashing")
+            && SteelOnMap() == steelBefore && Crashed() == crashedBefore,
+            new { spawned = spawned.Select(s => s.ToString()).ToArray(), steel = SteelOnMap(), steelBefore, crashed = Crashed(), crashedBefore });
+    }
+
+    public override void AfterReload(Context c)
+    {
+        var holder = ABHeldSkyfallers.Of(Map);
+        var held = holder.Held.ToList();
+        var f = held.FirstOrDefault();
+        c.Check("after the reload the same skyfaller is held, aimed at the wall top, with the same colonist (alive) and 30 steel",
+            held.Count == 1 && f.GetUniqueLoadID() == fallerId && !f.Spawned && f.Position == WallTop
+            && f.innerContainer.Any(t => t is Pawn p && p.GetUniqueLoadID() == pawnId && !p.Dead && p.MapHeld == Map && !p.IsWorldPawn())
+            && f.innerContainer.Any(t => t.GetUniqueLoadID() == steelId && t.stackCount == 30)
+            && f.innerContainer.Any(t => t.def == ThingDefOf.ShuttleCrashed),
+            new { held = held.Select(h => h.GetUniqueLoadID() + " at " + h.Position).ToArray(),
+                contents = f?.innerContainer.Select(t => t.GetUniqueLoadID() + " x" + t.stackCount).ToArray() });
+        steelAfterReload = SteelWithPawns();
+        crashedAfterReload = Crashed();
+        impactsFrom = Rec.Impacts.Count;
+        spawnsFrom = Rec.Spawns.Count;
+
+        // Free a landing: remove the blockers that touch the free area.
+        var removed = Map.listerThings.ThingsOfDef(ThingDefOf.ShuttleCrashed).Where(t => t.Spawned && t.OccupiedRect().Overlaps(FreeArea)).ToList();
+        var removedRects = removed.Select(t => t.OccupiedRect()).ToList();
+        foreach (var t in removed)
+            t.Destroy(DestroyMode.Vanish);
+        freedRoots = FittingRoots();
+        var blockerIds = new HashSet<string>(Map.listerThings.ThingsOfDef(ThingDefOf.ShuttleCrashed).Where(t => t.Spawned).Select(t => t.GetUniqueLoadID()));
+        var bands = SL.Bands(Map);
+        c.Event("freed", new { removed = removed.Count, roots = freedRoots.Select(x => x.ToString()).ToArray() });
+        c.Check("fixture: removing the blockers in the free area opens 5x3 footprints there and nowhere else",
+            removed.Count > 0 && freedRoots.Count > 0 && freedRoots.All(x => bands.BandOf(x) == bands.surfaceBand
+                && removedRects.Any(r => GenAdj.OccupiedRect(x, Rot4.North, Size).Overlaps(r))),
+            new { removed = removed.Count, roots = freedRoots.Count });
+
+        int start = Find.TickManager.TicksGame;
+        c.Wait(() => holder.Held.Count == 0 && Rec.Impacts.Count > impactsFrom, ABHeldSkyfallers.RetryInterval + 1500, 300, "the held skyfaller lands");
+        int landedTick = Find.TickManager.TicksGame;
+        // Contents come out in the impact's tick: count them before the colonist hauls anything.
+        int steelLanded = SteelWithPawns();
+        var crashedNow = Map.listerThings.ThingsOfDef(ThingDefOf.ShuttleCrashed).Where(t => t.Spawned).ToList();
+        var newCrashed = crashedNow.Where(t => !blockerIds.Contains(t.GetUniqueLoadID())).Select(t => t.Position.ToString()).ToList();
+        var lostBlockers = blockerIds.Count(id => !crashedNow.Any(t => t.GetUniqueLoadID() == id));
+        // Two more retry intervals: nothing else may fall.
+        c.Wait(() => Find.TickManager.TicksGame >= landedTick + 2 * ABHeldSkyfallers.RetryInterval, 2 * ABHeldSkyfallers.RetryInterval + 100, 300, "settle after landing");
+
+        var impacts = Rec.Impacts.Skip(impactsFrom).Where(h => h.def == "ShuttleCrashing").ToList();
+        var spawns = Rec.Spawns.Skip(spawnsFrom).Where(s => s.def == "ShuttleCrashing").ToList();
+        var hit = impacts.FirstOrDefault();
+        c.Event("landed", new { ticks = landedTick - start, impacts = impacts.Select(h => h.ToString()).ToArray(),
+            spawns = spawns.Select(s => s.cell + " " + SL.Where(Map, s.cell)).ToArray() });
+        c.Check("it was spawned once and hit once, within a retry interval and its fall",
+            impacts.Count == 1 && spawns.Count == 1 && landedTick - start <= ABHeldSkyfallers.RetryInterval + 400,
+            new { impacts = impacts.Count, spawns = spawns.Count, ticks = landedTick - start });
+        c.Check("it hit a freed 5x3 footprint of ground-floor landings, never a wall top",
+            hit != null && freedRoots.Contains(hit.cell) && !hit.OnWallTop
+            && GenAdj.OccupiedRect(hit.cell, Rot4.North, Size).Cells.All(x => ABSkyLanding.IsLanding(Map, bands, x) && bands.BandOf(x) == bands.surfaceBand),
+            hit?.ToString());
+        var pawn = Map.mapPawns.AllPawnsSpawned.FirstOrDefault(p => p.GetUniqueLoadID() == pawnId);
+        c.Check("its colonist came out alive on a standable cell of the ground floor, not a wall top",
+            pawn != null && !pawn.Dead && pawn.Position.Standable(Map) && pawn.Position.GetTerrain(Map) != ABDefOf.AB_WallTop
+            && bands.BandOf(pawn.Position) == bands.surfaceBand,
+            pawn == null ? "not spawned" : SL.Recorder.Hit.At(pawn, pawn.Position, Map).ToString());
+        c.Check("its 30 steel and its crashed shuttle reached the map, once",
+            steelLanded - steelAfterReload == 30 && newCrashed.Count == 1,
+            new { steelLanded, steelAfterReload, newCrashed, lostBlockers, steelLater = SteelWithPawns(), crashedLater = Crashed(), crashedAfterReload });
+        c.Check("nothing is held any more", holder.Held.Count == 0);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
