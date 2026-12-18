@@ -69,6 +69,11 @@ using Verse.AI.Group;
 //                                 water or dry ground during the fall, or there before the spawn, moves the pod; a two-cell
 //                                 floor whose spare cell only takes the cargo by stacking keeps it. Spawn and impact cells,
 //                                 the cargo stack itself and the map's steel total after release, and the air guard's counts.
+//   aasb.sky-landing.pod-cargo  Room for the cargo on a landing the mod picks: two separate stacks share one partial
+//                                 stack's room, a new stack takes a later one, 75 + 20 next to a stack of 35 with and without
+//                                 a spare cell. With no landing that takes the cargo, a late redirect and a landing moved up
+//                                 at spawn hold the pod intact in the air (through the final save and reload) until room
+//                                 appears, then release it once and whole.
 //
 // Map: FloorEdgesFixture, 192 x 192, three floors of 62 rows in 64-row slots. Floor 0 (z 0..61) is the basement, floor 1
 // (z 64..125) the ground floor, floor 2 (z 128..189) the sky. Gaps are rows 62-63, 126-127 and 190-191.
@@ -6027,5 +6032,389 @@ public sealed class SkyLandingPodPlacementScenario : SkyLandingCase
         CheckRow("one-cell floor built over dry ground during the fall", "the same over dry ground");
         CheckRow("pod moved up to a one-cell floor at spawn", "a landing moved up to a one-cell floor is replaced; the cargo arrives once, whole");
         CheckRow("two-cell floor with a steel stack built during the fall", "a floor whose spare slot takes the cargo only by stacking keeps the pod; the cargo merges once");
+    }
+}
+
+/// <summary>
+/// The cargo check on a landing the mod picks, through real pods and vanilla release. Shared stack room counts once
+/// (two separate stacks against one partial stack), a new stack's room takes a later compatible stack, and the normal
+/// full-plus-remainder layout keeps a floor that takes it. With no landing anywhere that takes the cargo, a late
+/// redirect and a landing moved up at spawn both hold the pod in the air, intact, until room appears, then release it
+/// once and whole. The held pod at spawn goes through the final save and reload.
+/// </summary>
+public sealed class SkyLandingPodCargoScenario : SkyLandingCase
+{
+    public override string Id => "aasb.sky-landing.pod-cargo";
+    public override string Intent =>
+        "A landing the mod picks takes all the pod's cargo, or the pod waits in the air until one does";
+
+    private static readonly IntVec3 Aim = new IntVec3(114, 0, 105);
+    private static readonly IntVec3 Upper = Aim + new IntVec3(0, 0, SL.Slot);
+    private static SkyLandingPodCargoScenario current;
+    private Harmony hooks;
+    private Type descent;
+
+    private string row;
+    private Thing[] cargo = new Thing[0];
+    private readonly List<string> lost = new List<string>();
+    private readonly List<int> fitTicks = new List<int>();
+    private readonly List<(int tick, double ms, string result)> searches = new List<(int, double, string)>();
+    private readonly List<Thing> made = new List<Thing>();
+    private readonly List<IntVec3> floor = new List<IntVec3>();
+    private DropPodIncoming pod;
+    private ActiveTransporter receiver;
+    private IntVec3 spawnedAt, impact;
+    private int before, placements;
+    private string guard;
+    // The pod held at the end of the steps, for the reload.
+    private string heldPod, heldCargo;
+    private int heldTicks;
+
+    public override void Setup(Context c)
+    {
+        base.Setup(c);
+        descent = AccessTools.TypeByName("AsAboveSoBelow.ABPodDescent");
+        hooks = new Harmony("aasb.test.pod-cargo." + Id);
+        hooks.Patch(AccessTools.Method(descent, "CargoFits"),
+            postfix: new HarmonyMethod(typeof(SkyLandingPodCargoScenario), nameof(FitPostfix)));
+        hooks.Patch(AccessTools.Method(descent, "FindOpenLanding"),
+            prefix: new HarmonyMethod(typeof(SkyLandingPodCargoScenario), nameof(SearchPrefix)),
+            postfix: new HarmonyMethod(typeof(SkyLandingPodCargoScenario), nameof(SearchPostfix)));
+        hooks.Patch(AccessTools.Method(typeof(Skyfaller), "Impact"),
+            prefix: new HarmonyMethod(typeof(SkyLandingPodCargoScenario), nameof(ImpactPrefix)) { priority = Priority.First });
+        hooks.Patch(typeof(GenPlace).GetMethods().Single(m => m.Name == nameof(GenPlace.TryPlaceThing)
+                && m.GetParameters().Any(p => p.IsOut)),
+            postfix: new HarmonyMethod(typeof(SkyLandingPodCargoScenario), nameof(PlacedPostfix)) { priority = Priority.Last });
+        hooks.Patch(AccessTools.Method(typeof(Thing), nameof(Thing.Destroy)),
+            prefix: new HarmonyMethod(typeof(SkyLandingPodCargoScenario), nameof(DestroyPrefix)) { priority = Priority.First });
+        current = this;
+    }
+
+    public override void Teardown(Context c)
+    {
+        current = null;
+        hooks?.UnpatchAll(hooks.Id);
+        base.Teardown(c);
+    }
+
+    private static void FitPostfix(ActiveTransporter transporter)
+    {
+        if (current?.row != null && transporter != null && transporter == current.receiver)
+            current.fitTicks.Add(Find.TickManager.TicksGame);
+    }
+
+    private static void SearchPrefix(out long __state) => __state = Stopwatch.GetTimestamp();
+
+    private static void SearchPostfix(ActiveTransporter transporter, IntVec3 __result, long __state)
+    {
+        if (current?.row == null || transporter == null || transporter != current.receiver)
+            return;
+        double ms = (Stopwatch.GetTimestamp() - __state) * 1000.0 / Stopwatch.Frequency;
+        current.searches.Add((Find.TickManager.TicksGame, ms, __result.ToString()));
+    }
+
+    private static void ImpactPrefix(Skyfaller __instance)
+    {
+        if (current != null && __instance == current.pod)
+            current.impact = __instance.Position;
+    }
+
+    private static void PlacedPostfix(Thing thing)
+    {
+        if (current != null && current.cargo.Contains(thing))
+            current.placements++;
+    }
+
+    // Cargo destroyed with items left is lost; a stack absorbed into another is destroyed empty.
+    private static void DestroyPrefix(Thing __instance)
+    {
+        if (current != null && current.cargo.Contains(__instance) && __instance.stackCount > 0)
+            current.lost.Add(__instance.ThingID + " x" + __instance.stackCount);
+    }
+
+    private int Total => Map.listerThings.ThingsOfDef(ThingDefOf.Steel).Where(t => t.Spawned).Sum(t => t.stackCount);
+
+    private object Flight(DropPodIncoming p)
+    {
+        var table = AccessTools.Field(descent, "flights").GetValue(null);
+        var args = new object[] { p, null };
+        return (bool)table.GetType().GetMethod("TryGetValue").Invoke(table, args) ? args[1] : null;
+    }
+
+    private bool? Picked(DropPodIncoming p)
+    {
+        var f = Flight(p);
+        return f == null ? (bool?)null : (bool)AccessTools.Field(f.GetType(), "picked").GetValue(f);
+    }
+
+    private static object State(Thing t) => t == null ? null : new
+    {
+        id = t.ThingID, t.stackCount, t.Spawned, t.Destroyed, pos = t.Spawned ? t.Position.ToString() : "-",
+        owner = t.holdingOwner?.Owner?.GetType().Name
+    };
+
+    private void Emit(string phase, object detail = null) => Ctx.Event("pod-cargo", new
+    {
+        row, phase, tick = Find.TickManager.TicksGame, pod = State(pod), cargo = cargo.Select(State).ToArray(),
+        total = Total, lost = lost.ToArray(), fits = fitTicks.Count,
+        searches = searches.Select(s => new { s.tick, s.ms, s.result }).ToArray(), detail
+    });
+
+    private void Floor(IEnumerable<IntVec3> cells, TerrainDef terrain)
+    {
+        var sync = AccessTools.Field(AccessTools.TypeByName("AsAboveSoBelow.ABSkySync"), "Suspended");
+        var prior = sync.GetValue(null);
+        sync.SetValue(null, true);
+        try
+        {
+            foreach (var x in cells)
+                Map.terrainGrid.SetTerrain(x, terrain);
+        }
+        finally
+        {
+            sync.SetValue(null, prior);
+        }
+    }
+
+    private Thing Put(ThingDef def, int count, IntVec3 at)
+    {
+        var t = ThingMaker.MakeThing(def);
+        t.stackCount = count;
+        t = GenSpawn.Spawn(t, at, Map);
+        made.Add(t);
+        return t;
+    }
+
+    private void Retire()
+    {
+        foreach (var t in made.Concat(cargo).Where(t => t.Spawned).ToList())
+            t.Destroy();
+        made.Clear();
+        Floor(floor, ABDefOf.AB_OpenAir);
+        floor.Clear();
+        row = null;
+    }
+
+    /// <summary>Start a pod at the caller's water cell with these separate steel stacks (merging as TryAdd does when
+    /// <paramref name="merge"/>). The pod keeps its caller's cell at spawn unless a floor is already above it.</summary>
+    private void Launch(string name, int[] counts, bool merge)
+    {
+        row = name;
+        lost.Clear();
+        fitTicks.Clear();
+        searches.Clear();
+        placements = 0;
+        impact = IntVec3.Invalid;
+        var info = new ActiveTransporterInfo();
+        foreach (int n in counts)
+        {
+            var t = ThingMaker.MakeThing(ThingDefOf.Steel);
+            t.stackCount = n;
+            info.innerContainer.TryAdd(t, merge);
+        }
+        cargo = info.innerContainer.ToArray();
+        guard = PodPerm.GuardCounts();
+        before = Total;
+        DropPodUtility.MakeDropPodAt(Aim, Map, info);
+        pod = (DropPodIncoming)Rec.Spawns.Last().thing;
+        receiver = (ActiveTransporter)pod.innerContainer.Single();
+        spawnedAt = pod.Position;
+        Emit("spawn", new { counts, merge, layout = cargo.Select(t => t.stackCount).ToArray(), spawned = spawnedAt.ToString(),
+            picked = Picked(pod), pod.ticksToImpact });
+    }
+
+    private bool Released() => receiver != null && receiver.Destroyed && !pod.Spawned;
+
+    /// <summary>A floor of <paramref name="cells"/> built during the fall, with steel stacks of the given sizes on some of
+    /// them. Expect "kept" (impact on Upper) or "off" (impact elsewhere); either way every unit arrives.</summary>
+    private void Shared(string name, int[] counts, bool merge, IntVec3[] cells, (IntVec3 at, int n)[] stacks, bool kept,
+        Func<int> after)
+    {
+        Thing[] existing = null;
+        Do(() =>
+        {
+            Launch(name, counts, merge);
+            Ctx.Check(name + ": the pod keeps its caller's cell at spawn", spawnedAt == Aim && Picked(pod) == false
+                && pod.ticksToImpact > 30, new { spawned = spawnedAt.ToString(), picked = Picked(pod) });
+            floor.AddRange(cells);
+            Floor(cells, Ctx.Def<TerrainDef>("Concrete"));
+            existing = stacks.Select(s => Put(ThingDefOf.Steel, s.n, s.at)).ToArray();
+            before = Total;
+            Emit("floor", new { cells = cells.Select(x => x.ToString()).ToArray(),
+                stacks = existing.Select(State).ToArray() });
+        });
+        Until(name + ": pod released", Released, 2600);
+        Do(() =>
+        {
+            int delta = Total - before;
+            int sum = counts.Sum();
+            bool whole = cargo.All(t => t.Spawned || t.Destroyed && t.stackCount == 0);
+            int partial = existing.Length > 0 ? existing.Max(t => t.Spawned ? t.stackCount : -1) : -1;
+            Emit("released", new { impact = impact.ToString(), delta, sum, placements, whole,
+                existing = existing.Select(State).ToArray(), guardBefore = guard, guardAfter = PodPerm.GuardCounts() });
+            Ctx.Check(name + (kept ? ": the pod keeps the floor and every unit arrives" : ": the pod lands elsewhere and every unit arrives"),
+                impact.IsValid && (impact == Upper) == kept && delta == sum && lost.Count == 0 && whole
+                && placements == cargo.Length && partial == after() && PodPerm.GuardCounts() == guard,
+                new { impact = impact.ToString(), delta, sum, lost, partial, want = after(), placements });
+        });
+        Do(Retire);
+    }
+
+    protected override void Arrange(Context c)
+    {
+        var east = Upper + IntVec3.East;
+        var west = Upper + IntVec3.West;
+        Do(() =>
+        {
+            RF.SetMode("AllFloors");
+            SL.Build(c, false);
+            foreach (var x in GenRadial.RadialCellsAround(Aim, 2.9f, true))
+            {
+                FloorEdgesFixture.Clear(Map, x);
+                Map.terrainGrid.SetTerrain(x, c.Def<TerrainDef>("Gravel"));
+                Map.roofGrid.SetRoof(x, null);
+                Map.fogGrid.Unfog(x);
+            }
+            Map.terrainGrid.SetTerrain(Aim, c.Def<TerrainDef>("WaterShallow"));
+            Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+            c.Check("layout: shallow water on open-sky ground, open air above, a one-slot cell either side up there",
+                SL.Where(Map, Aim) == "ground" && Aim.GetTerrain(Map).IsWater && !Aim.Roofed(Map)
+                && new[] { Upper, east, west }.All(x => SL.Where(Map, x) == "open-air" && x.GetMaxItemsAllowedInCell(Map) == 1),
+                new { aim = SL.Where(Map, Aim), upper = SL.Where(Map, Upper) });
+        });
+
+        // The pod takes Upper; the stack of 35 on the east cell has 40 room for both stacks together, not 40 each.
+        Shared("two separate 30 stacks and a floor stack of 35", new[] { 30, 30 }, false, new[] { Upper, east },
+            new[] { (east, 35) }, false, () => 35);
+        // Control: 20 and 20 fill the same room exactly.
+        Shared("two separate 20 stacks fill a floor stack of 35", new[] { 20, 20 }, false, new[] { Upper, east },
+            new[] { (east, 35) }, true, () => 75);
+        // A new stack's room takes a later compatible stack: 30 and 30 share the one empty slot.
+        Shared("two separate 30 stacks share one empty slot", new[] { 30, 30 }, false, new[] { Upper, east },
+            new (IntVec3, int)[0], true, () => -1);
+        // The normal layout of 95 (75 and 20): no room next to a stack of 35 alone, room with a spare empty cell.
+        Shared("75 and 20 next to a floor stack of 35", new[] { 75, 20 }, true, new[] { Upper, east },
+            new[] { (east, 35) }, false, () => 35);
+        Shared("75 and 20 with a floor stack of 35 and an empty cell", new[] { 75, 20 }, true, new[] { Upper, east, west },
+            new[] { (east, 35) }, true, () => 75);
+
+        // No landing anywhere takes the cargo: a radius-5 platform full of wood around Upper, every other cell fogged.
+        List<Thing> wood = new List<Thing>();
+        void Crowd()
+        {
+            var cells = GenRadial.RadialCellsAround(Upper, 5f, true).ToList();
+            floor.AddRange(cells);
+            Floor(cells, Ctx.Def<TerrainDef>("Concrete"));
+            foreach (var x in cells.Where(x => x != Upper))
+                wood.Add(Put(ThingDefOf.WoodLog, ThingDefOf.WoodLog.stackLimit, x));
+            Map.fogGrid.Refog(new CellRect(0, 0, Map.Size.x, Map.Size.z));
+            Map.fogGrid.Unfog(Aim);
+            Map.fogGrid.Unfog(Upper);
+        }
+        bool Held() => pod.Spawned && !receiver.Destroyed && receiver.Contents.innerContainer.Count == cargo.Length
+            && cargo.All(t => t.holdingOwner == receiver.Contents.innerContainer) && Total == before && lost.Count == 0;
+        int heldFrom = 0, heldAt = 0;
+
+        const string late = "late redirect with no landing that takes the cargo";
+        Do(() =>
+        {
+            Launch(late, new[] { 38 }, true);
+            Ctx.Check(late + ": the pod keeps its caller's cell at spawn", spawnedAt == Aim && Picked(pod) == false);
+            Crowd();
+            before = Total;
+            Ctx.Check(late + ": only the caller's cell and the crowded platform's centre are visible",
+                Map.AllCells.Count(x => !x.Fogged(Map)) == 2 && wood.Count == 80);
+            Emit("crowded", new { wood = wood.Count });
+        });
+        Until(late + ": the pod stops in the air", () => searches.Count > 0, 600);
+        Do(() => { heldFrom = Find.TickManager.TicksGame; heldAt = pod.ticksToImpact; });
+        Until(late + ": held for 600 ticks", () => !Held() || Find.TickManager.TicksGame >= heldFrom + 600, 1200);
+        Do(() =>
+        {
+            int span = Find.TickManager.TicksGame - heldFrom;
+            int checkTicks = fitTicks.Where(t => t >= heldFrom).Distinct().Count();
+            Emit("held", new { span, heldAt, now = pod.ticksToImpact, checkTicks });
+            Ctx.Check(late + ": the pod waits in the air with its cargo intact and checks at most once a second",
+                Held() && span >= 600 && pod.ticksToImpact == heldAt && pod.Position == Aim && searches.All(s => s.result == IntVec3.Invalid.ToString())
+                && checkTicks <= span / 60 + 2, new { span, heldAt, now = pod.ticksToImpact, checkTicks, searches = searches.Count });
+            wood.First(t => t.Position == Upper + IntVec3.East).Destroy();
+        });
+        Until(late + ": pod released after room appears", Released, 2600);
+        Do(() =>
+        {
+            Emit("released", new { impact = impact.ToString(), delta = Total - before, placements });
+            Ctx.Check(late + ": the pod lands on the freed floor and releases its cargo once and whole",
+                impact == Upper && Total - before == 38 && lost.Count == 0 && placements == 1 && cargo.Single().Spawned
+                && cargo.Single().stackCount == 38 && cargo.Single().Position == Upper + IntVec3.East
+                && PodPerm.GuardCounts() == guard);
+            cargo.Single().Destroy();
+            wood.Add(Put(ThingDefOf.WoodLog, ThingDefOf.WoodLog.stackLimit, Upper + IntVec3.East));
+        });
+
+        const string spawn = "landing moved up at spawn with no landing that takes the cargo";
+        Do(() =>
+        {
+            Launch(spawn, new[] { 44 }, true);
+            Ctx.Check(spawn + ": the pod spawns on the crowded floor it was moved up to, marked as the mod's choice",
+                spawnedAt == Upper && Picked(pod) == true, new { spawned = spawnedAt.ToString(), picked = Picked(pod) });
+        });
+        Until(spawn + ": the pod stops before impact", () => searches.Count > 0, 600);
+        Do(() => { heldFrom = Find.TickManager.TicksGame; heldAt = pod.ticksToImpact; });
+        Until(spawn + ": held for 300 ticks", () => !Held() || Find.TickManager.TicksGame >= heldFrom + 300, 900);
+        Do(() =>
+        {
+            int span = Find.TickManager.TicksGame - heldFrom;
+            int checkTicks = fitTicks.Where(t => t >= heldFrom).Distinct().Count();
+            Emit("held", new { span, heldAt, now = pod.ticksToImpact, checkTicks });
+            Ctx.Check(spawn + ": the impact check holds the pod over the crowded floor with its cargo intact",
+                Held() && span >= 300 && pod.ticksToImpact == heldAt && heldAt <= 16 && pod.Position == Upper
+                && impact == IntVec3.Invalid && checkTicks <= span / 60 + 2, new { span, heldAt, checkTicks });
+            heldPod = pod.ThingID;
+            heldCargo = cargo.Single().ThingID;
+        });
+    }
+
+    protected override void Verify(Context c)
+    {
+        c.Check("the held pod is still in the air at the save", pod != null && pod.ThingID == heldPod && pod.Spawned
+            && !receiver.Destroyed);
+        heldTicks = pod.ticksToImpact;
+    }
+
+    public override void AfterReload(Context c)
+    {
+        base.AfterReload(c);
+        var restored = c.Map.listerThings.AllThings.OfType<DropPodIncoming>().SingleOrDefault(p => p.ThingID == heldPod);
+        var transporter = restored?.innerContainer.FirstOrDefault() as ActiveTransporter;
+        var loaded = transporter?.Contents?.innerContainer.FirstOrDefault();
+        c.Check("reload: the held pod, its flag and its cargo come back", restored != null && restored.Position == Upper
+            && Picked(restored) == true && loaded != null && loaded.ThingID == heldCargo && loaded.stackCount == 44
+            && restored.ticksToImpact == heldTicks, new { pod = State(restored), picked = restored == null ? null : Picked(restored),
+                cargo = State(loaded), restored?.ticksToImpact, heldTicks });
+        if (loaded == null)
+            return;
+        current = this;
+        row = "after reload";
+        pod = restored;
+        receiver = transporter;
+        cargo = new[] { loaded };
+        lost.Clear();
+        placements = 0;
+        impact = IntVec3.Invalid;
+        int total0 = Total;
+        // The game clock moves on: the hold rechecks once a second.
+        for (int i = 0; i < 180; i++)
+            Find.TickManager.DoSingleTick();
+        c.Check("reload: still held over the crowded floor", restored.Spawned && !transporter.Destroyed && lost.Count == 0
+            && Total == total0 && impact == IntVec3.Invalid, new { pod = State(restored), restored.ticksToImpact });
+        var block = c.Map.listerThings.ThingsOfDef(ThingDefOf.WoodLog).First(t => t.Position == Upper + IntVec3.East);
+        block.Destroy();
+        for (int i = 0; i < 400 && !transporter.Destroyed; i++)
+            Find.TickManager.DoSingleTick();
+        Emit("released", new { impact = impact.ToString(), delta = Total - total0, placements });
+        c.Check("reload: once room appears the pod lands there and releases its cargo once and whole",
+            impact == Upper && transporter.Destroyed && Total - total0 == 44 && lost.Count == 0 && placements == 1
+            && loaded.Spawned && loaded.stackCount == 44 && loaded.ThingID == heldCargo,
+            new { impact = impact.ToString(), delta = Total - total0, lost, placements, cargo = State(loaded) });
     }
 }

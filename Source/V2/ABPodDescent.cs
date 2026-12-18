@@ -96,19 +96,13 @@ namespace AsAboveSoBelow
                 && Resolve(map, bands, cell, rotation, size, canRoofPunch) == cell;
         }
 
-        /// <summary>An open landing that also takes the pod's cargo, else, as before, any open landing.</summary>
+        /// <summary>An open landing that also takes the pod's cargo, or Invalid. <paramref name="rejected"/> is a
+        /// cell already found too full for the cargo.</summary>
         private static IntVec3 FindOpenLanding(Map map, ABBandMap bands, IntVec3 near, Rot4 rot, IntVec2 size,
-            ActiveTransporter transporter)
-        {
-            IntVec3 found = FindLanding(map, bands, near, rot, size, transporter);
-            return found.IsValid || transporter == null ? found : FindLanding(map, bands, near, rot, size, null);
-        }
-
-        private static IntVec3 FindLanding(Map map, ABBandMap bands, IntVec3 near, Rot4 rot, IntVec2 size,
-            ActiveTransporter transporter)
+            ActiveTransporter transporter, IntVec3 rejected)
         {
             bool allowFogged = near.Fogged(map);
-            bool IsOpen(IntVec3 c) => LandingFits(map, bands, c, rot, size, false)
+            bool IsOpen(IntVec3 c) => c != rejected && LandingFits(map, bands, c, rot, size, false)
                 && (allowFogged || !c.Fogged(map)) && Resolve(map, bands, c, rot, size, false) == c
                 && CargoFits(map, bands, c, transporter);
 
@@ -134,11 +128,15 @@ namespace AsAboveSoBelow
         private static ActiveTransporter TransporterOf(DropPodIncoming pod) =>
             pod.innerContainer.Count > 0 ? pod.innerContainer[0] as ActiveTransporter : null;
 
+        private static readonly List<Thing> openStacks = new List<Thing>();
+        private static readonly List<int> openRoom = new List<int>();
+
         /// <summary>Whether a pod landing at <paramref name="center"/> can put down itself and its item cargo on this
         /// floor. Skyfaller.SpawnThings places the opened pod (an item) with GenPlace Near; ActiveTransporter.PodOpen
-        /// then places each item Near while the pod still holds its slot, and destroys whatever doesn't fit. This
-        /// follows the rules that make a GenPlace cell unusable: spawnable, saveCompressible, item slots and stacking,
-        /// storage acceptance. Pawns and pods that spawn with a wipe mode are not checked.</summary>
+        /// then places each item Near, last first, while the pod still holds its slot, and destroys whatever doesn't
+        /// fit. This follows the rules that make a GenPlace cell unusable: spawnable, saveCompressible, item slots and
+        /// stacking, storage acceptance. Room left in a stack, old or new, is used once. Pawns and pods that spawn
+        /// with a wipe mode are not checked.</summary>
         private static bool CargoFits(Map map, ABBandMap bands, IntVec3 center, ActiveTransporter transporter)
         {
             ActiveTransporterInfo contents = transporter?.Contents;
@@ -180,7 +178,17 @@ namespace AsAboveSoBelow
                         freeSlots--;
                     }
                 }
-                for (int k = 0; k < cargo.Count; k++)
+                openStacks.Clear();
+                openRoom.Clear();
+                foreach (Thing there in things)
+                {
+                    if (there.def.category == ThingCategory.Item && there.stackCount < there.def.stackLimit)
+                    {
+                        openStacks.Add(there);
+                        openRoom.Add(there.def.stackLimit - there.stackCount);
+                    }
+                }
+                for (int k = cargo.Count - 1; k >= 0; k--)
                 {
                     Thing item = cargo[k];
                     if (left[k] <= 0 || !GenSpawn.CanSpawnAt(item.def, c, map, contents.setRotation ?? Rot4.North)
@@ -197,17 +205,25 @@ namespace AsAboveSoBelow
                     {
                         continue;
                     }
-                    foreach (Thing there in things)
+                    for (int s = 0; s < openStacks.Count && left[k] > 0; s++)
                     {
-                        if (left[k] > 0 && there.def.category == ThingCategory.Item && there.CanStackWith(item))
+                        if (openRoom[s] > 0 && openStacks[s].CanStackWith(item))
                         {
-                            left[k] -= Math.Max(0, there.def.stackLimit - there.stackCount);
+                            int taken = Math.Min(left[k], openRoom[s]);
+                            left[k] -= taken;
+                            openRoom[s] -= taken;
                         }
                     }
                     while (left[k] > 0 && freeSlots > 0)
                     {
-                        left[k] -= item.def.stackLimit;
+                        int stack = Math.Min(left[k], item.def.stackLimit);
+                        left[k] -= stack;
                         freeSlots--;
+                        if (stack < item.def.stackLimit)
+                        {
+                            openStacks.Add(item);
+                            openRoom.Add(item.def.stackLimit - stack);
+                        }
                     }
                     if (left[k] <= 0)
                     {
@@ -231,6 +247,8 @@ namespace AsAboveSoBelow
             internal int retryAt;
             // The pod is on the cell its caller spawned it at, which is that column's landing.
             internal bool callerCell;
+            // The mod chose this landing, so its cargo has to fit there at impact.
+            internal bool picked;
         }
 
         private static readonly ConditionalWeakTable<DropPodIncoming, Flight> flights =
@@ -373,19 +391,15 @@ namespace AsAboveSoBelow
                 ActiveTransporter transporter = TransporterOf(pod);
                 if (!LandingFits(map, bands, resolved, landingRotation, pod.def.size, flight.canRoofPunch, callerCell: flight.callerCell))
                 {
-                    resolved = FindOpenLanding(map, bands, loc, landingRotation, pod.def.size, transporter);
+                    resolved = FindOpenLanding(map, bands, loc, landingRotation, pod.def.size, transporter, IntVec3.Invalid);
                     flight.callerCell = false;
                 }
                 else if (!flight.callerCell && !CargoFits(map, bands, resolved, transporter))
                 {
-                    // A landing moved up the column has to take the cargo too. Without a better
-                    // landing, keep it as before.
-                    IntVec3 roomier = FindLanding(map, bands, loc, landingRotation, pod.def.size, transporter);
-                    if (roomier.IsValid)
-                    {
-                        resolved = roomier;
-                    }
+                    // A landing moved up the column has to take the cargo too.
+                    resolved = FindOpenLanding(map, bands, loc, landingRotation, pod.def.size, transporter, resolved);
                 }
+                flight.picked = !flight.callerCell;
                 if (resolved.IsValid)
                 {
                     loc = resolved;
@@ -413,6 +427,7 @@ namespace AsAboveSoBelow
                     Scribe_Values.Look(ref flight.canRoofPunch, "abCanRoofPunch", true);
                     Scribe_Values.Look(ref flight.nextUpperBand, "abNextUpperRoofBand", -1);
                     Scribe_Values.Look(ref flight.callerCell, "abCallerCell", false);
+                    Scribe_Values.Look(ref flight.picked, "abPickedLanding", false);
                 }
             }
         }
@@ -460,7 +475,7 @@ namespace AsAboveSoBelow
                         if (!roofCell.InBounds(map) || bands.BandOf(roofCell) != roofBand || bands.InGutter(roofCell)
                             || !CanCrossRoofLayer(map, bands, roofCell, canRoofPunch))
                         {
-                            return Redirect(pod, bands, flight);
+                            return Redirect(pod, bands, flight, IntVec3.Invalid);
                         }
                     }
                     flight.nextUpperBand--;
@@ -483,22 +498,33 @@ namespace AsAboveSoBelow
                 // At impact the pod is already below the final roof. A new roof at the
                 // target still requires a redirect, but a surface behind it may stay supported.
                 bool approachingImpact = ticks <= LandingRoofTicks && (!___hasHitRoof || ticks <= 0);
-                if (approachingImpact
-                    && !LandingFits(map, bands, pod.Position, pod.Rotation, pod.def.size, canRoofPunch, ___hasHitRoof, flight.callerCell))
+                if (!approachingImpact)
                 {
-                    return Redirect(pod, bands, flight);
+                    return true;
+                }
+                if (!LandingFits(map, bands, pod.Position, pod.Rotation, pod.def.size, canRoofPunch, ___hasHitRoof, flight.callerCell))
+                {
+                    return Redirect(pod, bands, flight, IntVec3.Invalid);
+                }
+                // A landing the mod chose must still take the cargo, once before the landing roof and once at impact.
+                // A held pod rechecks only when Redirect would retry.
+                if (flight.picked && (Find.TickManager.TicksGame < flight.retryAt
+                    || !CargoFits(map, bands, pod.Position, TransporterOf(pod))))
+                {
+                    return Redirect(pod, bands, flight, pod.Position);
                 }
                 return true;
             }
 
-            private static bool Redirect(DropPodIncoming pod, ABBandMap bands, Flight flight)
+            private static bool Redirect(DropPodIncoming pod, ABBandMap bands, Flight flight, IntVec3 rejected)
             {
                 int now = Find.TickManager.TicksGame;
                 if (now < flight.retryAt)
                 {
                     return false;
                 }
-                IntVec3 safe = FindOpenLanding(pod.Map, bands, pod.Position, pod.Rotation, pod.def.size, TransporterOf(pod));
+                IntVec3 safe = FindOpenLanding(pod.Map, bands, pod.Position, pod.Rotation, pod.def.size, TransporterOf(pod),
+                    rejected);
                 if (!safe.IsValid)
                 {
                     flight.retryAt = now + GenTicks.TicksPerRealSecond;
@@ -507,6 +533,7 @@ namespace AsAboveSoBelow
                 pod.Position = safe;
                 flight.nextUpperBand = bands.bandCount - 1;
                 flight.callerCell = false;
+                flight.picked = true;
                 return true;
             }
         }
