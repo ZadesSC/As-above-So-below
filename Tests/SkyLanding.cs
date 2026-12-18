@@ -36,6 +36,10 @@ using Verse.AI.Group;
 //   aasb.sky-landing.roofs        A bare rooftop is the room's roof: a roof-punching pod aimed at the room lands inside it,
 //                                 a no-punch drop stops on the roof or other open ground. A floored rooftop is a
 //                                 floor: a pod aimed at it lands on it.
+//   aasb.sky-landing.wall-top     Issue #163: a bare wall top stops a drop and is never a landing, and the wall under it
+//                                 is not reached. Pods and meteorites forced at the wall top or the wall (past every
+//                                 finder) hit a legal cell nearby and the wall stands; ground, floored rooftop and
+//                                 roof-punch controls land where aimed. Records the impact cell and where pawns came out.
 //   aasb.sky-landing.incidents    Real meteorite, ship chunk, resource pod and random-drop raid incidents: every skyfaller
 //                                 lands on a landing. One meteorite on the plateau (media).
 //   aasb.sky-landing.ground-only  "Ground floor only": every finder and every re-base answers the ground floor.
@@ -98,7 +102,8 @@ public static class SL
         if (Rooftop.Contains(c))
             return "rooftop";
         if (WallTops.Contains(c))
-            return "wall-top";
+            // Once a wall below is roofed (the raid-centre colonists roof the room), its top is a walkable rooftop.
+            return c.GetTerrain(map) == ABDefOf.AB_WallTop ? "wall-top" : "roofed-wall-top";
         if (MountainTop.Contains(c))
             return "mountaintop";
         return c.GetTerrain(map).defName == "AB_OpenAir" ? "open-air" : "sky-other";
@@ -184,17 +189,92 @@ public static class SL
     }
 
     /// <summary>Every incoming skyfaller spawned while the recorder runs: def, the cell it really spawned at (after
-    /// every prefix) and where that is.</summary>
+    /// every prefix) and where that is. Also where each one actually hit (its cell when vanilla's Impact runs, which
+    /// can differ from the spawn cell after a mid-flight redirect) and where each drop pod's pawns came out.</summary>
     public sealed class Recorder
     {
         public static Recorder Current;
         public readonly List<(string def, IntVec3 cell, Skyfaller thing)> Spawns = new List<(string, IntVec3, Skyfaller)>();
+        public readonly List<Hit> Impacts = new List<Hit>();
+        public readonly List<Hit> Emerged = new List<Hit>();
+        /// <summary>Whether each skyfaller's spawn cell was a landing when it spawned. An impact can change the map
+        /// (a meteorite's rocks give the cell above them a wall top), so this is not read back later.</summary>
+        public readonly Dictionary<Skyfaller, bool> LandingAtSpawn = new Dictionary<Skyfaller, bool>();
+
+        /// <summary>A cell something reached, with the terrain and building there at that moment.</summary>
+        public sealed class Hit
+        {
+            public Thing thing;
+            public string def;
+            public IntVec3 cell;
+            public string terrain;
+            public string edifice;
+            public string below;
+            public bool footprintOnWallTop;
+            public bool roofed;
+            public bool standable;
+            /// <summary>For a pawn that came out of a drop pod: the pod's cell.</summary>
+            public IntVec3 origin = IntVec3.Invalid;
+
+            public static Hit At(Thing thing, IntVec3 cell, Map map)
+            {
+                bool covers = GenAdj.OccupiedRect(cell, thing.Rotation, thing.def.size).Cells
+                    .Any(x => x.InBounds(map) && x.GetTerrain(map) == ABDefOf.AB_WallTop);
+                var bands = ABBands.CompOf(map);
+                IntVec3 under = bands != null && bands.Banded && bands.BandOf(cell) > bands.surfaceBand
+                    ? cell - new IntVec3(0, 0, bands.Slot) : IntVec3.Invalid;
+                return new Hit
+                {
+                    thing = thing, def = thing.def.defName, cell = cell, terrain = cell.GetTerrain(map)?.defName,
+                    edifice = cell.GetEdifice(map)?.def.defName,
+                    below = under.IsValid ? under.GetEdifice(map)?.def.defName ?? "none" : null,
+                    footprintOnWallTop = covers, roofed = cell.Roofed(map), standable = cell.Standable(map),
+                };
+            }
+
+            /// <summary>The cell, or any cell of the thing's footprint there, is a bare wall top.</summary>
+            public bool OnWallTop => terrain == "AB_WallTop" || footprintOnWallTop;
+
+            public override string ToString() =>
+                def + " " + cell + " terrain=" + terrain + " edifice=" + (edifice ?? "none") + (below != null ? " below=" + below : "")
+                + (footprintOnWallTop ? " footprint-on-wall-top" : "") + (roofed ? " roofed" : "")
+                + (origin.IsValid ? " from pod at " + origin : "");
+        }
 
         public static void Postfix(Thing __result)
         {
             if (Current != null && __result is Skyfaller s && !s.def.skyfaller.reversed)
+            {
                 Current.Spawns.Add((s.def.defName, s.Position, s));
+                Current.LandingAtSpawn[s] = s.Spawned && Landing(s.Map, s.Position);
+            }
         }
+
+        public static void ImpactPrefix(Skyfaller __instance)
+        {
+            if (Current != null && __instance.Spawned && !__instance.def.skyfaller.reversed)
+                Current.Impacts.Add(Hit.At(__instance, __instance.Position, __instance.Map));
+        }
+
+        public static void PodOpenPrefix(ActiveTransporter __instance, out (IntVec3 pod, List<Pawn> pawns) __state)
+        {
+            __state = (__instance.Position, __instance.Contents?.innerContainer.OfType<Pawn>().ToList() ?? new List<Pawn>());
+        }
+
+        public static void PodOpenPostfix((IntVec3 pod, List<Pawn> pawns) __state)
+        {
+            if (Current == null)
+                return;
+            foreach (var p in __state.pawns.Where(p => p.Spawned))
+            {
+                var hit = Hit.At(p, p.Position, p.Map);
+                hit.origin = __state.pod;
+                Current.Emerged.Add(hit);
+            }
+        }
+
+        /// <summary>The impact recorded for this skyfaller, if it has hit.</summary>
+        public Hit ImpactOf(Skyfaller s) => Impacts.LastOrDefault(h => h.thing == s);
     }
 
     /// <summary>Tally of finder results by place, with a count of bad ones (basement, gap, or a floor above).</summary>
@@ -246,6 +326,11 @@ public abstract class SkyLandingCase : RandomFloorsCase
                 typeof(Thing), typeof(IntVec3), typeof(Map), typeof(Rot4), typeof(WipeMode), typeof(bool), typeof(bool)
             }),
             postfix: new HarmonyMethod(typeof(SL.Recorder), nameof(SL.Recorder.Postfix)) { priority = Priority.Last });
+        recorderHarmony.Patch(AccessTools.Method(typeof(Skyfaller), "Impact"),
+            prefix: new HarmonyMethod(typeof(SL.Recorder), nameof(SL.Recorder.ImpactPrefix)) { priority = Priority.Last });
+        recorderHarmony.Patch(AccessTools.Method(typeof(ActiveTransporter), "PodOpen"),
+            prefix: new HarmonyMethod(typeof(SL.Recorder), nameof(SL.Recorder.PodOpenPrefix)),
+            postfix: new HarmonyMethod(typeof(SL.Recorder), nameof(SL.Recorder.PodOpenPostfix)));
         SL.Recorder.Current = Rec;
         base.Setup(c);
     }
@@ -262,7 +347,12 @@ public abstract class SkyLandingCase : RandomFloorsCase
         Until(label, () => Rec.Spawns.All(s => s.thing == null || !s.thing.Spawned), maxFrames);
 
     protected object Spawned(int from = 0) =>
-        Rec.Spawns.Skip(from).Select(s => new { s.def, cell = s.cell.ToString(), where = SL.Where(Map, s.cell), landing = SL.Landing(Map, s.cell) }).ToArray();
+        Rec.Spawns.Skip(from).Select(s => new { s.def, cell = s.cell.ToString(), where = SL.Where(Map, s.cell), landing = SL.Landing(Map, s.cell),
+            terrain = s.cell.GetTerrain(Map)?.defName }).ToArray();
+
+    /// <summary>Where the skyfallers spawned from index <paramref name="from"/> actually hit, in spawn order.</summary>
+    protected List<SL.Recorder.Hit> ImpactsOf(int from, int to = int.MaxValue) =>
+        Rec.Spawns.Skip(from).Take(to - from).Select(s => Rec.ImpactOf(s.thing)).ToList();
 
     protected void ClearLetters() =>
         Find.LetterStack.LettersListForReading.ToList().ForEach(l => Find.LetterStack.RemoveLetter(l));
@@ -315,8 +405,9 @@ public sealed class SkyLandingRaycastScenario : SkyLandingCase
                 ("floored rooftop", new IntVec3(124, 0, 146), 2, true, new IntVec3(124, 0, 146)),
                 ("room under floored rooftop", new IntVec3(124, 0, 82), 2, false, new IntVec3(124, 0, 146)),
                 ("built-on rooftop", SL.BuiltOn, 2, true, SL.BuiltOn),
-                ("wall top", new IntVec3(122, 0, 149), 1, false, new IntVec3(122, 0, 85)),
-                ("wall under wall top", new IntVec3(122, 0, 85), 1, true, new IntVec3(122, 0, 85)),
+                // A bare wall top stops the drop but is not a landing; the wall under it is not reached (#163).
+                ("wall top", new IntVec3(122, 0, 149), 2, false, new IntVec3(122, 0, 149)),
+                ("wall under wall top", new IntVec3(122, 0, 85), 2, false, new IntVec3(122, 0, 149)),
                 ("mountaintop", new IntVec3(160, 0, 172), 2, true, new IntVec3(160, 0, 172)),
                 ("under mountaintop (thick roof)", new IntVec3(160, 0, 108), 2, false, new IntVec3(160, 0, 172)),
                 ("basement room", new IntVec3(150, 0, 30), 1, false, new IntVec3(150, 0, 94)),
@@ -344,16 +435,29 @@ public sealed class SkyLandingRaycastScenario : SkyLandingCase
                 ABSkyLanding.IsBareRooftop(Map, new IntVec3(129, 0, 150)) && !ABSkyLanding.IsBareRooftop(Map, new IntVec3(124, 0, 146))
                 && !ABSkyLanding.IsBareRooftop(Map, SL.BuiltOn));
             c.Check("a bare thin rock rooftop counts as a roof", ABSkyLanding.IsBareRooftop(Map, thinAbove));
-            // Resolve never answers a basement or gap cell, from any cell of the map.
-            int resolveBad = 0;
+            // Resolve never answers a basement or gap cell, from any cell of the map. Its answer is a landing, except in a
+            // wall-top column, where it is the wall top itself: the drop stops there and must find another cell.
+            int resolveBad = 0, wallTopColumns = 0;
+            var wallTopTerrain = c.Def<TerrainDef>("AB_WallTop");
+            int wallTopCells = Map.AllCells.Count(x => x.GetTerrain(Map) == wallTopTerrain);
+            var wallTopAnswers = new HashSet<IntVec3>();
             foreach (var cell in Map.AllCells)
             {
                 IntVec3 r = ABSkyLanding.Resolve(Map, bands, cell);
-                if (bands.InGutter(r) || bands.BandOf(r) < bands.surfaceBand || !ABSkyLanding.IsLanding(Map, bands, r))
+                bool wallTop = r.GetTerrain(Map) == wallTopTerrain;
+                if (wallTop)
+                {
+                    wallTopColumns++;
+                    wallTopAnswers.Add(r);
+                }
+                if (bands.InGutter(r) || bands.BandOf(r) < bands.surfaceBand
+                    || (wallTop ? ABSkyLanding.IsLanding(Map, bands, r) : !ABSkyLanding.IsLanding(Map, bands, r)))
                     resolveBad++;
             }
-            c.Event("resolve-all-cells", new { cells = Map.cellIndices.NumGridCells, bad = resolveBad });
-            c.Check("Resolve of every cell of the map is a landing, never a basement or gap cell", resolveBad == 0, resolveBad);
+            c.Event("resolve-all-cells", new { cells = Map.cellIndices.NumGridCells, bad = resolveBad, wallTopColumns, wallTopCells,
+                wallTopAnswers = wallTopAnswers.Count });
+            c.Check("Resolve of every cell of the map is a landing or (in a wall-top column) the non-landing wall top, never a basement or gap cell",
+                resolveBad == 0 && wallTopCells > 0 && wallTopAnswers.Count == wallTopCells, new { resolveBad, wallTopCells, wallTopAnswers = wallTopAnswers.Count });
 
             podsFrom = Rec.Spawns.Count;
             TransportersArrivalActionUtility.DropTravellingDropPods(new List<ActiveTransporterInfo> { SL.Pod(c) }, new IntVec3(45, 0, 95), Map);
@@ -766,6 +870,258 @@ public sealed class SkyLandingRoofsScenario : SkyLandingCase
 
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// <summary>
+/// Issue #163: a bare wall top is the top of the wall below. It is impassable, no drop may target or occupy it, and it
+/// stops a drop from falling through into the wall. Drops forced at a wall top or at the wall under it (bypassing every
+/// finder) are moved to a legal landing nearby, and the wall is left standing. Positive controls: ground, a floored
+/// rooftop and a roof-punching pod into the room under a bare rooftop.
+/// </summary>
+public sealed class SkyLandingWallTopScenario : SkyLandingCase
+{
+    // The room's west wall at (122, 85); its wall top at (122, 149). The north wall at (127, 90); its top at (127, 154).
+    private static readonly IntVec3 WallTop = new IntVec3(122, 0, 149), WallBelow = new IntVec3(122, 0, 85);
+    private static readonly IntVec3 NorthTop = new IntVec3(127, 0, 154), NorthBelow = new IntVec3(127, 0, 90);
+    private static readonly IntVec3 Ground = new IntVec3(100, 0, 96), Floored = new IntVec3(124, 0, 146);
+    private static readonly IntVec3 BareRoof = new IntVec3(129, 0, 150), Room = new IntVec3(129, 0, 86);
+    // The east wall at (132, 85) gets a constructed roof, so its top becomes a walkable rooftop over a roof-holding wall:
+    // the state the raid-centre case reaches when its colonists roof the walls.
+    private static readonly IntVec3 RoofedTop = new IntVec3(132, 0, 149), RoofedWall = new IntVec3(132, 0, 85);
+
+    private readonly List<(string name, IntVec3 aim, int from, int to)> drops = new List<(string, IntVec3, int, int)>();
+    private readonly List<Pawn> passengers = new List<Pawn>();
+    private int meteorFrom = -1, meteorTo = -1;
+    private Dictionary<IntVec3, int> wallHp;
+
+    public override string Id => "aasb.sky-landing.wall-top";
+    public override string Intent => "A bare wall top stops drops, is never a drop target, and pods or skyfallers forced at it or the wall below land on a legal cell nearby";
+
+    private static readonly MethodInfo PodIsLanding =
+        AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABPodDescent"), "IsLanding");
+    private static readonly MethodInfo PodCanLandAt =
+        AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABPodDescent"), "CanLandAt");
+
+    private bool PodLanding(IntVec3 cell, bool punch) =>
+        (bool)PodIsLanding.Invoke(null, new object[] { Map, SL.Bands(Map), cell, punch });
+
+    private bool PodFits(IntVec3 cell, bool punch) =>
+        (bool)PodCanLandAt.Invoke(null, new object[] { Map, SL.Bands(Map), cell, Rot4.North, IntVec2.One, punch });
+
+    private Pawn Passenger()
+    {
+        var p = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+            forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+        p.relations?.ClearAllRelations();
+        Track(p);
+        passengers.Add(p);
+        return p;
+    }
+
+    private void Drop(string name, IntVec3 aim, Action spawn)
+    {
+        int from = Rec.Spawns.Count;
+        spawn();
+        drops.Add((name, aim, from, Rec.Spawns.Count));
+    }
+
+    private object Probe(IntVec3 cell)
+    {
+        var bands = SL.Bands(Map);
+        return new
+        {
+            cell = cell.ToString(), terrain = cell.GetTerrain(Map)?.defName, edifice = cell.GetEdifice(Map)?.def.defName,
+            walkable = cell.Walkable(Map), passes = ABSkyLanding.Passes(Map, cell),
+            hit = ABSkyLanding.HitBand(Map, bands, cell.x, cell.z % SL.Slot), landing = ABSkyLanding.IsLanding(Map, bands, cell),
+            clearAbove = ABSkyLanding.ClearAbove(Map, bands, cell), cannotFall = ABSkyLanding.CannotFallTo(Map, bands, cell),
+            resolve = ABSkyLanding.Resolve(Map, bands, cell).ToString(),
+            podLandingPunch = PodLanding(cell, true), podLandingNoPunch = PodLanding(cell, false),
+            podFitsPunch = PodFits(cell, true), dropPunch = DropCellFinder.CanPhysicallyDropInto(cell, Map, true),
+            dropNoPunch = DropCellFinder.CanPhysicallyDropInto(cell, Map, false),
+            skyfaller = DropCellFinder.SkyfallerCanLandAt(cell, Map, IntVec2.One),
+        };
+    }
+
+    protected override void Arrange(Context c)
+    {
+        Do(() =>
+        {
+            RF.SetMode("AllFloors");
+            SL.Build(c);
+            Colonist(SL.ColonistAt);
+            var bands = SL.Bands(Map);
+            var wallTop = c.Def<TerrainDef>("AB_WallTop");
+            Map.roofGrid.SetRoof(RoofedWall, RoofDefOf.RoofConstructed);
+            c.Check("fixture: roofing the east wall turns its top into a walkable rooftop (live sky sync)",
+                RoofedTop.GetTerrain(Map)?.defName == "AB_RoofSurface" && RoofedTop.Walkable(Map)
+                && RoofedWall.GetEdifice(Map)?.def.defName == "Wall", Probe(RoofedTop));
+            c.Check("fixture: the wall tops are bare AB_WallTop over standing walls, and impassable",
+                new[] { WallTop, NorthTop }.All(t => t.GetTerrain(Map) == wallTop && !t.Walkable(Map))
+                && new[] { WallBelow, NorthBelow }.All(w => w.GetEdifice(Map)?.def.defName == "Wall"),
+                new { west = Probe(WallTop), north = Probe(NorthTop) });
+
+            var probes = new Dictionary<string, object>
+            {
+                ["wallTop"] = Probe(WallTop), ["wallBelow"] = Probe(WallBelow), ["northTop"] = Probe(NorthTop),
+                ["northBelow"] = Probe(NorthBelow), ["ground"] = Probe(Ground), ["floored"] = Probe(Floored),
+                ["bareRoof"] = Probe(BareRoof), ["room"] = Probe(Room), ["roofedTop"] = Probe(RoofedTop),
+                ["roofedWall"] = Probe(RoofedWall),
+            };
+            c.Event("wall-top-probes", probes);
+            int wallTopLocal = WallTop.z % SL.Slot;
+            c.Check("ray cast: a wall top stops the drop on its own floor and is not a landing; the wall under it is not a landing either",
+                !ABSkyLanding.Passes(Map, WallTop) && ABSkyLanding.HitBand(Map, bands, WallTop.x, wallTopLocal) == 2
+                && !ABSkyLanding.IsLanding(Map, bands, WallTop) && !ABSkyLanding.IsLanding(Map, bands, WallBelow)
+                && !ABSkyLanding.ClearAbove(Map, bands, WallBelow)
+                && !ABSkyLanding.IsLanding(Map, bands, NorthTop) && !ABSkyLanding.IsLanding(Map, bands, NorthBelow),
+                new { wallTop = probes["wallTop"], wallBelow = probes["wallBelow"], northTop = probes["northTop"], northBelow = probes["northBelow"] });
+            c.Check("a wall top and the wall below are never a drop target: every gate refuses them with or without roof punching",
+                new[] { WallTop, WallBelow, NorthTop, NorthBelow }.All(x => !PodLanding(x, true) && !PodLanding(x, false)
+                    && !PodFits(x, true) && !DropCellFinder.CanPhysicallyDropInto(x, Map, true)
+                    && !DropCellFinder.CanPhysicallyDropInto(x, Map, false) && !DropCellFinder.SkyfallerCanLandAt(x, Map, IntVec2.One)),
+                probes);
+            c.Check("the backstop treats a wall top and the wall under it as cells nothing can fall to",
+                ABSkyLanding.CannotFallTo(Map, bands, WallTop) && ABSkyLanding.CannotFallTo(Map, bands, WallBelow), probes);
+            c.Check("positive controls: ground and a floored rooftop take any drop; the room under a bare rooftop takes a roof-punching pod only",
+                ABSkyLanding.IsLanding(Map, bands, Ground) && DropCellFinder.CanPhysicallyDropInto(Ground, Map, false)
+                && DropCellFinder.SkyfallerCanLandAt(Ground, Map, IntVec2.One)
+                && ABSkyLanding.IsLanding(Map, bands, Floored) && DropCellFinder.CanPhysicallyDropInto(Floored, Map, false)
+                && DropCellFinder.CanPhysicallyDropInto(Room, Map, true) && !DropCellFinder.CanPhysicallyDropInto(Room, Map, false),
+                probes);
+            c.Check("a rooftop over a roofed wall is a floor for every model: it stops the ray, it is the landing, and the wall under it is not",
+                !ABSkyLanding.Passes(Map, RoofedTop) && ABSkyLanding.IsLanding(Map, bands, RoofedTop)
+                && !ABSkyLanding.IsLanding(Map, bands, RoofedWall) && ABSkyLanding.Resolve(Map, bands, RoofedWall) == RoofedTop
+                && PodLanding(RoofedTop, true) && PodLanding(RoofedTop, false)
+                && DropCellFinder.CanPhysicallyDropInto(RoofedTop, Map, true) && !DropCellFinder.CanPhysicallyDropInto(RoofedWall, Map, true),
+                new { roofedTop = probes["roofedTop"], roofedWall = probes["roofedWall"] });
+
+            // Random searches never pick a wall top, wall under a wall top, or anything else that is not a landing.
+            var random = new SL.Places();
+            Rand.PushState(16301);
+            try
+            {
+                for (int i = 0; i < 400; i++)
+                {
+                    random.Add(Map, DropCellFinder.RandomDropSpot(Map));
+                    random.Add(Map, DropCellFinder.RandomDropSpot(Map, standableOnly: false));
+                }
+            }
+            finally
+            {
+                Rand.PopState();
+            }
+            c.Check("random drop spots, standable or not, are never a wall top or the wall under it", random.Bad == 0
+                && random.Invalid == 0 && random.Get("wall-top") == 0, random.Report());
+
+            wallHp = new[] { WallBelow, NorthBelow, RoofedWall }.ToDictionary(w => w, w => w.GetEdifice(Map).HitPoints);
+
+            // Forced targets: straight to MakeDropPodAt and SpawnSkyfaller, past every finder.
+            Drop("steel pod at the west wall top", WallTop, () => DropPodUtility.MakeDropPodAt(WallTop, Map, SL.Pod(c)));
+            Drop("steel pod at the north wall top", NorthTop, () => DropPodUtility.MakeDropPodAt(NorthTop, Map, SL.Pod(c)));
+            Drop("steel pod at the wall under the west wall top", WallBelow, () => DropPodUtility.MakeDropPodAt(WallBelow, Map, SL.Pod(c)));
+            Drop("colonist pod at the west wall top", WallTop, () =>
+            {
+                var info = new ActiveTransporterInfo { openDelay = 30 };
+                info.innerContainer.TryAdd(Passenger());
+                DropPodUtility.MakeDropPodAt(WallTop, Map, info);
+            });
+            Drop("colonist pod at the wall under the north wall top", NorthBelow, () =>
+            {
+                var info = new ActiveTransporterInfo { openDelay = 30 };
+                info.innerContainer.TryAdd(Passenger());
+                DropPodUtility.MakeDropPodAt(NorthBelow, Map, info);
+            });
+            // Through the finders: an aimed drop near the wall top.
+            Drop("DropThingsNear the west wall top", WallTop, () =>
+                DropPodUtility.DropThingsNear(WallTop, Map, new[] { ThingMaker.MakeThing(ThingDefOf.Steel) }, canRoofPunch: true));
+            // Positive controls.
+            Drop("control: steel pod at the ground", Ground, () => DropPodUtility.MakeDropPodAt(Ground, Map, SL.Pod(c)));
+            Drop("control: steel pod at the floored rooftop", Floored, () => DropPodUtility.MakeDropPodAt(Floored, Map, SL.Pod(c)));
+            Drop("control: roof-punching pod at the bare rooftop", BareRoof, () => DropPodUtility.MakeDropPodAt(BareRoof, Map, SL.Pod(c)));
+            Drop("control: roof-punching pod at the rooftop over the roofed wall", RoofedTop, () => DropPodUtility.MakeDropPodAt(RoofedTop, Map, SL.Pod(c)));
+            c.Event("forced-drops", drops.Select(d => new { d.name, aim = d.aim.ToString(), spawned = Spawned(d.from) }).ToArray());
+        });
+        View(new IntVec3(127, 0, 120), 40f);
+        UntilLanded("the forced pods land", 3000);
+        Until("the passengers leave their pods", () => passengers.All(p => p.Spawned), 2000);
+        Hold(60);
+        Shot("wall-top-pods-landed");
+        Do(() =>
+        {
+            c.Event("wall-hp-after-pods", wallHp.Select(kv => new { cell = kv.Key.ToString(), before = kv.Value,
+                after = kv.Key.GetEdifice(Map)?.HitPoints ?? -1, edifice = kv.Key.GetEdifice(Map)?.def.defName }).ToArray());
+            c.Check("the walls under the targeted wall tops are still standing and undamaged after the pods",
+                wallHp.All(kv => kv.Key.GetEdifice(Map)?.def.defName == "Wall" && kv.Key.GetEdifice(Map).HitPoints == kv.Value)
+                && new[] { WallTop, NorthTop }.All(t => t.GetTerrain(Map)?.defName == "AB_WallTop")
+                && RoofedWall.Roofed(Map) && RoofedTop.GetTerrain(Map)?.defName == "AB_RoofSurface",
+                wallHp.Select(kv => kv.Key + " " + kv.Key.GetEdifice(Map)?.def.defName + " " + kv.Key.GetEdifice(Map)?.HitPoints).ToArray());
+            Dismiss(passengers);
+            // Non-pod skyfallers forced at the wall top and the wall below (the spawn backstop's job).
+            meteorFrom = Rec.Spawns.Count;
+            foreach (var cell in new[] { WallTop, WallBelow })
+                SkyfallerMaker.SpawnSkyfaller(c.Def<ThingDef>("MeteoriteIncoming"), ThingMaker.MakeThing(c.Def<ThingDef>("ChunkGranite")), cell, Map);
+            meteorTo = Rec.Spawns.Count;
+            c.Event("forced-meteorites", Spawned(meteorFrom));
+        });
+        UntilLanded("the forced meteorites land", 3000);
+        Hold(30);
+    }
+
+    protected override void Verify(Context c)
+    {
+        var bands = SL.Bands(Map);
+        var rows = new List<object>();
+        bool podsOk = true, controlsOk = true;
+        foreach (var d in drops)
+        {
+            var hits = ImpactsOf(d.from, d.to);
+            bool control = d.name.StartsWith("control:");
+            bool ok;
+            if (!control)
+            {
+                // A legal landing nearby: not a wall top or the wall under one, standable, a pod landing without punching,
+                // within the pod redirect's 16-cell search of the aimed column.
+                ok = hits.Count == 1 && hits.All(h => h != null && !h.OnWallTop && h.edifice == null
+                    && h.terrain != "AB_OpenAir" && h.standable && SL.Bands(Map).BandOf(h.cell) >= bands.surfaceBand
+                    && SL2.ColumnDistance(h.cell, d.aim) <= 16 && h.cell != WallBelow && h.cell != NorthBelow);
+                podsOk &= ok;
+            }
+            else if (d.aim == BareRoof)
+            {
+                // Punching: through the bare rooftop into the room, whose roof over the pod is gone when it hits.
+                ok = hits.Count == 1 && hits[0] != null && SL.Where(Map, hits[0].cell) == "room" && !hits[0].roofed;
+                controlsOk &= ok;
+            }
+            else
+            {
+                ok = hits.Count == 1 && hits[0] != null && hits[0].cell == d.aim;
+                controlsOk &= ok;
+            }
+            rows.Add(new { d.name, aim = d.aim.ToString(), ok,
+                spawned = Rec.Spawns.Skip(d.from).Take(d.to - d.from).Select(s => s.cell + " " + SL.Where(Map, s.cell)).ToArray(),
+                hit = hits.Select(h => h?.ToString() ?? "no impact").ToArray() });
+        }
+        c.Event("forced-drop-results", rows);
+        c.Check("pods forced at a wall top or the wall under it hit a legal cell nearby, never the wall top or the wall", podsOk, rows);
+        c.Check("controls: pods at the ground, the floored rooftop and the rooftop over the roofed wall land where aimed; a roof-punching pod at the bare rooftop lands in the room",
+            controlsOk, rows);
+
+        var emerged = Rec.Emerged.Where(h => passengers.Contains(h.thing as Pawn)).ToList();
+        c.Check("the passengers came out on standable ground, never on a wall top",
+            emerged.Count == passengers.Count && emerged.All(h => !h.OnWallTop && h.terrain != "AB_OpenAir" && h.standable),
+            emerged.Select(h => h.ToString()).ToArray());
+
+        var meteors = ImpactsOf(meteorFrom, meteorTo);
+        c.Check("meteorites forced at a wall top or the wall under it are moved by the backstop to a landing nearby",
+            meteors.Count == 2 && meteors.All(h => h != null && !h.OnWallTop
+                && !GenAdj.OccupiedRect(h.cell, Rot4.North, h.thing.def.size).Contains(WallBelow)
+                && ABSkyLanding.IsLanding(Map, bands, h.cell) && SL2.ColumnDistance(h.cell, WallTop) <= 16),
+            meteors.Select(h => h?.ToString() ?? "no impact").ToArray());
+        var allHits = Rec.Impacts.Where(h => h.OnWallTop).Select(h => h.ToString()).ToArray();
+        c.Check("no skyfaller in this case hit a wall top", allHits.Length == 0, allHits);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
 public sealed class SkyLandingIncidentsScenario : SkyLandingCase
 {
     private int raidFrom;
@@ -862,7 +1218,8 @@ public sealed class SkyLandingIncidentsScenario : SkyLandingCase
     protected override void Verify(Context c)
     {
         var all = Rec.Spawns.ToList();
-        var bad = all.Where(s => !SL.Landing(Map, s.cell)).Select(s => s.def + " " + s.cell + " " + SL.Where(Map, s.cell)).ToArray();
+        // Judged when each one spawned: a meteorite's rocks later give the sky cell above them a wall top.
+        var bad = all.Where(s => !Rec.LandingAtSpawn[s.thing]).Select(s => s.def + " " + s.cell + " " + SL.Where(Map, s.cell)).ToArray();
         var byDef = all.GroupBy(s => s.def).ToDictionary(g => g.Key, g => g.Count());
         var byPlace = all.GroupBy(s => SL.Where(Map, s.cell)).ToDictionary(g => g.Key, g => g.Count());
         c.Event("incident-landings", new { total = all.Count, byDef, byPlace, bad });
@@ -1817,8 +2174,9 @@ public sealed class SkyLandingRaidCentreScenario : SkyLandingCase
             var cost = new { randomDropSpot = new { n = 200, msAvg = total / 200, msMax = max }, findSafeLandingSpot = new { found = safe, ms = safeMs },
                 t = rt.Report() };
             Ctx.Event("reach-worst-case", cost);
-            int skyLandings = rt.Get("plateau") + rt.Get("mountaintop") + rt.Get("floored-rooftop") + rt.Get("rooftop");
-            Ctx.Check("with no reachable landing, random drops still land on the unreachable sky landings (plateau, mountaintop, floored or built-on rooftop), never a bad cell",
+            int skyLandings = rt.Get("plateau") + rt.Get("mountaintop") + rt.Get("floored-rooftop") + rt.Get("rooftop")
+                + rt.Get("roofed-wall-top");
+            Ctx.Check("with no reachable landing, random drops still land on the unreachable sky landings (plateau, mountaintop, floored or built-on rooftop, rooftop over a roofed wall), never a bad cell or bare wall top",
                 rt.Bad == 0 && rt.Invalid == 0 && skyLandings == rt.Total && rt.Get("plateau") > 0, rt.Report());
             Ctx.Check("reach-check worst case is bounded: RandomDropSpot under 20 ms, FindSafeLandingSpot under 2 s",
                 max < 20 && safeMs < 2000, cost);
@@ -1879,6 +2237,17 @@ public sealed class SkyLandingRaidCentreScenario : SkyLandingCase
         c.Check("a hostile random drop with only unreachable landings lands on them (sky floor landings)",
             fogPods.Count > 0 && fogPods.All(s => SL.BandOf(Map, s.cell) == 2 && SL.Landing(Map, s.cell)),
             fogPods.Select(s => s.cell + " " + SL.Where(Map, s.cell)).ToArray());
+        // The spawn cell is only where the pod started falling; check where it hit and where its raider came out.
+        var fogHits = ImpactsOf(fogFrom);
+        var fogCells = new HashSet<IntVec3>(fogHits.Where(h => h != null).Select(h => h.cell));
+        var fogEmerged = Rec.Emerged.Where(h => fogCells.Contains(h.origin) && fogDrop.Contains(h.thing as Pawn)).ToList();
+        var fogDetail = new { hits = fogHits.Select(h => h?.ToString() ?? "no impact").ToArray(), emerged = fogEmerged.Select(h => h.ToString()).ToArray() };
+        c.Event("fog-raid-impacts", fogDetail);
+        c.Check("the random-drop pods hit standable sky floor cells, never a wall top, and each pod's raider came out on standable ground",
+            fogHits.Count > 0 && fogHits.All(h => h != null && SL.BandOf(Map, h.cell) == 2 && !h.OnWallTop && h.standable)
+            && fogCells.All(cell => fogEmerged.Any(h => h.origin == cell))
+            && fogEmerged.All(h => !h.OnWallTop && h.terrain != "AB_OpenAir" && h.standable),
+            fogDetail);
         var relevant = watch.Lines.Where(l => !l.Contains("[AASB test]")).ToList();
         c.Event("log-during-raids", relevant);
         c.Check("no error or warning was logged while the raids landed and their lords ran", relevant.Count == 0, relevant);

@@ -83,10 +83,15 @@ namespace AsAboveSoBelow
             return bands.BandOf(c) == bands.surfaceBand || ABSkyLanding.SkyFloorsLand(map);
         }
 
+        // A bare wall top stops a descent (CanCrossSurface) but is never somewhere to land.
         private static bool HasLandingSurface(Map map, ABBandMap bands, IntVec3 c)
         {
-            return c.InBounds(map) && !bands.InGutter(c) && bands.BandOf(c) >= bands.surfaceBand
-                && c.GetTerrain(map) != ABDefOf.AB_OpenAir;
+            if (!c.InBounds(map) || bands.InGutter(c) || bands.BandOf(c) < bands.surfaceBand)
+            {
+                return false;
+            }
+            TerrainDef terrain = c.GetTerrain(map);
+            return terrain != ABDefOf.AB_OpenAir && terrain != ABDefOf.AB_WallTop;
         }
 
         private static bool CanCrossRoofLayer(Map map, ABBandMap bands, IntVec3 c, bool canRoofPunch)
@@ -292,7 +297,8 @@ namespace AsAboveSoBelow
                 }
                 else
                 {
-                    // Keep a blocked flight ticking until the impact guard finds a legal route.
+                    // Keep a blocked flight ticking until the impact guard finds a legal route. The
+                    // guard holds the impact until then, so this cell (possibly a wall top) is never hit.
                     loc = ABSkyLanding.Resolve(map, bands, loc);
                 }
             }
