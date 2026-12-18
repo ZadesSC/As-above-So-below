@@ -630,49 +630,139 @@ namespace AsAboveSoBelow
             return false;
         }
 
-        /// <summary>The landing in this cell's column, or a standable landing near it on the
-        /// same floor, or a standable ground-floor cell near the column, or any standable landing
-        /// on the map. Every cell of the footprint must be a standable landing on one floor. Used
-        /// by the backstop, whose callers did not check the cell.</summary>
-        public static IntVec3 ResolveStandable(Map map, ABBandMap bands, IntVec3 c, Rot4 rot, IntVec2 size)
+        /// <summary>True when part of the footprint is off the map, in a gap or on another floor
+        /// than <paramref name="loc"/>.</summary>
+        public static bool FootprintLeavesFloor(Map map, ABBandMap bands, IntVec3 loc, CellRect r)
         {
-            bool Fits(IntVec3 x)
+            if (!loc.InBounds(map))
             {
-                if (!x.InBounds(map) || bands.InGutter(x))
+                return false;
+            }
+            int band = bands.BandOf(loc);
+            foreach (IntVec3 c in r)
+            {
+                if (!c.InBounds(map) || bands.InGutter(c) || bands.BandOf(c) != band)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool FootprintFits(Map map, ABBandMap bands, IntVec3 x, Rot4 rot, IntVec2 size,
+            bool standable)
+        {
+            if (!x.InBounds(map) || bands.InGutter(x))
+            {
+                return false;
+            }
+            int floor = bands.BandOf(x);
+            foreach (IntVec3 cell in GenAdj.OccupiedRect(x, rot, size))
+            {
+                if (!cell.InBounds(map) || bands.InGutter(cell) || bands.BandOf(cell) != floor
+                    || !IsLanding(map, bands, cell))
                 {
                     return false;
                 }
-                int floor = bands.BandOf(x);
-                foreach (IntVec3 cell in GenAdj.OccupiedRect(x, rot, size))
+                if (standable ? !cell.Standable(map) : BlocksSkyfallers(map, cell))
                 {
-                    if (!cell.InBounds(map) || bands.BandOf(cell) != floor || !IsLanding(map, bands, cell)
-                        || !cell.Standable(map))
-                    {
-                        return false;
-                    }
+                    return false;
                 }
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Where the backstop moves a skyfaller whose callers did not check its cell: the landing
+        /// in this cell's column, or a standable landing near it on the same floor, a standable
+        /// ground-floor cell near the column, or any standable landing on the map. If no
+        /// standable footprint exists, any footprint of landings on one floor that nothing
+        /// blocks. Every cell of the footprint must be a landing on one floor, so no part rests
+        /// on a wall top or falls into the wall below. False when there is no such footprint.
+        /// </summary>
+        public static bool TryResolveLanding(Map map, ABBandMap bands, IntVec3 c, Rot4 rot, IntVec2 size,
+            out IntVec3 result)
+        {
+            result = IntVec3.Invalid;
+            IntVec2 rotated = rot.IsHorizontal ? new IntVec2(size.z, size.x) : size;
+            if (rotated.x > map.Size.x || rotated.z > bands.bandHeight)
+            {
+                return false;
+            }
+            IntVec3 r = Resolve(map, bands, c);
+            int band = bands.BandOf(r);
+            for (int pass = 0; pass < 2; pass++)
+            {
+                bool standable = pass == 0;
+                bool Fits(IntVec3 x) => FootprintFits(map, bands, x, rot, size, standable);
+                if (Fits(r))
+                {
+                    result = r;
+                    return true;
+                }
+                if (CellFinder.TryFindRandomCellNear(r, map, 8, x => bands.BandOf(x) == band && Fits(x),
+                    out result))
+                {
+                    return true;
+                }
+                if (ABBandSafety.TryFindSurfaceCell(map, bands, r, standable, out result) && Fits(result))
+                {
+                    return true;
+                }
+                if (CellFinder.TryFindRandomCell(map, Fits, out result))
+                {
+                    return true;
+                }
+            }
+            result = IntVec3.Invalid;
+            return false;
+        }
+
+        /// <summary>A standable cell to put a refused skyfaller's contents on: a standable
+        /// landing near the column, any standable landing, or a standable ground-floor cell.
+        /// Never a wall top, which is impassable.</summary>
+        public static bool TryFindDeliveryCell(Map map, ABBandMap bands, IntVec3 c, out IntVec3 result)
+        {
+            IntVec3 r = Resolve(map, bands, c);
+            int band = bands.BandOf(r);
+            bool Ok(IntVec3 x) => x.InBounds(map) && IsLanding(map, bands, x) && x.Standable(map);
+            if (CellFinder.TryFindRandomCellNear(r, map, 8, x => bands.BandOf(x) == band && Ok(x), out result)
+                || CellFinder.TryFindRandomCell(map, Ok, out result))
+            {
                 return true;
             }
+            return ABBandSafety.TryFindSurfaceCell(map, bands, r, true, out result);
+        }
 
-            IntVec3 r = Resolve(map, bands, c);
-            if (Fits(r))
+        /// <summary>
+        /// Takes a refused skyfaller's contents out and puts them near <paramref name="cell"/>,
+        /// as an impact would. A pod's contents are its active transporter, which opens there
+        /// as usual. Anything that cannot be placed is reported and destroyed.
+        /// </summary>
+        public static void DeliverContents(Skyfaller skyfaller, Map map, IntVec3 cell)
+        {
+            ThingOwner inner = skyfaller.innerContainer;
+            if (inner == null)
             {
-                return r;
+                return;
             }
-            int band = bands.BandOf(r);
-            if (CellFinder.TryFindRandomCellNear(r, map, 8, x => bands.BandOf(x) == band && Fits(x), out IntVec3 near))
+            for (int i = inner.Count - 1; i >= 0; i--)
             {
-                return near;
+                Thing thing = inner[i];
+                if (!GenPlace.TryPlaceThing(thing, cell, map, ThingPlaceMode.Near))
+                {
+                    Log.Warning(ABLog.Tag + " V2: could not place " + thing.ToStringSafe() + " from "
+                        + skyfaller.def.defName + " near " + cell + "; destroyed.");
+                    if (inner.Contains(thing))
+                    {
+                        inner.Remove(thing);
+                    }
+                    if (!thing.Destroyed)
+                    {
+                        thing.Destroy();
+                    }
+                }
             }
-            if (ABBandSafety.TryFindSurfaceCell(map, bands, r, true, out IntVec3 ground) && Fits(ground))
-            {
-                return ground;
-            }
-            if (CellFinder.TryFindRandomCell(map, Fits, out IntVec3 anywhere))
-            {
-                return anywhere;
-            }
-            return r;
         }
     }
 
@@ -1043,11 +1133,12 @@ namespace AsAboveSoBelow
 
     /// <summary>
     /// R3, the backstop: an incoming skyfaller spawned where nothing could have fallen (the
-    /// basement, a gap, open air, under a floor that stops drops), or with any part of its
-    /// footprint on or under a wall top, is moved to the landing in its column, or a standable
-    /// landing near it that fits its footprint. Catches unchecked fallbacks, quest and dev
-    /// spawns, flying animals and mods that spawn vanilla skyfallers. Leaving skyfallers,
-    /// loads and generation are left alone.
+    /// basement, a gap, open air, under a floor that stops drops), with part of its footprint
+    /// off its floor, or with any part of its footprint on or under a wall top, is moved to a
+    /// footprint of landings (see `TryResolveLanding`). If none exists on the map it does not
+    /// fall: its contents are placed on a standable cell, as an impact would, and the spawn is
+    /// skipped. Catches unchecked fallbacks, quest and dev spawns, flying animals and mods that
+    /// spawn vanilla skyfallers. Leaving skyfallers, loads and generation are left alone.
     /// </summary>
     [HarmonyPatch(typeof(GenSpawn), nameof(GenSpawn.Spawn), new Type[]
     {
@@ -1055,40 +1146,61 @@ namespace AsAboveSoBelow
     })]
     internal static class Patch_GenSpawn_ABSkyfallerLanding
     {
-        private static void Prefix(Thing newThing, ref IntVec3 loc, Map map, Rot4 rot, bool respawningAfterLoad)
+        private static bool Prefix(Thing newThing, ref IntVec3 loc, Map map, Rot4 rot, bool respawningAfterLoad,
+            ref Thing __result)
         {
             if (respawningAfterLoad || !(newThing is Skyfaller) || map == null)
             {
-                return;
+                return true;
             }
             try
             {
                 if (newThing.def.skyfaller == null || newThing.def.skyfaller.reversed
                     || VanillaGravshipCompat.IsLandingStructure(newThing))
                 {
-                    return;
+                    return true;
                 }
                 ABBandMap bands = ABBands.CompOf(map);
                 if (bands == null || !bands.Banded || ABRandomFloors.Generating(map)
                     || (newThing is DropPodIncoming && ABPodDescent.BandsWithSky(map) != null))
                 {
-                    return;
+                    return true;
                 }
                 IntVec2 size = newThing.def.size;
+                CellRect rect = GenAdj.OccupiedRect(loc, rot, size);
                 if (!ABSkyLanding.CannotFallTo(map, bands, loc)
-                    && !(ABSkyLanding.SkyFloorsLand(map)
-                        && ABSkyLanding.FootprintMeetsWallTop(map, bands, GenAdj.OccupiedRect(loc, rot, size))))
+                    && !ABSkyLanding.FootprintLeavesFloor(map, bands, loc, rect)
+                    && !(ABSkyLanding.SkyFloorsLand(map) && ABSkyLanding.FootprintMeetsWallTop(map, bands, rect)))
                 {
-                    return;
+                    return true;
                 }
-                IntVec3 moved = ABSkyLanding.ResolveStandable(map, bands, loc, rot, size);
-                ABLog.Dev("Incoming " + newThing.def.defName + " moved to a landing: " + loc + " -> " + moved + ".");
-                loc = moved;
+                if (ABSkyLanding.TryResolveLanding(map, bands, loc, rot, size, out IntVec3 moved))
+                {
+                    ABLog.Dev("Incoming " + newThing.def.defName + " moved to a landing: " + loc + " -> " + moved + ".");
+                    loc = moved;
+                    return true;
+                }
+                if (!ABSkyLanding.TryFindDeliveryCell(map, bands, loc, out IntVec3 drop))
+                {
+                    Log.Warning(ABLog.Tag + " V2: no landing or standable cell for " + newThing.def.defName
+                        + " at " + loc + "; spawning where asked.");
+                    return true;
+                }
+                Log.Message(ABLog.Tag + " V2: no landing fits " + newThing.def.defName + " (" + size.x + "x"
+                    + size.z + ") from " + loc + "; it does not fall, its contents are placed near " + drop + ".");
+                ABSkyLanding.DeliverContents((Skyfaller)newThing, map, drop);
+                if (!newThing.Destroyed)
+                {
+                    newThing.Destroy();
+                }
+                __result = newThing;
+                return false;
             }
             catch (Exception e)
             {
                 Log.ErrorOnce(ABLog.Tag + " V2: skyfaller landing backstop threw; spawning where asked: " + e,
                     661120407);
+                return true;
             }
         }
     }

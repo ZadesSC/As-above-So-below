@@ -40,6 +40,8 @@ using Verse.AI.Group;
 //                                 is not reached. Pods and meteorites forced at the wall top or the wall (past every
 //                                 finder) hit a legal cell nearby and the wall stands; ground, floored rooftop and
 //                                 roof-punch controls land where aimed. Records the impact cell and where pawns came out.
+//                                 2x2 chunks forced with part of the footprint in the gap or on a wall top move whole
+//                                 onto one floor. A skyfaller no floor can hold does not fall; its contents are placed.
 //   aasb.sky-landing.incidents    Real meteorite, ship chunk, resource pod and random-drop raid incidents: every skyfaller
 //                                 lands on a landing. One meteorite on the plateau (media).
 //   aasb.sky-landing.ground-only  "Ground floor only": every finder and every re-base answers the ground floor.
@@ -891,6 +893,17 @@ public sealed class SkyLandingWallTopScenario : SkyLandingCase
     private readonly List<Pawn> passengers = new List<Pawn>();
     private int meteorFrom = -1, meteorTo = -1;
     private Dictionary<IntVec3, int> wallHp;
+    // Multi-cell edge overlaps: a 2x2 chunk whose root is a landing but whose footprint reaches the gap above the ground
+    // floor, and one whose footprint reaches the north wall top.
+    private static readonly IntVec3 GapEdge = new IntVec3(100, 0, 125), WallTopCorner = new IntVec3(124, 0, 153);
+    private int chunkFrom = -1, chunkTo = -1;
+    // No fit anywhere: a skyfaller taller than a floor (63 rows on 62-row floors) carrying a colonist and steel, aimed
+    // at the west wall top.
+    private Pawn noFitPawn;
+    private Thing noFitSteel, noFitResult;
+    private Skyfaller noFitFaller;
+    private bool noFitThrew;
+    private string noFitError;
 
     public override string Id => "aasb.sky-landing.wall-top";
     public override string Intent => "A bare wall top stops drops, is never a drop target, and pods or skyfallers forced at it or the wall below land on a legal cell nearby";
@@ -1063,6 +1076,56 @@ public sealed class SkyLandingWallTopScenario : SkyLandingCase
         });
         UntilLanded("the forced meteorites land", 3000);
         Hold(30);
+        Do(() =>
+        {
+            var bands = SL.Bands(Map);
+            var chunkSize = ThingDefOf.ShipChunkIncoming.size;
+            CellRect gapRect = GenAdj.OccupiedRect(GapEdge, Rot4.North, chunkSize);
+            CellRect cornerRect = GenAdj.OccupiedRect(WallTopCorner, Rot4.North, chunkSize);
+            c.Check("fixture: each chunk's root cell is a cell a drop can fall to, but its footprint reaches the gap or a wall top",
+                !ABSkyLanding.CannotFallTo(Map, bands, GapEdge) && gapRect.Cells.Any(x => bands.InGutter(x))
+                && !ABSkyLanding.CannotFallTo(Map, bands, WallTopCorner)
+                && cornerRect.Cells.Any(x => x.GetTerrain(Map) == ABDefOf.AB_WallTop),
+                new { gap = gapRect.ToString(), corner = cornerRect.ToString(), gapRoot = Probe(GapEdge), cornerRoot = Probe(WallTopCorner) });
+            chunkFrom = Rec.Spawns.Count;
+            foreach (var cell in new[] { GapEdge, WallTopCorner })
+                SkyfallerMaker.SpawnSkyfaller(ThingDefOf.ShipChunkIncoming, ThingDefOf.ShipChunk, cell, Map);
+            chunkTo = Rec.Spawns.Count;
+            c.Event("forced-chunks", Spawned(chunkFrom));
+
+            // A copy of the ship chunk skyfaller no floor can hold. Never registered or saved.
+            var tall = (ThingDef)AccessTools.Method(typeof(object), "MemberwiseClone").Invoke(ThingDefOf.ShipChunkIncoming, null);
+            tall.defName = "AASB_TestNoFitFaller";
+            tall.size = new IntVec2(3, SL.Slot - 1);
+            c.Check("fixture: the no-fit skyfaller is taller than a floor, so no footprint of landings exists anywhere",
+                tall.size.z > bands.bandHeight, new { size = tall.size.ToString(), bands.bandHeight });
+            noFitPawn = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+                forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+            noFitPawn.relations?.ClearAllRelations();
+            Track(noFitPawn);
+            noFitSteel = ThingMaker.MakeThing(ThingDefOf.Steel);
+            noFitSteel.stackCount = 30;
+            noFitFaller = SkyfallerMaker.MakeSkyfaller(tall, new Thing[] { noFitPawn, noFitSteel });
+            try
+            {
+                noFitResult = GenSpawn.Spawn(noFitFaller, WallTop, Map);
+            }
+            catch (Exception e)
+            {
+                noFitThrew = true;
+                noFitError = e.ToString();
+            }
+            c.Event("no-fit-skyfaller", new
+            {
+                threw = noFitThrew, error = noFitError, result = noFitResult?.ToString(), resultSpawned = noFitResult?.Spawned,
+                fallerSpawned = noFitFaller.Spawned, fallerDestroyed = noFitFaller.Destroyed, fallerAt = noFitFaller.Position.ToString(),
+                pawn = noFitPawn.Spawned ? SL.Recorder.Hit.At(noFitPawn, noFitPawn.Position, Map).ToString() : "not spawned",
+                steel = noFitSteel.Spawned ? SL.Recorder.Hit.At(noFitSteel, noFitSteel.Position, Map).ToString() : "not spawned",
+            });
+        });
+        UntilLanded("the forced chunks land", 3000);
+        Hold(30);
+        Shot("wall-top-no-fit");
     }
 
     protected override void Verify(Context c)
@@ -1115,9 +1178,38 @@ public sealed class SkyLandingWallTopScenario : SkyLandingCase
                 && !GenAdj.OccupiedRect(h.cell, Rot4.North, h.thing.def.size).Contains(WallBelow)
                 && ABSkyLanding.IsLanding(Map, bands, h.cell) && SL2.ColumnDistance(h.cell, WallTop) <= 16),
             meteors.Select(h => h?.ToString() ?? "no impact").ToArray());
+        var chunks = ImpactsOf(chunkFrom, chunkTo);
+        c.Check("2x2 chunks forced with part of their footprint in the gap or on a wall top are moved whole onto landings on one floor",
+            chunks.Count == 2 && chunks.All(h => h != null && !h.OnWallTop
+                && GenAdj.OccupiedRect(h.cell, Rot4.North, h.thing.def.size).Cells.All(x => x.InBounds(Map) && !bands.InGutter(x)
+                    && bands.BandOf(x) == bands.BandOf(h.cell) && ABSkyLanding.IsLanding(Map, bands, x)))
+            && ChunkNear(chunks[0], GapEdge) && ChunkNear(chunks[1], WallTopCorner),
+            chunks.Select(h => h?.ToString() ?? "no impact").ToArray());
+
+        bool Placed(Thing t) => t != null && t.Spawned && t.Map == Map && t.Position.Standable(Map)
+            && t.Position.GetTerrain(Map) != ABDefOf.AB_WallTop && !bands.InGutter(t.Position)
+            && (ABSkyLanding.IsLanding(Map, bands, t.Position) || bands.BandOf(t.Position) == bands.surfaceBand);
+        c.Check("with no footprint anywhere, a forced skyfaller does not fall: GenSpawn returns it unspawned, no null and no exception",
+            !noFitThrew && noFitResult == noFitFaller && !noFitFaller.Spawned && noFitFaller.Destroyed
+            && noFitFaller.innerContainer.Count == 0 && Rec.ImpactOf(noFitFaller) == null,
+            new { noFitThrew, noFitError, result = noFitResult?.ToString(), spawned = noFitFaller?.Spawned,
+                destroyed = noFitFaller?.Destroyed, left = noFitFaller?.innerContainer.Count });
+        c.Check("its colonist and steel are put on standable cells, never a wall top or the wall under it, and nothing is lost",
+            Placed(noFitPawn) && !noFitPawn.Dead && Placed(noFitSteel) && Map.listerThings.ThingsOfDef(ThingDefOf.Steel)
+                .Where(t => t.Position.DistanceTo(noFitPawn.Position) < 12).Sum(t => t.stackCount) >= 30,
+            new { pawn = noFitPawn.Spawned ? SL.Recorder.Hit.At(noFitPawn, noFitPawn.Position, Map).ToString() : "not spawned",
+                dead = noFitPawn.Dead,
+                steel = noFitSteel.Spawned ? SL.Recorder.Hit.At(noFitSteel, noFitSteel.Position, Map).ToString() : "not spawned" });
+        c.Check("the walls are still standing and undamaged at the end",
+            wallHp.All(kv => kv.Key.GetEdifice(Map)?.def.defName == "Wall" && kv.Key.GetEdifice(Map).HitPoints == kv.Value),
+            wallHp.Select(kv => kv.Key + " " + kv.Key.GetEdifice(Map)?.def.defName + " " + kv.Key.GetEdifice(Map)?.HitPoints).ToArray());
+
         var allHits = Rec.Impacts.Where(h => h.OnWallTop).Select(h => h.ToString()).ToArray();
         c.Check("no skyfaller in this case hit a wall top", allHits.Length == 0, allHits);
     }
+
+    // Moved to the near search around the aimed column (radius 8), or the nearest ground cell when that is closer.
+    private static bool ChunkNear(SL.Recorder.Hit h, IntVec3 aim) => h != null && SL2.ColumnDistance(h.cell, aim) <= 16;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
