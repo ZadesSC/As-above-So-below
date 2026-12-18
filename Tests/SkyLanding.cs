@@ -904,6 +904,9 @@ public sealed class SkyLandingWallTopScenario : SkyLandingCase
     private Skyfaller noFitFaller;
     private bool noFitThrew;
     private string noFitError;
+    private bool noFitPawnPlaced;
+    private int noFitSteelBefore, noFitSteelAfter;
+    private string noFitPawnAt;
 
     public override string Id => "aasb.sky-landing.wall-top";
     public override string Intent => "A bare wall top stops drops, is never a drop target, and pods or skyfallers forced at it or the wall below land on a legal cell nearby";
@@ -1106,6 +1109,7 @@ public sealed class SkyLandingWallTopScenario : SkyLandingCase
             noFitSteel = ThingMaker.MakeThing(ThingDefOf.Steel);
             noFitSteel.stackCount = 30;
             noFitFaller = SkyfallerMaker.MakeSkyfaller(tall, new Thing[] { noFitPawn, noFitSteel });
+            noFitSteelBefore = SteelOnMap();
             try
             {
                 noFitResult = GenSpawn.Spawn(noFitFaller, WallTop, Map);
@@ -1115,8 +1119,13 @@ public sealed class SkyLandingWallTopScenario : SkyLandingCase
                 noFitThrew = true;
                 noFitError = e.ToString();
             }
+            // Read at once: the colonist may walk off later, and the steel may merge into a stack already there.
+            noFitPawnPlaced = Placed(noFitPawn);
+            noFitPawnAt = noFitPawn.Spawned ? SL.Recorder.Hit.At(noFitPawn, noFitPawn.Position, Map).ToString() : "not spawned";
+            noFitSteelAfter = SteelOnMap();
             c.Event("no-fit-skyfaller", new
             {
+                steelBefore = noFitSteelBefore, steelAfter = noFitSteelAfter,
                 threw = noFitThrew, error = noFitError, result = noFitResult?.ToString(), resultSpawned = noFitResult?.Spawned,
                 fallerSpawned = noFitFaller.Spawned, fallerDestroyed = noFitFaller.Destroyed, fallerAt = noFitFaller.Position.ToString(),
                 pawn = noFitPawn.Spawned ? SL.Recorder.Hit.At(noFitPawn, noFitPawn.Position, Map).ToString() : "not spawned",
@@ -1186,26 +1195,30 @@ public sealed class SkyLandingWallTopScenario : SkyLandingCase
             && ChunkNear(chunks[0], GapEdge) && ChunkNear(chunks[1], WallTopCorner),
             chunks.Select(h => h?.ToString() ?? "no impact").ToArray());
 
-        bool Placed(Thing t) => t != null && t.Spawned && t.Map == Map && t.Position.Standable(Map)
-            && t.Position.GetTerrain(Map) != ABDefOf.AB_WallTop && !bands.InGutter(t.Position)
-            && (ABSkyLanding.IsLanding(Map, bands, t.Position) || bands.BandOf(t.Position) == bands.surfaceBand);
         c.Check("with no footprint anywhere, a forced skyfaller does not fall: GenSpawn returns it unspawned, no null and no exception",
             !noFitThrew && noFitResult == noFitFaller && !noFitFaller.Spawned && noFitFaller.Destroyed
             && noFitFaller.innerContainer.Count == 0 && Rec.ImpactOf(noFitFaller) == null,
             new { noFitThrew, noFitError, result = noFitResult?.ToString(), spawned = noFitFaller?.Spawned,
                 destroyed = noFitFaller?.Destroyed, left = noFitFaller?.innerContainer.Count });
-        c.Check("its colonist and steel are put on standable cells, never a wall top or the wall under it, and nothing is lost",
-            Placed(noFitPawn) && !noFitPawn.Dead && Placed(noFitSteel) && Map.listerThings.ThingsOfDef(ThingDefOf.Steel)
-                .Where(t => t.Position.DistanceTo(noFitPawn.Position) < 12).Sum(t => t.stackCount) >= 30,
-            new { pawn = noFitPawn.Spawned ? SL.Recorder.Hit.At(noFitPawn, noFitPawn.Position, Map).ToString() : "not spawned",
-                dead = noFitPawn.Dead,
-                steel = noFitSteel.Spawned ? SL.Recorder.Hit.At(noFitSteel, noFitSteel.Position, Map).ToString() : "not spawned" });
+        c.Check("its colonist was put on a standable landing, never a wall top or the wall under it, and all 30 steel reached the map",
+            noFitPawnPlaced && !noFitPawn.Dead && noFitSteelAfter - noFitSteelBefore == 30,
+            new { pawn = noFitPawnAt, dead = noFitPawn.Dead, noFitSteelBefore, noFitSteelAfter });
         c.Check("the walls are still standing and undamaged at the end",
             wallHp.All(kv => kv.Key.GetEdifice(Map)?.def.defName == "Wall" && kv.Key.GetEdifice(Map).HitPoints == kv.Value),
             wallHp.Select(kv => kv.Key + " " + kv.Key.GetEdifice(Map)?.def.defName + " " + kv.Key.GetEdifice(Map)?.HitPoints).ToArray());
 
         var allHits = Rec.Impacts.Where(h => h.OnWallTop).Select(h => h.ToString()).ToArray();
         c.Check("no skyfaller in this case hit a wall top", allHits.Length == 0, allHits);
+    }
+
+    private int SteelOnMap() => Map.listerThings.ThingsOfDef(ThingDefOf.Steel).Where(t => t.Spawned).Sum(t => t.stackCount);
+
+    private bool Placed(Thing t)
+    {
+        var bands = SL.Bands(Map);
+        return t != null && t.Spawned && t.Map == Map && t.Position.Standable(Map)
+            && t.Position.GetTerrain(Map) != ABDefOf.AB_WallTop && !bands.InGutter(t.Position)
+            && (ABSkyLanding.IsLanding(Map, bands, t.Position) || bands.BandOf(t.Position) == bands.surfaceBand);
     }
 
     // Moved to the near search around the aimed column (radius 8), or the nearest ground cell when that is closer.
