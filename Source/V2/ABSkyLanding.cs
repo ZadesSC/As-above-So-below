@@ -649,8 +649,7 @@ namespace AsAboveSoBelow
             return false;
         }
 
-        private static bool FootprintFits(Map map, ABBandMap bands, IntVec3 x, Rot4 rot, IntVec2 size,
-            bool standable)
+        private static bool FootprintFits(Map map, ABBandMap bands, IntVec3 x, Rot4 rot, IntVec2 size)
         {
             if (!x.InBounds(map) || bands.InGutter(x))
             {
@@ -664,7 +663,7 @@ namespace AsAboveSoBelow
                 {
                     return false;
                 }
-                if (standable ? !cell.Standable(map) : BlocksSkyfallers(map, cell))
+                if (!cell.Standable(map) || BlocksSkyfallers(map, cell))
                 {
                     return false;
                 }
@@ -691,28 +690,23 @@ namespace AsAboveSoBelow
             }
             IntVec3 r = Resolve(map, bands, c);
             int band = bands.BandOf(r);
-            for (int pass = 0; pass < 2; pass++)
+            bool Fits(IntVec3 x) => FootprintFits(map, bands, x, rot, size);
+            if (Fits(r))
             {
-                bool standable = pass == 0;
-                bool Fits(IntVec3 x) => FootprintFits(map, bands, x, rot, size, standable);
-                if (Fits(r))
-                {
-                    result = r;
-                    return true;
-                }
-                if (CellFinder.TryFindRandomCellNear(r, map, 8, x => bands.BandOf(x) == band && Fits(x),
-                    out result))
-                {
-                    return true;
-                }
-                if (ABBandSafety.TryFindSurfaceCell(map, bands, r, standable, out result) && Fits(result))
-                {
-                    return true;
-                }
-                if (CellFinder.TryFindRandomCell(map, Fits, out result))
-                {
-                    return true;
-                }
+                result = r;
+                return true;
+            }
+            if (CellFinder.TryFindRandomCellNear(r, map, 8, x => bands.BandOf(x) == band && Fits(x), out result))
+            {
+                return true;
+            }
+            if (ABBandSafety.TryFindSurfaceCell(map, bands, r, true, out result) && Fits(result))
+            {
+                return true;
+            }
+            if (CellFinder.TryFindRandomCell(map, Fits, out result))
+            {
+                return true;
             }
             result = IntVec3.Invalid;
             return false;

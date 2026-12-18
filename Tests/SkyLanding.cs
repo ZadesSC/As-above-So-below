@@ -43,7 +43,8 @@ using Verse.AI.Group;
 //                                 2x2 chunks forced with part of the footprint in the gap or on a wall top move whole
 //                                 onto one floor. A skyfaller no floor can hold does not fall and is held intact.
 //   aasb.sky-landing.held         Issue #163: a 5x3 crashing shuttle with a colonist and steel, aimed at a wall top while
-//                                 parked shuttles block every 5x3 footprint of landings, is held intact; freeing one
+//                                 parked shuttles block every 5x3 footprint of landings and granite fills others, is held
+//                                 intact (granite-only footprints are never used); freeing one
 //                                 footprint lands it there exactly once. A second one is held through the save and reload
 //                                 and lands after it.
 //   aasb.sky-landing.incidents    Real meteorite, ship chunk, resource pod and random-drop raid incidents: every skyfaller
@@ -1246,13 +1247,17 @@ public sealed class SkyLandingHeldScenario : SkyLandingCase
     // After the reload.
     private int impactsFrom, spawnsFrom, steelAfterReload, crashedAfterReload;
     private List<IntVec3> freedRoots;
+    // Footprints of landings that nothing prevents skyfallers on, but where granite stands: the backstop must not use them.
+    private List<IntVec3> graniteCells = new List<IntVec3>();
+    private List<IntVec3> graniteRoots;
+    private HashSet<string> blockerIdsBefore;
 
     public override string Id => "aasb.sky-landing.held";
     public override string Intent => "A skyfaller that fits nowhere is held intact through a save and reload, and lands once when a landing frees up";
     public override string[] RequiredDefs => base.RequiredDefs.Concat(new[] { "ShuttleCrashing", "ShuttleCrashed" }).ToArray();
 
     private bool Fits(IntVec3 x) =>
-        (bool)FitsMethod.Invoke(null, new object[] { Map, SL.Bands(Map), x, Rot4.North, Size, false });
+        (bool)FitsMethod.Invoke(null, new object[] { Map, SL.Bands(Map), x, Rot4.North, Size });
 
     private List<IntVec3> FittingRoots() => Map.AllCells.Where(Fits).ToList();
 
@@ -1263,17 +1268,87 @@ public sealed class SkyLandingHeldScenario : SkyLandingCase
         (p.carryTracker?.CarriedThing?.def == ThingDefOf.Steel ? p.carryTracker.CarriedThing.stackCount : 0)
         + (p.inventory?.innerContainer.Where(t => t.def == ThingDefOf.Steel).Sum(t => t.stackCount) ?? 0));
 
+    private int GraniteLeft() => graniteCells.Count(x => x.GetEdifice(Map)?.def.defName == "Granite");
+
+    // Landings on one floor, with only natural rock standing on them, and some rock.
+    private List<IntVec3> GraniteOnlyRoots()
+    {
+        var bands = SL.Bands(Map);
+        return Map.AllCells.Where(x =>
+        {
+            if (bands.InGutter(x))
+                return false;
+            var r = GenAdj.OccupiedRect(x, Rot4.North, Size);
+            int band = bands.BandOf(x);
+            bool rock = false;
+            foreach (var y in r)
+            {
+                if (!y.InBounds(Map) || bands.InGutter(y) || bands.BandOf(y) != band || !ABSkyLanding.IsLanding(Map, bands, y))
+                    return false;
+                var e = y.GetEdifice(Map);
+                if (e != null && e.def.building?.isNaturalRock != true)
+                    return false;
+                if (y.GetThingList(Map).Any(th => th.def.preventSkyfallersLandingOn))
+                    return false;
+                rock |= e != null;
+            }
+            return rock;
+        }).ToList();
+    }
+
+    /// <summary>Replace up to three blockers away from the free area with granite, leaving footprints whose only
+    /// obstacle is rock.</summary>
+    private void GraniteAlternatives(Context c)
+    {
+        var bands = SL.Bands(Map);
+        var picks = Map.listerThings.ThingsOfDef(ThingDefOf.ShuttleCrashed)
+            .Where(t => t.Spawned && !t.OccupiedRect().ExpandedBy(6).Overlaps(FreeArea) && bands.BandOf(t.Position) == bands.surfaceBand
+                // Keep the fixture's seam cells open.
+                && !t.OccupiedRect().ExpandedBy(2).Overlaps(CellRect.FromLimits(FloorEdgesFixture.GapMinX, FloorEdgesFixture.GroundMinZ,
+                    FloorEdgesFixture.GapMaxX, FloorEdgesFixture.GroundMinZ)))
+            .Take(3).ToList();
+        var granite = ThingDef.Named("Granite");
+        // Internal to the mod; suspended so the new rock stays unroofed like the fixture's own granite seal.
+        var sync = AccessTools.Field(typeof(ABSkySync), "Suspended");
+        object was = sync.GetValue(null);
+        sync.SetValue(null, true);
+        try
+        {
+            foreach (var t in picks)
+            {
+                var r = t.OccupiedRect();
+                t.Destroy(DestroyMode.Vanish);
+                foreach (var x in r)
+                    if (x.GetEdifice(Map) == null)
+                    {
+                        GenSpawn.Spawn(ThingMaker.MakeThing(granite), x, Map);
+                        graniteCells.Add(x);
+                    }
+            }
+        }
+        finally
+        {
+            sync.SetValue(null, was);
+        }
+        graniteRoots = GraniteOnlyRoots();
+        c.Event("granite", new { replaced = picks.Count, cells = graniteCells.Count, roots = graniteRoots.Count });
+        c.Check("fixture: blockers replaced by granite leave footprints of landings whose only obstacle is rock",
+            picks.Count > 0 && graniteRoots.Count > 0 && FittingRoots().Count == 0,
+            new { picks = picks.Count, roots = graniteRoots.Count, fitting = FittingRoots().Count });
+    }
+
     private int Crashed() => Map.listerThings.ThingsOfDef(ThingDefOf.ShuttleCrashed).Count(t => t.Spawned);
 
-    // With rock allowed, the shuttle replaces the fixture's granite seal, which the backstop's second pass would
-    // otherwise land on.
+    // With rock allowed, the blocker replaces part of the fixture's granite seal.
     private bool Clean(CellRect r, int band, bool rock)
     {
         var bands = SL.Bands(Map);
         return r.Cells.All(x => x.InBounds(Map) && !bands.InGutter(x) && bands.BandOf(x) == band
             && x.GetTerrain(Map) != ABDefOf.AB_OpenAir && x.GetTerrain(Map) != ABDefOf.AB_WallTop
             && (x.GetEdifice(Map) == null || rock && x.GetEdifice(Map).def.building?.isNaturalRock == true)
-            && x.GetFirstPawn(Map) == null);
+            && x.GetFirstPawn(Map) == null
+            // The fixture's seam cells stay open.
+            && !(x.z == FloorEdgesFixture.GroundMinZ && x.x >= FloorEdgesFixture.GapMinX && x.x <= FloorEdgesFixture.GapMaxX));
     }
 
     /// <summary>Park crashed shuttles until no 5x3 footprint of landings is free. Each one goes on the free footprint
@@ -1335,6 +1410,8 @@ public sealed class SkyLandingHeldScenario : SkyLandingCase
                 left = left.Take(10).Select(x => x.ToString()).ToArray() });
             c.Check("fixture: parked crashed shuttles leave no 5x3 footprint of landings anywhere on the map",
                 before > 0 && blockers > 0 && left.Count == 0, new { before, blockers, left = left.Take(10).Select(x => x.ToString()).ToArray() });
+            GraniteAlternatives(c);
+            blockerIdsBefore = new HashSet<string>(Map.listerThings.ThingsOfDef(ThingDefOf.ShuttleCrashed).Where(t => t.Spawned).Select(t => t.GetUniqueLoadID()));
             sw.Restart();
             bool found = ABSkyLanding.TryResolveLanding(Map, bands, WallTop, Rot4.North, Size, out IntVec3 none);
             sw.Stop();
@@ -1394,7 +1471,7 @@ public sealed class SkyLandingHeldScenario : SkyLandingCase
         var spawned = Rec.Spawns.Where(s => s.def == "ShuttleCrashing").Select(s => new { s.cell, spawned = s.thing.Spawned, landing = Rec.LandingAtSpawn.TryGetValue(s.thing, out bool l) && l }).ToList();
         c.Check("nothing fell: no shuttle skyfaller was spawned on the map, nothing hit, no steel or crashed shuttle appeared",
             spawned.All(s => !s.spawned) && !Rec.Impacts.Any(h => h.def == "ShuttleCrashing")
-            && SteelOnMap() == steelBefore && Crashed() == crashedBefore,
+            && SteelOnMap() == steelBefore && Crashed() == crashedBefore && GraniteLeft() == graniteCells.Count,
             new { spawned = spawned.Select(s => s.ToString()).ToArray(), steel = SteelOnMap(), steelBefore, crashed = Crashed(), crashedBefore });
     }
 
@@ -1410,6 +1487,11 @@ public sealed class SkyLandingHeldScenario : SkyLandingCase
             && f.innerContainer.Any(t => t.def == ThingDefOf.ShuttleCrashed),
             new { held = held.Select(h => h.GetUniqueLoadID() + " at " + h.Position).ToArray(),
                 contents = f?.innerContainer.Select(t => t.GetUniqueLoadID() + " x" + t.stackCount).ToArray() });
+        var blockersNow = new HashSet<string>(Map.listerThings.ThingsOfDef(ThingDefOf.ShuttleCrashed).Where(t => t.Spawned).Select(t => t.GetUniqueLoadID()));
+        c.Check("after the reload every blocker and every granite cell is still there",
+            blockersNow.SetEquals(blockerIdsBefore) && GraniteLeft() == graniteCells.Count,
+            new { blockers = blockersNow.Count, before = blockerIdsBefore?.Count, granite = GraniteLeft(), graniteCells = graniteCells.Count,
+                graniteRoots = graniteRoots?.Count, graniteRootsNow = GraniteOnlyRoots().Count });
         steelAfterReload = SteelWithPawns();
         crashedAfterReload = Crashed();
         impactsFrom = Rec.Impacts.Count;
@@ -1460,6 +1542,10 @@ public sealed class SkyLandingHeldScenario : SkyLandingCase
         c.Check("its 30 steel and its crashed shuttle reached the map, once",
             steelLanded - steelAfterReload == 30 && newCrashed.Count == 1,
             new { steelLanded, steelAfterReload, newCrashed, lostBlockers, steelLater = SteelWithPawns(), crashedLater = Crashed(), crashedAfterReload });
+        c.Check("no remaining blocker and no granite cell was lost, and nothing touched a granite-only footprint",
+            lostBlockers == 0 && GraniteLeft() == graniteCells.Count
+            && !impacts.Any(h => graniteRoots.Any(g => GenAdj.OccupiedRect(g, Rot4.North, Size).Overlaps(GenAdj.OccupiedRect(h.cell, Rot4.North, Size)))),
+            new { lostBlockers, granite = GraniteLeft(), graniteCells = graniteCells.Count });
         c.Check("nothing is held any more", holder.Held.Count == 0);
     }
 }
