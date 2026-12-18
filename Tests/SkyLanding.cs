@@ -6133,6 +6133,7 @@ public sealed class SkyLandingPodCargoScenario : SkyLandingCase
     }
 
     private int Total => Map.listerThings.ThingsOfDef(ThingDefOf.Steel).Where(t => t.Spawned).Sum(t => t.stackCount);
+    private int WoodTotal => Map.listerThings.ThingsOfDef(ThingDefOf.WoodLog).Where(t => t.Spawned).Sum(t => t.stackCount);
 
     private object Flight(DropPodIncoming p)
     {
@@ -6156,7 +6157,7 @@ public sealed class SkyLandingPodCargoScenario : SkyLandingCase
     private void Emit(string phase, object detail = null) => Ctx.Event("pod-cargo", new
     {
         row, phase, tick = Find.TickManager.TicksGame, pod = State(pod), cargo = cargo.Select(State).ToArray(),
-        total = Total, lost = lost.ToArray(), fits = fitTicks.Count,
+        total = Total, wood = WoodTotal, lost = lost.ToArray(), fits = fitTicks.Count,
         searches = searches.Select(s => new { s.tick, s.ms, s.result }).ToArray(), detail
     });
 
@@ -6197,7 +6198,7 @@ public sealed class SkyLandingPodCargoScenario : SkyLandingCase
 
     /// <summary>Start a pod at the caller's water cell with these separate steel stacks (merging as TryAdd does when
     /// <paramref name="merge"/>). The pod keeps its caller's cell at spawn unless a floor is already above it.</summary>
-    private void Launch(string name, int[] counts, bool merge)
+    private void Launch(string name, int[] counts, bool merge, int wood = 0, bool woodFirst = false)
     {
         row = name;
         lost.Clear();
@@ -6206,12 +6207,22 @@ public sealed class SkyLandingPodCargoScenario : SkyLandingCase
         placements = 0;
         impact = IntVec3.Invalid;
         var info = new ActiveTransporterInfo();
+        void Wood()
+        {
+            var t = ThingMaker.MakeThing(ThingDefOf.WoodLog);
+            t.stackCount = wood;
+            info.innerContainer.TryAdd(t, true);
+        }
+        if (wood > 0 && woodFirst)
+            Wood();
         foreach (int n in counts)
         {
             var t = ThingMaker.MakeThing(ThingDefOf.Steel);
             t.stackCount = n;
             info.innerContainer.TryAdd(t, merge);
         }
+        if (wood > 0 && !woodFirst)
+            Wood();
         cargo = info.innerContainer.ToArray();
         guard = PodPerm.GuardCounts();
         before = Total;
@@ -6260,6 +6271,42 @@ public sealed class SkyLandingPodCargoScenario : SkyLandingCase
         Do(Retire);
     }
 
+    /// <summary>38 steel and 20 wood onto a floor of <paramref name="cells"/> built during the fall, with these stacks on
+    /// it. PodOpen releases the last cargo entry first: wood unless <paramref name="woodFirst"/>. Expect "kept" (impact
+    /// on Upper) or "off"; either way both stacks arrive whole, and <paramref name="layout"/> holds for the floor stacks.</summary>
+    private void Mixed(string name, bool woodFirst, IntVec3[] cells, (IntVec3 at, ThingDef def, int n)[] stacks, bool kept,
+        Func<Thing[], bool> layout)
+    {
+        Thing[] existing = null;
+        int wood0 = 0;
+        Do(() =>
+        {
+            Launch(name, new[] { 38 }, true, 20, woodFirst);
+            Ctx.Check(name + ": the pod keeps its caller's cell at spawn", spawnedAt == Aim && Picked(pod) == false
+                && pod.ticksToImpact > 30 && cargo.Length == 2, new { spawned = spawnedAt.ToString(), picked = Picked(pod) });
+            floor.AddRange(cells);
+            Floor(cells, Ctx.Def<TerrainDef>("Concrete"));
+            existing = stacks.Select(s => Put(s.def, s.n, s.at)).ToArray();
+            before = Total;
+            wood0 = WoodTotal;
+            Emit("floor", new { cells = cells.Select(x => x.ToString()).ToArray(), stacks = existing.Select(State).ToArray() });
+        });
+        Until(name + ": pod released", Released, 2600);
+        Do(() =>
+        {
+            int steel = Total - before, wood = WoodTotal - wood0;
+            bool whole = cargo.All(t => t.Spawned || t.Destroyed && t.stackCount == 0);
+            bool shape = layout(existing);
+            Emit("released", new { impact = impact.ToString(), steel, wood, placements, whole, shape,
+                existing = existing.Select(State).ToArray(), guardBefore = guard, guardAfter = PodPerm.GuardCounts() });
+            Ctx.Check(name + (kept ? ": the pod keeps the floor and both stacks arrive" : ": the pod lands elsewhere and both stacks arrive"),
+                impact.IsValid && (impact == Upper) == kept && steel == 38 && wood == 20 && lost.Count == 0 && whole
+                && placements == cargo.Length && shape && PodPerm.GuardCounts() == guard,
+                new { impact = impact.ToString(), steel, wood, lost, placements, shape });
+        });
+        Do(Retire);
+    }
+
     protected override void Arrange(Context c)
     {
         var east = Upper + IntVec3.East;
@@ -6297,6 +6344,23 @@ public sealed class SkyLandingPodCargoScenario : SkyLandingCase
             new[] { (east, 35) }, false, () => 35);
         Shared("75 and 20 with a floor stack of 35 and an empty cell", new[] { 75, 20 }, true, new[] { Upper, east, west },
             new[] { (east, 35) }, true, () => 75);
+
+        // Mixed cargo. The opened pod takes the first free cell from the landing, and each cargo stack then takes the first
+        // usable cell from the pod, so a stack can take the slot a later one needed.
+        var east2 = east + IntVec3.East;
+        var log = ThingDefOf.WoodLog;
+        Mixed("mixed steel and wood with room for both", false, new[] { Upper, east, west },
+            new (IntVec3, ThingDef, int)[0], true, s => true);
+        // Wood merges into the 55 next to the pod; steel takes the empty cell beyond the full one.
+        Mixed("mixed cargo merges wood into a partial stack", false, new[] { Upper, west, east, east2 },
+            new[] { (west, log, 55), (east, log, 75) }, true, s => s[0].stackCount == 75 && s[1].stackCount == 75);
+        // Upper is full, so the pod opens on east. Wood comes out first and takes east2 before it reaches the 55 on
+        // west, which leaves steel nowhere: this landing would destroy the steel, so the pod goes elsewhere.
+        Mixed("mixed cargo whose wood takes steel's slot", false, new[] { Upper, east, east2, west },
+            new[] { (Upper, log, 75), (west, log, 55) }, false, s => s[0].stackCount == 75 && s[1].stackCount == 55);
+        // Same floor, other order: steel takes east2 and the wood then merges into the 55.
+        Mixed("mixed cargo released steel first onto the same floor", true, new[] { Upper, east, east2, west },
+            new[] { (Upper, log, 75), (west, log, 55) }, true, s => s[0].stackCount == 75 && s[1].stackCount == 75);
 
         // No landing anywhere takes the cargo: a radius-5 platform full of wood around Upper, every other cell fogged.
         List<Thing> wood = new List<Thing>();
@@ -6349,6 +6413,71 @@ public sealed class SkyLandingPodCargoScenario : SkyLandingCase
                 && PodPerm.GuardCounts() == guard);
             cargo.Single().Destroy();
             wood.Add(Put(ThingDefOf.WoodLog, ThingDefOf.WoodLog.stackLimit, Upper + IntVec3.East));
+        });
+
+        // Mixed cargo onto the crowded platform with three cells open: Upper for the pod and both sides of it. A late
+        // blocker on west leaves east and a stack of 55 wood two cells north, where wood would take east and steel
+        // would have nowhere to go.
+        const string mixed = "mixed cargo with a slot filled after the landing roof check";
+        var north2 = Upper + IntVec3.North * 2;
+        Thing partial = null, lateBlock = null;
+        int wood0 = 0;
+        bool MixedHeld() => pod.Spawned && !receiver.Destroyed && receiver.Contents.innerContainer.Count == 2
+            && cargo.All(t => t.holdingOwner == receiver.Contents.innerContainer) && Total == before
+            && WoodTotal == wood0 + (lateBlock != null && lateBlock.Spawned ? lateBlock.stackCount : 0)
+            && lost.Count == 0 && impact == IntVec3.Invalid;
+        Do(() =>
+        {
+            wood.First(t => t.Spawned && t.Position == east).Destroy();
+            wood.First(t => t.Spawned && t.Position == west).Destroy();
+            partial = wood.First(t => t.Spawned && t.Position == north2);
+            partial.stackCount = 55;
+            before = Total;
+            wood0 = WoodTotal;
+            Launch(mixed, new[] { 38 }, true, 20);
+            before = Total;
+            Ctx.Check(mixed + ": the pod spawns on the crowded floor, marked as the mod's choice, with both stacks",
+                spawnedAt == Upper && Picked(pod) == true && cargo.Length == 2 && searches.Count == 0,
+                new { spawned = spawnedAt.ToString(), picked = Picked(pod), layout = cargo.Select(t => t.stackCount).ToArray() });
+        });
+        Until(mixed + ": the pod passes the landing roof check", () => pod.ticksToImpact < 15 || !pod.Spawned, 600);
+        Do(() =>
+        {
+            Ctx.Check(mixed + ": still falling after the landing roof check", pod.Spawned && pod.ticksToImpact > 0
+                && fitTicks.Count >= 1 && impact == IntVec3.Invalid, new { pod.ticksToImpact, fitTicks });
+            lateBlock = Put(ThingDefOf.WoodLog, ThingDefOf.WoodLog.stackLimit, west);
+            Emit("late-blocker", new { at = west.ToString(), pod.ticksToImpact });
+        });
+        Until(mixed + ": the impact check stops the pod", () => searches.Count > 0 || !pod.Spawned, 100);
+        Do(() => { heldFrom = Find.TickManager.TicksGame; heldAt = pod.ticksToImpact; });
+        Until(mixed + ": held for 240 ticks", () => !MixedHeld() || Find.TickManager.TicksGame >= heldFrom + 240, 600);
+        Do(() =>
+        {
+            int span = Find.TickManager.TicksGame - heldFrom;
+            int checkTicks = fitTicks.Where(t => t >= heldFrom).Distinct().Count();
+            Emit("held", new { span, heldAt, now = pod.ticksToImpact, checkTicks, partial = partial.stackCount });
+            Ctx.Check(mixed + ": with one open cell and a partial wood stack the pod waits with both stacks intact",
+                MixedHeld() && span >= 240 && pod.ticksToImpact == heldAt && pod.Position == Upper && checkTicks >= 3
+                && checkTicks <= span / 60 + 2 && partial.stackCount == 55
+                && searches.All(s => s.result == IntVec3.Invalid.ToString()),
+                new { span, heldAt, now = pod.ticksToImpact, checkTicks, searches = searches.Count });
+            lateBlock.Destroy();
+        });
+        Until(mixed + ": pod released after the blocker goes", Released, 400);
+        Do(() =>
+        {
+            int steel = Total - before, timber = WoodTotal - wood0;
+            Emit("released", new { impact = impact.ToString(), steel, timber, placements, partial = partial.stackCount });
+            Ctx.Check(mixed + ": the pod lands on Upper and releases both stacks once and whole",
+                impact == Upper && steel == 38 && timber == 20 && lost.Count == 0 && placements == 2
+                && cargo.All(t => t.Spawned || t.Destroyed && t.stackCount == 0) && PodPerm.GuardCounts() == guard,
+                new { impact = impact.ToString(), steel, timber, lost, placements, cargo = cargo.Select(State).ToArray() });
+            foreach (var t in cargo.Where(t => t.Spawned))
+                t.Destroy();
+            partial.stackCount = ThingDefOf.WoodLog.stackLimit;
+            wood.RemoveAll(t => t.Destroyed);
+            wood.Add(Put(ThingDefOf.WoodLog, ThingDefOf.WoodLog.stackLimit, west));
+            wood.Add(Put(ThingDefOf.WoodLog, ThingDefOf.WoodLog.stackLimit, east));
         });
 
         const string spawn = "landing moved up at spawn with no landing that takes the cargo";
