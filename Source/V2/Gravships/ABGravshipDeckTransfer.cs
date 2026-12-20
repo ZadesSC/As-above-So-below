@@ -76,8 +76,7 @@ internal static class ABGravshipDeckTransfer
                 });
             }
 
-            var things = cells.SelectMany(cell => cell.GetThingList(map)).Distinct()
-                .Where(thing => !ABGravshipDeckLayout.Transient(thing)).ToList();
+            var things = layout.Cargo[offset];
             foreach (var thing in things)
                 deck.Objects.Add(new ABGravshipDeckObject
                 {

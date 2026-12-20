@@ -1,12 +1,19 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using HarmonyLib;
 using RimWorld;
+using RimWorld.Planet;
 using Verse;
 
 namespace AsAboveSoBelow;
 
 internal sealed class ABGravshipDeckLayout
 {
+    private static readonly Func<Thing, IntVec3, bool> ShouldBring =
+        AccessTools.Method(typeof(Gravship), "ShouldBringOnGravship").CreateDelegate<Func<Thing, IntVec3, bool>>();
+
+    internal Dictionary<int, List<Thing>> Cargo { get; } = new();
     internal Building_GravEngine Engine { get; }
     internal Map Map { get; }
     internal IntVec3 Origin { get; }
@@ -69,17 +76,22 @@ internal sealed class ABGravshipDeckLayout
             if (upper.Count == 0)
                 break;
 
-            var things = upper.SelectMany(cell => cell.GetThingList(map)).Distinct();
-            foreach (var thing in things)
+            var cargo = new List<Thing>();
+            foreach (var thing in upper.SelectMany(cell => cell.GetThingList(map)).Distinct())
             {
-                if (Transient(thing))
-                    continue;
-                if (!thing.def.bringAlongOnGravship || thing is Plant || thing.def.category == ThingCategory.Filth
-                    || thing is Building_GravEngine || thing.TryGetComp<CompGravshipFacility>() != null
+                // A rejected object would lose its floor. Only effects can safely stay behind for now.
+                if (!ShouldBring(thing, thing.Position))
+                {
+                    if (Transient(thing))
+                        continue;
+                    return "AB_GravshipDecksUnsupportedThing".Translate(thing.LabelCap);
+                }
+                if (thing is Building_GravEngine || thing.TryGetComp<CompGravshipFacility>() != null
                     || thing.def.building?.isAttachment == true)
                     return "AB_GravshipDecksUnsupportedThing".Translate(thing.LabelCap);
                 if (!thing.OccupiedRect().Cells.All(upper.Contains))
                     return "AB_GravshipDecksPartialThing".Translate(thing.LabelCap);
+                cargo.Add(thing);
             }
 
             foreach (var zone in upper.Select(cell => map.zoneManager.ZoneAt(cell)).OfType<Zone>().Distinct())
@@ -89,7 +101,9 @@ internal sealed class ABGravshipDeckLayout
             if (!RoofsTravelWithSupports(map, upper))
                 return "AB_GravshipDecksRoof".Translate();
 
-            candidate.Decks.Add(band + 1 - bands.surfaceBand, upper);
+            int level = band + 1 - bands.surfaceBand;
+            candidate.Decks.Add(level, upper);
+            candidate.Cargo.Add(level, cargo);
             lower = upper;
             incoming = outgoing;
             ends = StairsAt(map, upper);

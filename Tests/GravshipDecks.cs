@@ -12,6 +12,12 @@ using Verse;
 using Verse.AI;
 using Verse.AI.Group;
 
+public sealed class GravshipDecksOrdinary : GravshipDecks
+{
+    public override string Id => "gravship.decks.ordinary";
+    protected override bool OrdinaryCargo => true;
+}
+
 public sealed class GravshipDecksSameTick : GravshipDecks
 {
     public override string Id => "gravship.decks.same-tick";
@@ -319,6 +325,7 @@ public class GravshipDecks : Rwtf.Scenario
     protected virtual bool Return => false;
     protected virtual bool CaptureMedia => true;
     protected virtual bool CheckAbort => false;
+    protected virtual bool OrdinaryCargo => false;
     protected virtual bool CheckCargo => false;
     protected virtual bool CheckPackedBench => false;
     protected virtual bool Orbital => false;
@@ -597,11 +604,11 @@ public class GravshipDecks : Rwtf.Scenario
         hooks.Patch(AccessTools.Method(typeof(Widgets), "ButtonText", new[] { typeof(Rect), typeof(string),
             typeof(bool), typeof(bool), typeof(bool), typeof(TextAnchor?) }),
             postfix: new HarmonyMethod(typeof(GravshipDecks), nameof(Press)));
-        if (CheckCargo)
+        if (CheckCargo || OrdinaryCargo)
         {
             cargoScenario = this;
             hooks.Patch(AccessTools.Method(typeof(GravshipUtility), nameof(GravshipUtility.GenerateGravship)),
-                prefix: new HarmonyMethod(typeof(GravshipDecks), nameof(CheckHaulAtCapture)));
+                prefix: new HarmonyMethod(typeof(GravshipDecks), nameof(CheckCargoAtCapture)) { priority = Priority.First });
         }
         roofStage = "warmup";
         if (MeasurePerformance)
@@ -693,13 +700,22 @@ public class GravshipDecks : Rwtf.Scenario
         }
     }
 
-    private static void CheckHaulAtCapture(Building_GravEngine engine)
+    private static void CheckCargoAtCapture(Building_GravEngine engine)
     {
         var test = cargoScenario;
         if (test == null || test.engine != engine)
             return;
-        var pawn = test.cargoHauler;
         var bands = engine.Map.GetComponent<ABBandMap>();
+        if (test.OrdinaryCargo)
+        {
+            var cell = bands.Translate(engine.Position, bands.BandForLevel(1)) + IntVec3.South;
+            test.spark = (Mote)ThingMaker.MakeThing(ThingDef.Named("Mote_SparkThrown"));
+            test.spark.exactPosition = cell.ToVector3Shifted();
+            GenSpawn.Spawn(test.spark, cell, engine.Map);
+            roofContext.Check("spark present on upper deck at departure", cell.GetThingList(engine.Map).Contains(test.spark));
+            return;
+        }
+        var pawn = test.cargoHauler;
         int level = bands.LevelOf(pawn.Position);
         test.identities[pawn.thingIDNumber] = (level,
             pawn.Position - bands.Translate(test.origin, bands.BandForLevel(level)));
@@ -708,24 +724,66 @@ public class GravshipDecks : Rwtf.Scenario
             && !test.haulStack.Spawned && test.haulStack.stackCount == 17);
     }
 
-    private void ClearFixtureDebris(Context c)
+    private readonly Dictionary<int, ThingDef> ordinary = new();
+    private Mote spark;
+
+    private void AddOrdinaryCargo(Context c, bool spill)
     {
-        var map = engine.Map;
-        var bands = map.GetComponent<ABBandMap>();
-        foreach (var cell in engine.ValidSubstructure)
-            for (int level = 1; level <= UpperDecks; level++)
-                foreach (var debris in bands.Translate(cell, bands.BandForLevel(level)).GetThingList(map)
-                    .Where(thing => thing is Filth || thing.def.label == "building rubble").ToList())
-                {
-                    c.Event("fixture-clear-debris", new { cell = debris.Position.ToString(), def = debris.def.defName });
-                    debris.Destroy();
-                }
+        var bands = source.GetComponent<ABBandMap>();
+        for (int level = 0; level <= 1; level++)
+        {
+            var deck = bands.Translate(origin, bands.BandForLevel(level));
+            Thing Place(string name, int x, int z)
+            {
+                var def = ThingDef.Named(name);
+                var thing = ThingMaker.MakeThing(def, def.MadeFromStuff ? ThingDefOf.Steel : null);
+                if (thing is Building)
+                    thing.SetFaction(Faction.OfPlayer);
+                var local = new IntVec3(x, 0, z);
+                GenSpawn.Spawn(thing, deck + local, source, Rot4.North);
+                c.Check("placed " + name + " on level " + level, thing.Spawned && thing.Position == deck + local);
+                identities.Add(thing.thingIDNumber, (level, local));
+                ordinary.Add(thing.thingIDNumber, def);
+                return thing;
+            }
+
+            if (spill)
+            {
+                ((Filth)Place("Filth_Blood", 1, -3)).ThickenFilth();
+                continue;
+            }
+
+            Place("Filth_Dirt", -1, -3);
+            Place("Filth_RubbleBuilding", 0, -3);
+            Place("PlantPot", 2, -2);
+            ((Plant)Place("Plant_Rose", 2, -2)).Growth = 0.7f;
+            Place("HydroponicsBasin", -2, -2);
+            var rice = (Plant)Place("Plant_Rice", -2, -2);
+            rice.Growth = 0.4f;
+            rice.sown = true;
+        }
+        if (spill)
+            c.Check("spill before fuel consumption", engine.TotalFuel == beforeFuel && engine.Spawned);
+    }
+
+    private void CheckOrdinaryCargo(Context c, string stage, Thing thing)
+    {
+        if (!ordinary.TryGetValue(thing.thingIDNumber, out var def))
+            return;
+        bool intact = thing switch
+        {
+            Plant plant => plant.sown ? plant.Growth >= 0.4f && def == ThingDef.Named("Plant_Rice")
+                : plant.Growth >= 0.7f && def == ThingDef.Named("Plant_Rose"),
+            Filth filth => filth.thickness == (def == ThingDef.Named("Filth_Blood") ? 2 : 1),
+            _ => true
+        };
+        c.Check(stage + " " + def.defName + " state " + thing.thingIDNumber,
+            thing.def == def && intact && thing.Spawned != thing.BeingTransportedOnGravship);
     }
 
     private void RunPerformance(Context c)
     {
         Step(c, 120);
-        ClearFixtureDebris(c);
         AccessTools.Field(typeof(CompPilotConsole), "engine").SetValue(console, engine);
         engine.launchInfo = new LaunchInfo { pilot = pilot, quality = 1 };
         var ready = engine.CanLaunch(console);
@@ -930,6 +988,12 @@ public class GravshipDecks : Rwtf.Scenario
         c.Check(stage + " highest signed payload offset", Traverse.Create(payload).Property("Above").GetValue<int>() == UpperDecks
             && Traverse.Create(payload).Property("Below").GetValue<int>() == 0);
         var held = ship.Pawns.Cast<Thing>().Concat(ship.Things).ToList();
+        if (OrdinaryCargo)
+        {
+            c.Check(stage + " transient effect excluded", spark != null && !held.Contains(spark));
+            foreach (var thing in held)
+                CheckOrdinaryCargo(c, stage, thing);
+        }
         if (CheckCargo)
         {
             if (!Anchored)
@@ -984,6 +1048,8 @@ public class GravshipDecks : Rwtf.Scenario
         foreach (var (id, expected) in identities)
         {
             var matches = surviving.Where(t => t.thingIDNumber == id).ToList();
+            if (matches.Count == 1)
+                CheckOrdinaryCargo(c, stage, matches[0]);
             var at = At(map, expected.level, expected.local);
             c.Event("landed-identity", new { stage, id, level = expected.level, requested = at.ToString(),
                 positions = matches.Select(t => t.Position.ToString()).ToArray() });
@@ -1171,7 +1237,8 @@ public class GravshipDecks : Rwtf.Scenario
         {
             AccessTools.Field(typeof(CompPilotConsole), "engine").SetValue(console, engine);
             engine.launchInfo = new LaunchInfo { pilot = pilot, quality = 1 };
-            ClearFixtureDebris(c);
+            if (OrdinaryCargo)
+                AddOrdinaryCargo(c, spill: false);
             var ready = engine.CanLaunch(console);
             c.Check("ready to launch", ready.Accepted, new { ready.Reason, fuel = engine.TotalFuel, engine.MaxLaunchDistance });
             c.Check("fixture anchor policy", source.listerThings.AnyThingWithDef(ThingDefOf.GravAnchor) == Anchored);
@@ -1500,6 +1567,8 @@ public class GravshipDecks : Rwtf.Scenario
                         return false;
                     }
                 }
+                if (OrdinaryCargo)
+                    AddOrdinaryCargo(c, spill: true);
                 c.ReleaseForNativeTransition();
                 dialog.buttonAAction();
                 dialog.Close();
@@ -1671,7 +1740,7 @@ public class GravshipDecks : Rwtf.Scenario
             landedTick = Find.TickManager.TicksGame;
             reached = 0;
             ABBandView.SetBand(engine.Map, engine.Map.GetComponent<ABBandMap>().surfaceBand, false);
-            Find.CameraDriver.SetRootPosAndSize(landedRoot.ToVector3Shifted(), 18f);
+            Find.CameraDriver.SetRootPosAndSize(landedRoot.ToVector3Shifted(), OrdinaryCargo ? 11f : 18f);
             phase = 8;
         }
         if (phase is 8 or 9 && CaptureMedia && ++clipFrame <= 90 && clipFrame % 3 == 0)
@@ -1688,7 +1757,7 @@ public class GravshipDecks : Rwtf.Scenario
             {
                 var bands = engine.Map.GetComponent<ABBandMap>();
                 ABBandView.SetBand(engine.Map, bands.surfaceBand + 1, false);
-                Find.CameraDriver.SetRootPosAndSize(bands.Translate(landedRoot, bands.surfaceBand + 1).ToVector3Shifted(), 18f);
+                Find.CameraDriver.SetRootPosAndSize(bands.Translate(landedRoot, bands.surfaceBand + 1).ToVector3Shifted(), OrdinaryCargo ? 11f : 18f);
             }
             if (!SingleDeck && reached == 24)
                 ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(c.Output, "landed-upper.png"));
@@ -1804,8 +1873,6 @@ public class GravshipDecks : Rwtf.Scenario
                 return false;
             }
             returning = true;
-            if (Tall)
-                ClearFixtureDebris(c);
             destination = sourceTile;
             engine.cooldownCompleteTick = -1;
             engine.launchInfo = new LaunchInfo { pilot = pilot, quality = 1 };
