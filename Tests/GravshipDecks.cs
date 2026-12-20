@@ -12,6 +12,28 @@ using Verse;
 using Verse.AI;
 using Verse.AI.Group;
 
+public sealed class GravshipDecksEquipment : GravshipDecks
+{
+    public override string Id => "gravship.decks.equipment";
+    protected override bool Equipment => true;
+}
+
+public sealed class GravshipDecksUnlinked : GravshipDecks
+{
+    public override string Id => "gravship.decks.unlinked";
+    protected override bool Equipment => true;
+    protected override bool UnlinkedExtender => true;
+    protected override Rot4 LandingRotation => Rot4.South;
+}
+
+public sealed class GravshipDecksEquipmentFlight : GravshipDecks
+{
+    public override string Id => "gravship.decks.equipment-flight";
+    protected override bool Equipment => true;
+    protected override string StopAt => "flight";
+    protected override Rot4 LandingRotation => Rot4.West;
+}
+
 public sealed class GravshipDecksOrdinary : GravshipDecks
 {
     public override string Id => "gravship.decks.ordinary";
@@ -325,6 +347,8 @@ public class GravshipDecks : Rwtf.Scenario
     protected virtual bool Return => false;
     protected virtual bool CaptureMedia => true;
     protected virtual bool CheckAbort => false;
+    protected virtual bool Equipment => false;
+    protected virtual bool UnlinkedExtender => false;
     protected virtual bool OrdinaryCargo => false;
     protected virtual bool CheckCargo => false;
     protected virtual bool CheckPackedBench => false;
@@ -584,6 +608,18 @@ public class GravshipDecks : Rwtf.Scenario
             roofCells.Add((1, testRoof));
             roofCells.AddRange(cabin.Cells.Select(cell => (1, cell - upper)));
 
+            if (Equipment)
+            {
+                var battery = At(ThingDef.Named("Battery"), upper + new IntVec3(-2, 0, 4));
+                battery.TryGetComp<CompPowerBattery>().SetStoredEnergyPct(0.5f);
+                batteryId = battery.thingIDNumber;
+                identities.Add(batteryId, (1, battery.Position - upper));
+                var lamp = ThingMaker.MakeThing(ThingDef.Named("WallLamp"));
+                lamp.SetFaction(Faction.OfPlayer);
+                GenSpawn.Spawn(lamp, upper + new IntVec3(-1, 0, 4), source, Rot4.East);
+                lampId = lamp.thingIDNumber;
+                identities.Add(lampId, (1, lamp.Position - upper));
+            }
             if (CheckCargo)
                 SetUpCargo();
         }
@@ -726,6 +762,88 @@ public class GravshipDecks : Rwtf.Scenario
 
     private readonly Dictionary<int, ThingDef> ordinary = new();
     private Mote spark;
+
+    private int tankId, extraEngineId, extenderId, lampId, edgeId, batteryId, surfaceEdgeId, range;
+    private readonly HashSet<int> facilities = new();
+
+    private void AddEquipment(Context c)
+    {
+        var bands = source.GetComponent<ABBandMap>();
+        var upper = bands.Translate(origin, bands.BandForLevel(1));
+        Thing Place(string name, int x, int z, Rot4 rotation)
+        {
+            var def = ThingDef.Named(name);
+            var thing = ThingMaker.MakeThing(def, def.MadeFromStuff ? ThingDefOf.Steel : null);
+            thing.SetFaction(Faction.OfPlayer);
+            var local = new IntVec3(x, 0, z);
+            GenSpawn.Spawn(thing, upper + local, source, rotation);
+            if (thing.TryGetComp<CompGravshipFacility>() != null)
+                facilities.Add(thing.thingIDNumber);
+            c.Check("installed " + name + " at " + local, thing.Spawned && thing.Position == upper + local);
+            identities.Add(thing.thingIDNumber, (1, local));
+            return thing;
+        }
+
+        range = engine.MaxLaunchDistance;
+        float fuel = engine.TotalFuel;
+        var tank = Place("LargeChemfuelTank", -1, -3, Rot4.North);
+        tank.TryGetComp<CompRefuelable>().Refuel(317);
+        tankId = tank.thingIDNumber;
+        if (UnlinkedExtender)
+            extenderId = Place("GravFieldExtender", 5, -2, Rot4.North).thingIDNumber;
+        else
+        {
+            var extra = (Building_GravEngine)Place("GravEngine", 5, -2, Rot4.North);
+            extra.RenamableLabel = "Spare engine";
+            extraEngineId = extra.thingIDNumber;
+        }
+        Place("SmallThruster", -5, -5, Rot4.North);
+        Place("PilotConsole", -5, 4, Rot4.North);
+        var surfaceLamp = ThingMaker.MakeThing(ThingDef.Named("WallLamp"));
+        surfaceLamp.SetFaction(Faction.OfPlayer);
+        GenSpawn.Spawn(surfaceLamp, origin + new IntVec3(8, 0, 1), source, Rot4.West);
+        surfaceEdgeId = surfaceLamp.thingIDNumber;
+        identities.Add(surfaceEdgeId, (0, surfaceLamp.Position - origin));
+        Place("Wall", 7, 1, Rot4.North);
+        // Normal air-spawn protection redirects new buildings. Remove the setup footing before inspection.
+        var edge = upper + new IntVec3(8, 0, 1);
+        var air = edge.GetTerrain(source);
+        source.terrainGrid.SetTerrain(edge, TerrainDef.Named("AB_RoofSurface"));
+        edgeId = Place("WallLamp", 8, 1, Rot4.West).thingIDNumber;
+        source.terrainGrid.SetTerrain(edge, air);
+        c.Check("upper equipment adds no fuel or range", engine.TotalFuel == fuel && engine.MaxLaunchDistance == range);
+        CheckEquipment(c, "source", engine, source.listerThings.AllThings, Rot4.North);
+    }
+
+    private void CheckEquipment(Context c, string stage, Building_GravEngine active, List<Thing> things, Rot4 rotation)
+    {
+        Thing ById(int id) => things.Single(t => t.thingIDNumber == id);
+        if (!UnlinkedExtender)
+            c.Check(stage + " spare retains its name", ById(extraEngineId) is Building_GravEngine { RenamableLabel: "Spare engine" });
+        c.Check(stage + " reserve fuel unchanged", ById(tankId).TryGetComp<CompRefuelable>().Fuel == 317f);
+        c.Check(stage + " battery retains charge", ById(batteryId).TryGetComp<CompPowerBattery>().StoredEnergy is > 290f and <= 300f);
+        if (!active.Spawned)
+            return;
+        c.Check(stage + " surface engine remains active", active.thingIDNumber == engineId
+            && GravshipUtility.GetPlayerGravEngine_NewTemp(active.Map) == active && active.MaxLaunchDistance == range);
+        var components = facilities.Select(id => ById(id).TryGetComp<CompGravshipFacility>()).ToList();
+        c.Check(stage + " upper equipment inactive", components.Count == (UnlinkedExtender ? 4 : 3)
+            && components.All(comp => !comp.CanBeActive),
+            components.Select(comp => new { comp.parent.ThingID, engine = comp.engine?.ThingID, comp.CanBeActive }).ToArray());
+        if (UnlinkedExtender)
+            c.Check(stage + " extender has no link", ById(extenderId).TryGetComp<CompGravshipFacility>().LinkedBuildings.Count == 0);
+        var power = ById(lampId).TryGetComp<CompPowerTrader>();
+        c.Check(stage + " powered wall lamp connected to same battery", power.PowerOn && power.connectParent?.parent == ById(batteryId),
+            new { power.PowerOn, parent = power.connectParent?.parent.ThingID, batteryId });
+        foreach (int id in new[] { lampId, edgeId, surfaceEdgeId })
+        {
+            var lamp = ById(id);
+            var wall = GenConstruct.GetWallAttachedTo(lamp);
+            c.Check(stage + " rotated wall mount " + id, wall != null && GenConstruct.GetAttachedBuildings(wall).Contains(lamp)
+                && lamp.Rotation == rotation.Rotated(id == lampId ? RotationDirection.Clockwise : RotationDirection.Counterclockwise));
+        }
+        c.Check(stage + " edge lamp over open air", ById(edgeId).Position.GetTerrain(active.Map) == TerrainDef.Named("AB_OpenAir"));
+    }
 
     private void AddOrdinaryCargo(Context c, bool spill)
     {
@@ -988,6 +1106,13 @@ public class GravshipDecks : Rwtf.Scenario
         c.Check(stage + " highest signed payload offset", Traverse.Create(payload).Property("Above").GetValue<int>() == UpperDecks
             && Traverse.Create(payload).Property("Below").GetValue<int>() == 0);
         var held = ship.Pawns.Cast<Thing>().Concat(ship.Things).ToList();
+        if (Equipment)
+        {
+            CheckEquipment(c, stage, ship.Engine, held, Rot4.North);
+            c.Check(stage + " no upper thrust", !ship.Thrusters.Any(t => facilities.Contains(t.thingIDNumber)));
+            if (UnlinkedExtender)
+                c.Check(stage + " no upper field extension", !ship.GravFieldExtenderPositions.Any());
+        }
         if (OrdinaryCargo)
         {
             c.Check(stage + " transient effect excluded", spark != null && !held.Contains(spark));
@@ -1042,9 +1167,13 @@ public class GravshipDecks : Rwtf.Scenario
     {
         var map = Current.Game.FindMap(destination);
         var bands = map.GetComponent<ABBandMap>();
-        var shipEngine = map.listerThings.AllThings.OfType<Building_GravEngine>().Single();
+        var engines = map.listerThings.AllThings.OfType<Building_GravEngine>().ToList();
+        c.Check(stage + " engine count", engines.Count == (Equipment && !UnlinkedExtender ? 2 : 1));
+        var shipEngine = engines.Single(t => t.thingIDNumber == engineId);
         c.Check(stage + " engine root", shipEngine.Position == landedRoot && shipEngine.thingIDNumber == engineId);
         var surviving = Find.Maps.SelectMany(m => m.listerThings.AllThings).ToList();
+        if (Equipment)
+            CheckEquipment(c, stage, shipEngine, surviving, landedRotation);
         foreach (var (id, expected) in identities)
         {
             var matches = surviving.Where(t => t.thingIDNumber == id).ToList();
@@ -1239,6 +1368,8 @@ public class GravshipDecks : Rwtf.Scenario
             engine.launchInfo = new LaunchInfo { pilot = pilot, quality = 1 };
             if (OrdinaryCargo)
                 AddOrdinaryCargo(c, spill: false);
+            if (Equipment)
+                AddEquipment(c);
             var ready = engine.CanLaunch(console);
             c.Check("ready to launch", ready.Accepted, new { ready.Reason, fuel = engine.TotalFuel, engine.MaxLaunchDistance });
             c.Check("fixture anchor policy", source.listerThings.AnyThingWithDef(ThingDefOf.GravAnchor) == Anchored);
@@ -1624,12 +1755,12 @@ public class GravshipDecks : Rwtf.Scenario
             int destinationBasements = returning ? SourceBasements : 0;
             c.Check("selected destination floors", SingleDeck ? !bands.Banded : bands.Banded
                 && bands.bandCount == UpperDecks + destinationBasements + 1 && bands.surfaceBand == destinationBasements);
-            float actualFuel = marker.gravship.Things
+            float actualFuel = marker.gravship.ThingPlacements.Keys
                 .Where(thing => thing.TryGetComp<CompGravshipFacility>()?.Props.providesFuel == true)
                 .Sum(thing => thing.TryGetComp<CompRefuelable>()?.Fuel ?? 0f);
             c.Check("fuel spent once at launch", Math.Abs(actualFuel - expectedFuel) < 0.1f,
                 new { beforeFuel, expectedFuel, actualFuel });
-            if (Tall)
+            if (Tall || Equipment)
                 CheckLandingRotations(c, marker, target);
             if (StopAt == "pending")
             {
@@ -1740,7 +1871,7 @@ public class GravshipDecks : Rwtf.Scenario
             landedTick = Find.TickManager.TicksGame;
             reached = 0;
             ABBandView.SetBand(engine.Map, engine.Map.GetComponent<ABBandMap>().surfaceBand, false);
-            Find.CameraDriver.SetRootPosAndSize(landedRoot.ToVector3Shifted(), OrdinaryCargo ? 11f : 18f);
+            Find.CameraDriver.SetRootPosAndSize(landedRoot.ToVector3Shifted(), OrdinaryCargo || Equipment ? 11f : 18f);
             phase = 8;
         }
         if (phase is 8 or 9 && CaptureMedia && ++clipFrame <= 90 && clipFrame % 3 == 0)
@@ -1757,7 +1888,7 @@ public class GravshipDecks : Rwtf.Scenario
             {
                 var bands = engine.Map.GetComponent<ABBandMap>();
                 ABBandView.SetBand(engine.Map, bands.surfaceBand + 1, false);
-                Find.CameraDriver.SetRootPosAndSize(bands.Translate(landedRoot, bands.surfaceBand + 1).ToVector3Shifted(), OrdinaryCargo ? 11f : 18f);
+                Find.CameraDriver.SetRootPosAndSize(bands.Translate(landedRoot, bands.surfaceBand + 1).ToVector3Shifted(), OrdinaryCargo || Equipment ? 11f : 18f);
             }
             if (!SingleDeck && reached == 24)
                 ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(c.Output, "landed-upper.png"));
@@ -1999,8 +2130,9 @@ public class GravshipDecks : Rwtf.Scenario
         if (marker?.Spawned == true)
             marker.Destroy();
         Traverse.Create(Find.GravshipController).Field("landingMarker").SetValue(null);
-        GravshipPlacementUtility.PlaceGravshipInMap(ship, landedRoot, target, out var spawned);
-        AccessTools.Method(typeof(GravshipPlacementUtility), "PostSwapMap").Invoke(null, new object[] { ship, spawned });
+        var placedEngine = AccessTools.Method(typeof(WorldComponent_GravshipController), "PlaceGravship")
+            .Invoke(Find.GravshipController, new object[] { ship, landedRoot, target });
+        c.Check("controller returned the launching engine", placedEngine == ship.Engine);
         Current.Game.Gravship = null;
         VerifyLanded(c, "landing after " + StopAt + " reload");
         if (CheckPackedBench)
@@ -2150,7 +2282,7 @@ public class GravshipDecks : Rwtf.Scenario
         {
             ship.Rotation = rotation;
             var root = LandingRoot(ship, target, rotation, landing);
-            var local = new IntVec3(-4, 0, -2);
+            var local = Equipment ? identities[edgeId].local : new IntVec3(-4, 0, -2);
             if (returning)
                 local = PrefabUtility.GetAdjustedLocalPosition(local, Rot4.East);
             int blockedLevel = Math.Max(1, UpperDecks / 2);

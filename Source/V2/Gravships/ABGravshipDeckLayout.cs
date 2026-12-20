@@ -13,7 +13,7 @@ internal sealed class ABGravshipDeckLayout
     private static readonly Func<Thing, IntVec3, bool> ShouldBring =
         AccessTools.Method(typeof(Gravship), "ShouldBringOnGravship").CreateDelegate<Func<Thing, IntVec3, bool>>();
 
-    internal Dictionary<int, List<Thing>> Cargo { get; } = new();
+    internal Dictionary<int, HashSet<Thing>> Cargo { get; } = new();
     internal Building_GravEngine Engine { get; }
     internal Map Map { get; }
     internal IntVec3 Origin { get; }
@@ -69,14 +69,17 @@ internal sealed class ABGravshipDeckLayout
             if (!bands.BandExists(band + 1))
                 break;
 
-            var upper = new HashSet<IntVec3>();
+            // An unspawned engine keeps the supplied footprint. Let vanilla check walls
+            // and occupied cells without expanding the launching engine's substructure.
+            var deckEngine = new Building_GravEngine { def = engine.def };
+            var upper = deckEngine.ValidSubstructure;
             var error = FindUpperDeck(map, bands, band + 1, lower, pending, upper);
             if (error != null)
                 return error;
             if (upper.Count == 0)
                 break;
 
-            var cargo = new List<Thing>();
+            var cargo = new HashSet<Thing>();
             foreach (var thing in upper.SelectMany(cell => cell.GetThingList(map)).Distinct())
             {
                 // A rejected object would lose its floor. Only effects can safely stay behind for now.
@@ -86,11 +89,14 @@ internal sealed class ABGravshipDeckLayout
                         continue;
                     return "AB_GravshipDecksUnsupportedThing".Translate(thing.LabelCap);
                 }
-                if (thing is Building_GravEngine || thing.TryGetComp<CompGravshipFacility>() != null
-                    || thing.def.building?.isAttachment == true)
-                    return "AB_GravshipDecksUnsupportedThing".Translate(thing.LabelCap);
-                if (!thing.OccupiedRect().Cells.All(upper.Contains))
+                // Installed attachments travel with their wall, even outside the deck.
+                if (thing is Building && thing.def.building.isAttachment)
+                    continue;
+                if (!deckEngine.OnValidSubstructure(thing))
                     return "AB_GravshipDecksPartialThing".Translate(thing.LabelCap);
+                foreach (var attached in GenConstruct.GetAttachedBuildings(thing))
+                    if (ShouldBring(attached, attached.Position) && deckEngine.OnValidSubstructure(attached))
+                        cargo.Add(attached);
                 cargo.Add(thing);
             }
 
