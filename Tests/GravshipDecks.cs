@@ -12,6 +12,20 @@ using Verse;
 using Verse.AI;
 using Verse.AI.Group;
 
+public sealed class GravshipDecksPassengers : GravshipDecks
+{
+    public override string Id => "gravship.decks.passengers";
+    protected override bool CheckPassengers => true;
+    protected override string StopAt => "flight";
+}
+
+public sealed class GravshipDecksSurfacePassengers : GravshipDecks
+{
+    public override string Id => "gravship.decks.surface-passengers";
+    protected override bool CheckPassengers => true;
+    protected override bool SingleDeck => true;
+}
+
 public sealed class GravshipDecksLeftBehind : GravshipDecks
 {
     public override string Id => "gravship.decks.left";
@@ -408,7 +422,8 @@ public class GravshipDecks : Rwtf.Scenario
     protected virtual int PerformanceFloors => 0;
     private bool MeasurePerformance => PerformanceFloors > 0;
     private bool Tall => UpperDecks > 1;
-    private bool CheckAssignments => LeftBehind || StopAt is "flight" or "pending" || Existing || Tall;
+    protected virtual bool CheckPassengers => false;
+    private bool CheckAssignments => !CheckPassengers && (LeftBehind || StopAt is "flight" or "pending" || Existing || Tall);
     public override FixtureProvider Fixture => new DeckFixture(StopAt == "flight", CheckCargo, UpperDecks, SourceBasements, Tall || MeasurePerformance);
     public override string[] SupportedGameVersions => new[] { "1.7" };
     public override string ProgressionMode => MeasurePerformance ? "manual-v1" : "native-frames-v1";
@@ -620,7 +635,7 @@ public class GravshipDecks : Rwtf.Scenario
                     deckZone.AddCell(next + zoneCell);
                     zoneIdentities.Add((level + 1, deckZone.label, zoneCell));
                     area[next + areaCell] = true;
-                    var other = AddUpperPassenger(next + new IntVec3(-3, 0, 3),
+                    var other = AddPassenger(next + new IntVec3(-3, 0, 3),
                         CheckCargo && level + 1 == UpperDecks ? null : area);
                     c.Check("fixture passenger on level " + (level + 1), other.Position == next + new IntVec3(-3, 0, 3));
                     if (level + 1 == UpperDecks)
@@ -645,8 +660,8 @@ public class GravshipDecks : Rwtf.Scenario
                 surfaceArea[origin + areaCell] = true;
                 Assign(pilot, area);
                 Assign(passenger, surfaceArea);
-                AddUpperPassenger(upper + new IntVec3(2, 0, 3), source.areaManager.Home);
-                AddUpperPassenger(upper + new IntVec3(1, 0, 4), area);
+                AddPassenger(upper + new IntVec3(2, 0, 3), source.areaManager.Home);
+                AddPassenger(upper + new IntVec3(1, 0, 4), area);
 
                 var decoy = new Zone_Stockpile(StorageSettingsPreset.DefaultStockpile, source.zoneManager) { label = stock.label };
                 source.zoneManager.RegisterZone(decoy);
@@ -708,7 +723,7 @@ public class GravshipDecks : Rwtf.Scenario
             hooks.Patch(AccessTools.Method(typeof(GravshipUtility), nameof(GravshipUtility.GenerateGravship)),
                 postfix: new HarmonyMethod(typeof(GravshipDecks), nameof(CheckDeparture)) { priority = Priority.Last });
         }
-        if (CheckCargo || OrdinaryCargo)
+        if (CheckCargo || OrdinaryCargo || CheckPassengers)
         {
             cargoScenario = this;
             hooks.Patch(AccessTools.Method(typeof(GravshipUtility), nameof(GravshipUtility.GenerateGravship)),
@@ -804,12 +819,124 @@ public class GravshipDecks : Rwtf.Scenario
         }
     }
 
+    private readonly List<(Pawn visitor, Pawn worker, Thing stack, Thing nearby, IntVec3 target)> riders = new();
+    private int goodwill, expectedChange;
+    private readonly List<int> penalties = new();
+
+    private static void CheckNativePassengers(Gravship __instance)
+    {
+        var test = cargoScenario;
+        if (__instance.Engine != test.engine)
+            return;
+        foreach (var (visitor, worker, _, _, _) in test.riders)
+            roofContext.Check("native passengers before goodwill " + visitor, __instance.ContainsPawn(visitor)
+                && __instance.ContainsPawn(worker) && worker.carryTracker.CarriedThing == null);
+    }
+
+    private static void RecordKidnapping(Faction __instance, int goodwillChange, HistoryEventDef reason)
+    {
+        if (reason == HistoryEventDefOf.PawnKidnappedOnGravShip && __instance == cargoScenario.riders[0].visitor.Faction)
+            cargoScenario.penalties.Add(goodwillChange);
+    }
+
+    private void PreparePassengers(Context c)
+    {
+        hooks.Patch(AccessTools.Method(typeof(Gravship), "CheckAffectedGoodwill"),
+            prefix: new HarmonyMethod(typeof(GravshipDecks), nameof(CheckNativePassengers)));
+        hooks.Patch(AccessTools.Method(typeof(Faction), nameof(Faction.TryAffectGoodwillWith)),
+            prefix: new HarmonyMethod(typeof(GravshipDecks), nameof(RecordKidnapping)));
+        var faction = Find.FactionManager.AllFactionsVisible.First(f => !f.IsPlayer && f.def.humanlikeFaction
+            && f.PlayerRelationKind == FactionRelationKind.Neutral && !f.def.permanentEnemy);
+        var bands = source.GetComponent<ABBandMap>();
+        for (int level = 0; level <= (SingleDeck ? 0 : 1); level++)
+        {
+            var deck = bands.Translate(origin, bands.BandForLevel(level));
+            var visitor = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, faction,
+                forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+            GenSpawn.Spawn(visitor, deck + new IntVec3(-2, 0, -3), source);
+            visitor.jobs.StartJob(JobMaker.MakeJob(JobDefOf.Wait, 5000), JobCondition.InterruptForced);
+            var worker = AddPassenger(deck + new IntVec3(-3, 0, -3), null);
+            var stack = ThingMaker.MakeThing(ThingDefOf.Steel);
+            stack.stackCount = 17;
+            GenSpawn.Spawn(stack, worker.Position, source);
+            var nearby = ThingMaker.MakeThing(ThingDefOf.Steel);
+            nearby.stackCount = 11;
+            GenSpawn.Spawn(nearby, worker.Position + IntVec3.South, source);
+            var target = deck + new IntVec3(4, 0, -3);
+            var zone = new Zone_Stockpile(StorageSettingsPreset.DefaultStockpile, source.zoneManager);
+            source.zoneManager.RegisterZone(zone);
+            zone.AddCell(target);
+            riders.Add((visitor, worker, stack, nearby, target));
+            c.Check("neutral kidnapping candidate on level " + level, GravshipUtility.ConsideredKidnapped(engine, visitor));
+        }
+        Messages.Clear();
+        GravshipUtility.PreLaunchConfirmation(engine, () => { });
+        warningDialog = Find.WindowStack.Windows.OfType<Dialog_MessageBox>().Last();
+        string warning = warningDialog.text.ToString();
+        c.Check("one kidnapping warning per visitor", warning.Contains("PawnsKidnappedOnGravship".Translate())
+            && riders.All(r => warning.Split(new[] { r.visitor.NameFullColored.Resolve() }, StringSplitOptions.None).Length == 2),
+            new { warning });
+        Find.CameraDriver.SetRootPosAndSize(origin.ToVector3Shifted(), 12f);
+    }
+
+    private void CheckAtLaunch(Context c)
+    {
+        var faction = riders[0].visitor.Faction;
+        goodwill = faction.BaseGoodwillWith(Faction.OfPlayer);
+        expectedChange = faction.CalculateAdjustedGoodwillChange(Faction.OfPlayer, -10 * riders.Count);
+        var bands = source.GetComponent<ABBandMap>();
+        for (int level = 0; level < riders.Count; level++)
+        {
+            var (visitor, worker, stack, nearby, _) = riders[level];
+            var deck = bands.Translate(origin, bands.BandForLevel(level));
+            c.Check("active haul and neutral visitor at departure " + level,
+                visitor.Faction.PlayerRelationKind == FactionRelationKind.Neutral && GravshipUtility.ConsideredKidnapped(engine, visitor)
+                && bands.LevelOf(visitor.Position) == level && bands.LevelOf(worker.Position) == level
+                && worker.CurJobDef == JobDefOf.HaulToCell && worker.carryTracker.CarriedThing == stack
+                && stack.ParentHolder == worker.carryTracker && !stack.Spawned && stack.stackCount == 17 && nearby.Spawned && nearby.stackCount == 11,
+                new { cell = worker.Position.ToString(), carried = worker.carryTracker.CarriedThing?.ThingID,
+                    stack.stackCount, nearbyCount = nearby.stackCount, job = worker.CurJobDef?.defName });
+            foreach (var thing in new Thing[] { visitor, worker, stack, nearby })
+                identities[thing.thingIDNumber] = (level, thing.PositionHeld - deck);
+        }
+    }
+
+    private void CheckRiders(Context c, string stage, Gravship ship, List<Thing> things)
+    {
+        foreach (var (visitor, worker, stack, nearby, _) in riders)
+        {
+            var guest = things.OfType<Pawn>().Single(p => p.thingIDNumber == visitor.thingIDNumber);
+            var hauler = things.OfType<Pawn>().Single(p => p.thingIDNumber == worker.thingIDNumber);
+            if (ship != null)
+                c.Check(stage + " passenger membership " + guest, ship.ContainsPawn(guest) && ship.ContainsPawn(hauler));
+            int delta = guest.Faction.BaseGoodwillWith(Faction.OfPlayer) - goodwill;
+            c.Check(stage + " one goodwill penalty per visitor " + guest, delta == expectedChange
+                && penalties.SequenceEqual(new[] { -10 * riders.Count }), new { goodwill, delta, expectedChange, penalties });
+            c.Check(stage + " empty hands " + hauler, hauler.carryTracker.CarriedThing == null,
+                new { held = hauler.carryTracker.CarriedThing?.ThingID });
+            foreach (var original in new[] { stack, nearby })
+            {
+                var matches = things.Where(t => t.thingIDNumber == original.thingIDNumber).ToList();
+                c.Check(stage + " independent stack " + original.ThingID, matches.Count == 1
+                    && matches[0].stackCount == (original == stack ? 17 : 11)
+                    && matches[0].ParentHolder == (ship == null ? hauler.Map : null)
+                    && (ship == null ? matches[0].Spawned : !matches[0].Spawned && ship.ContainsThing(matches[0])),
+                    matches.Select(t => new { t.stackCount, cell = t.Position.ToString(), holder = t.ParentHolder?.GetType().Name, t.Spawned }).ToArray());
+            }
+        }
+    }
+
     private static void CheckCargoAtCapture(Building_GravEngine engine)
     {
         var test = cargoScenario;
         if (test == null || test.engine != engine)
             return;
         var bands = engine.Map.GetComponent<ABBandMap>();
+        if (test.CheckPassengers)
+        {
+            test.CheckAtLaunch(roofContext);
+            return;
+        }
         if (test.OrdinaryCargo)
         {
             var cell = bands.Translate(engine.Position, bands.BandForLevel(1)) + IntVec3.South;
@@ -1136,7 +1263,7 @@ public class GravshipDecks : Rwtf.Scenario
         areaAssignments.Add(pawn.thingIDNumber, area is Area_Home ? null : area.Label);
     }
 
-    private Pawn AddUpperPassenger(IntVec3 cell, Area area)
+    private Pawn AddPassenger(IntVec3 cell, Area area)
     {
         var pawn = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
             forceGenerateNewPawn: Orbital, canGeneratePawnRelations: false));
@@ -1351,6 +1478,12 @@ public class GravshipDecks : Rwtf.Scenario
     private void InTransit(Context c, Gravship ship, string stage)
     {
         var payload = Payload(ship);
+        if (CheckPassengers)
+        {
+            CheckRiders(c, stage, ship, ship.Pawns.Cast<Thing>().Concat(ship.Things).ToList());
+            if (SingleDeck)
+                return;
+        }
         c.Check(stage + " deck payload present", payload != null && ship.Engine.thingIDNumber == engineId);
         c.Check(stage + " highest signed payload offset", Traverse.Create(payload).Property("Above").GetValue<int>() == UpperDecks
             && Traverse.Create(payload).Property("Below").GetValue<int>() == 0);
@@ -1427,6 +1560,8 @@ public class GravshipDecks : Rwtf.Scenario
         var shipEngine = engines.Single(t => t.thingIDNumber == engineId);
         c.Check(stage + " engine root", shipEngine.Position == landedRoot && shipEngine.thingIDNumber == engineId);
         var surviving = Find.Maps.SelectMany(m => m.listerThings.AllThings).ToList();
+        if (CheckPassengers)
+            CheckRiders(c, stage, null, surviving);
         if (LeftBehind)
         {
             var stock = map.zoneManager.ZoneAt(At(map, 1, zoneCell)) as Zone_Stockpile;
@@ -1691,6 +1826,11 @@ public class GravshipDecks : Rwtf.Scenario
                     AddEquipment(c);
                 if (TerraceLamp)
                     AddTerraceLamp(c);
+                if (CheckPassengers)
+                {
+                    PreparePassengers(c);
+                    return false;
+                }
                 if (LeftBehind)
                 {
                     AddLeftBehind(c);
@@ -1699,12 +1839,20 @@ public class GravshipDecks : Rwtf.Scenario
             }
             else
             {
+                if (CheckPassengers && warningFrames % 2 == 0)
+                    ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(c.Output, $"launch-{warningFrames:D3}.png"));
                 if (++warningFrames == 10)
                     ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(c.Output, "partial-warning.png"));
                 if (warningFrames < 15)
                     return false;
                 if (warningFrames == 15)
                     warningDialog.Close();
+                if (CheckPassengers && !SingleDeck && warningFrames == 21)
+                {
+                    var bands = source.GetComponent<ABBandMap>();
+                    ABBandView.SetBand(source, bands.BandForLevel(1), false);
+                    Find.CameraDriver.SetRootPosAndSize(bands.Translate(origin, bands.BandForLevel(1)).ToVector3Shifted(), 12f);
+                }
                 if (warningFrames == 24)
                     ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(c.Output, "before-launch.png"));
                 if (warningFrames < 28)
@@ -2020,6 +2168,29 @@ public class GravshipDecks : Rwtf.Scenario
             }
             else
             {
+                if (CheckPassengers)
+                {
+                    if (haulOrderFrame == 0)
+                    {
+                        dialog.forcePause = false;
+                        foreach (var (_, worker, stack, _, target) in riders)
+                        {
+                            worker.drafter.Drafted = false;
+                            var job = HaulAIUtility.HaulToCellStorageJob(worker, stack, target, fitInStoreCell: false);
+                            job.haulOpportunisticDuplicates = false;
+                            job.count = stack.stackCount;
+                            if (!worker.jobs.TryTakeOrderedJob(job))
+                                throw new InvalidOperationException("Haul refused by " + worker);
+                        }
+                        haulOrderFrame = frame;
+                    }
+                    if (riders.Any(r => r.worker.carryTracker.CarriedThing != r.stack))
+                    {
+                        if (frame - haulOrderFrame > 600)
+                            throw new InvalidOperationException("Haulers never picked up both stacks");
+                        return false;
+                    }
+                }
                 if (CheckCargo)
                 {
                     if (haulOrderFrame == 0)
@@ -2090,7 +2261,7 @@ public class GravshipDecks : Rwtf.Scenario
                 return false;
             }
 
-            if (!SingleDeck)
+            if (!SingleDeck || CheckPassengers)
                 InTransit(c, marker.gravship, "pending");
             var bands = target.GetComponent<ABBandMap>();
             int destinationBasements = returning ? SourceBasements : 0;
@@ -2203,7 +2374,7 @@ public class GravshipDecks : Rwtf.Scenario
             VerifyLanded(c, "placement");
             if (Orbital && !returning)
                 VerifyOrbitalCabin(c, engine.Map, "placement");
-            if (CheckCargo)
+            if (CheckCargo || CheckPassengers)
             {
                 Finish(c);
                 return true;

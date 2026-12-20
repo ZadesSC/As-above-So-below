@@ -30,7 +30,7 @@ internal sealed class ABGravshipDecks : IExposable
 internal sealed class ABGravshipDeck : IExposable
 {
     // Keep vanilla's placement cache and power references separate from the flight ship.
-    private static readonly AccessTools.FieldRef<Gravship, Dictionary<Thing, PositionData>> Things =
+    internal static readonly AccessTools.FieldRef<Gravship, Dictionary<Thing, PositionData>> Things =
         AccessTools.FieldRefAccess<Gravship, Dictionary<Thing, PositionData>>("things");
     private static readonly Action<Gravship> PowerBuildings =
         AccessTools.Method(typeof(GravshipPlacementUtility), "PowerBuildings").CreateDelegate<Action<Gravship>>();

@@ -93,17 +93,17 @@ internal static class ABGravshipDeckTransfer
             }
 
             var things = layout.Cargo[offset];
-            foreach (var thing in things)
+            foreach (var (thing, position) in things)
                 deck.Objects.Add(new ABGravshipDeckObject
                 {
                     Thing = thing,
-                    Position = new PositionData(thing.Position - origin, thing.Rotation, thing is Pawn { Drafted: true }),
+                    Position = position,
                     ConnectParent = thing.TryGetComp<CompPower>()?.connectParent?.parent is { } parent
-                        && things.Contains(parent) ? parent : null,
+                        && things.ContainsKey(parent) ? parent : null,
                     PowerOn = thing.TryGetComp<CompPowerTrader>()?.PowerOn == true
                 });
 
-            var deckPawns = things.OfType<Pawn>().ToList();
+            var deckPawns = things.Keys.OfType<Pawn>().ToList();
             payload.HomeAssigned.AddRange(deckPawns.Where(pawn => restrictions.GetValueOrDefault(pawn) == map.areaManager.Home));
             foreach (var pawn in deckPawns)
                 pawn.playerSettings?.Notify_MapRemoved(map);

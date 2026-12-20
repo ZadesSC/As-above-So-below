@@ -7,7 +7,6 @@ using HarmonyLib;
 using RimWorld;
 using RimWorld.Planet;
 using Verse;
-using Verse.AI;
 
 namespace AsAboveSoBelow;
 
@@ -66,17 +65,20 @@ internal static class ABGravshipDeckCapture
             return;
 
         __state = new Dictionary<Pawn, Area>();
-        var things = layout.Surface.SelectMany(cell => cell.GetThingList(layout.Map))
-            .Concat(layout.Cargo.Values.SelectMany(deck => deck));
+        var things = layout.Surface.Concat(layout.Decks.Values.SelectMany(deck => deck))
+            .SelectMany(cell => cell.GetThingList(layout.Map));
         foreach (var pawn in things.OfType<Pawn>().Distinct())
             if (pawn.playerSettings?.AreaRestrictionInPawnCurrentMap is { } area)
                 __state.Add(pawn, area);
     }
 
-    private static void Postfix(Gravship __instance, Dictionary<Pawn, Area> __state)
+    private static void Postfix(Gravship __instance, Dictionary<Pawn, Area> __state, Dictionary<Pawn, PositionData> ___pawns)
     {
         if (ABGravshipDeckTransfer.Departing is not { } layout)
             return;
+        // Goodwill has been applied. Only the deck payload should save and place these pawns.
+        foreach (var pawn in layout.Cargo.Values.SelectMany(deck => deck.Keys).OfType<Pawn>())
+            ___pawns.Remove(pawn);
         var payload = ABGravshipDeckTransfer.Capture(layout, __instance, __state);
         ABGravshipDeckTransfer.Attach(__instance, payload);
         ABGravshipDeckTransfer.RemoveCapturedRoofs(layout);
@@ -86,9 +88,15 @@ internal static class ABGravshipDeckCapture
 [HarmonyPatch(typeof(Gravship), "CopyStorageGroups")]
 internal static class ABGravshipDeckCopyStorageGroups
 {
+    private static void Prefix(Gravship __instance)
+    {
+        if (ABGravshipDeckTransfer.Departing is { } layout && layout.Engine == __instance.Engine)
+            layout.RegisterCargo(__instance);
+    }
+
     // Vanilla checks its surface dictionary directly, before the deck payload is attached.
     private static bool Aboard(Dictionary<Thing, PositionData> surface, Thing thing) =>
-        surface.ContainsKey(thing) || ABGravshipDeckTransfer.Departing?.Cargo.Values.Any(deck => deck.Contains(thing)) == true;
+        surface.ContainsKey(thing) || ABGravshipDeckTransfer.Departing?.Cargo.Values.Any(deck => deck.ContainsKey(thing)) == true;
 
     private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
     {
@@ -98,20 +106,6 @@ internal static class ABGravshipDeckCopyStorageGroups
             .ThrowIfInvalid("Missing gravship storage member lookup")
             .SetInstruction(CodeInstruction.Call(typeof(ABGravshipDeckCopyStorageGroups), nameof(Aboard)))
             .InstructionEnumeration();
-    }
-}
-
-[HarmonyPatch(typeof(Pawn_JobTracker), "CleanupCurrentJob")]
-internal static class ABGravshipDeckKeepCargo
-{
-    private static void Prefix(Pawn ___pawn, ref bool? carryThingAfterJobOverride)
-    {
-        // Pawn.DeSpawn stops the current job, which would drop cargo after capture.
-        if (ABGravshipDeckTransfer.Departing is { } layout && ___pawn.Map == layout.Map
-            && ___pawn.carryTracker?.CarriedThing != null
-            && layout.Decks.Values.Any(cells => cells.Contains(___pawn.Position))
-            && Current.Game.Gravship?.ContainsPawn(___pawn) == true)
-            carryThingAfterJobOverride = true;
     }
 }
 

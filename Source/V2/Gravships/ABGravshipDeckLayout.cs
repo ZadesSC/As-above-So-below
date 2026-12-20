@@ -13,7 +13,14 @@ internal sealed class ABGravshipDeckLayout
     private static readonly Func<Thing, IntVec3, bool> ShouldBring =
         AccessTools.Method(typeof(Gravship), "ShouldBringOnGravship").CreateDelegate<Func<Thing, IntVec3, bool>>();
 
-    internal Dictionary<int, HashSet<Thing>> Cargo { get; } = new();
+    private static readonly Action<Gravship, Thing, IntVec3> AddThing =
+        AccessTools.Method(typeof(Gravship), "AddThing").CreateDelegate<Action<Gravship, Thing, IntVec3>>();
+    private static readonly AccessTools.FieldRef<Gravship, Building_GravEngine> DeckEngine =
+        AccessTools.FieldRefAccess<Gravship, Building_GravEngine>("engine");
+    private static readonly AccessTools.FieldRef<Gravship, Dictionary<Pawn, PositionData>> Passengers =
+        AccessTools.FieldRefAccess<Gravship, Dictionary<Pawn, PositionData>>("pawns");
+
+    internal Dictionary<int, Dictionary<Thing, PositionData>> Cargo { get; } = new();
     internal Building_GravEngine Engine { get; }
     internal Map Map { get; }
     internal IntVec3 Origin { get; }
@@ -69,29 +76,10 @@ internal sealed class ABGravshipDeckLayout
             if (!bands.BandExists(band + 1))
                 break;
 
-            // An unspawned engine keeps the supplied footprint. Let vanilla check walls
-            // and occupied cells without expanding the launching engine's substructure.
-            var deckEngine = new Building_GravEngine { def = engine.def };
-            var upper = deckEngine.ValidSubstructure;
+            var upper = new HashSet<IntVec3>();
             var error = FindUpperDeck(map, bands, band + 1, lower, pending, upper);
             if (error != null)
                 return error;
-
-            var cargo = new HashSet<Thing>();
-            foreach (var cell in upper)
-            foreach (var thing in cell.GetThingList(map))
-            {
-                if (!ShouldBring(thing, cell))
-                    continue;
-                // Installed attachments travel with their wall, even outside the deck.
-                if (thing is Building && thing.def.building.isAttachment)
-                    continue;
-                foreach (var attached in GenConstruct.GetAttachedBuildings(thing))
-                    if (ShouldBring(attached, attached.Position) && deckEngine.OnValidSubstructure(attached))
-                        cargo.Add(attached);
-                if (thing is Pawn || deckEngine.OnValidSubstructure(thing))
-                    cargo.Add(thing);
-            }
 
             // Only independent contents are disconnected. A footprint or zone can
             // straddle the edge. A wall owns even mounts that vanilla leaves behind.
@@ -105,7 +93,6 @@ internal sealed class ABGravshipDeckLayout
 
             int level = band + 1 - bands.surfaceBand;
             candidate.Decks.Add(level, upper);
-            candidate.Cargo.Add(level, cargo);
             lower = upper;
             incoming = outgoing;
             ends = StairsAt(map, upper);
@@ -119,6 +106,41 @@ internal sealed class ABGravshipDeckLayout
             return "AB_GravshipDecksRoof".Translate();
         layout = candidate;
         return null;
+    }
+
+    internal void RegisterCargo(Gravship ship)
+    {
+        var bands = ABBands.CompOf(Map);
+        var passengers = Passengers(ship);
+        var registered = passengers.Keys.ToHashSet();
+        foreach (var (level, cells) in Decks)
+        {
+            // Share the flight's pawn registry, but keep each deck's footprint, equipment
+            // and placements separate. AddThing also registers the result of a carry drop.
+            var deck = (Gravship)Activator.CreateInstance(typeof(Gravship), nonPublic: true);
+            DeckEngine(deck) = new Building_GravEngine { def = Engine.def };
+            deck.Engine.ValidSubstructure.UnionWith(cells);
+            Passengers(deck) = passengers;
+            var origin = bands.Translate(Origin, bands.BandForLevel(level));
+            foreach (var cell in cells)
+            {
+                var list = cell.GetThingList(Map);
+                for (int i = list.Count - 1; i >= 0; i--)
+                {
+                    var thing = list[i];
+                    if (!ShouldBring(thing, cell) || thing is Building && thing.def.building.isAttachment)
+                        continue;
+                    foreach (var attached in GenConstruct.GetAttachedBuildings(thing))
+                        AddThing(deck, attached, cell - origin + attached.Rotation.Opposite.FacingCell);
+                    AddThing(deck, thing, cell - origin);
+                }
+            }
+            var cargo = ABGravshipDeck.Things(deck);
+            foreach (var (pawn, position) in passengers)
+                if (registered.Add(pawn))
+                    cargo.Add(pawn, position);
+            Cargo.Add(level, cargo);
+        }
     }
 
     private static List<Building_ABStairs2> StairsAt(Map map, HashSet<IntVec3> cells) =>
