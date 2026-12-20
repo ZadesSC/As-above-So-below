@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using HarmonyLib;
 using RimWorld;
 using RimWorld.Planet;
 using Verse;
@@ -56,6 +58,33 @@ internal sealed class ABGravshipSurfaceStockpileBill : IExposable
 
 internal sealed class ABGravshipDeck : IExposable
 {
+    // Keep vanilla's placement cache and power references separate from the flight ship.
+    private static readonly AccessTools.FieldRef<Gravship, Dictionary<Thing, PositionData>> Things =
+        AccessTools.FieldRefAccess<Gravship, Dictionary<Thing, PositionData>>("things");
+    private static readonly Action<Gravship> PowerBuildings =
+        AccessTools.Method(typeof(GravshipPlacementUtility), "PowerBuildings").CreateDelegate<Action<Gravship>>();
+    private Gravship placement;
+
+    internal Dictionary<Thing, PositionData.Data> Placements(Rot4 rotation)
+    {
+        if (placement == null)
+        {
+            placement = (Gravship)Activator.CreateInstance(typeof(Gravship), nonPublic: true);
+            foreach (var item in Objects)
+            {
+                Things(placement).Add(item.Thing, item.Position);
+                if (item.Thing.TryGetComp<CompPowerTrader>() != null)
+                    placement.PoweredOn.Add(item.Thing, item.PowerOn);
+                if (item.ConnectParent != null)
+                    placement.ConnectParents.Add(item.Thing, item.ConnectParent);
+            }
+        }
+        placement.Rotation = rotation;
+        return placement.ThingPlacements;
+    }
+
+    internal void RestorePower() => PowerBuildings(placement);
+
     public int Offset;
     public List<ABGravshipDeckCell> Cells = new();
     public List<ABGravshipDeckObject> Objects = new();
@@ -109,31 +138,14 @@ internal sealed class ABGravshipDeckObject : IExposable
     public Thing Thing;
     public PositionData Position;
     public bool PowerOn;
+    public Thing ConnectParent;
 
     public void ExposeData()
     {
         Scribe_Deep.Look(ref Thing, "thing");
         Scribe_Deep.Look(ref Position, "position");
         Scribe_Values.Look(ref PowerOn, "powerOn");
-    }
-
-    public PositionData.Data Placement(Rot4 rotation)
-    {
-        // Match Odyssey's anchor adjustment for even-sized things.
-        IntVec3 center = PrefabUtility.GetAdjustedLocalPosition(Position.position, rotation);
-        IntVec2 size = Thing.def.size;
-        bool rotate = Thing.def.rotatable || Thing.def.category == ThingCategory.Building;
-        if (!Thing.def.rotatable && size.x == size.z)
-        {
-            GenAdj.AdjustForRotation(ref center, ref size, Thing.def.defaultPlacingRot, rotation);
-            rotate = false;
-        }
-        return new PositionData.Data
-        {
-            local = center,
-            rotation = rotate ? rotation.Rotated(Position.relativeRotation) : Thing.def.defaultPlacingRot,
-            drafted = Position.drafted
-        };
+        Scribe_References.Look(ref ConnectParent, "connectParent");
     }
 }
 

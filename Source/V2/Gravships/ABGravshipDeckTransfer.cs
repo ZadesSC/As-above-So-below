@@ -82,6 +82,8 @@ internal static class ABGravshipDeckTransfer
                 {
                     Thing = thing,
                     Position = new PositionData(thing.Position - origin, thing.Rotation, thing is Pawn { Drafted: true }),
+                    ConnectParent = thing.TryGetComp<CompPower>()?.connectParent?.parent is { } parent
+                        && things.Contains(parent) ? parent : null,
                     PowerOn = thing.TryGetComp<CompPowerTrader>()?.PowerOn == true
                 });
 
@@ -305,11 +307,18 @@ internal static class ABGravshipDeckTransfer
 
             var needsClearAbove = deck.Cells.Where(saved => saved.Roof != null)
                 .Select(saved => At(origin, saved.Local, rotation)).ToHashSet();
+            var placements = deck.Placements(rotation);
             foreach (var item in deck.Objects)
             {
-                var position = item.Placement(rotation);
+                var position = placements[item.Thing];
                 var footprint = GenAdj.OccupiedRect(origin + position.local, position.rotation, item.Thing.def.Size);
-                if (!footprint.Cells.All(cells.Contains))
+                if (item.Thing.def.building?.isAttachment == true)
+                {
+                    if (footprint.Cells.Any(cell => !rect.Contains(cell) || !cells.Contains(cell)
+                        && !EmptyLandingCell(map, cell, orbital)))
+                        return "AB_GravshipDecksLandingBlocked".Translate(deck.Offset);
+                }
+                else if (!footprint.Cells.All(cells.Contains))
                     return "AB_GravshipDecksBoundary".Translate();
                 if (item.Thing.def.holdsRoof)
                     needsClearAbove.UnionWith(footprint);
@@ -352,12 +361,13 @@ internal static class ABGravshipDeckTransfer
                     map.terrainGrid.SetTerrainColor(cell, saved.Color);
             }
 
+            var placements = deck.Placements(rotation);
             foreach (var item in deck.Objects.OrderBy(item => item.Thing is Pawn ? int.MaxValue : GravshipUtility.ThingSpawnPriority(item.Thing)))
             {
                 var thing = item.Thing;
                 if (thing.Destroyed || thing is Pawn { Discarded: true })
                     continue;
-                var position = item.Placement(rotation);
+                var position = placements[item.Thing];
                 var cell = origin + position.local;
                 var prior = restoring;
                 restoring = (thing, map, cell);
@@ -378,9 +388,8 @@ internal static class ABGravshipDeckTransfer
                 }
                 else
                     spawned.Add(thing);
-                if (thing.TryGetComp<CompPowerTrader>() is { } power)
-                    power.PowerOn = item.PowerOn;
             }
+            deck.RestorePower();
 
             foreach (var saved in deck.Cells)
             {

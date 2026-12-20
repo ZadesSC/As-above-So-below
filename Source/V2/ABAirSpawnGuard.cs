@@ -342,7 +342,8 @@ namespace AsAboveSoBelow
                     return true;
                 }
 
-                if (ABAirSpawnGuard.IsDerivedLevelSpawn(newThing))
+                // Deck restoration already checked clearance, including wall mounts over air.
+                if (ABAirSpawnGuard.IsDerivedLevelSpawn(newThing) || ABGravshipDeckTransfer.RestoresAt(newThing, map, loc))
                 {
                     return true;
                 }
@@ -354,8 +355,7 @@ namespace AsAboveSoBelow
                 }
 
                 if (ABAirSpawnGuard.DecorationWindowOpenFor(map) && ABAirSpawnGuard.IsLooseDecoration(newThing)
-                    && aBBandMap2.BandOf(loc) != aBBandMap2.surfaceBand
-                    && !ABGravshipDeckTransfer.RestoresAt(newThing, map, loc))
+                    && aBBandMap2.BandOf(loc) != aBBandMap2.surfaceBand)
                 {
                     if (ABBandSafety.TryFindSurfaceCell(map, aBBandMap2, loc, needStandable: true, out var result))
                     {
