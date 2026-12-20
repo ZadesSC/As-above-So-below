@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using HarmonyLib;
 using RimWorld;
 using RimWorld.Planet;
 using Verse;
@@ -39,13 +40,33 @@ internal static class ABGravshipDeckTransfer
             ? stack.Bills.Where(bill => !bill.DeletedOrDereferenced)
             : Enumerable.Empty<Bill>();
 
+    private static readonly Action<Gravship, Map, IntVec3, HashSet<IntVec3>> TransferZones =
+        AccessTools.Method(typeof(Gravship), "TransferZones").CreateDelegate<Action<Gravship, Map, IntVec3, HashSet<IntVec3>>>();
+    private static readonly Action<Gravship, Map, IntVec3> CopyZonesIntoMap =
+        AccessTools.Method(typeof(GravshipPlacementUtility), "CopyZonesIntoMap").CreateDelegate<Action<Gravship, Map, IntVec3>>();
+
+    // MoveableArea saves a reference to the real flight ship for rotation. Give
+    // vanilla a separate collection for each origin while preserving that reference.
+    private static void WithDeckZones(Gravship ship, ABGravshipDeck deck, Action action)
+    {
+        var surface = ship.areas;
+        ship.areas = deck.Zones;
+        try
+        {
+            action();
+        }
+        finally
+        {
+            ship.areas = surface;
+        }
+    }
+
     internal static ABGravshipDecks Capture(ABGravshipDeckLayout layout, Gravship ship, Dictionary<Pawn, Area> restrictions)
     {
         var payload = new ABGravshipDecks { Links = layout.Links };
         Map map = layout.Map;
         var bands = ABBands.CompOf(map);
         var surfacePawns = ship.Pawns.ToList();
-        var stockpiles = new Dictionary<Zone_Stockpile, ABGravshipDeckZone>();
         foreach (var (offset, cells) in layout.Decks)
         {
             var deck = new ABGravshipDeck { Offset = offset };
@@ -108,39 +129,9 @@ internal static class ABGravshipDeckTransfer
                     });
             }
 
-            foreach (var zone in cells.Select(cell => map.zoneManager.ZoneAt(cell)).OfType<Zone>().Distinct())
-            {
-                var saved = new ABGravshipDeckZone
-                {
-                    Label = zone.label, Hidden = zone.Hidden, Cells = zone.Cells.Select(cell => cell - origin).ToList()
-                };
-                if (zone is Zone_Stockpile stock)
-                {
-                    saved.Settings = new StorageSettings();
-                    saved.Settings.CopyFrom(stock.settings);
-                    stockpiles.Add(stock, saved);
-                }
-                else if (zone is Zone_Growing grow)
-                {
-                    saved.Growing = true;
-                    saved.Plant = grow.PlantDefToGrow;
-                    saved.AllowSow = grow.allowSow;
-                    saved.AllowCut = grow.allowCut;
-                }
-                deck.Zones.Add(saved);
-            }
-
+            WithDeckZones(ship, deck, () => TransferZones(ship, map, origin, cells));
             payload.Decks.Add(deck);
         }
-        // Keep the exact zone association and clear the native reference before its source zone is deleted.
-        foreach (var bill in ship.Things.Concat(payload.Objects).SelectMany(BillsOn))
-            if (bill.GetStoreMode() == BillStoreModeDefOf.SpecificStockpile
-                && bill.GetSlotGroup() is SlotGroup { parent: Zone_Stockpile stock }
-                && stockpiles.TryGetValue(stock, out var saved))
-            {
-                saved.DestinationBills.Add(bill);
-                bill.SetStoreMode(BillStoreModeDefOf.DropOnFloor);
-            }
         return payload;
     }
 
@@ -202,15 +193,12 @@ internal static class ABGravshipDeckTransfer
     internal static void ClearSource(ABGravshipDeckLayout layout)
     {
         var map = layout.Map;
-        var empty = ABOrbitRules.OrbitalLanding(map) ? TerrainDefOf.Space : ABDefOf.AB_OpenAir;
         foreach (var cells in layout.Decks.Values)
         {
-            foreach (var zone in cells.Select(cell => map.zoneManager.ZoneAt(cell)).OfType<Zone>().Distinct().ToList())
-                zone.Delete();
             foreach (var cell in cells)
             {
+                // RefreshSource re-derives the exposed support after all decks have gone.
                 map.terrainGrid.RemoveGravshipTerrainUnsafe(cell, map.cellIndices.CellToIndex(cell));
-                map.terrainGrid.SetTerrain(cell, empty);
                 map.gasGrid.ClearCellUnsafe(cell);
                 foreach (var designation in map.designationManager.AllDesignationsAt(cell).ToList())
                     map.designationManager.RemoveDesignation(designation);
@@ -361,6 +349,8 @@ internal static class ABGravshipDeckTransfer
                     map.terrainGrid.SetTerrainColor(cell, saved.Color);
             }
 
+            if (deck.Zones != null)
+                WithDeckZones(ship, deck, () => CopyZonesIntoMap(ship, map, origin));
             var placements = deck.Placements(rotation);
             foreach (var item in deck.Objects.OrderBy(item => item.Thing is Pawn ? int.MaxValue : GravshipUtility.ThingSpawnPriority(item.Thing)))
             {
@@ -404,7 +394,7 @@ internal static class ABGravshipDeckTransfer
                 if (saved.Designation != null)
                     map.designationManager.AddDesignation(new Designation(cell, saved.Designation, saved.DesignationColor));
             }
-            foreach (var zone in deck.Zones)
+            foreach (var zone in deck.LegacyZones ?? Enumerable.Empty<ABGravshipDeckZone>())
                 if (zone.Restore(map, origin, rotation) is Zone_Stockpile stockpile)
                     stockpiles.Add((zone, stockpile));
             foreach (var area in deck.Areas)
@@ -425,10 +415,10 @@ internal static class ABGravshipDeckTransfer
                 if (bill?.Map == map && !bill.DeletedOrDereferenced)
                     bill.SetStoreMode(BillStoreModeDefOf.SpecificStockpile, stockpile.GetSlotGroup());
 
-        foreach (var saved in payload.SurfaceStockpileBills ?? Enumerable.Empty<ABGravshipSurfaceStockpileBill>())
+        foreach (var saved in payload.StockpileBills ?? Enumerable.Empty<ABGravshipStockpileBill>())
             if (saved.Bill?.Map == map && !saved.Bill.DeletedOrDereferenced
-                && map.zoneManager.ZoneAt(At(root, saved.Local, rotation)) is Zone_Stockpile surfaceStockpile)
-                saved.Bill.SetStoreMode(BillStoreModeDefOf.SpecificStockpile, surfaceStockpile.GetSlotGroup());
+                && map.zoneManager.ZoneAt(At(bands.Translate(root, bands.BandForLevel(saved.Level)), saved.Local, rotation)) is Zone_Stockpile stockpile)
+                saved.Bill.SetStoreMode(BillStoreModeDefOf.SpecificStockpile, stockpile.GetSlotGroup());
 
         foreach (var saved in payload.ShelfBills ?? Enumerable.Empty<ABGravshipShelfBill>())
         {

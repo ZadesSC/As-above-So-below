@@ -78,35 +78,27 @@ internal sealed class ABGravshipDeckLayout
                 return error;
 
             var cargo = new HashSet<Thing>();
-            foreach (var thing in upper.SelectMany(cell => cell.GetThingList(map)).Distinct())
+            foreach (var cell in upper)
+            foreach (var thing in cell.GetThingList(map))
             {
-                // A rejected object would lose its floor. Only effects can safely stay behind for now.
-                if (!ShouldBring(thing, thing.Position))
-                {
-                    if (Transient(thing))
-                        continue;
-                    return "AB_GravshipDecksUnsupportedThing".Translate(thing.LabelCap);
-                }
+                if (!ShouldBring(thing, cell))
+                    continue;
                 // Installed attachments travel with their wall, even outside the deck.
                 if (thing is Building && thing.def.building.isAttachment)
                     continue;
-                if (!deckEngine.OnValidSubstructure(thing))
-                    return "AB_GravshipDecksPartialThing".Translate(thing.LabelCap);
                 foreach (var attached in GenConstruct.GetAttachedBuildings(thing))
                     if (ShouldBring(attached, attached.Position) && deckEngine.OnValidSubstructure(attached))
                         cargo.Add(attached);
-                cargo.Add(thing);
+                if (thing is Pawn || deckEngine.OnValidSubstructure(thing))
+                    cargo.Add(thing);
             }
 
-            // A wall can own cargo outside the footprint. Check even when no stairs reached this band.
-            if (HasDisconnectedContents(map, bands, band + 1, lower, upper, cargo))
+            // Only independent contents are disconnected. A footprint or zone can
+            // straddle the edge. A wall owns even mounts that vanilla leaves behind.
+            if (HasDisconnectedContents(map, bands, band + 1, lower, upper))
                 return "AB_GravshipDecksDisconnected".Translate(band + 1 - bands.surfaceBand);
             if (upper.Count == 0)
                 break;
-
-            foreach (var zone in upper.Select(cell => map.zoneManager.ZoneAt(cell)).OfType<Zone>().Distinct())
-                if (zone is not Zone_Stockpile && zone is not Zone_Growing || !zone.Cells.All(upper.Contains))
-                    return "AB_GravshipDecksZone".Translate(zone.label);
 
             if (!RoofsTravelWithSupports(map, upper))
                 return "AB_GravshipDecksRoof".Translate();
@@ -188,7 +180,7 @@ internal sealed class ABGravshipDeckLayout
     }
 
     private static bool HasDisconnectedContents(Map map, ABBandMap bands, int band, HashSet<IntVec3> lower,
-        HashSet<IntVec3> upper, HashSet<Thing> cargo)
+        HashSet<IntVec3> upper)
     {
         var grid = map.terrainGrid;
         foreach (var below in lower)
@@ -196,9 +188,12 @@ internal sealed class ABGravshipDeckLayout
             IntVec3 cell = bands.Translate(below, band);
             if (!upper.Contains(cell) && (band > bands.surfaceBand + 1
                 || map.roofGrid.RoofAt(below) == RoofDefOf.RoofConstructed || TravelingWall(map, below, lower))
-                && (cell.GetThingList(map).Any(thing => OccupiesDeck(thing) && !cargo.Contains(thing))
+                && (cell.GetThingList(map).Any(thing => OccupiesDeck(thing)
+                        && !thing.OccupiedRect().Cells.Any(upper.Contains)
+                        && !(GenConstruct.GetWallAttachedTo(thing) is { } wall && upper.Contains(wall.Position)))
                     || cell.Roofed(map) || grid.FoundationAt(cell) != null || grid.UnderTerrainAt(cell) != null
-                    || grid.TempTerrainAt(cell) != null || map.zoneManager.ZoneAt(cell) != null))
+                    || grid.TempTerrainAt(cell) != null
+                    || map.zoneManager.ZoneAt(cell) is { } zone && !zone.Cells.Any(upper.Contains)))
                 return true;
         }
         return false;

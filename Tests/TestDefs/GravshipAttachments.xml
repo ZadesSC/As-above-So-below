@@ -1,0 +1,32 @@
+<Defs>
+  <ThingDef Name="ABTestMount" ParentName="BuildingBase" Abstract="True">
+    <description>Test fixture for gravship wall attachments.</description>
+    <graphicData>
+      <texPath>Things/Building/Furniture/WallLamp/WallLamp</texPath>
+      <graphicClass>Graphic_Multi</graphicClass>
+    </graphicData>
+    <altitudeLayer>BuildingOnTop</altitudeLayer>
+    <passability>Standable</passability>
+    <rotatable>true</rotatable>
+    <statBases>
+      <MaxHitPoints>35</MaxHitPoints>
+    </statBases>
+    <building>
+      <isEdifice>false</isEdifice>
+      <isAttachment>true</isAttachment>
+    </building>
+  </ThingDef>
+  <ThingDef ParentName="ABTestMount">
+    <defName>ABTestFixedMount</defName>
+    <label>fixed mount</label>
+    <bringAlongOnGravship>false</bringAlongOnGravship>
+  </ThingDef>
+  <ThingDef ParentName="ABTestMount">
+    <defName>ABTestMountedBench</defName>
+    <label>mounted bench</label>
+    <thingClass>Building_WorkTable</thingClass>
+    <recipes>
+      <li>SmashCorpseMechanoid</li>
+    </recipes>
+  </ThingDef>
+</Defs>

@@ -59,3 +59,56 @@ internal static class ABGravshipDeckBoarding
         }
     }
 }
+
+[HarmonyPatch(typeof(GravshipUtility), nameof(GravshipUtility.PreLaunchConfirmation))]
+internal static class ABGravshipDeckBuildingWarning
+{
+    // Supply the warning checks with deck cells without changing the live engine.
+    private static Building_GravEngine WarningFootprint(Building_GravEngine engine)
+    {
+        if (ABGravshipDeckLayout.Inspect(engine, out var layout) != null || layout == null)
+            return engine;
+        var footprint = new Building_GravEngine { def = engine.def };
+        footprint.AllConnectedSubstructure.UnionWith(engine.AllConnectedSubstructure);
+        footprint.ValidSubstructure.UnionWith(engine.ValidSubstructure);
+        foreach (var cells in layout.Decks.Values)
+        {
+            footprint.AllConnectedSubstructure.UnionWith(cells);
+            footprint.ValidSubstructure.UnionWith(cells);
+        }
+        return footprint;
+    }
+
+    private static bool InsideFootprint(IntVec3 cell, Map map, List<Thing> makers, Thing excluded,
+        Building_GravEngine footprint)
+    {
+        // The range providers are on the surface. Only project cells on a travelling deck.
+        if (!footprint.Spawned && footprint.ValidSubstructureAt(cell))
+        {
+            var bands = ABBands.CompOf(map);
+            cell = bands.Translate(cell, bands.surfaceBand);
+        }
+        return GravshipUtility.InsideFootprint(cell, map, makers, excluded);
+    }
+
+    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, ILGenerator generator)
+    {
+        var connected = AccessTools.PropertyGetter(typeof(Building_GravEngine), nameof(Building_GravEngine.AllConnectedSubstructure));
+        var check = AccessTools.Method(typeof(Building_GravEngine), nameof(Building_GravEngine.OnValidSubstructure));
+        var inside = AccessTools.Method(typeof(GravshipUtility), nameof(GravshipUtility.InsideFootprint));
+        var footprint = generator.DeclareLocal(typeof(Building_GravEngine));
+        return new CodeMatcher(instructions)
+            .MatchStartForward(new CodeMatch(i => i.Calls(connected)))
+            .ThrowIfInvalid("Missing gravship warning footprint")
+            .InsertAndAdvance(CodeInstruction.Call(typeof(ABGravshipDeckBuildingWarning), nameof(WarningFootprint)),
+                new CodeInstruction(OpCodes.Dup), new CodeInstruction(OpCodes.Stloc, footprint))
+            .MatchStartForward(new CodeMatch(i => i.IsLdarg(0)), new CodeMatch(i => i.IsLdloc()), new CodeMatch(i => i.Calls(check)))
+            .ThrowIfInvalid("Missing gravship building warning check")
+            .SetInstruction(new CodeInstruction(OpCodes.Ldloc, footprint))
+            .MatchStartForward(new CodeMatch(i => i.Calls(inside)))
+            .ThrowIfInvalid("Missing gravship range warning check")
+            .InsertAndAdvance(new CodeInstruction(OpCodes.Ldloc, footprint))
+            .SetInstruction(CodeInstruction.Call(typeof(ABGravshipDeckBuildingWarning), nameof(InsideFootprint)))
+            .InstructionEnumeration();
+    }
+}
