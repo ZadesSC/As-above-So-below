@@ -59,63 +59,26 @@ internal static class ABGravshipDeckDeparture
 [HarmonyPatch(typeof(Gravship), MethodType.Constructor, new[] { typeof(Building_GravEngine) })]
 internal static class ABGravshipDeckCapture
 {
-    private sealed class SourceReferences
-    {
-        public Dictionary<Pawn, Area> Restrictions = new();
-        public List<(Thing carrier, ABGravshipStockpileBill saved)> StockpileBills = new();
-    }
-
-    private static void Prefix(out SourceReferences __state)
+    private static void Prefix(out Dictionary<Pawn, Area> __state)
     {
         __state = null;
         if (ABGravshipDeckTransfer.Departing is not { } layout)
             return;
 
-        // Save exact bill destinations before vanilla deletes the source zones.
-        __state = new SourceReferences();
-        var bands = ABBands.CompOf(layout.Map);
-        var cells = layout.Surface.Concat(layout.Decks.Values.SelectMany(deck => deck)).ToHashSet();
-        // Exterior mounts can sit outside every floor cell. Upper cargo already
-        // includes them. ContainsThing filters surface candidates after capture.
-        var surface = layout.Surface.SelectMany(cell => cell.GetThingList(layout.Map)).ToHashSet();
-        var things = surface.Concat(surface.SelectMany(GenConstruct.GetAttachedBuildings))
-            .Concat(layout.Cargo.Values.SelectMany(deck => deck)).Distinct();
-        foreach (var thing in things)
-        {
-            if (thing is Pawn pawn && pawn.playerSettings?.AreaRestrictionInPawnCurrentMap is { } area)
-                __state.Restrictions.Add(pawn, area);
-            foreach (Bill bill in ABGravshipDeckTransfer.BillsOn(thing))
-            {
-                if (bill.GetStoreMode() != BillStoreModeDefOf.SpecificStockpile
-                    || bill.GetSlotGroup() is not SlotGroup { parent: Zone_Stockpile stock })
-                    continue;
-                var cell = stock.Cells.FirstOrDefault(cells.Contains, IntVec3.Invalid);
-                if (!cell.IsValid)
-                    continue;
-                __state.StockpileBills.Add((thing, new ABGravshipStockpileBill
-                {
-                    Bill = bill,
-                    Level = bands.LevelOf(cell),
-                    Local = cell - bands.Translate(layout.Origin, bands.BandOf(cell))
-                }));
-            }
-        }
+        __state = new Dictionary<Pawn, Area>();
+        var things = layout.Surface.SelectMany(cell => cell.GetThingList(layout.Map))
+            .Concat(layout.Cargo.Values.SelectMany(deck => deck));
+        foreach (var pawn in things.OfType<Pawn>().Distinct())
+            if (pawn.playerSettings?.AreaRestrictionInPawnCurrentMap is { } area)
+                __state.Add(pawn, area);
     }
 
-    private static void Postfix(Gravship __instance, SourceReferences __state)
+    private static void Postfix(Gravship __instance, Dictionary<Pawn, Area> __state)
     {
         if (ABGravshipDeckTransfer.Departing is not { } layout)
             return;
-        var payload = ABGravshipDeckTransfer.Capture(layout, __instance, __state.Restrictions);
+        var payload = ABGravshipDeckTransfer.Capture(layout, __instance, __state);
         ABGravshipDeckTransfer.Attach(__instance, payload);
-        ABGravshipDeckTransfer.CopyStorageGroups(__instance, layout.Map, payload);
-        foreach (var (carrier, saved) in __state.StockpileBills)
-        {
-            if (!__instance.ContainsThing(carrier))
-                continue;
-            payload.StockpileBills.Add(saved);
-            saved.Bill.SetStoreMode(BillStoreModeDefOf.DropOnFloor);
-        }
         ABGravshipDeckTransfer.RemoveCapturedRoofs(layout);
     }
 }
@@ -123,8 +86,19 @@ internal static class ABGravshipDeckCapture
 [HarmonyPatch(typeof(Gravship), "CopyStorageGroups")]
 internal static class ABGravshipDeckCopyStorageGroups
 {
-    // The deck constructor postfix copies groups once both surface and upper members are known.
-    private static bool Prefix() => ABGravshipDeckTransfer.Departing == null;
+    // Vanilla checks its surface dictionary directly, before the deck payload is attached.
+    private static bool Aboard(Dictionary<Thing, PositionData> surface, Thing thing) =>
+        surface.ContainsKey(thing) || ABGravshipDeckTransfer.Departing?.Cargo.Values.Any(deck => deck.Contains(thing)) == true;
+
+    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+    {
+        var contains = AccessTools.Method(typeof(Dictionary<Thing, PositionData>), "ContainsKey");
+        return new CodeMatcher(instructions)
+            .MatchStartForward(new CodeMatch(i => i.Calls(contains)))
+            .ThrowIfInvalid("Missing gravship storage member lookup")
+            .SetInstruction(CodeInstruction.Call(typeof(ABGravshipDeckCopyStorageGroups), nameof(Aboard)))
+            .InstructionEnumeration();
+    }
 }
 
 [HarmonyPatch(typeof(Pawn_JobTracker), "CleanupCurrentJob")]
@@ -207,11 +181,30 @@ internal static class ABGravshipDeckPlacement
         ABGravshipDeckTransfer.Arriving = payload;
     }
 
-    private static void Postfix(Gravship gravship, IntVec3 root, Map map, List<Thing> spawned, bool? __state)
+    // Restore the upper decks before vanilla resolves destinations for the whole map.
+    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+    {
+        var update = AccessTools.Method(typeof(GravshipUtility), nameof(GravshipUtility.UpdateBillDestinations));
+        return new CodeMatcher(instructions)
+            .MatchStartForward(new CodeMatch(i => i.Calls(update)))
+            .ThrowIfInvalid("Missing gravship bill update")
+            .Insert(new CodeInstruction(OpCodes.Ldarg_0), new CodeInstruction(OpCodes.Ldarg_2),
+                new CodeInstruction(OpCodes.Ldarg_1), new CodeInstruction(OpCodes.Ldarg_3),
+                new CodeInstruction(OpCodes.Ldind_Ref),
+                CodeInstruction.Call(typeof(ABGravshipDeckPlacement), nameof(RestoreDecks)))
+            .InstructionEnumeration();
+    }
+
+    private static void RestoreDecks(Gravship ship, Map map, IntVec3 root, List<Thing> spawned)
+    {
+        if (ABGravshipDeckTransfer.Payload(ship) != null)
+            ABGravshipDeckTransfer.Restore(ship, map, root, spawned);
+    }
+
+    private static void Postfix(Gravship gravship, IntVec3 root, Map map, bool? __state)
     {
         if (!__state.HasValue)
             return;
-        ABGravshipDeckTransfer.Restore(gravship, map, root, spawned);
         ABSkySync.Suspended = __state.Value;
         ABGravshipDeckTransfer.FinishRestore(gravship, map, root);
     }

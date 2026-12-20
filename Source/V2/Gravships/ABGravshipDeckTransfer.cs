@@ -35,11 +35,6 @@ internal static class ABGravshipDeckTransfer
     internal static bool ArrivingEnd(Building_ABStairs2 end) =>
         Arriving?.Links.Any(link => link.Lower == end || link.Upper == end) == true;
 
-    internal static IEnumerable<Bill> BillsOn(Thing thing) =>
-        thing.GetInnerIfMinified() is IBillGiver { BillStack: { } stack }
-            ? stack.Bills.Where(bill => !bill.DeletedOrDereferenced)
-            : Enumerable.Empty<Bill>();
-
     private static readonly Action<Gravship, Map, IntVec3, HashSet<IntVec3>> TransferZones =
         AccessTools.Method(typeof(Gravship), "TransferZones").CreateDelegate<Action<Gravship, Map, IntVec3, HashSet<IntVec3>>>();
     private static readonly Action<Gravship, Map, IntVec3> CopyZonesIntoMap =
@@ -133,53 +128,6 @@ internal static class ABGravshipDeckTransfer
             payload.Decks.Add(deck);
         }
         return payload;
-    }
-
-    internal static void CopyStorageGroups(Gravship ship, Map source, ABGravshipDecks payload)
-    {
-        var things = ship.Things.ToHashSet();
-        var shelfByGroup = new Dictionary<StorageGroup, Thing>();
-        foreach (var group in source.storageGroups.StorageGroupsForReading.ToList())
-        {
-            var members = group.members.Where(member => member is Thing thing && things.Contains(thing)).ToList();
-            if (members.Count == 0)
-                continue;
-
-            var moved = new MoveableStorageGroup(group) { members = members };
-            ship.areas.storageGroups.Add(moved);
-            shelfByGroup.Add(group, (Thing)members[0]);
-            foreach (var member in members)
-                member.SetStorageGroup(null);
-        }
-
-        var movingBills = things.SelectMany(BillsOn).ToHashSet();
-        foreach (var bill in movingBills)
-        {
-            var production = bill as Bill_Production;
-            var store = bill.GetSlotGroup() as StorageGroup;
-            var include = production?.GetIncludeSlotGroup() as StorageGroup;
-            if (store == null && include == null)
-                continue;
-
-            var storeShelf = store == null ? null : shelfByGroup.GetValueOrDefault(store);
-            var includeShelf = include == null ? null : shelfByGroup.GetValueOrDefault(include);
-            if (storeShelf != null || includeShelf != null)
-                payload.ShelfBills.Add(new ABGravshipShelfBill { Bill = bill, StoreShelf = storeShelf, IncludeShelf = includeShelf });
-            if (store != null)
-                bill.SetStoreMode(BillStoreModeDefOf.DropOnFloor);
-            if (include != null)
-                production.SetIncludeGroup(null);
-        }
-
-        foreach (var bill in BillUtility.MapBills(source))
-            if (!bill.DeletedOrDereferenced && !movingBills.Contains(bill))
-            {
-                if (bill.GetSlotGroup() is StorageGroup store && !source.storageGroups.HasStorageGroup(store))
-                    bill.SetStoreMode(BillStoreModeDefOf.DropOnFloor);
-                if (bill is Bill_Production production && production.GetIncludeSlotGroup() is StorageGroup include
-                    && !source.storageGroups.HasStorageGroup(include))
-                    production.SetIncludeGroup(null);
-            }
     }
 
     internal static void RemoveCapturedRoofs(ABGravshipDeckLayout layout)
@@ -332,7 +280,6 @@ internal static class ABGravshipDeckTransfer
         var bands = ABBands.CompOf(map);
         var rotation = ship.Rotation;
         var areas = new List<(ABGravshipDeckArea saved, Area_Allowed area)>();
-        var stockpiles = new List<(ABGravshipDeckZone saved, Zone_Stockpile stockpile)>();
         foreach (var deck in payload.Decks.OrderBy(deck => deck.Offset))
         {
             int band = bands.BandForLevel(deck.Offset);
@@ -349,8 +296,7 @@ internal static class ABGravshipDeckTransfer
                     map.terrainGrid.SetTerrainColor(cell, saved.Color);
             }
 
-            if (deck.Zones != null)
-                WithDeckZones(ship, deck, () => CopyZonesIntoMap(ship, map, origin));
+            WithDeckZones(ship, deck, () => CopyZonesIntoMap(ship, map, origin));
             var placements = deck.Placements(rotation);
             foreach (var item in deck.Objects.OrderBy(item => item.Thing is Pawn ? int.MaxValue : GravshipUtility.ThingSpawnPriority(item.Thing)))
             {
@@ -394,42 +340,19 @@ internal static class ABGravshipDeckTransfer
                 if (saved.Designation != null)
                     map.designationManager.AddDesignation(new Designation(cell, saved.Designation, saved.DesignationColor));
             }
-            foreach (var zone in deck.LegacyZones ?? Enumerable.Empty<ABGravshipDeckZone>())
-                if (zone.Restore(map, origin, rotation) is Zone_Stockpile stockpile)
-                    stockpiles.Add((zone, stockpile));
             foreach (var area in deck.Areas)
                 if (area.Restore(map, origin, rotation) is { } allowed)
                     areas.Add((area, allowed));
             bands.Open(band);
         }
 
-        foreach (var pawn in payload.HomeAssigned ?? Enumerable.Empty<Pawn>())
+        foreach (var pawn in payload.HomeAssigned)
             if (pawn?.MapHeld == map && pawn.playerSettings != null)
                 pawn.playerSettings.AreaRestrictionInPawnCurrentMap = map.areaManager.Home;
         foreach (var (saved, area) in areas)
             foreach (var pawn in saved.Assigned)
                 if (pawn?.MapHeld == map && pawn.playerSettings != null)
                     pawn.playerSettings.AreaRestrictionInPawnCurrentMap = area;
-        foreach (var (saved, stockpile) in stockpiles)
-            foreach (var bill in saved.DestinationBills ?? Enumerable.Empty<Bill>())
-                if (bill?.Map == map && !bill.DeletedOrDereferenced)
-                    bill.SetStoreMode(BillStoreModeDefOf.SpecificStockpile, stockpile.GetSlotGroup());
-
-        foreach (var saved in payload.StockpileBills ?? Enumerable.Empty<ABGravshipStockpileBill>())
-            if (saved.Bill?.Map == map && !saved.Bill.DeletedOrDereferenced
-                && map.zoneManager.ZoneAt(At(bands.Translate(root, bands.BandForLevel(saved.Level)), saved.Local, rotation)) is Zone_Stockpile stockpile)
-                saved.Bill.SetStoreMode(BillStoreModeDefOf.SpecificStockpile, stockpile.GetSlotGroup());
-
-        foreach (var saved in payload.ShelfBills ?? Enumerable.Empty<ABGravshipShelfBill>())
-        {
-            if (saved.Bill?.Map != map || saved.Bill.DeletedOrDereferenced)
-                continue;
-            if (saved.StoreShelf is IStorageGroupMember { Group: { } store } && store.Map == map)
-                saved.Bill.SetStoreMode(BillStoreModeDefOf.SpecificStockpile, store);
-            if (saved.Bill is Bill_Production production
-                && saved.IncludeShelf is IStorageGroupMember { Group: { } include } && include.Map == map)
-                production.SetIncludeGroup(include);
-        }
 
         foreach (var link in payload.Links)
         {
