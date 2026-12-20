@@ -90,6 +90,13 @@ public sealed class GravshipDecksReturn : GravshipDecks
     protected override bool CaptureMedia => false;
 }
 
+public sealed class GravshipDecksTerrace : GravshipDecks
+{
+    public override string Id => "gravship.decks.terrace";
+    protected override int UpperDecks => 2;
+    protected override bool TerraceLamp => true;
+}
+
 public sealed class GravshipDecksThree : GravshipDecks
 {
     public override string Id => "gravship.decks.three";
@@ -347,6 +354,7 @@ public class GravshipDecks : Rwtf.Scenario
     protected virtual bool Return => false;
     protected virtual bool CaptureMedia => true;
     protected virtual bool CheckAbort => false;
+    protected virtual bool TerraceLamp => false;
     protected virtual bool Equipment => false;
     protected virtual bool UnlinkedExtender => false;
     protected virtual bool OrdinaryCargo => false;
@@ -550,6 +558,16 @@ public class GravshipDecks : Rwtf.Scenario
                     foreach (var cell in terrace)
                         source.roofGrid.SetRoof(cell, RoofDefOf.RoofConstructed);
                     roofCells.AddRange(terrace.Cells.Select(cell => (level, cell - here)));
+                    if (TerraceLamp)
+                    {
+                        var isolated = At(ThingDef.Named("Gun_Autopistol"), next, owned: false);
+                        engine.ForceSubstructureDirty();
+                        var inspect = AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABGravshipDeckLayout"), "Inspect");
+                        var reason = (string)inspect.Invoke(null, new object[] { engine, null });
+                        c.Check("cargo without any stair to level 2 is disconnected",
+                            reason == "AB_GravshipDecksDisconnected".Translate(2).ToString(), new { reason });
+                        isolated.Destroy();
+                    }
                     IntVec3 linkCell = level % 2 == 1 ? highLadderA : highLadderB;
                     var link = (Building_ABStairs2)At(ThingDef.Named("AB2_LadderUp"), here + linkCell);
                     var far = link.Counterparts.Single();
@@ -762,6 +780,37 @@ public class GravshipDecks : Rwtf.Scenario
 
     private readonly Dictionary<int, ThingDef> ordinary = new();
     private Mote spark;
+
+    private int terraceWallId, terraceLampId;
+
+    private void AddTerraceLamp(Context c)
+    {
+        var bands = source.GetComponent<ABBandMap>();
+        var top = bands.Translate(origin, bands.BandForLevel(2));
+        var wall = ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel);
+        wall.SetFaction(Faction.OfPlayer);
+        GenSpawn.Spawn(wall, top + new IntVec3(4, 0, 1), source);
+        var edge = top + new IntVec3(5, 0, 1);
+        var air = edge.GetTerrain(source);
+        // Temporarily provide footing for installation, then inspect both objects over air.
+        source.terrainGrid.SetTerrain(edge, TerrainDef.Named("AB_RoofSurface"));
+        var lamp = ThingMaker.MakeThing(ThingDef.Named("WallLamp"));
+        lamp.SetFaction(Faction.OfPlayer);
+        GenSpawn.Spawn(lamp, edge, source, Rot4.West);
+        var loose = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDef.Named("Gun_Autopistol")), edge, source);
+        source.terrainGrid.SetTerrain(edge, air);
+        terraceWallId = wall.thingIDNumber;
+        terraceLampId = lamp.thingIDNumber;
+        identities.Add(terraceWallId, (2, wall.Position - top));
+        identities.Add(terraceLampId, (2, edge - top));
+        c.Check("terrace lamp and loose item share the air cell", lamp.Position == edge && loose.Position == edge
+            && edge.GetThingList(source).Contains(loose) && GenConstruct.GetWallAttachedTo(lamp) == wall
+            && edge.GetTerrain(source) == TerrainDef.Named("AB_OpenAir"));
+        var blocked = engine.CanLaunch(console);
+        c.Check("traveling lamp does not exempt loose cargo on the same cell", !blocked.Accepted
+            && blocked.Reason == "AB_GravshipDecksDisconnected".Translate(2).ToString());
+        loose.Destroy();
+    }
 
     private int tankId, extraEngineId, extenderId, lampId, edgeId, batteryId, surfaceEdgeId, range;
     private readonly HashSet<int> facilities = new();
@@ -1174,6 +1223,15 @@ public class GravshipDecks : Rwtf.Scenario
         var surviving = Find.Maps.SelectMany(m => m.listerThings.AllThings).ToList();
         if (Equipment)
             CheckEquipment(c, stage, shipEngine, surviving, landedRotation);
+        if (TerraceLamp)
+        {
+            var lamp = surviving.Single(t => t.thingIDNumber == terraceLampId);
+            var wall = surviving.Single(t => t.thingIDNumber == terraceWallId);
+            c.Check(stage + " rotated terrace lamp remains on its original wall over air",
+                GenConstruct.GetWallAttachedTo(lamp) == wall && GenConstruct.GetAttachedBuildings(wall).Contains(lamp)
+                && lamp.Rotation == landedRotation.Rotated(RotationDirection.Counterclockwise)
+                && lamp.Position.GetTerrain(map) == TerrainDef.Named("AB_OpenAir"));
+        }
         foreach (var (id, expected) in identities)
         {
             var matches = surviving.Where(t => t.thingIDNumber == id).ToList();
@@ -1370,6 +1428,8 @@ public class GravshipDecks : Rwtf.Scenario
                 AddOrdinaryCargo(c, spill: false);
             if (Equipment)
                 AddEquipment(c);
+            if (TerraceLamp)
+                AddTerraceLamp(c);
             var ready = engine.CanLaunch(console);
             c.Check("ready to launch", ready.Accepted, new { ready.Reason, fuel = engine.TotalFuel, engine.MaxLaunchDistance });
             c.Check("fixture anchor policy", source.listerThings.AnyThingWithDef(ThingDefOf.GravAnchor) == Anchored);
@@ -1897,7 +1957,7 @@ public class GravshipDecks : Rwtf.Scenario
                 var bands = engine.Map.GetComponent<ABBandMap>();
                 int band = bands.BandForLevel(UpperDecks);
                 ABBandView.SetBand(engine.Map, band, false);
-                Find.CameraDriver.SetRootPosAndSize(bands.Translate(landedRoot, band).ToVector3Shifted(), 18f);
+                Find.CameraDriver.SetRootPosAndSize(bands.Translate(landedRoot, band).ToVector3Shifted(), TerraceLamp ? 9f : 18f);
             }
             if (Tall && reached == 46)
                 ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(c.Output, "landed-top.png"));

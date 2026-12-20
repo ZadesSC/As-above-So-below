@@ -76,8 +76,6 @@ internal sealed class ABGravshipDeckLayout
             var error = FindUpperDeck(map, bands, band + 1, lower, pending, upper);
             if (error != null)
                 return error;
-            if (upper.Count == 0)
-                break;
 
             var cargo = new HashSet<Thing>();
             foreach (var thing in upper.SelectMany(cell => cell.GetThingList(map)).Distinct())
@@ -99,6 +97,12 @@ internal sealed class ABGravshipDeckLayout
                         cargo.Add(attached);
                 cargo.Add(thing);
             }
+
+            // A wall can own cargo outside the footprint. Check even when no stairs reached this band.
+            if (HasDisconnectedContents(map, bands, band + 1, lower, upper, cargo))
+                return "AB_GravshipDecksDisconnected".Translate(band + 1 - bands.surfaceBand);
+            if (upper.Count == 0)
+                break;
 
             foreach (var zone in upper.Select(cell => map.zoneManager.ZoneAt(cell)).OfType<Zone>().Distinct())
                 if (zone is not Zone_Stockpile && zone is not Zone_Growing || !zone.Cells.All(upper.Contains))
@@ -180,17 +184,24 @@ internal sealed class ABGravshipDeckLayout
                     pending.Enqueue(neighbor);
             }
         }
+        return null;
+    }
 
+    private static bool HasDisconnectedContents(Map map, ABBandMap bands, int band, HashSet<IntVec3> lower,
+        HashSet<IntVec3> upper, HashSet<Thing> cargo)
+    {
+        var grid = map.terrainGrid;
         foreach (var below in lower)
         {
             IntVec3 cell = bands.Translate(below, band);
             if (!upper.Contains(cell) && (band > bands.surfaceBand + 1
                 || map.roofGrid.RoofAt(below) == RoofDefOf.RoofConstructed || TravelingWall(map, below, lower))
-                && (cell.GetThingList(map).Any(OccupiesDeck) || cell.Roofed(map) || grid.FoundationAt(cell) != null
-                || grid.UnderTerrainAt(cell) != null || grid.TempTerrainAt(cell) != null || map.zoneManager.ZoneAt(cell) != null))
-                return "AB_GravshipDecksDisconnected".Translate(band - bands.surfaceBand);
+                && (cell.GetThingList(map).Any(thing => OccupiesDeck(thing) && !cargo.Contains(thing))
+                    || cell.Roofed(map) || grid.FoundationAt(cell) != null || grid.UnderTerrainAt(cell) != null
+                    || grid.TempTerrainAt(cell) != null || map.zoneManager.ZoneAt(cell) != null))
+                return true;
         }
-        return null;
+        return false;
     }
 
     private static bool TravelingWall(Map map, IntVec3 cell, HashSet<IntVec3> deck) =>
