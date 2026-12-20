@@ -14,8 +14,6 @@ internal sealed class ABGravshipDecks : IExposable
     public List<ABGravshipDeck> Decks = new();
     public List<ABGravshipStairPair> Links = new();
     public List<Pawn> HomeAssigned = new();
-    public List<ABGravshipStockpileBill> StockpileBills = new();
-    public List<ABGravshipShelfBill> ShelfBills = new();
 
     public IEnumerable<Thing> Objects => Decks.SelectMany(deck => deck.Objects).Select(item => item.Thing);
     public int Above => Decks.Max(deck => System.Math.Max(0, deck.Offset));
@@ -26,35 +24,6 @@ internal sealed class ABGravshipDecks : IExposable
         Scribe_Collections.Look(ref Decks, "decks", LookMode.Deep);
         Scribe_Collections.Look(ref Links, "links", LookMode.Deep);
         Scribe_Collections.Look(ref HomeAssigned, "homeAssigned", LookMode.Reference);
-        Scribe_Collections.Look(ref StockpileBills, "surfaceStockpileBills", LookMode.Deep);
-        Scribe_Collections.Look(ref ShelfBills, "shelfBills", LookMode.Deep);
-    }
-}
-
-internal sealed class ABGravshipShelfBill : IExposable
-{
-    public Bill Bill;
-    public Thing StoreShelf, IncludeShelf;
-
-    public void ExposeData()
-    {
-        Scribe_References.Look(ref Bill, "bill");
-        Scribe_References.Look(ref StoreShelf, "storeShelf");
-        Scribe_References.Look(ref IncludeShelf, "includeShelf");
-    }
-}
-
-internal sealed class ABGravshipStockpileBill : IExposable
-{
-    public Bill Bill;
-    public int Level;
-    public IntVec3 Local;
-
-    public void ExposeData()
-    {
-        Scribe_References.Look(ref Bill, "bill");
-        Scribe_Values.Look(ref Level, "level");
-        Scribe_Values.Look(ref Local, "local");
     }
 }
 
@@ -91,7 +60,6 @@ internal sealed class ABGravshipDeck : IExposable
     public List<ABGravshipDeckCell> Cells = new();
     public List<ABGravshipDeckObject> Objects = new();
     public MoveableAreas Zones = new();
-    public List<ABGravshipDeckZone> LegacyZones;
     public List<ABGravshipDeckArea> Areas = new();
 
     public void ExposeData()
@@ -100,7 +68,6 @@ internal sealed class ABGravshipDeck : IExposable
         Scribe_Collections.Look(ref Cells, "cells", LookMode.Deep);
         Scribe_Collections.Look(ref Objects, "objects", LookMode.Deep);
         Scribe_Deep.Look(ref Zones, "moveableZones");
-        Scribe_Collections.Look(ref LegacyZones, "zones", LookMode.Deep);
         Scribe_Collections.Look(ref Areas, "areas", LookMode.Deep);
     }
 }
@@ -161,55 +128,6 @@ internal sealed class ABGravshipStairPair : IExposable
     {
         Scribe_References.Look(ref Lower, "lower");
         Scribe_References.Look(ref Upper, "upper");
-    }
-}
-
-// In-flight saves made before upper decks used Odyssey zone transfer.
-internal sealed class ABGravshipDeckZone : IExposable
-{
-    public string Label;
-    public bool Growing, Hidden, AllowSow, AllowCut;
-    public StorageSettings Settings;
-    public ThingDef Plant;
-    public List<IntVec3> Cells = new();
-    public List<Bill> DestinationBills = new();
-
-    public void ExposeData()
-    {
-        Scribe_Values.Look(ref Label, "label");
-        Scribe_Values.Look(ref Growing, "growing");
-        Scribe_Values.Look(ref Hidden, "hidden");
-        Scribe_Values.Look(ref AllowSow, "allowSow");
-        Scribe_Values.Look(ref AllowCut, "allowCut");
-        Scribe_Deep.Look(ref Settings, "settings");
-        Scribe_Defs.Look(ref Plant, "plant");
-        Scribe_Collections.Look(ref Cells, "cells", LookMode.Value);
-        Scribe_Collections.Look(ref DestinationBills, "destinationBills", LookMode.Reference);
-    }
-
-    public Zone Restore(Map map, IntVec3 origin, Rot4 rotation)
-    {
-        Zone zone;
-        if (Growing)
-        {
-            var grow = new Zone_Growing(map.zoneManager);
-            grow.SetPlantDefToGrow(Plant);
-            grow.allowSow = AllowSow;
-            grow.allowCut = AllowCut;
-            zone = grow;
-        }
-        else
-        {
-            var stock = new Zone_Stockpile(StorageSettingsPreset.DefaultStockpile, map.zoneManager);
-            stock.settings.CopyFrom(Settings);
-            zone = stock;
-        }
-        zone.label = Label;
-        zone.Hidden = Hidden;
-        map.zoneManager.RegisterZone(zone);
-        foreach (IntVec3 local in Cells)
-            zone.AddCell(origin + PrefabUtility.GetAdjustedLocalPosition(local, rotation));
-        return zone;
     }
 }
 
