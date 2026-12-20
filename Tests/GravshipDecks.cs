@@ -117,7 +117,14 @@ public sealed class GravshipDecksReturn : GravshipDecks
     protected override bool CaptureMedia => false;
 }
 
-public sealed class GravshipDecksTerrace : GravshipDecks
+// Stage Tests/TestDefs/GravshipAttachments.xml in the disposable mod's Defs.
+public sealed class GravshipDecksMounts : GravshipDecksTerrace
+{
+    public override string Id => "gravship.decks.mounts";
+    protected override bool TestMounts => true;
+}
+
+public class GravshipDecksTerrace : GravshipDecks
 {
     public override string Id => "gravship.decks.terrace";
     protected override int UpperDecks => 2;
@@ -381,6 +388,7 @@ public class GravshipDecks : Rwtf.Scenario
     protected virtual bool Return => false;
     protected virtual bool CaptureMedia => true;
     protected virtual bool CheckAbort => false;
+    protected virtual bool TestMounts => false;
     protected virtual bool TerraceLamp => false;
     protected virtual bool LeftBehind => false;
     private int excludedId, partialId, stockId, growId, otherId;
@@ -689,7 +697,7 @@ public class GravshipDecks : Rwtf.Scenario
         hooks.Patch(AccessTools.Method(typeof(Widgets), "ButtonText", new[] { typeof(Rect), typeof(string),
             typeof(bool), typeof(bool), typeof(bool), typeof(TextAnchor?) }),
             postfix: new HarmonyMethod(typeof(GravshipDecks), nameof(Press)));
-        if (LeftBehind || Orbital && Return)
+        if (TestMounts || LeftBehind || Orbital && Return)
         {
             cargoScenario = this;
             hooks.Patch(AccessTools.Method(typeof(GravshipUtility), nameof(GravshipUtility.GenerateGravship)),
@@ -818,6 +826,51 @@ public class GravshipDecks : Rwtf.Scenario
     private readonly Dictionary<int, ThingDef> ordinary = new();
     private Mote spark;
 
+    private readonly List<(Thing mount, IntVec3 position)> fixedMounts = new();
+
+    private void AddMounts(Context c, IntVec3 top)
+    {
+        Thing Mount(string def, IntVec3 cell)
+        {
+            var terrain = cell.GetTerrain(source);
+            if (terrain == TerrainDef.Named("AB_OpenAir"))
+                source.terrainGrid.SetTerrain(cell, TerrainDef.Named("AB_RoofSurface"));
+            var mount = ThingMaker.MakeThing(ThingDef.Named(def));
+            mount.SetFaction(Faction.OfPlayer);
+            GenSpawn.Spawn(mount, cell, source, Rot4.West);
+            if (terrain == TerrainDef.Named("AB_OpenAir"))
+                source.terrainGrid.SetTerrain(cell, terrain);
+            var wall = GenConstruct.GetWallAttachedTo(mount);
+            c.Check("exterior mount on its wall " + mount, mount.Position == cell && wall != null
+                && GenConstruct.GetAttachedBuildings(wall).Contains(mount));
+            return mount;
+        }
+
+        foreach (int z in new[] { 2, 3 })
+            GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), top + new IntVec3(4, 0, z), source);
+        var lower = Mount("ABTestMountedBench", origin + new IntVec3(8, 0, 2));
+        var upper = Mount("ABTestMountedBench", top + new IntVec3(5, 0, 2));
+        AddBills(lower, (Zone_Stockpile)source.zoneManager.ZoneAt(top + zoneCell), 0, origin);
+        AddBills(upper, (Zone_Stockpile)source.zoneManager.ZoneAt(origin + decoyCell), 2, top);
+        c.Check("traveling benches alone allow launch", engine.CanLaunch(console).Accepted);
+        var fixedSurface = Mount("ABTestFixedMount", origin + new IntVec3(8, 0, 3));
+        c.Check("excluded surface mount allows launch", engine.CanLaunch(console).Accepted);
+        var fixedTerrace = Mount("ABTestFixedMount", top + new IntVec3(5, 0, 3));
+        fixedMounts.Add((fixedSurface, fixedSurface.Position));
+        fixedMounts.Add((fixedTerrace, fixedTerrace.Position));
+        var edge = fixedTerrace.Position;
+        var air = edge.GetTerrain(source);
+        source.terrainGrid.SetTerrain(edge, TerrainDef.Named("AB_RoofSurface"));
+        var loose = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDef.Named("Gun_Autopistol")), edge, source);
+        source.terrainGrid.SetTerrain(edge, air);
+        var blocked = engine.CanLaunch(console);
+        c.Check("excluded mount does not exempt a loose pistol", loose.Position == fixedTerrace.Position
+            && !blocked.Accepted && blocked.Reason == "AB_GravshipDecksDisconnected".Translate(2).ToString());
+        loose.Destroy();
+        var report = engine.CanLaunch(console);
+        c.Check("excluded mounts allow launch", report.Accepted, new { report.Reason, engine.TotalFuel });
+    }
+
     private int terraceWallId, terraceLampId;
 
     private void AddTerraceLamp(Context c)
@@ -847,6 +900,9 @@ public class GravshipDecks : Rwtf.Scenario
         c.Check("traveling lamp does not exempt loose cargo on the same cell", !blocked.Accepted
             && blocked.Reason == "AB_GravshipDecksDisconnected".Translate(2).ToString());
         loose.Destroy();
+
+        if (TestMounts)
+            AddMounts(c, top);
 
         var outside = top + new IntVec3(-2, 0, 6);
         source.terrainGrid.SetTerrain(outside, TerrainDef.Named("AB_RoofSurface"));
@@ -1094,6 +1150,14 @@ public class GravshipDecks : Rwtf.Scenario
         var test = cargoScenario;
         if (__result.Engine != test.engine)
             return;
+        if (test.TestMounts)
+        {
+            foreach (var (mount, position) in test.fixedMounts)
+                roofContext.Check("excluded mount after departure " + mount.thingIDNumber,
+                    !__result.ContainsThing(mount) && mount.Spawned && mount.Map == test.source
+                    && mount.Position == position && GenConstruct.GetWallAttachedTo(mount) == null,
+                    new { mount.Spawned, mount.Destroyed, cell = mount.Position.ToString(), aboard = __result.ContainsThing(mount) });
+        }
         if (test.LeftBehind)
             test.CheckSource(roofContext, "after source removal", test.source);
         if (test.orbitSource is { } map)

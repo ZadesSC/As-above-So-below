@@ -75,7 +75,11 @@ internal static class ABGravshipDeckCapture
         __state = new SourceReferences();
         var bands = ABBands.CompOf(layout.Map);
         var cells = layout.Surface.Concat(layout.Decks.Values.SelectMany(deck => deck)).ToHashSet();
-        var things = cells.SelectMany(cell => cell.GetThingList(layout.Map)).Distinct();
+        // Exterior mounts can sit outside every floor cell. Upper cargo already
+        // includes them. ContainsThing filters surface candidates after capture.
+        var surface = layout.Surface.SelectMany(cell => cell.GetThingList(layout.Map)).ToHashSet();
+        var things = surface.Concat(surface.SelectMany(GenConstruct.GetAttachedBuildings))
+            .Concat(layout.Cargo.Values.SelectMany(deck => deck)).Distinct();
         foreach (var thing in things)
         {
             if (thing is Pawn pawn && pawn.playerSettings?.AreaRestrictionInPawnCurrentMap is { } area)
