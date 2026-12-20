@@ -14,7 +14,7 @@ internal sealed class ABGravshipDecks : IExposable
     public List<ABGravshipDeck> Decks = new();
     public List<ABGravshipStairPair> Links = new();
     public List<Pawn> HomeAssigned = new();
-    public List<ABGravshipSurfaceStockpileBill> SurfaceStockpileBills = new();
+    public List<ABGravshipStockpileBill> StockpileBills = new();
     public List<ABGravshipShelfBill> ShelfBills = new();
 
     public IEnumerable<Thing> Objects => Decks.SelectMany(deck => deck.Objects).Select(item => item.Thing);
@@ -26,7 +26,7 @@ internal sealed class ABGravshipDecks : IExposable
         Scribe_Collections.Look(ref Decks, "decks", LookMode.Deep);
         Scribe_Collections.Look(ref Links, "links", LookMode.Deep);
         Scribe_Collections.Look(ref HomeAssigned, "homeAssigned", LookMode.Reference);
-        Scribe_Collections.Look(ref SurfaceStockpileBills, "surfaceStockpileBills", LookMode.Deep);
+        Scribe_Collections.Look(ref StockpileBills, "surfaceStockpileBills", LookMode.Deep);
         Scribe_Collections.Look(ref ShelfBills, "shelfBills", LookMode.Deep);
     }
 }
@@ -44,14 +44,16 @@ internal sealed class ABGravshipShelfBill : IExposable
     }
 }
 
-internal sealed class ABGravshipSurfaceStockpileBill : IExposable
+internal sealed class ABGravshipStockpileBill : IExposable
 {
     public Bill Bill;
+    public int Level;
     public IntVec3 Local;
 
     public void ExposeData()
     {
         Scribe_References.Look(ref Bill, "bill");
+        Scribe_Values.Look(ref Level, "level");
         Scribe_Values.Look(ref Local, "local");
     }
 }
@@ -88,7 +90,8 @@ internal sealed class ABGravshipDeck : IExposable
     public int Offset;
     public List<ABGravshipDeckCell> Cells = new();
     public List<ABGravshipDeckObject> Objects = new();
-    public List<ABGravshipDeckZone> Zones = new();
+    public MoveableAreas Zones = new();
+    public List<ABGravshipDeckZone> LegacyZones;
     public List<ABGravshipDeckArea> Areas = new();
 
     public void ExposeData()
@@ -96,7 +99,8 @@ internal sealed class ABGravshipDeck : IExposable
         Scribe_Values.Look(ref Offset, "offset");
         Scribe_Collections.Look(ref Cells, "cells", LookMode.Deep);
         Scribe_Collections.Look(ref Objects, "objects", LookMode.Deep);
-        Scribe_Collections.Look(ref Zones, "zones", LookMode.Deep);
+        Scribe_Deep.Look(ref Zones, "moveableZones");
+        Scribe_Collections.Look(ref LegacyZones, "zones", LookMode.Deep);
         Scribe_Collections.Look(ref Areas, "areas", LookMode.Deep);
     }
 }
@@ -160,6 +164,7 @@ internal sealed class ABGravshipStairPair : IExposable
     }
 }
 
+// In-flight saves made before upper decks used Odyssey zone transfer.
 internal sealed class ABGravshipDeckZone : IExposable
 {
     public string Label;

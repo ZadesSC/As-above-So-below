@@ -12,6 +12,33 @@ using Verse;
 using Verse.AI;
 using Verse.AI.Group;
 
+public sealed class GravshipDecksLeftBehind : GravshipDecks
+{
+    public override string Id => "gravship.decks.left";
+    protected override bool LeftBehind => true;
+}
+
+public sealed class GravshipDecksLeftFlight : GravshipDecks
+{
+    public override string Id => "gravship.decks.left-flight";
+    protected override bool LeftBehind => true;
+    protected override string StopAt => "flight";
+}
+
+public sealed class GravshipDecksLeftUnanchored : GravshipDecks
+{
+    public override string Id => "gravship.decks.left-away";
+    protected override bool LeftBehind => true;
+    protected override bool Anchored => false;
+}
+
+public sealed class DeckTestZone : Zone
+{
+    public DeckTestZone() { }
+    public DeckTestZone(ZoneManager manager) : base("Deck test", manager) { }
+    protected override Color NextZoneColor => Color.blue;
+}
+
 public sealed class GravshipDecksEquipment : GravshipDecks
 {
     public override string Id => "gravship.decks.equipment";
@@ -355,6 +382,10 @@ public class GravshipDecks : Rwtf.Scenario
     protected virtual bool CaptureMedia => true;
     protected virtual bool CheckAbort => false;
     protected virtual bool TerraceLamp => false;
+    protected virtual bool LeftBehind => false;
+    private int excludedId, partialId, stockId, growId, otherId;
+    private readonly IntVec3 growCell = new(4, 0, -6);
+    private readonly IntVec3 otherCell = new(5, 0, -2);
     protected virtual bool Equipment => false;
     protected virtual bool UnlinkedExtender => false;
     protected virtual bool OrdinaryCargo => false;
@@ -369,7 +400,7 @@ public class GravshipDecks : Rwtf.Scenario
     protected virtual int PerformanceFloors => 0;
     private bool MeasurePerformance => PerformanceFloors > 0;
     private bool Tall => UpperDecks > 1;
-    private bool CheckAssignments => StopAt is "flight" or "pending" || Existing || Tall;
+    private bool CheckAssignments => LeftBehind || StopAt is "flight" or "pending" || Existing || Tall;
     public override FixtureProvider Fixture => new DeckFixture(StopAt == "flight", CheckCargo, UpperDecks, SourceBasements, Tall || MeasurePerformance);
     public override string[] SupportedGameVersions => new[] { "1.7" };
     public override string ProgressionMode => MeasurePerformance ? "manual-v1" : "native-frames-v1";
@@ -381,7 +412,7 @@ public class GravshipDecks : Rwtf.Scenario
     private static readonly Harmony roofHooks = new("aasb.tests.gravship.roofs");
     private int frame, phase, reached;
     private int landedTick;
-    private Map source, flightCheckpointMap;
+    private Map source, flightCheckpointMap, orbitSource;
     private PlanetTile sourceTile, destination;
     private Building_GravEngine engine;
     private CompPilotConsole console;
@@ -658,6 +689,12 @@ public class GravshipDecks : Rwtf.Scenario
         hooks.Patch(AccessTools.Method(typeof(Widgets), "ButtonText", new[] { typeof(Rect), typeof(string),
             typeof(bool), typeof(bool), typeof(bool), typeof(TextAnchor?) }),
             postfix: new HarmonyMethod(typeof(GravshipDecks), nameof(Press)));
+        if (LeftBehind || Orbital && Return)
+        {
+            cargoScenario = this;
+            hooks.Patch(AccessTools.Method(typeof(GravshipUtility), nameof(GravshipUtility.GenerateGravship)),
+                postfix: new HarmonyMethod(typeof(GravshipDecks), nameof(CheckDeparture)) { priority = Priority.Last });
+        }
         if (CheckCargo || OrdinaryCargo)
         {
             cargoScenario = this;
@@ -810,6 +847,18 @@ public class GravshipDecks : Rwtf.Scenario
         c.Check("traveling lamp does not exempt loose cargo on the same cell", !blocked.Accepted
             && blocked.Reason == "AB_GravshipDecksDisconnected".Translate(2).ToString());
         loose.Destroy();
+
+        var outside = top + new IntVec3(-2, 0, 6);
+        source.terrainGrid.SetTerrain(outside, TerrainDef.Named("AB_RoofSurface"));
+        var bed = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Bed, ThingDefOf.Steel),
+            outside + IntVec3.South, source, Rot4.North);
+        source.terrainGrid.SetTerrain(outside, air);
+        partialId = bed.thingIDNumber;
+        var zone = source.zoneManager.ZoneAt(top + zoneCell);
+        zone.AddCell(top + zoneCell + IntVec3.South);
+        zone.AddCell(top + zoneCell + IntVec3.South * 2);
+        c.Check("terrace overlap is distinct from disconnected cargo", bed.OccupiedRect().Contains(outside)
+            && (top + zoneCell + IntVec3.South * 2).GetTerrain(source) == air && engine.CanLaunch(console).Accepted);
     }
 
     private int tankId, extraEngineId, extenderId, lampId, edgeId, batteryId, surfaceEdgeId, range;
@@ -1040,6 +1089,88 @@ public class GravshipDecks : Rwtf.Scenario
         return pawn;
     }
 
+    private static void CheckDeparture(Gravship __result)
+    {
+        var test = cargoScenario;
+        if (__result.Engine != test.engine)
+            return;
+        if (test.LeftBehind)
+            test.CheckSource(roofContext, "after source removal", test.source);
+        if (test.orbitSource is { } map)
+        {
+            var cell = test.At(map, 1, test.otherCell);
+            roofContext.Check("vacated orbital deck returns to space", cell.GetTerrain(map) == TerrainDefOf.Space,
+                new { terrain = cell.GetTerrain(map).defName });
+        }
+    }
+
+    private void CheckSource(Context c, string stage, Map old)
+    {
+        var bands = old.GetComponent<ABBandMap>();
+        var upper = bands.Translate(origin, bands.BandForLevel(1));
+        foreach (var (id, offset) in new[] { (excludedId, new IntVec3(-3, 0, -4)), (partialId, new IntVec3(-2, 0, 6)) })
+        {
+            var cell = upper + offset;
+            c.Check(stage + " left behind " + id, cell.GetThingList(old).Any(t => t.thingIDNumber == id && t.Position == cell)
+                && cell.GetTerrain(old) == ABDefOf.AB_RoofSurface && !(origin + offset).Roofed(old),
+                new { id, terrain = cell.GetTerrain(old).defName });
+        }
+        c.Check(stage + " vacant source floor becomes air", (upper + otherCell).GetTerrain(old) == ABDefOf.AB_OpenAir);
+        c.Check(stage + " source zone ownership", old.zoneManager.ZoneAt(upper + otherCell)?.ID == otherId
+            && !old.zoneManager.AllZones.Any(z => z.ID == stockId || z.ID == growId));
+    }
+
+    private void AddLeftBehind(Context c)
+    {
+        var bands = source.GetComponent<ABBandMap>();
+        var upper = bands.Translate(origin, bands.BandForLevel(1));
+        var stock = (Zone_Stockpile)source.zoneManager.ZoneAt(upper + zoneCell);
+        stockId = stock.ID;
+        stock.Hidden = true;
+        stock.settings.Priority = StoragePriority.Critical;
+        for (int z = -4; z >= -7; z--)
+            stock.AddCell(upper + new IntVec3(3, 0, z));
+        // This build of Odyssey cannot deserialize MoveableGrowZone in flight.
+        if (StopAt != "flight")
+        {
+            var grow = new Zone_Growing(source.zoneManager) { label = "Deck crops", allowSow = false, allowCut = false };
+            grow.SetPlantDefToGrow(ThingDef.Named("Plant_Corn"));
+            source.zoneManager.RegisterZone(grow);
+            grow.AddCell(upper + growCell);
+            grow.AddCell(upper + growCell + IntVec3.South);
+            growId = grow.ID;
+        }
+        var other = new DeckTestZone(source.zoneManager);
+        source.zoneManager.RegisterZone(other);
+        other.AddCell(upper + otherCell);
+        otherId = other.ID;
+        c.Check("zones allow launch", engine.CanLaunch(console).Accepted);
+        var edge = upper + new IntVec3(-2, 0, 7);
+        source.terrainGrid.SetTerrain(edge, TerrainDef.Named("AB_RoofSurface"));
+        var partial = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Bed, ThingDefOf.Steel),
+            edge + IntVec3.South, source, Rot4.North);
+        source.terrainGrid.SetTerrain(edge, TerrainDef.Named("AB_OpenAir"));
+        partialId = partial.thingIDNumber;
+        c.Check("partial building allows launch", engine.CanLaunch(console).Accepted);
+        var excluded = GenSpawn.Spawn(ThingDef.Named("Shuttle"), upper + new IntVec3(-3, 0, -4), source);
+        excludedId = excluded.thingIDNumber;
+        c.Check("excluded and partial fixture", !excluded.def.bringAlongOnGravship
+            && partial.OccupiedRect().Cells.Count(cell => cell.GetTerrain(source) == TerrainDef.Named("AB_OpenAir")) == 1);
+        Messages.Clear();
+        GravshipUtility.PreLaunchConfirmation(engine, () => { });
+        var dialog = Find.WindowStack.Windows.OfType<Dialog_MessageBox>().Last();
+        string warning = dialog.text.ToString();
+        c.Check("partial building warning", warning.Contains("BuildingsWillBeLeftBehind".Translate())
+            && warning.Contains(partial.LabelShort.CapitalizeFirst()) && !warning.Contains(excluded.LabelShort.CapitalizeFirst())
+            && !warning.Contains("SubstructureOutsideFootprint".Translate()), new { warning });
+        warningDialog = dialog;
+        ABBandView.SetBand(source, bands.BandForLevel(1), false);
+        Find.CameraDriver.SetRootPosAndSize(upper.ToVector3Shifted(), 12f);
+    }
+
+    private Dialog_MessageBox warningDialog;
+    private int warningFrames;
+
     private void AddBills(Thing bench, Zone_Stockpile stockpile, int level, IntVec3 deckOrigin, bool trackPosition = true)
     {
         var stack = ((IBillGiver)bench).BillStack;
@@ -1155,6 +1286,9 @@ public class GravshipDecks : Rwtf.Scenario
         c.Check(stage + " highest signed payload offset", Traverse.Create(payload).Property("Above").GetValue<int>() == UpperDecks
             && Traverse.Create(payload).Property("Below").GetValue<int>() == 0);
         var held = ship.Pawns.Cast<Thing>().Concat(ship.Things).ToList();
+        if (LeftBehind)
+            c.Check(stage + " excluded and partial absent from cargo",
+                !held.Any(t => t.thingIDNumber == partialId || t.thingIDNumber == excludedId));
         if (Equipment)
         {
             CheckEquipment(c, stage, ship.Engine, held, Rot4.North);
@@ -1221,10 +1355,30 @@ public class GravshipDecks : Rwtf.Scenario
         var shipEngine = engines.Single(t => t.thingIDNumber == engineId);
         c.Check(stage + " engine root", shipEngine.Position == landedRoot && shipEngine.thingIDNumber == engineId);
         var surviving = Find.Maps.SelectMany(m => m.listerThings.AllThings).ToList();
+        if (LeftBehind)
+        {
+            var stock = map.zoneManager.ZoneAt(At(map, 1, zoneCell)) as Zone_Stockpile;
+            var grow = map.zoneManager.ZoneAt(At(map, 1, growCell)) as Zone_Growing;
+            c.Check(stage + " clipped stockpile and settings", stock?.ID == stockId && stock.Hidden
+                && stock.settings.Priority == StoragePriority.Critical && stock.Cells.Count == 4
+                && Enumerable.Range(0, 4).All(i => stock.Cells.Contains(At(map, 1, zoneCell + IntVec3.South * i))));
+            if (StopAt != "flight")
+                c.Check(stage + " clipped growing zone and crop", grow?.ID == growId && grow.Cells.Count == 1
+                    && grow.PlantDefToGrow.defName == "Plant_Corn" && !grow.allowSow && !grow.allowCut);
+            c.Check(stage + " other zone stays off ship", map.zoneManager.ZoneAt(At(map, 1, otherCell)) == null);
+            if (Anchored)
+                CheckSource(c, stage, Current.Game.FindMap(sourceTile));
+            else
+                c.Check(stage + " neither left-behind object landed", !surviving.Any(t =>
+                    t.thingIDNumber == partialId || t.thingIDNumber == excludedId));
+        }
         if (Equipment)
             CheckEquipment(c, stage, shipEngine, surviving, landedRotation);
         if (TerraceLamp)
         {
+            c.Check(stage + " terrace bed stays and stockpile clips to two cells",
+                surviving.Single(t => t.thingIDNumber == partialId).Map.Tile == sourceTile
+                && map.zoneManager.ZoneAt(At(map, 2, zoneCell))?.Cells.Count == 2);
             var lamp = surviving.Single(t => t.thingIDNumber == terraceLampId);
             var wall = surviving.Single(t => t.thingIDNumber == terraceWallId);
             c.Check(stage + " rotated terrace lamp remains on its original wall over air",
@@ -1422,14 +1576,36 @@ public class GravshipDecks : Rwtf.Scenario
         };
         if (phase == 0)
         {
-            AccessTools.Field(typeof(CompPilotConsole), "engine").SetValue(console, engine);
-            engine.launchInfo = new LaunchInfo { pilot = pilot, quality = 1 };
-            if (OrdinaryCargo)
-                AddOrdinaryCargo(c, spill: false);
-            if (Equipment)
-                AddEquipment(c);
-            if (TerraceLamp)
-                AddTerraceLamp(c);
+            if (warningDialog == null)
+            {
+                AccessTools.Field(typeof(CompPilotConsole), "engine").SetValue(console, engine);
+                engine.launchInfo = new LaunchInfo { pilot = pilot, quality = 1 };
+                if (OrdinaryCargo)
+                    AddOrdinaryCargo(c, spill: false);
+                if (Equipment)
+                    AddEquipment(c);
+                if (TerraceLamp)
+                    AddTerraceLamp(c);
+                if (LeftBehind)
+                {
+                    AddLeftBehind(c);
+                    return false;
+                }
+            }
+            else
+            {
+                if (++warningFrames == 10)
+                    ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(c.Output, "partial-warning.png"));
+                if (warningFrames < 15)
+                    return false;
+                if (warningFrames == 15)
+                    warningDialog.Close();
+                if (warningFrames == 24)
+                    ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(c.Output, "before-launch.png"));
+                if (warningFrames < 28)
+                    return false;
+                warningDialog = null;
+            }
             var ready = engine.CanLaunch(console);
             c.Check("ready to launch", ready.Accepted, new { ready.Reason, fuel = engine.TotalFuel, engine.MaxLaunchDistance });
             c.Check("fixture anchor policy", source.listerThings.AnyThingWithDef(ThingDefOf.GravAnchor) == Anchored);
@@ -1931,7 +2107,7 @@ public class GravshipDecks : Rwtf.Scenario
             landedTick = Find.TickManager.TicksGame;
             reached = 0;
             ABBandView.SetBand(engine.Map, engine.Map.GetComponent<ABBandMap>().surfaceBand, false);
-            Find.CameraDriver.SetRootPosAndSize(landedRoot.ToVector3Shifted(), OrdinaryCargo || Equipment ? 11f : 18f);
+            Find.CameraDriver.SetRootPosAndSize(landedRoot.ToVector3Shifted(), OrdinaryCargo || Equipment || LeftBehind ? 11f : 18f);
             phase = 8;
         }
         if (phase is 8 or 9 && CaptureMedia && ++clipFrame <= 90 && clipFrame % 3 == 0)
@@ -1948,7 +2124,7 @@ public class GravshipDecks : Rwtf.Scenario
             {
                 var bands = engine.Map.GetComponent<ABBandMap>();
                 ABBandView.SetBand(engine.Map, bands.surfaceBand + 1, false);
-                Find.CameraDriver.SetRootPosAndSize(bands.Translate(landedRoot, bands.surfaceBand + 1).ToVector3Shifted(), OrdinaryCargo || Equipment ? 11f : 18f);
+                Find.CameraDriver.SetRootPosAndSize(bands.Translate(landedRoot, bands.surfaceBand + 1).ToVector3Shifted(), OrdinaryCargo || Equipment || LeftBehind ? 11f : 18f);
             }
             if (!SingleDeck && reached == 24)
                 ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(c.Output, "landed-upper.png"));
@@ -2062,6 +2238,12 @@ public class GravshipDecks : Rwtf.Scenario
                     throw new InvalidOperationException("Upstairs return order exceeded its tick bound");
                 }
                 return false;
+            }
+            if (Orbital)
+            {
+                orbitSource = engine.Map;
+                c.Check("orbital departure starts with derived footing",
+                    At(orbitSource, 1, otherCell).GetTerrain(orbitSource) == ABDefOf.AB_RoofSurface);
             }
             returning = true;
             destination = sourceTile;

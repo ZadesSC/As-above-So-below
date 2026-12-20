@@ -62,7 +62,7 @@ internal static class ABGravshipDeckCapture
     private sealed class SourceReferences
     {
         public Dictionary<Pawn, Area> Restrictions = new();
-        public List<(Thing carrier, ABGravshipSurfaceStockpileBill saved)> SurfaceStockpileBills = new();
+        public List<(Thing carrier, ABGravshipStockpileBill saved)> StockpileBills = new();
     }
 
     private static void Prefix(out SourceReferences __state)
@@ -71,10 +71,11 @@ internal static class ABGravshipDeckCapture
         if (ABGravshipDeckTransfer.Departing is not { } layout)
             return;
 
-        // Odyssey transfers surface zones and clears surface pawn restrictions in its constructor.
+        // Save exact bill destinations before vanilla deletes the source zones.
         __state = new SourceReferences();
-        var things = layout.Surface.Concat(layout.Decks.Values.SelectMany(cells => cells))
-            .SelectMany(cell => cell.GetThingList(layout.Map)).Distinct();
+        var bands = ABBands.CompOf(layout.Map);
+        var cells = layout.Surface.Concat(layout.Decks.Values.SelectMany(deck => deck)).ToHashSet();
+        var things = cells.SelectMany(cell => cell.GetThingList(layout.Map)).Distinct();
         foreach (var thing in things)
         {
             if (thing is Pawn pawn && pawn.playerSettings?.AreaRestrictionInPawnCurrentMap is { } area)
@@ -84,10 +85,15 @@ internal static class ABGravshipDeckCapture
                 if (bill.GetStoreMode() != BillStoreModeDefOf.SpecificStockpile
                     || bill.GetSlotGroup() is not SlotGroup { parent: Zone_Stockpile stock })
                     continue;
-                var cell = stock.Cells.FirstOrDefault(layout.Surface.Contains, IntVec3.Invalid);
-                if (cell.IsValid)
-                    __state.SurfaceStockpileBills.Add((thing,
-                        new ABGravshipSurfaceStockpileBill { Bill = bill, Local = cell - layout.Origin }));
+                var cell = stock.Cells.FirstOrDefault(cells.Contains, IntVec3.Invalid);
+                if (!cell.IsValid)
+                    continue;
+                __state.StockpileBills.Add((thing, new ABGravshipStockpileBill
+                {
+                    Bill = bill,
+                    Level = bands.LevelOf(cell),
+                    Local = cell - bands.Translate(layout.Origin, bands.BandOf(cell))
+                }));
             }
         }
     }
@@ -99,11 +105,11 @@ internal static class ABGravshipDeckCapture
         var payload = ABGravshipDeckTransfer.Capture(layout, __instance, __state.Restrictions);
         ABGravshipDeckTransfer.Attach(__instance, payload);
         ABGravshipDeckTransfer.CopyStorageGroups(__instance, layout.Map, payload);
-        foreach (var (carrier, saved) in __state.SurfaceStockpileBills)
+        foreach (var (carrier, saved) in __state.StockpileBills)
         {
             if (!__instance.ContainsThing(carrier))
                 continue;
-            payload.SurfaceStockpileBills.Add(saved);
+            payload.StockpileBills.Add(saved);
             saved.Bill.SetStoreMode(BillStoreModeDefOf.DropOnFloor);
         }
         ABGravshipDeckTransfer.RemoveCapturedRoofs(layout);
