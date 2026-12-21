@@ -844,7 +844,7 @@ namespace AsAboveSoBelow
         /// thread.</summary>
         private sealed class FloorPass
         {
-            public int band, traceId;
+            public int band, traceId, capture;
             public List<FinalDrawItem> items, persistent;
             public FloorScene scene;
             public VkImage color;
@@ -1290,7 +1290,7 @@ namespace AsAboveSoBelow
                     var cv = new CameraView(view, main.Projection, Matrix4x4.Multiply(main.Projection, view), -1);
                     var f = new FloorPass
                     {
-                        band = q.band, traceId = img.traceId,
+                        band = q.band, traceId = img.traceId, capture = p.captureNumber,
                         clearPass = (VkRenderPass)tClearPass.GetValue(res),
                         framebuffer = (VkFramebuffer)tFramebuffer.GetValue(res),
                         width = (int)tWidth.GetValue(res),
@@ -1303,7 +1303,7 @@ namespace AsAboveSoBelow
                         return "incompatible lower target";
                     }
                     var allocation = (GpuTextureAllocation)tColor.GetValue(res);
-                    ABGpuTrace.Event($"capture={frameNumber} lower={img.traceId} band={q.band} image={allocation.Image.VkHandle:x} view={allocation.ImageView.VkHandle:x} fb={f.framebuffer.VkHandle:x} layout={allocation.CurrentLayout} refs={img.refs}");
+                    ABGpuTrace.Event($"capture={f.capture} lower={img.traceId} band={q.band} image={allocation.Image.VkHandle:x} view={allocation.ImageView.VkHandle:x} fb={f.framebuffer.VkHandle:x} layout={allocation.CurrentLayout} refs={img.refs}");
                     p.floors.Add(f);
                     f.items = MeshDrawFrame.RentList();
                     f.persistent = MeshDrawFrame.RentList();
@@ -1899,7 +1899,7 @@ namespace AsAboveSoBelow
             private static unsafe void RecordSlice(CommandBuffer cb, FloorPass f, in FrameContext fc,
                 VkClearValue* clear, VkRenderPass pass, int start, int end, bool afterLastGrab = false)
             {
-                using var slice = new ABGpuTrace.Scope(cb, $"capture={f.frame.FrameNumber} band={f.band} lower={f.traceId} queues=[{start},{end})");
+                using var slice = new ABGpuTrace.Scope(cb, $"capture={f.capture} band={f.band} lower={f.traceId} queues=[{start},{end})");
                 cb.BeginRenderPass(new VkRenderPassBeginInfo
                 {
                     RenderPass = pass,

@@ -3149,6 +3149,12 @@ public sealed class StackedRender : Rwtf.Scenario
                             string snapshot = report.ToString();
                             File.WriteAllText(Path.Combine(c.Output, "gpu-history.txt"), snapshot);
                             int draws = (int)AccessTools.Field(AccessTools.TypeByName("AsAboveSoBelow.ABGpuTrace"), "Draws").GetValue(null);
+                            var lines = snapshot.Split('\n');
+                            var captures = lines.Where(x => x.Contains(" image=") && x.Contains(" lower="))
+                                .Select(x => x.Split("capture=")[1].Split(' ')[0]).ToHashSet();
+                            var slices = lines.Where(x => x.Contains(" queues=[")).ToList();
+                            Check("GPU slices use the capture ID of their image", slices.Count > 0 &&
+                                slices.All(x => captures.Contains(x.Split("capture=")[1].Split(' ')[0])));
                             Check("GPU history attached to engine report", snapshot.Contains("== AASB GPU") &&
                                 snapshot.Contains("redirected main") && snapshot.Contains("composite slot=") &&
                                 snapshot.Contains("submitted capture=") && snapshot.Contains("refs=") &&
