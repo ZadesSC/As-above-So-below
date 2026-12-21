@@ -992,15 +992,7 @@ namespace AsAboveSoBelow
                 ABShotSolution sol = default;
                 Verb verb = ABCombatV2.LaunchVerb(launcher, equipment);
                 bool overhead = ABCombatV2.LaunchIsOverhead(__instance.def, verb, verb?.verbProps);
-                // ⚠ origin.y. StartingTicksToImpact divides the FULL 3D magnitude of (origin -
-                // destination) by the def speed, and a caster's DrawPos.y is ~8.45 (its
-                // altitude layer) while the destination's y is 0, so vanilla's own flights
-                // carry that dead height. §41l zeroed it here because phase 1 started the
-                // round AT THE CROSSING, where 0.9 horizontal cells took 13 ticks (a hovering
-                // round). The overhead branch still starts away from its caster and keeps the
-                // zero. A flown round leaves from the real muzzle (phase 3), so it now keeps
-                // vanilla's y and gets vanilla's time for the same shot, plus one storey per
-                // level (ABVanillaFlight.Plan puts the storeys in the destination's y).
+                // Direct rounds retain the muzzle altitude for vanilla's flight clock.
                 if (overhead)
                 {
                     // MAP COORDINATES: a shell goes up and comes down wherever it was aimed,

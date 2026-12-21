@@ -20,9 +20,8 @@ namespace AsAboveSoBelow
     ///     line crosses each floor are recorded as fractions of the flight. Both participants
     ///     are taken as one cell above their floor (ABShaft.BodyHeight), so with floors two
     ///     cells apart the line crosses floor k of L at fraction (2k+1)/(2L), whichever way
-    ///     it flies. The flight time uses the 3D length: the destination carries one storey
-    ///     per level as its y, which vanilla's StartingTicksToImpact measures and everything
-    ///     else (ExactPosition, rotation, arcs) ignores.
+    ///     it flies.
+    ///     Destination y encodes flight time. Vanilla ignores it for position and rotation.
     ///   * FLIGHT (<see cref="Patch_Projectile_ABFlyAcrossFloors"/>): when a step's covered
     ///     fraction passes a planned crossing, origin and destination both move one Slot, so
     ///     ExactPosition stays continuous and ticksToImpact is untouched. The free-intercept
@@ -137,6 +136,14 @@ namespace AsAboveSoBelow
             return o.Yto0() + (d - o).Yto0() * fraction + Vector3.up * p.def.Altitude;
         }
 
+        // Vanilla measures the full vector from the muzzle to y=0. Add floor separation
+        // to the squared distance independently of the muzzle's drawing altitude.
+        private static float FlightDestinationY(float muzzleY, int levels)
+        {
+            float height = ABShaft.StoreyHeight * levels;
+            return muzzleY - Mathf.Sqrt(muzzleY * muzzleY + height * height);
+        }
+
         /// <summary>
         /// Plans the flight of a cross-band round the launch prefix kept at its real origin.
         /// Returns a description for the log.
@@ -159,11 +166,7 @@ namespace AsAboveSoBelow
                 dest.x = st.sol.aim.x;
                 dest.z = st.sol.aim.y;
             }
-            // The target's point, seen from the shooter's band. Its y is one storey per level
-            // BELOW the ground, whichever way the round flies: origin keeps vanilla's muzzle
-            // altitude (~8.45), so the flight takes vanilla's time for the same horizontal shot
-            // plus one storey per level, never less.
-            Vector3 destHere = new Vector3(dest.x, -ABShaft.StoreyHeight * levels, dest.z - dir * levels * slot);
+            Vector3 destHere = new Vector3(dest.x, FlightDestinationY(origin.y, levels), dest.z - dir * levels * slot);
             DestinationRef(p) = destHere;
             var plan = new FlightPlan { dir = dir };
             string text = "flies " + levels + " level(s) " + (dir < 0 ? "down" : "up");
@@ -182,7 +185,7 @@ namespace AsAboveSoBelow
                 if (!open)
                 {
                     // FLOOR IN THE WAY: land where the line meets it.
-                    Vector3 landing = new Vector3(meet.x, -ABShaft.StoreyHeight * k, meet.y);
+                    Vector3 landing = new Vector3(meet.x, FlightDestinationY(origin.y, k), meet.y);
                     DestinationRef(p) = landing;
                     for (int j = 0; j < plan.fractions.Count; j++)
                     {

@@ -489,17 +489,15 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
             for (int i = 1; i < path.Count; i++)
                 length += (Local(path[i]) - Local(path[i - 1])).Yto0().magnitude;
             float horizontal = (Local(path[path.Count - 1]) - Local(path[0])).Yto0().magnitude;
-            // Vanilla's 3D length: the muzzle keeps its altitude (origin.y, ~8.45) and the
-            // destination is one storey (2) below the ground.
-            float dy = launchO.y - launchD.y;
-            float expectTicks = Mathf.Sqrt(horizontal * horizontal + dy * dy) / c.Def<ThingDef>("Bullet_AssaultRifle").projectile.SpeedTilesPerTick;
+            float speed = c.Def<ThingDef>("Bullet_AssaultRifle").projectile.SpeedTilesPerTick;
+            int expectTicks = Mathf.CeilToInt(Mathf.Sqrt((launchD - launchO).Yto0().sqrMagnitude
+                + launchO.y * launchO.y + 4f) / speed);
             cc.Check("flight: the round starts at the real shooter on the roof, flies there, moves down exactly one Slot at the solved crossing and hits the target",
                 path.Count > 2 && path[0].z >= Slot && Mathf.Abs(path[0].z - (EdgeShooterCell.z + 0.5f)) < 1f
                 && VRec.Jumps(r) == 1 && Cheb(cross, new IntVec3(58, 0, 81)) <= 1 && imp.hit == downTarget,
                 new { crossing = cross.ToString(), opening = edgeSolution.opening.ToString(), hit = imp.hit?.LabelShort, path = VRec.Path(r) });
             cc.Check("flight: the path is the straight line (no detour) and the flight time is the 3D length over the round's speed",
-                Mathf.Abs(length - horizontal) < 0.3f && Mathf.Abs(launchTicks - expectTicks) <= 1.01f
-                && launchO.y > 5f && Mathf.Abs(launchD.y + 2f) < 0.01f,
+                Mathf.Abs(length - horizontal) < 0.3f && launchTicks == expectTicks && launchO.y > 5f,
                 new { length, horizontal, launchTicks, expectTicks, originY = launchO.y, destinationY = launchD.y });
         }));
         steps.Add(Shot("control", cc => Fire(cc, controlShooter, controlTarget), (cc, r) =>
@@ -726,14 +724,11 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
                 new { upTurretInfo, jumps, hit = imp.hit?.LabelShort, path = VRec.Path(r) });
         }));
 
-        // 13. Flight time against the same shot on one floor, at 10 cells and at 2: vanilla's
-        //     time (the muzzle keeps its altitude) plus one storey, never less. Under the old
-        //     zeroed origin.y the cross-floor shot was faster: about 16 against 20 ticks at 10
-        //     cells and about 5 against 13 at 2.
+        // Compare the two clocks using each round's actual horizontal scatter.
         steps.Add(cc =>
         {
             var tti = AccessTools.Field(typeof(Projectile), "ticksToImpact");
-            foreach (int dist in new[] { 10, 2 })
+            foreach (int dist in new[] { 10, 4, 2 })
             {
                 // From the shooter's own draw position, as a cast does: the muzzle altitude
                 // (origin.y) is part of vanilla's flight time.
@@ -744,13 +739,13 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
                 Vector3 oc = (Vector3)OriginField.GetValue(cross), dc = (Vector3)DestinationField.GetValue(cross);
                 Vector3 os = (Vector3)OriginField.GetValue(same), ds = (Vector3)DestinationField.GetValue(same);
                 float speed = cross.def.projectile.SpeedTilesPerTick;
-                int expect = Mathf.CeilToInt((oc - dc).magnitude / speed);
-                int storey = Mathf.CeilToInt(2f / speed) + 1;
+                int expect = Mathf.CeilToInt(Mathf.Sqrt((oc - dc).Yto0().sqrMagnitude + oc.y * oc.y + 4f) / speed);
+                int sameExpect = Mathf.CeilToInt((os - ds).magnitude / speed);
                 cc.Event("timing", new { dist, cross = tc, same = ts, crossOriginY = oc.y, sameOriginY = os.y, crossDestY = dc.y, sameDestY = ds.y,
                     horizCross = (dc - oc).Yto0().magnitude, horizSame = (ds - os).Yto0().magnitude });
-                cc.Check("flight time at " + dist + " cells: one floor down takes the same shot's time on one floor plus at most a storey, never less",
-                    Math.Abs(tc - expect) <= 1 && tc >= ts - 1 && tc <= ts + storey + 1 && Mathf.Abs(oc.y - os.y) < 0.01f && oc.y > 5f,
-                    new { dist, crossTicks = tc, sameFloorTicks = ts, expect, storeyTicks = storey, originY = oc.y, destinationY = dc.y });
+                cc.Check("flight time at " + dist + " cells counts the two-cell floor height independently of draw altitude",
+                    tc == expect && ts == sameExpect && Mathf.Abs(oc.y - os.y) < 0.01f && oc.y > 5f,
+                    new { dist, crossTicks = tc, sameFloorTicks = ts, expect, sameExpect, originY = oc.y, destinationY = dc.y });
                 cross.Destroy();
                 same.Destroy();
             }
