@@ -844,6 +844,7 @@ namespace AsAboveSoBelow
         /// thread.</summary>
         private sealed class FloorPass
         {
+            public int band, traceId;
             public List<FinalDrawItem> items, persistent;
             public FloorScene scene;
             public VkImage color;
@@ -876,6 +877,8 @@ namespace AsAboveSoBelow
                     return;
                 }
 
+                if ((ABGpuTrace.NoWater && ReadsWater(item)) ||
+                    (ABGpuTrace.NoGrabs && item.Binding.Shader.SceneGrab != null)) return;
                 items.Add(item);
                 if (empty || (item.PassId != 0 && item.PassId != RenderPassIds.MapMain))
                     return;
@@ -931,6 +934,7 @@ namespace AsAboveSoBelow
                 {
                     return;
                 }
+                if (floors.Count > 0) ABGpuTrace.Event($"dispose capture={captureNumber} recorded={recorded}/{required}");
                 DisposeFloors();
                 for (int i = 0; i < kept.Count; i++)
                 {
@@ -1108,6 +1112,8 @@ namespace AsAboveSoBelow
                 try
                 {
                     ABStacked.Maintain();
+                    if (Find.CurrentMap != null && !Find.CurrentMap.Disposed)
+                        ABGpuTrace.Capture(timing.FrameNumber, Requests.Count);
                     if (shutDown)
                     {
                         return null;
@@ -1123,6 +1129,7 @@ namespace AsAboveSoBelow
                         return Finish(p);
                     }
                     long start = Stopwatch.GetTimestamp();
+                    if (ABGpuTrace.Sync) gd.WaitIdleAndRun(static () => { });
                     p.captureNumber = timing.FrameNumber;
                     string failure = Build(p);
                     if (failure == null)
@@ -1283,6 +1290,7 @@ namespace AsAboveSoBelow
                     var cv = new CameraView(view, main.Projection, Matrix4x4.Multiply(main.Projection, view), -1);
                     var f = new FloorPass
                     {
+                        band = q.band, traceId = img.traceId,
                         clearPass = (VkRenderPass)tClearPass.GetValue(res),
                         framebuffer = (VkFramebuffer)tFramebuffer.GetValue(res),
                         width = (int)tWidth.GetValue(res),
@@ -1294,6 +1302,8 @@ namespace AsAboveSoBelow
                     {
                         return "incompatible lower target";
                     }
+                    var allocation = (GpuTextureAllocation)tColor.GetValue(res);
+                    ABGpuTrace.Event($"capture={frameNumber} lower={img.traceId} band={q.band} image={allocation.Image.VkHandle:x} view={allocation.ImageView.VkHandle:x} fb={f.framebuffer.VkHandle:x} layout={allocation.CurrentLayout} refs={img.refs}");
                     p.floors.Add(f);
                     f.items = MeshDrawFrame.RentList();
                     f.persistent = MeshDrawFrame.RentList();
@@ -1756,6 +1766,7 @@ namespace AsAboveSoBelow
             public unsafe void RecordFloors(in FrameContext ctx, Payload p)
             {
                 CommandBuffer cb = ctx.CommandBuffer;
+                ABGpuTrace.StartFrame();
                 VkExtent2D extent = rc.GetExtent();
                 VkClearValue* clear = stackalloc VkClearValue[2];
                 for (int i = 0; i < p.floors.Count; i++)
@@ -1770,8 +1781,13 @@ namespace AsAboveSoBelow
                     {
                         return;
                     }
+                    string label = $"capture={p.captureNumber} slot={ctx.SubmissionFrameIndex} lower={f.traceId} band={f.band}";
+                    using var floorScope = new ABGpuTrace.Scope(cb, $"{label} draws={f.items.Count} kept={f.persistent.Count} grabs={f.grabs?.Count ?? 0}");
                     if (f.waterReaders != null)
+                    {
+                        using var waterScope = new ABGpuTrace.Scope(cb, $"{label} water");
                         RecordWater(in ctx, f);
+                    }
                     FrameContext fc = new FrameContext(f.offscreen, ctx.Resources, cb);
                     clear[0] = new VkClearValue
                     {
@@ -1799,7 +1815,11 @@ namespace AsAboveSoBelow
                         {
                             int end = f.grabs[index].Queue;
                             RecordSlice(cb, f, in fc, clear, pass, start, end);
-                            do { f.scene.Grab(cb, f.grabs[index++], f.color); }
+                            do
+                            {
+                                using var grabScope = new ABGpuTrace.Scope(cb, $"{label} scene copy queue={end}");
+                                f.scene.Grab(cb, f.grabs[index++], f.color);
+                            }
                             while (index < f.grabs.Count && f.grabs[index].Queue == end);
 
                             const VkPipelineStageFlags tests = VkPipelineStageFlags.EarlyFragmentTestsBit | VkPipelineStageFlags.LateFragmentTestsBit;
@@ -1879,6 +1899,7 @@ namespace AsAboveSoBelow
             private static unsafe void RecordSlice(CommandBuffer cb, FloorPass f, in FrameContext fc,
                 VkClearValue* clear, VkRenderPass pass, int start, int end, bool afterLastGrab = false)
             {
+                using var slice = new ABGpuTrace.Scope(cb, $"capture={f.frame.FrameNumber} band={f.band} lower={f.traceId} queues=[{start},{end})");
                 cb.BeginRenderPass(new VkRenderPassBeginInfo
                 {
                     RenderPass = pass,

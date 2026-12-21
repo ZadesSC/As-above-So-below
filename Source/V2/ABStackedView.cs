@@ -408,6 +408,7 @@ namespace AsAboveSoBelow
                 public System.Numerics.Vector4 background;
                 public bool preserve;
                 public MeshPipelineCache outer;
+                public ABGpuTrace.Scope trace;
             }
 
             /// <summary>Decide before changing the host's targets, clear or scene grabs. The
@@ -463,6 +464,7 @@ namespace AsAboveSoBelow
                     targets = passTargets(__instance),
                     background = map.BackgroundColor,
                     preserve = map.PreserveSceneColor,
+                    trace = new ABGpuTrace.Scope(ctx.CommandBuffer, $"capture={map.FrameNumber} redirected main slot={ctx.SubmissionFrameIndex} draws={map.Draws.Count}"),
                     outer = EnterScope(main),
                 };
                 passTargets(__instance) = v.Targets;
@@ -487,6 +489,7 @@ namespace AsAboveSoBelow
                     currentGrabs = null;
                     currentCtx = default;
                     ExitScope(__state.outer);
+                    __state.trace.Dispose();
                 }
                 return __exception;
             }
@@ -793,6 +796,7 @@ namespace AsAboveSoBelow
                 if (mine == null) return;
                 ref var owned = ref slotsOf(mine);
                 var detached = owned;
+                ABGpuTrace.Event($"discard viewed slots={detached.Length} {width}x{height}");
                 owned = Array.Empty<Waylith.Rendering.RenderTexture>();
                 foreach (var target in detached)
                     if (target != null) Cleanup(ref error, target.Dispose);
@@ -819,6 +823,7 @@ namespace AsAboveSoBelow
                 // The shader binds every slot before some have had their first map pass.
                 gd.ExecuteOneShot(cmd =>
                 {
+                    using var setup = new ABGpuTrace.Scope(cmd, $"viewed layout transition slots={slots} {w}x{h}");
                     Span<VkImageMemoryBarrier> barriers = stackalloc VkImageMemoryBarrier[slots];
                     for (int i = 0; i < slots; i++)
                     {
@@ -846,6 +851,7 @@ namespace AsAboveSoBelow
                     Waylith.Rendering.RenderTexture t = mine.Current(i);
                     textures[i].width = t.Width;
                     textures[i].height = t.Height;
+                    ABGpuTrace.Event($"bind viewed slot={i} image={t.Color.Image.VkHandle:x} view={t.ColorView.VkHandle:x} {w}x{h} shader-read");
                     textures[i].GpuResource = t.Color;
                     t.Color.CurrentLayout = VkImageLayout.ShaderReadOnlyOptimal;
                 }
@@ -977,7 +983,7 @@ namespace AsAboveSoBelow
                 List<MeshDrawCommand> cmds = State.compositeCmds;
                 try
                 {
-                    if (!ABStacked.On || State.owner != CaptureOwner.None || !State.IssuedComposite || cmds.Count == 0)
+                    if (ABGpuTrace.NoRedirect || !ABStacked.On || State.owner != CaptureOwner.None || !State.IssuedComposite || cmds.Count == 0)
                     {
                         return null;
                     }
@@ -1114,6 +1120,7 @@ namespace AsAboveSoBelow
                 {
                     return false;
                 }
+                using var grab = new ABGpuTrace.Scope(cmd, $"capture={frame.FrameNumber} viewed grab slot={slot} queue={point.Queue}");
                 bool backdrop = p.backdrop;
                 if (backdrop)
                 {
@@ -1167,6 +1174,7 @@ namespace AsAboveSoBelow
                 {
                     BackdropFrames++;
                 }
+                using var composite = new ABGpuTrace.Scope(ctx.CommandBuffer, $"capture={frame.FrameNumber} composite slot={slot}");
                 SlotComposites[slot]++;
                 FrameContext fc = att.MakeFrameContext(in ctx);
                 CommandBuffer cb = fc.CommandBuffer;

@@ -103,6 +103,7 @@ namespace AsAboveSoBelow
         public sealed class Image
         {
             public int band;
+            internal int traceId;
             public RenderTexture rt;
             /// <summary>The part drawn this frame, in 0..1 from the bottom left.</summary>
             public Vector4 drawn;
@@ -187,12 +188,14 @@ namespace AsAboveSoBelow
             };
             img.rt.Create();
             images[band] = img;
-            ImagesMade++;
+            img.traceId = ++ImagesMade;
+            ABGpuTrace.Event($"create lower={img.traceId} band={band} {w}x{h}");
             return img;
         }
 
         private static void Retire(Image img)
         {
+            ABGpuTrace.Event($"retire lower={img.traceId} refs={img.refs}");
             img.retired = true;
             retired.Add(img);
             if (images[img.band] == img)
@@ -203,6 +206,7 @@ namespace AsAboveSoBelow
 
         private static void MarkUsed(Image img)
         {
+            if (img.retired) ABGpuTrace.Event($"INVALID use after retirement lower={img.traceId}");
             img.lastUsed = Time.frameCount;
             if (!img.usedSinceCapture)
             {
@@ -218,7 +222,8 @@ namespace AsAboveSoBelow
             for (int i = 0; i < usedSinceCapture.Count; i++)
             {
                 Image img = usedSinceCapture[i];
-                Interlocked.Increment(ref img.refs);
+                int refs = Interlocked.Increment(ref img.refs);
+                ABGpuTrace.Event($"retain lower={img.traceId} refs={refs} unity={img.lastUsed}");
                 img.usedSinceCapture = false;
                 into.Add(img);
             }
@@ -228,7 +233,8 @@ namespace AsAboveSoBelow
         /// <summary>Render thread, when a frame that used the image retires.</summary>
         internal static void ReleaseRef(Image img)
         {
-            Interlocked.Decrement(ref img.refs);
+            int refs = Interlocked.Decrement(ref img.refs);
+            ABGpuTrace.Event($"{(refs < 0 ? "INVALID " : "")}drop lower={img.traceId} refs={refs}");
         }
 
         internal static void NotePassFailure()
@@ -330,6 +336,7 @@ namespace AsAboveSoBelow
                     UnityEngine.Object.Destroy(img.rt);
                     img.rt = null;
                 }
+                ABGpuTrace.Event($"release lower={img.traceId} refs={img.refs}");
                 ImagesReleased++;
             }
             ABStackedWaylith.Idle(map);
@@ -613,7 +620,7 @@ namespace AsAboveSoBelow
                 // Vanilla rechecks the nominal bounds. An offset sprite can reach the
                 // opening even when its root lies outside the section crop.
                 PassRect = ABStackedCull.CameraRect(band);
-                ABStackedCull.DrawThings(map, band);
+                if (!ABGpuTrace.NoDynamic) ABStackedCull.DrawThings(map, band);
                 DynamicTicks += Stopwatch.GetTimestamp() - t2;
             }
             catch (Exception e)

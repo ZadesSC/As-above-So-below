@@ -73,6 +73,7 @@ namespace AsAboveSoBelow
                 return false;
             }
             int old = CurrentBand(map);
+            if (old != band) ABGpuTrace.Switch(map.uniqueID, old - bands.surfaceBand, band - bands.surfaceBand);
             bands.viewBand = band;
             Patch_CameraDriver_ABClipViewToBand.Invalidate();
             // Arm/release the Perspective Shift peek in the SAME frame as the band change.

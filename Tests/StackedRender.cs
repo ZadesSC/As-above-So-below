@@ -3140,6 +3140,20 @@ public sealed class StackedRender : Rwtf.Scenario
                     CheckClear(phase + " comparison");
                     if (phase == "healthy")
                     {
+                        if (setting)
+                        {
+                            var report = new System.Text.StringBuilder();
+                            var gpu = typeof(Waylith.Graphics.GpuCrashDiagnostics);
+                            var reporter = gpu.Assembly.GetType("Waylith.Diagnostics.CrashReporter");
+                            AccessTools.DeclaredMethod(reporter, "AppendGpuCrashDiagnostics").Invoke(null, new object[] { report, null });
+                            string snapshot = report.ToString();
+                            File.WriteAllText(Path.Combine(c.Output, "gpu-history.txt"), snapshot);
+                            int draws = (int)AccessTools.Field(AccessTools.TypeByName("AsAboveSoBelow.ABGpuTrace"), "Draws").GetValue(null);
+                            Check("GPU history attached to engine report", snapshot.Contains("== AASB GPU") &&
+                                snapshot.Contains("redirected main") && snapshot.Contains("composite slot=") &&
+                                snapshot.Contains("submitted capture=") && snapshot.Contains("refs=") &&
+                                !snapshot.Contains("INVALID") && draws > 0, new { draws, snapshot.Length });
+                        }
                         healthy = image;
                         redirects = SW.RedirectedFrames;
                         edge = StackedPixels.Cells(CellRect.SingleCell(focus), .28f);
