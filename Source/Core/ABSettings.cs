@@ -691,7 +691,7 @@ namespace AsAboveSoBelow
             list.Label("AB_TabDiagnostics".Translate());
             Text.Font = GameFont.Small;
 
-            list.Label("GPU diagnostics 3.0.2-alpha.1 (session only)");
+            list.Label($"GPU diagnostics {ABGpuTrace.Build} (session only)");
             list.Label("Leave these defaults for the first test. Skipping draws can hide objects or effects.");
             void Toggle(string label, ref bool value)
             {
@@ -703,6 +703,8 @@ namespace AsAboveSoBelow
             Toggle("Skip lower-floor water effects", ref ABGpuTrace.NoWater);
             Toggle("Skip lower-floor scene copies", ref ABGpuTrace.NoGrabs);
             Toggle("Skip lower-floor dynamic objects", ref ABGpuTrace.NoDynamic);
+            Toggle("Skip lower-floor flecks (smoke, vapour, sleeping Zs)", ref ABGpuTrace.NoFlecks);
+            Toggle("Skip lower-floor lighting (lower floors look too bright)", ref ABGpuTrace.NoLight);
             Toggle("Skip viewed-floor redirection and compositing", ref ABGpuTrace.NoRedirect);
             Toggle("Wait for GPU idle before lower-floor capture (slow)", ref ABGpuTrace.Sync);
             list.GapLine();

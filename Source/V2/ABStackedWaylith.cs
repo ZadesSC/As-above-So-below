@@ -863,14 +863,19 @@ namespace AsAboveSoBelow
 
             public void AddKept(FinalDrawItem item)
             {
+                if (SkipLight(item)) return;
                 if (item.PassId == RenderPassIds.WaterDepth)
                     WaterFrame().PersistentDraws.Add(item);
                 else
                     persistent.Add(item);
             }
 
+            private static bool SkipLight(FinalDrawItem item) =>
+                ABGpuTrace.NoLight && item.Binding.Shader.Name == ABGpuTrace.LightShader;
+
             public void Add(FinalDrawItem item)
             {
+                if (SkipLight(item)) return;
                 if (item.PassId == RenderPassIds.WaterDepth)
                 {
                     WaterFrame().Draws.Add(item);
@@ -1766,7 +1771,10 @@ namespace AsAboveSoBelow
             public unsafe void RecordFloors(in FrameContext ctx, Payload p)
             {
                 CommandBuffer cb = ctx.CommandBuffer;
-                ABGpuTrace.StartFrame();
+                int draws = 0;
+                foreach (FloorPass floor in p.floors)
+                    if (!floor.empty) draws += floor.items.Count + floor.persistent.Count;
+                ABGpuTrace.StartFrame(draws);
                 VkExtent2D extent = rc.GetExtent();
                 VkClearValue* clear = stackalloc VkClearValue[2];
                 for (int i = 0; i < p.floors.Count; i++)

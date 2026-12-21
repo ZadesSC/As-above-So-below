@@ -3043,6 +3043,77 @@ public sealed class StackedRender : Rwtf.Scenario
         return false; // The case checks this injected error explicitly.
     }
 
+    static readonly System.Collections.Concurrent.ConcurrentQueue<(object group, Func<object, object, string> describe)> gpuMarks = new();
+    static void ObserveMark(object __1, Func<object, object, string> __3)
+    {
+        if (__1 != null && __1 is not string) gpuMarks.Enqueue((__1, __3));
+    }
+
+    // The scene is the re-armed shade-stop scene: concrete below, open air to the right of the focus.
+    void AddGpuSwitches(IntVec3 focus)
+    {
+        var trace = AccessTools.TypeByName("AsAboveSoBelow.ABGpuTrace");
+        foreach (string skip in new[] { "", "NoFlecks", "NoLight", "group", "full" })
+        {
+            int frames = 0;
+            bool shared = skip == "group" || skip == "full";
+            void Set(bool on)
+            {
+                if (shared)
+                {
+                    AccessTools.Field(trace, "SingleDrawLimit").SetValue(null, on ? 0 : 900);
+                    AccessTools.Field(trace, "MaxMarkers").SetValue(null, on && skip == "full" ? 3 : 1200);
+                }
+                else if (skip != "") AccessTools.Field(trace, skip).SetValue(null, on);
+            }
+            Add(new StackedStep
+            {
+                name = "gpu-switch-" + (skip == "" ? "none" : skip), band = s0 + 1, centre = focus, size = 11f, settle = 30, shot = false,
+                pre = () =>
+                {
+                    if (skip == "")
+                        ShadeStopObserver.Patch(AccessTools.GetDeclaredMethods(typeof(Waylith.Graphics.GpuCrashDiagnostics))
+                            .Single(x => x.Name == "BeginBreadcrumb" && x.GetParameters().Length == 4),
+                            prefix: new HarmonyMethod(typeof(StackedRender), nameof(ObserveMark)));
+                    Set(true);
+                },
+                each = () =>
+                {
+                    var below = Up(focus + new IntVec3(2, 0, 0), -1).ToVector3Shifted();
+                    m.flecks.CreateFleck(FleckMaker.GetDataStatic(below, m, FleckDefOf.Smoke, 1f));
+                    // Drop frames recorded before the switch took effect.
+                    if (++frames == 12) gpuMarks.Clear();
+                },
+                post = () =>
+                {
+                    Set(false);
+                    var labels = gpuMarks.ToArray().Select(x => x.describe(x.group, null)).ToList();
+                    var lower = labels.Where(x => x.Contains(" queues=[")).ToList();
+                    bool mote = lower.Any(x => x.Contains("shader=Mote ")), light = lower.Any(x => x.Contains("shader=LightOverlay "));
+                    File.WriteAllLines(Path.Combine(c.Output, "gpu-marks-" + (skip == "" ? "none" : skip) + ".txt"), labels.Take(3000));
+                    Check("lower floor draws match the GPU switch " + skip, lower.Count > 0 &&
+                        mote == (skip != "NoFlecks") && light == (skip != "NoLight"), new { lower.Count, mote, light });
+                    if (shared)
+                    {
+                        // Every draw of one lower pass must fall inside exactly one marker.
+                        var pass = lower.GroupBy(x => x.Split("capture=")[1].Split(' ')[0]).Skip(1).First().ToList();
+                        int covered = 0, next = 1; bool ordered = true, merged = false;
+                        foreach (string x in pass)
+                        {
+                            string range = x.Contains(" draws=") ? x.Split(" draws=")[1].Split(' ')[0] : x.Split(" draw=")[1].Split(' ')[0];
+                            var ends = range.Split('-').Select(int.Parse).ToArray();
+                            ordered &= ends[0] == next; next = ends[^1] + 1; covered += ends[^1] - ends[0] + 1; merged |= ends.Length > 1;
+                            if (x.Contains("shader=LightOverlay ") && ends.Length > 1 && skip == "group") ordered = false;
+                        }
+                        Check("shared GPU markers cover every draw " + skip, ordered && merged && covered > 20, new { covered, markers = pass.Count });
+                    }
+                    Check("GPU draw labels carry buffers and pipeline " + skip, lower.All(x => x.Contains(" ib=") && x.Contains(" vb=") &&
+                        !x.Contains("ib=0/") && !x.Contains("pipe=0 ")), new { sample = lower.FirstOrDefault() });
+                }
+            });
+        }
+    }
+
     void AddShadeStop()
     {
         string mode = c.Parameter("shadeStop", "terminal");
@@ -3158,7 +3229,7 @@ public sealed class StackedRender : Rwtf.Scenario
                             Check("GPU history attached to engine report", snapshot.Contains("== AASB GPU") &&
                                 snapshot.Contains("redirected main") && snapshot.Contains("composite slot=") &&
                                 snapshot.Contains("submitted capture=") && snapshot.Contains("refs=") &&
-                                !snapshot.Contains("INVALID") && draws > 0, new { draws, snapshot.Length });
+                                !snapshot.Contains("INVALID") && !snapshot.Contains("BAD DRAW") && draws > 0, new { draws, snapshot.Length });
                         }
                         healthy = image;
                         redirects = SW.RedirectedFrames;
@@ -3210,6 +3281,7 @@ public sealed class StackedRender : Rwtf.Scenario
                 },
             });
         }
+        if (setting) AddGpuSwitches(focus);
     }
 
     sealed class ViewSetupFault : Exception
