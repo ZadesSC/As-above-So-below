@@ -70,7 +70,7 @@ namespace AsAboveSoBelow
                 {
                     DirtyAround(map, bands, loc, fromBand, (ulong)ABDefOf.AB_StackedRim);
                 }
-                if (ABStackedWaylith.Check())
+                if (ABStacked.UseStackedTerrain)
                 {
                     return;
                 }
