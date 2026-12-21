@@ -365,12 +365,26 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
             "line meets the roof", new Vector3(58.5f, 0f, 88.5f),
             "target seen from above", wallFootTarget.DrawPos + new Vector3(0f, 0f, Slot)
         };
-        Func<bool> edgeFire = () => CrossLevelFireShow.CastShot(edgeShooter.equipment.PrimaryEq.PrimaryVerb, farTarget);
+        // These two casts compare the crossing to the aimed line. Scatter has its own case.
+        bool EdgeFire()
+        {
+            var verb = edgeShooter.equipment.PrimaryEq.PrimaryVerb;
+            bool wild = verb.verbProps.canGoWild;
+            try
+            {
+                verb.verbProps.canGoWild = false;
+                return CrossLevelFireShow.CastShot(verb, farTarget);
+            }
+            finally
+            {
+                verb.verbProps.canGoWild = wild;
+            }
+        }
         Func<bool> backFire = () => CrossLevelFireShow.CastShot(backShooter.equipment.PrimaryEq.PrimaryVerb, wallFootTarget);
         return new[]
         {
-            new CrossLevelShot("vanilla-edge-upper", 1, new Vector3(58f, 0f, 84f), 16f, edgeFire, edgeMarks),
-            new CrossLevelShot("vanilla-edge-lower", 0, new Vector3(58f, 0f, 18f), 12f, edgeFire, edgeMarks),
+            new CrossLevelShot("vanilla-edge-upper", 1, new Vector3(58f, 0f, 84f), 16f, EdgeFire, edgeMarks),
+            new CrossLevelShot("vanilla-edge-lower", 0, new Vector3(58f, 0f, 18f), 12f, EdgeFire, edgeMarks),
             new CrossLevelShot("vanilla-back-upper", 1, new Vector3(58f, 0f, 86f), 16f, backFire, backMarks),
             new CrossLevelShot("vanilla-back-lower", 0, new Vector3(58f, 0f, 20f), 12f, backFire, backMarks),
         };
@@ -551,34 +565,6 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
                 new { hit = imp.hit?.LabelShort, end = end.ToString("F2"), path = VRec.Path(r) });
         }));
 
-        // 5. A burst that keeps firing after its target moved behind the roof edge.
-        steps.Add(Shot("burst-solved", cc => CastRound(cc, rocketShooter, rocketTarget), (cc, r) =>
-        {
-            cc.Check("burst: the triple rocket launcher's first rocket, solved, crosses the floor",
-                r != null && VRec.Jumps(r) == 1, new { path = VRec.Path(r) });
-        }));
-        steps.Add(Shot("burst-unsolved", cc =>
-        {
-            // The launcher is single-use (consumed by the first cast here); a fresh one, and a
-            // target 2 cells from the foot of the wall, where the line meets the roof. The cast
-            // still fires: the triple rocket launcher has stopBurstWithoutLos off, exactly the
-            // path a burst takes after its target steps out of the crossing.
-            if (rocketShooter.equipment.Primary == null)
-                rocketShooter.equipment.AddEquipment((ThingWithComps)ThingMaker.MakeThing(cc.Def<ThingDef>("Gun_TripleRocket")));
-            var verb = rocketShooter.equipment.PrimaryEq.PrimaryVerb;
-            bool line = verb.TryFindShootLineFromTo(rocketShooter.Position, rocketTarget2, out _);
-            cc.Event("burst-target-moved", new { shootLine = line, stopBurstWithoutLos = verb.verbProps.stopBurstWithoutLos });
-            return CastRound(cc, rocketShooter, rocketTarget2);
-        }, (cc, r) =>
-        {
-            var path = VRec.Samples(r);
-            var imp = VRec.ImpactOf(r);
-            Vector3 end = path.Count > 0 ? path[path.Count - 1] : Vector3.zero;
-            cc.Check("burst: with stopBurstWithoutLos off, a rocket fired after the target moved behind the roof edge lands on the roof where its line meets it",
-                r != null && VRec.Jumps(r) == 0 && end.z >= Slot && end.z > 86f && end.z < 92.5f,
-                new { end = end.ToString("F2"), hit = imp.hit?.LabelShort, path = VRec.Path(r) });
-        }));
-
         // 7. The mortar keeps map coordinates.
         steps.Add(Shot("mortar", cc =>
         {
@@ -744,13 +730,43 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
                 cc.Event("timing", new { dist, cross = tc, same = ts, crossOriginY = oc.y, sameOriginY = os.y, crossDestY = dc.y, sameDestY = ds.y,
                     horizCross = (dc - oc).Yto0().magnitude, horizSame = (ds - os).Yto0().magnitude });
                 cc.Check("flight time at " + dist + " cells counts the two-cell floor height independently of draw altitude",
-                    tc == expect && ts == sameExpect && Mathf.Abs(oc.y - os.y) < 0.01f && oc.y > 5f,
+                    edgeShooter.Spawned && dc.z >= Slot && Mathf.Abs((oc - dc).Yto0().magnitude - dist) <= 0.31f
+                    && tc == expect && ts == sameExpect && Mathf.Abs(oc.y - os.y) < 0.01f && oc.y > 5f,
                     new { dist, crossTicks = tc, sameFloorTicks = ts, expect, sameExpect, originY = oc.y, destinationY = dc.y });
                 cross.Destroy();
                 same.Destroy();
             }
             return true;
         });
+
+        // Run explosive casts after the last edge-shooter check. A roof blast can kill that pawn.
+        // A burst that keeps firing after its target moved behind the roof edge.
+        steps.Add(Shot("burst-solved", cc => CastRound(cc, rocketShooter, rocketTarget), (cc, r) =>
+        {
+            cc.Check("burst: the triple rocket launcher's first rocket, solved, crosses the floor",
+                r != null && VRec.Jumps(r) == 1, new { path = VRec.Path(r) });
+        }));
+        steps.Add(Shot("burst-unsolved", cc =>
+        {
+            // The launcher is single-use (consumed by the first cast here); a fresh one, and a
+            // target 2 cells from the foot of the wall, where the line meets the roof. The cast
+            // still fires: the triple rocket launcher has stopBurstWithoutLos off, exactly the
+            // path a burst takes after its target steps out of the crossing.
+            if (rocketShooter.equipment.Primary == null)
+                rocketShooter.equipment.AddEquipment((ThingWithComps)ThingMaker.MakeThing(cc.Def<ThingDef>("Gun_TripleRocket")));
+            var verb = rocketShooter.equipment.PrimaryEq.PrimaryVerb;
+            bool line = verb.TryFindShootLineFromTo(rocketShooter.Position, rocketTarget2, out _);
+            cc.Event("burst-target-moved", new { shootLine = line, stopBurstWithoutLos = verb.verbProps.stopBurstWithoutLos });
+            return CastRound(cc, rocketShooter, rocketTarget2);
+        }, (cc, r) =>
+        {
+            var path = VRec.Samples(r);
+            var imp = VRec.ImpactOf(r);
+            Vector3 end = path.Count > 0 ? path[path.Count - 1] : Vector3.zero;
+            cc.Check("burst: with stopBurstWithoutLos off, a rocket fired after the target moved behind the roof edge lands on the roof where its line meets it",
+                r != null && VRec.Jumps(r) == 0 && end.z >= Slot && end.z > 86f && end.z < 92.5f,
+                new { end = end.ToString("F2"), hit = imp.hit?.LabelShort, path = VRec.Path(r) });
+        }));
 
         // 8. Save/reload: round A has crossed, B and C (C on one floor) were launched on the
         //    very tick of the save. Last step.
