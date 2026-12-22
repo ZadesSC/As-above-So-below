@@ -3053,7 +3053,7 @@ public sealed class StackedRender : Rwtf.Scenario
     void AddGpuSwitches(IntVec3 focus)
     {
         var trace = AccessTools.TypeByName("AsAboveSoBelow.ABGpuTrace");
-        foreach (string skip in new[] { "", "NoFlecks", "NoLight", "group", "full" })
+        foreach (string skip in new[] { "", "NoFlecks", "NoEffects", "NoLight", "group", "full" })
         {
             int frames = 0;
             bool shared = skip == "group" || skip == "full";
@@ -3092,7 +3092,7 @@ public sealed class StackedRender : Rwtf.Scenario
                     bool mote = lower.Any(x => x.Contains("shader=Mote ")), light = lower.Any(x => x.Contains("shader=LightOverlay "));
                     File.WriteAllLines(Path.Combine(c.Output, "gpu-marks-" + (skip == "" ? "none" : skip) + ".txt"), labels.Take(3000));
                     Check("lower floor draws match the GPU switch " + skip, lower.Count > 0 &&
-                        mote == (skip != "NoFlecks") && light == (skip != "NoLight"), new { lower.Count, mote, light });
+                        mote == (skip != "NoFlecks" && skip != "NoEffects") && light == (skip != "NoLight"), new { lower.Count, mote, light });
                     if (shared)
                     {
                         // Every draw of one lower pass must fall inside exactly one marker.

@@ -1566,7 +1566,7 @@ namespace AsAboveSoBelow
                 // they are. Persistent sources are left out: their items are shared with the
                 // map pass and carry state from its renderer.
                 MeshDrawCommand[] commands = snap.Commands;
-                int total = snap.CommandCount;
+                int total = ABGpuTrace.NoEffects ? 0 : snap.CommandCount;
                 for (int i = 0; i < total; i++)
                 {
                     ref MeshDrawCommand c = ref commands[i];

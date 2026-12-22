@@ -201,7 +201,9 @@ namespace AsAboveSoBelow
         {
             DynamicDrawManager manager = map.dynamicDrawManager;
             List<Thing> all = DrawFields.Things(manager);
-            DrawFields.Things(manager) = floorThings[band];
+            // Motes are things, unlike flecks, so the effects switch leaves them out here.
+            DrawFields.Things(manager) = ABGpuTrace.NoEffects
+                ? floorThings[band].FindAll(t => t.def.category != ThingCategory.Mote) : floorThings[band];
             mapThings = all;
             swapped = manager;
             nextFloor = band;

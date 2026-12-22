@@ -17,10 +17,10 @@ namespace AsAboveSoBelow;
 [StaticConstructorOnStartup]
 internal static class ABGpuTrace
 {
-    internal const string Build = "3.0.2-alpha.1 diag2";
+    internal const string Build = "3.0.2-alpha.1 diag3";
     static readonly string[] frames = new string[120], events = new string[4096];
     static int frameIndex, eventIndex;
-    internal static bool NoWater, NoGrabs, NoDynamic, NoFlecks, NoLight, NoRedirect, Sync;
+    internal static bool NoWater, NoGrabs, NoDynamic, NoFlecks, NoEffects, NoLight, NoRedirect, Sync;
     internal static bool DrawMarkers = true;
     [ThreadStatic] static string stage;
 
@@ -44,7 +44,7 @@ internal static class ABGpuTrace
         Log.Message("[AASB GPU] " + line);
     }
 
-    static string Options() => $"render={ABMod.Settings?.RenderLowerFloors} cache={ABMod.Settings?.cacheLowerFloors} draws={DrawMarkers} skipWater={NoWater} skipCopies={NoGrabs} skipDynamic={NoDynamic} skipFlecks={NoFlecks} skipLight={NoLight} skipRedirect={NoRedirect} wait={Sync}";
+    static string Options() => $"render={ABMod.Settings?.RenderLowerFloors} cache={ABMod.Settings?.cacheLowerFloors} draws={DrawMarkers} skipWater={NoWater} skipCopies={NoGrabs} skipDynamic={NoDynamic} skipFlecks={NoFlecks} skipEffects={NoEffects} skipLight={NoLight} skipRedirect={NoRedirect} wait={Sync}";
 
     internal static void Capture(int frame, int count)
     {

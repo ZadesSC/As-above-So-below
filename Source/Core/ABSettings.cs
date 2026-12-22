@@ -704,6 +704,7 @@ namespace AsAboveSoBelow
             Toggle("Skip lower-floor scene copies", ref ABGpuTrace.NoGrabs);
             Toggle("Skip lower-floor dynamic objects", ref ABGpuTrace.NoDynamic);
             Toggle("Skip lower-floor flecks (smoke, vapour, sleeping Zs)", ref ABGpuTrace.NoFlecks);
+            Toggle("Skip all lower-floor visual effects (flecks, particles, modded effects)", ref ABGpuTrace.NoEffects);
             Toggle("Skip lower-floor lighting (lower floors look too bright)", ref ABGpuTrace.NoLight);
             Toggle("Skip viewed-floor redirection and compositing", ref ABGpuTrace.NoRedirect);
             Toggle("Wait for GPU idle before lower-floor capture (slow)", ref ABGpuTrace.Sync);
