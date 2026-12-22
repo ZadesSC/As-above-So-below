@@ -19,7 +19,7 @@ namespace AsAboveSoBelow;
 [StaticConstructorOnStartup]
 internal static class ABGpuTrace
 {
-    internal const string Build = "3.0.2-alpha.1 diag4";
+    internal const string Build = "3.0.2-alpha.1 diag5";
     static readonly string[] frames = new string[120], events = new string[4096], frees = new string[1024];
     static int frameIndex, eventIndex, freeIndex;
     internal static bool NoWater, NoGrabs, NoDynamic, NoFlecks, NoEffects, NoLight, NoRedirect, Sync;
@@ -419,7 +419,8 @@ internal static class ABGpuTrace
     {
         static void Prefix(GpuTextureAllocation __instance)
         {
-            if (!__instance.Image.IsNull())
+            // The shutdown after a crash frees everything and would push out the useful entries.
+            if (!__instance.Image.IsNull() && GpuCrashDiagnostics.Report == null)
                 Add(frees, ref freeIndex, $"texture {__instance.DebugLabel} image={(ulong)__instance.Image.VkHandle:x} view={(ulong)__instance.ImageView.VkHandle:x} capture={capture}");
         }
     }
@@ -429,7 +430,7 @@ internal static class ABGpuTrace
     {
         static void Prefix(Waylith.Graphics.Meshes.GpuMeshBuffer __instance)
         {
-            if (__instance.IsAllocated)
+            if (__instance.IsAllocated && GpuCrashDiagnostics.Report == null)
                 Add(frees, ref freeIndex, $"mesh buffer {Handle(__instance.Buffer):x} {__instance.SizeBytes}B capture={capture}");
         }
     }

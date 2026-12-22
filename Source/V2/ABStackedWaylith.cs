@@ -1864,7 +1864,11 @@ namespace AsAboveSoBelow
                         using var waterScope = new ABGpuTrace.Scope(cb, $"{label} water");
                         RecordWater(in ctx, f);
                     }
-                    FrameContext fc = new FrameContext(f.offscreen, ctx.Resources, cb);
+                    // Keep the real context: its frame slot picks the buffers the renderer reuses. Since
+                    // 1.7.5041 the offscreen one always says slot 0 of 1, because the host waits for each bake.
+                    IRenderContext target = f.offscreen;
+                    FrameContext fc = new FrameContext(ctx.RenderContext, ctx.Resources, cb, target.GetRenderPass(), f.framebuffer,
+                        target.GetExtent(), target.SampleCount, target.ColorFormat, target.DepthFormat);
                     clear[0] = new VkClearValue
                     {
                         Color = new VkClearColorValue { Float32 = new float4(f.clear.r, f.clear.g, f.clear.b, f.clear.a) },

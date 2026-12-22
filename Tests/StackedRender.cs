@@ -3049,10 +3049,17 @@ public sealed class StackedRender : Rwtf.Scenario
         if (__1 != null && __1 is not string) gpuMarks.Enqueue((__1, __3));
     }
 
+    static void OneFrame(ref int __result) => __result = 1;
+    static void SlotZero(ref int __result) => __result = 0;
+
     // The scene is the re-armed shade-stop scene: concrete below, open air to the right of the focus.
     void AddGpuSwitches(IntVec3 focus)
     {
         var trace = AccessTools.TypeByName("AsAboveSoBelow.ABGpuTrace");
+        // What the host's off-screen context answers since 1.7.5041, on older versions too.
+        var bake = AccessTools.TypeByName("RimWorldWaylith.Rendering.OffscreenRenderContext");
+        ShadeStopObserver.Patch(AccessTools.PropertyGetter(bake, "FramesInFlight"), postfix: new HarmonyMethod(typeof(StackedRender), nameof(OneFrame)));
+        ShadeStopObserver.Patch(AccessTools.PropertyGetter(bake, "SubmissionFrameIndex"), postfix: new HarmonyMethod(typeof(StackedRender), nameof(SlotZero)));
         StackedPixels.Image plain = null;
         HashSet<string> plainPipes = null;
         HashSet<string> Pipes(List<string> lower) => lower.Where(x => x.Contains("shader=LightOverlay ") && !x.Contains(" draws="))
@@ -3105,6 +3112,16 @@ public sealed class StackedRender : Rwtf.Scenario
                         Check("draws with their own settings log their set " + skip, lower.Where(x => x.Contains(" overrides ") && !x.Contains(" draws="))
                             .All(x => x.Contains("/frame written=") && !x.Contains("ubo=0+") && x.Contains(" textures=") && x.Contains(" pipeSince=")),
                             new { sample = lower.First(x => x.Contains(" overrides ")) });
+                    if (own && !shared)
+                    {
+                        // A frame must not write to buffers the GPU may still be reading for the last one.
+                        var buffers = lower.Where(x => x.Contains(" ubo=")).GroupBy(x => int.Parse(x.Split("capture=")[1].Split(' ')[0]))
+                            .ToDictionary(g => g.Key, g => g.Select(x => x.Split(" ubo=")[1].Split('+')[0]).ToHashSet());
+                        var pairs = buffers.Where(x => buffers.ContainsKey(x.Key + 1)).ToList();
+                        Check("consecutive frames use separate uniform buffers " + skip, pairs.Count > 5 &&
+                            pairs.All(x => !x.Value.Overlaps(buffers[x.Key + 1])),
+                            new { pairs = pairs.Count, distinct = buffers.Values.SelectMany(x => x).Distinct().Count() });
+                    }
                     int sent = SW.SeparateSubmits - submits;
                     Check("lower floors are submitted alone only with the switch " + skip, skip == "Separate" ? sent > 20 : sent <= 2, new { sent });
                     var pipes = Pipes(lower);
