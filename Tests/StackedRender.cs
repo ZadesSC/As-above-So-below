@@ -3053,9 +3053,13 @@ public sealed class StackedRender : Rwtf.Scenario
     void AddGpuSwitches(IntVec3 focus)
     {
         var trace = AccessTools.TypeByName("AsAboveSoBelow.ABGpuTrace");
-        foreach (string skip in new[] { "", "NoFlecks", "NoEffects", "NoLight", "group", "full" })
+        StackedPixels.Image plain = null;
+        HashSet<string> plainPipes = null;
+        HashSet<string> Pipes(List<string> lower) => lower.Where(x => x.Contains("shader=LightOverlay ") && !x.Contains(" draws="))
+            .Select(x => x.Split(" pipe=")[1].Split(' ')[0]).ToHashSet();
+        foreach (string skip in new[] { "", "NoFlecks", "NoEffects", "NoLight", "NoSettings", "NoSettingsDraws", "Separate", "NormalBlend", "again", "group", "full" })
         {
-            int frames = 0;
+            int frames = 0, submits = 0;
             bool shared = skip == "group" || skip == "full";
             void Set(bool on)
             {
@@ -3064,13 +3068,14 @@ public sealed class StackedRender : Rwtf.Scenario
                     AccessTools.Field(trace, "SingleDrawLimit").SetValue(null, on ? 0 : 900);
                     AccessTools.Field(trace, "MaxMarkers").SetValue(null, on && skip == "full" ? 3 : 1200);
                 }
-                else if (skip != "") AccessTools.Field(trace, skip).SetValue(null, on);
+                else if (skip != "" && skip != "again") AccessTools.Field(trace, skip).SetValue(null, on);
             }
             Add(new StackedStep
             {
-                name = "gpu-switch-" + (skip == "" ? "none" : skip), band = s0 + 1, centre = focus, size = 11f, settle = 30, shot = false,
+                name = "gpu-switch-" + (skip == "" ? "none" : skip), band = s0 + 1, centre = focus, size = 11f, settle = 30, shot = !shared,
                 pre = () =>
                 {
+                    submits = SW.SeparateSubmits;
                     if (skip == "")
                         ShadeStopObserver.Patch(AccessTools.GetDeclaredMethods(typeof(Waylith.Graphics.GpuCrashDiagnostics))
                             .Single(x => x.Name == "BeginBreadcrumb" && x.GetParameters().Length == 4),
@@ -3081,6 +3086,8 @@ public sealed class StackedRender : Rwtf.Scenario
                 {
                     var below = Up(focus + new IntVec3(2, 0, 0), -1).ToVector3Shifted();
                     m.flecks.CreateFleck(FleckMaker.GetDataStatic(below, m, FleckDefOf.Smoke, 1f));
+                    // Fades in, so its colour differs from its material's: a per-draw setting.
+                    m.flecks.CreateFleck(FleckMaker.GetDataStatic(below + new Vector3(2f, 0f, 2f), m, FleckDefOf.SleepZ, 1f));
                     // Drop frames recorded before the switch took effect.
                     if (++frames == 12) gpuMarks.Clear();
                 },
@@ -3089,6 +3096,34 @@ public sealed class StackedRender : Rwtf.Scenario
                     Set(false);
                     var labels = gpuMarks.ToArray().Select(x => x.describe(x.group, null)).ToList();
                     var lower = labels.Where(x => x.Contains(" queues=[")).ToList();
+                    bool own = lower.Any(x => x.Contains(" overrides "));
+                    Check("draws with their own settings match the GPU switch " + skip,
+                        own == (skip is not ("NoFlecks" or "NoEffects" or "NoSettings" or "NoSettingsDraws")), new { own });
+                    if (skip == "NoSettings") Check("stripped draws still show", lower.Any(x => x.Contains("mat=Mote_SleepZ ")));
+                    if (skip == "NoSettingsDraws") Check("skipping leaves other draws", lower.Any(x => x.Contains("mat=Mote_Smoke ")));
+                    if (own)
+                        Check("draws with their own settings log their set " + skip, lower.Where(x => x.Contains(" overrides ") && !x.Contains(" draws="))
+                            .All(x => x.Contains("/frame written=") && !x.Contains("ubo=0+") && x.Contains(" textures=") && x.Contains(" pipeSince=")),
+                            new { sample = lower.First(x => x.Contains(" overrides ")) });
+                    int sent = SW.SeparateSubmits - submits;
+                    Check("lower floors are submitted alone only with the switch " + skip, skip == "Separate" ? sent > 20 : sent <= 2, new { sent });
+                    var pipes = Pipes(lower);
+                    if (skip == "") plainPipes = pipes;
+                    if (skip == "NormalBlend") Check("normal blending uses other pipelines", pipes.Count > 0 && !pipes.Overlaps(plainPipes), new { pipes, plainPipes });
+                    if (skip == "again") Check("the pipelines come back", pipes.Count > 0 && pipes.IsSubsetOf(plainPipes), new { pipes, plainPipes });
+                    if (skip == "")
+                    {
+                        var report = new System.Text.StringBuilder();
+                        AccessTools.DeclaredMethod(typeof(Waylith.Graphics.GpuCrashDiagnostics).Assembly.GetType("Waylith.Diagnostics.CrashReporter"),
+                            "AppendGpuCrashDiagnostics").Invoke(null, new object[] { report, null });
+                        string text = report.ToString();
+                        File.WriteAllText(Path.Combine(c.Output, "gpu-settings-report.txt"), text);
+                        string found = text.Split('\n').FirstOrDefault(x => x.StartsWith("  found ")) ?? "";
+                        var words = found.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                        Check("crash report lists draws with their own settings", text.Contains("Stacked draws with their own settings") &&
+                            text.Contains("  draw="));
+                        Check("crash report knows the GPU addresses they use", words.Length > 3 && words[1] != "0" && words[1] == words[3], new { found });
+                    }
                     bool mote = lower.Any(x => x.Contains("shader=Mote ")), light = lower.Any(x => x.Contains("shader=LightOverlay "));
                     File.WriteAllLines(Path.Combine(c.Output, "gpu-marks-" + (skip == "" ? "none" : skip) + ".txt"), labels.Take(3000));
                     Check("lower floor draws match the GPU switch " + skip, lower.Count > 0 &&
@@ -3109,6 +3144,15 @@ public sealed class StackedRender : Rwtf.Scenario
                     }
                     Check("GPU draw labels carry buffers and pipeline " + skip, lower.All(x => x.Contains(" ib=") && x.Contains(" vb=") &&
                         !x.Contains("ib=0/") && !x.Contains("pipe=0 ")), new { sample = lower.FirstOrDefault() });
+                },
+                check = image =>
+                {
+                    if (skip == "") plain = image;
+                    if (skip is not ("NoSettings" or "NoSettingsDraws" or "Separate" or "again")) return;
+                    // Open air away from the flecks: the floor below must look the same.
+                    var area = StackedPixels.Cells(CellRect.SingleCell(focus + new IntVec3(3, 0, -3)), .28f);
+                    int changed = StackedPixels.Diff(plain, image, area, 0, out int total, out _);
+                    Check("the floor below looks the same with the GPU switch " + skip, total > 0 && changed == 0, new { changed, total });
                 }
             });
         }

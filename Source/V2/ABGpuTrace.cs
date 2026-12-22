@@ -3,6 +3,8 @@ using Brutal.VulkanApi.Abstractions;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using HarmonyLib;
@@ -17,10 +19,13 @@ namespace AsAboveSoBelow;
 [StaticConstructorOnStartup]
 internal static class ABGpuTrace
 {
-    internal const string Build = "3.0.2-alpha.1 diag3";
-    static readonly string[] frames = new string[120], events = new string[4096];
-    static int frameIndex, eventIndex;
+    internal const string Build = "3.0.2-alpha.1 diag4";
+    static readonly string[] frames = new string[120], events = new string[4096], frees = new string[1024];
+    static int frameIndex, eventIndex, freeIndex;
     internal static bool NoWater, NoGrabs, NoDynamic, NoFlecks, NoEffects, NoLight, NoRedirect, Sync;
+    /// <summary>Strip per-draw settings, skip draws that have them, submit lower floors on their own,
+    /// and keep the host's blend states.</summary>
+    internal static bool NoSettings, NoSettingsDraws, Separate, NormalBlend;
     internal static bool DrawMarkers = true;
     [ThreadStatic] static string stage;
 
@@ -44,10 +49,11 @@ internal static class ABGpuTrace
         Log.Message("[AASB GPU] " + line);
     }
 
-    static string Options() => $"render={ABMod.Settings?.RenderLowerFloors} cache={ABMod.Settings?.cacheLowerFloors} draws={DrawMarkers} skipWater={NoWater} skipCopies={NoGrabs} skipDynamic={NoDynamic} skipFlecks={NoFlecks} skipEffects={NoEffects} skipLight={NoLight} skipRedirect={NoRedirect} wait={Sync}";
+    static string Options() => $"render={ABMod.Settings?.RenderLowerFloors} cache={ABMod.Settings?.cacheLowerFloors} draws={DrawMarkers} skipWater={NoWater} skipCopies={NoGrabs} skipDynamic={NoDynamic} skipFlecks={NoFlecks} skipEffects={NoEffects} skipLight={NoLight} skipRedirect={NoRedirect} wait={Sync} stripSettings={NoSettings} skipSettings={NoSettingsDraws} separate={Separate} normalBlend={NormalBlend}";
 
     internal static void Capture(int frame, int count)
     {
+        ReadAddresses();
         var camera = Find.CameraDriver;
         var map = Find.CurrentMap;
         string line = $"capture={frame} unity={UnityEngine.Time.frameCount} map={map?.uniqueID} band={(map == null ? -1 : ABBandView.CurrentBand(map))} camera={camera?.CurrentViewRect} zoom={camera?.ZoomRootSize} lower={count} kept={ABStackedWaylith.KeptUsed} live={ABStacked.LiveImages} {Options()}";
@@ -76,6 +82,9 @@ internal static class ABGpuTrace
                 Append(__0, frames, Volatile.Read(ref frameIndex));
                 __0.AppendLine("Resource and command history (CPU recording order, not GPU completion)");
                 Append(__0, events, Volatile.Read(ref eventIndex));
+                __0.AppendLine("Recently destroyed textures and mesh buffers");
+                Append(__0, frees, Volatile.Read(ref freeIndex));
+                AppendSettings(__0);
             }
             catch (Exception) { /* Preserve the original engine report even if diagnostics fail. */ }
         }
@@ -129,8 +138,14 @@ internal static class ABGpuTrace
     [ThreadStatic] static DrawGroup open;
     static int badDraws;
 
-    internal static void StartFrame(int draws)
+    static int capture;
+    // The last frames' draws with their own settings. A list is complete once its frame is recorded.
+    static readonly List<DrawInfo>[] settings = new List<DrawInfo>[4];
+
+    internal static void StartFrame(int draws, int number)
     {
+        capture = number;
+        Volatile.Write(ref settings[(uint)number % settings.Length], new List<DrawInfo>());
         remaining = GpuCrashDiagnostics.DetailedBreadcrumbs ? int.MaxValue : MaxMarkers;
         suspects = GpuCrashDiagnostics.DetailedBreadcrumbs ? int.MaxValue : MaxSuspects;
         each = GpuCrashDiagnostics.DetailedBreadcrumbs || draws <= SingleDrawLimit ? 1 : GroupSize;
@@ -153,6 +168,11 @@ internal static class ABGpuTrace
         internal ulong[] vertexBuffers;
         internal uint[] vertexBytes;
         internal bool instanced, overrides;
+        internal int capture, pipelineSince;
+        internal ulong set;
+        internal string source;
+        internal SetWrite write;
+        internal string[] textures;
 
         internal DrawInfo(FinalDrawItem draw, int index)
         {
@@ -169,6 +189,8 @@ internal static class ABGpuTrace
             key = draw.SortKey;
             instanced = draw.Instancing != null;
             overrides = draw.HasOverride;
+            capture = ABGpuTrace.capture;
+            if (overrides) textures = TextureNames(draw);
             indexBuffer = Handle(geometry.IndexBuffer);
             indexBytes = geometry.IndexStream?.SizeBytes ?? 0;
             var streams = geometry.VertexStreams;
@@ -200,6 +222,13 @@ internal static class ABGpuTrace
                 text.Append(i == 0 ? "" : ",").Append($"{vertexBuffers[i]:x}/{vertexBytes[i]}B");
             if (instanced) text.Append(" instanced");
             if (overrides) text.Append(" overrides");
+            text.Append($" pipeSince={pipelineSince}");
+            if (pipelineSince == capture) text.Append("(first frame)");
+            if (overrides || instanced)
+            {
+                text.Append($" set={set:x}/{source} {write?.ToString() ?? "contents unknown"}");
+                if (textures != null) text.Append(" textures=").Append(string.Join(",", textures));
+            }
             return text.ToString();
         }
     }
@@ -260,7 +289,9 @@ internal static class ABGpuTrace
             if (problem != null && Interlocked.Increment(ref badDraws) <= 200)
                 Event($"BAD DRAW {problem}: {stage} {info}");
 
-            bool suspect = Suspect(info.shader) && suspects > 0;
+            if (info.overrides) Volatile.Read(ref settings[(uint)capture % settings.Length])?.Add(info);
+            current = info;
+            bool suspect = (info.overrides || Suspect(info.shader)) && suspects > 0;
             var group = open;
             bool share = group != null && !suspect && !group.suspect &&
                 (remaining > 0 ? group.count < each && group.last.shader == info.shader : group.count < FullGroupSize);
@@ -281,9 +312,208 @@ internal static class ABGpuTrace
         // Waylith resolves the pipeline inside the call.
         static void Postfix(FinalDrawItem __3, DrawInfo __state)
         {
+            current = null;
             if (__state == null) return;
-            if (pipeline != null) __state.pipeline = (ulong)pipeline(__3).VkHandle;
+            if (pipeline != null)
+            {
+                ulong handle = __state.pipeline = (ulong)pipeline(__3).VkHandle;
+                if (!pipelines.TryGetValue(handle, out __state.pipelineSince))
+                {
+                    pipelines[handle] = __state.pipelineSince = capture;
+                    Event($"new pipeline {__state}");
+                }
+            }
             if (open != null && (open.suspect || (each == 1 && remaining > 0))) CloseGroup();
+        }
+    }
+
+    // Render thread only: the lower-floor draw being recorded, and what its sets were given.
+    [ThreadStatic] static DrawInfo current;
+    static readonly Dictionary<ulong, int> pipelines = new();
+    static readonly Dictionary<ulong, SetWrite> writes = new();
+
+    /// <summary>What Waylith wrote into a material descriptor set.</summary>
+    sealed class SetWrite
+    {
+        internal int capture;
+        internal ulong buffer;
+        internal long offset, range;
+        internal ulong[] views, samplers;
+        internal VkImageLayout[] layouts;
+
+        public override string ToString()
+        {
+            var text = new StringBuilder($"written={capture} ubo={buffer:x}+{offset}/{range}B views=");
+            for (int i = 0; i < views.Length; i++)
+                text.Append(i == 0 ? "" : ",").Append($"{views[i]:x}:{layouts[i]}:s{samplers[i]:x}");
+            return text.ToString();
+        }
+    }
+
+    static string[] TextureNames(FinalDrawItem draw)
+    {
+        var names = new List<string>();
+        var resources = draw.Resources;
+        foreach (var slot in draw.Binding.MaterialLayout.TextureSlots)
+        {
+            if (slot.Kind == MaterialTextureKind.Sampler) continue;
+            var texture = resources[slot.ResourceSlot];
+            var gpu = texture?.GpuResource;
+            names.Add(texture == null ? "default" : $"{texture.Name}#{(ulong)(gpu?.Image.VkHandle ?? 0):x}:gen{texture.ResidencyGeneration}{(gpu?.IsDisposed == true ? ":DISPOSED" : "")}");
+        }
+        return names.ToArray();
+    }
+
+    [HarmonyPatch]
+    static class SetWrites
+    {
+        static MethodBase TargetMethod() => AccessTools.DeclaredMethod(
+            typeof(GpuCrashDiagnostics).Assembly.GetType("Waylith.Rendering.DescriptorSetWriter"), "WriteMaterialDescriptorSet");
+
+        static void Prefix(VkDescriptorSet __1, in VkDescriptorBufferInfo __3, ReadOnlySpan<VkDescriptorImageInfo> __4)
+        {
+            if (current == null) return;
+            var write = new SetWrite
+            {
+                capture = capture, buffer = Handle(__3.Buffer), offset = (long)__3.Offset, range = (long)__3.Range,
+                views = new ulong[__4.Length], samplers = new ulong[__4.Length], layouts = new VkImageLayout[__4.Length],
+            };
+            for (int i = 0; i < __4.Length; i++)
+            {
+                write.views[i] = (ulong)__4[i].ImageView.VkHandle;
+                write.samplers[i] = (ulong)__4[i].Sampler.VkHandle;
+                write.layouts[i] = __4[i].ImageLayout;
+            }
+            if (writes.Count > 50000) writes.Clear();
+            writes[(ulong)__1.VkHandle] = write;
+        }
+    }
+
+    [HarmonyPatch]
+    static class SetChoices
+    {
+        static IEnumerable<MethodBase> TargetMethods()
+        {
+            foreach (string name in new[] { "GetOrCreatePerFrameMaterialSet", "GetOrCreateCachedMaterialSet", "GetOrCreateInstancedMaterialSet" })
+                yield return AccessTools.DeclaredMethod(typeof(MeshBatchRenderer), name);
+        }
+
+        static void Postfix(MethodBase __originalMethod, VkDescriptorSet __result)
+        {
+            var draw = current;
+            if (draw == null) return;
+            draw.set = (ulong)__result.VkHandle;
+            // A cached set can fall back to a per-frame one; keep the inner answer.
+            draw.source ??= __originalMethod.Name switch
+            {
+                "GetOrCreatePerFrameMaterialSet" => "frame",
+                "GetOrCreateCachedMaterialSet" => "cached",
+                _ => "instanced",
+            };
+            writes.TryGetValue(draw.set, out draw.write);
+        }
+    }
+
+    [HarmonyPatch(typeof(GpuTextureAllocation), nameof(GpuTextureAllocation.TryDetachForDisposal))]
+    static class TextureFrees
+    {
+        static void Prefix(GpuTextureAllocation __instance)
+        {
+            if (!__instance.Image.IsNull())
+                Add(frees, ref freeIndex, $"texture {__instance.DebugLabel} image={(ulong)__instance.Image.VkHandle:x} view={(ulong)__instance.ImageView.VkHandle:x} capture={capture}");
+        }
+    }
+
+    [HarmonyPatch(typeof(Waylith.Graphics.Meshes.GpuMeshBuffer), nameof(Waylith.Graphics.Meshes.GpuMeshBuffer.Release))]
+    static class BufferFrees
+    {
+        static void Prefix(Waylith.Graphics.Meshes.GpuMeshBuffer __instance)
+        {
+            if (__instance.IsAllocated)
+                Add(frees, ref freeIndex, $"mesh buffer {Handle(__instance.Buffer):x} {__instance.SizeBytes}B capture={capture}");
+        }
+    }
+
+    /// <summary>The recent draws with their own settings, and the GPU addresses the driver
+    /// reported for the buffers and images they use.</summary>
+    static void AppendSettings(StringBuilder report)
+    {
+        var used = new HashSet<ulong>();
+        report.AppendLine("Stacked draws with their own settings, last recorded frames");
+        int last = capture;
+        for (int number = Math.Max(0, last - settings.Length + 1); number <= last; number++)
+        {
+            var draws = Volatile.Read(ref settings[(uint)number % settings.Length])?.ToArray() ?? Array.Empty<DrawInfo>();
+            report.AppendLine($"capture={number} draws={draws.Length}");
+            for (int i = 0; i < draws.Length; i++)
+            {
+                if (i < 400) report.AppendLine("  " + draws[i]);
+                if (draws[i].write == null) continue;
+                used.Add(draws[i].write.buffer);
+                foreach (string texture in draws[i].textures ?? Array.Empty<string>())
+                    if (texture.Split('#')[^1].Split(':') is [var hex, _, ..] &&
+                        ulong.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out ulong image)) used.Add(image);
+            }
+        }
+        report.AppendLine("GPU addresses of the buffers and images they use (driver address reports)");
+        ReadAddresses();
+        lock (addresses)
+        {
+            int found = 0;
+            foreach (ulong handle in used)
+            {
+                if (!addresses.TryGetValue(handle, out var a)) continue;
+                found++;
+                report.AppendLine($"  {(a.Unbind != 0 ? "UNBOUND" : "bound")} {Age(a):0.000}s ago {a.Type} {handle:x} [{a.Base:x} +{a.Size:x}]");
+            }
+            report.AppendLine($"  found {found} of {used.Count} handles; {addresses.Count} known, {addressesMissed} reports missed");
+            report.AppendLine("Latest unbinds");
+            foreach (var a in unbinds) report.AppendLine($"  {Age(a):0.000}s ago {a.Type} {(ulong)a.Handle:x} [{a.Base:x} +{a.Size:x}]");
+        }
+    }
+
+    static double Age(in Address a) => System.Diagnostics.Stopwatch.GetElapsedTime(a.Ticks).TotalSeconds;
+
+    /// <summary>Same layout as Waylith's private GpuCrashDiagnostics.BindingEvent.</summary>
+    struct Address
+    {
+        public ulong Base, Size;
+        public nint Handle;
+        public VkObjectType Type;
+        public byte Unbind;
+        public long Ticks;
+    }
+
+    // Waylith keeps the last 32768 address reports, and a busy map uses those up in seconds.
+    // Copy new ones each frame so long-lived buffers stay known.
+    static readonly Dictionary<ulong, Address> addresses = new();
+    static readonly Queue<Address> unbinds = new();
+    static readonly Array bindings = AccessTools.Field(typeof(GpuCrashDiagnostics), "Bindings")?.GetValue(null) as Array;
+    static readonly AccessTools.FieldRef<long> nextBinding = AccessTools.Field(typeof(GpuCrashDiagnostics), "_nextBinding")?.FieldType == typeof(long)
+        ? AccessTools.StaticFieldRefAccess<long>(AccessTools.Field(typeof(GpuCrashDiagnostics), "_nextBinding")) : null;
+    static readonly bool addressesReadable = bindings != null && nextBinding != null &&
+        (int)typeof(Unsafe).GetMethod("SizeOf").MakeGenericMethod(bindings.GetType().GetElementType()).Invoke(null, null) == Unsafe.SizeOf<Address>();
+    static long addressesRead, addressesMissed;
+
+    static void ReadAddresses()
+    {
+        if (!addressesReadable) return;
+        lock (addresses)
+        {
+            long end = Volatile.Read(ref nextBinding());
+            long start = Math.Max(addressesRead, end - bindings.Length);
+            addressesMissed += start - addressesRead;
+            ref Address first = ref Unsafe.As<byte, Address>(ref MemoryMarshal.GetArrayDataReference(bindings));
+            for (long n = start + 1; n <= end; n++)
+            {
+                Address a = Unsafe.Add(ref first, (int)(n % bindings.Length));
+                if (a.Type != VkObjectType.Buffer && a.Type != VkObjectType.Image) continue;
+                addresses[(ulong)a.Handle] = a;
+                if (a.Unbind == 0) continue;
+                if (unbinds.Count == 200) unbinds.Dequeue();
+                unbinds.Enqueue(a);
+            }
+            addressesRead = end;
         }
     }
 

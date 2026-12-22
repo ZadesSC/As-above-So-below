@@ -876,6 +876,9 @@ namespace AsAboveSoBelow
             public void Add(FinalDrawItem item)
             {
                 if (SkipLight(item)) return;
+                // Water and scene-copy readers get a per-draw texture when they are recorded.
+                if ((ABGpuTrace.NoSettingsDraws || ABGpuTrace.NoSettings) &&
+                    (item.HasOverride || ReadsWater(item) || item.Binding.Shader.SceneGrab != null)) return;
                 if (item.PassId == RenderPassIds.WaterDepth)
                 {
                     WaterFrame().Draws.Add(item);
@@ -953,6 +956,9 @@ namespace AsAboveSoBelow
                 images.Clear();
             }
         }
+
+        /// <summary>For tests: lower-floor submissions of their own.</summary>
+        public static int SeparateSubmits;
 
         private sealed class Pass : IRenderPass
         {
@@ -1084,6 +1090,12 @@ namespace AsAboveSoBelow
                 Cleanup(ref error, () => State.Forget("shutdown"));
                 gd.WaitIdleAndRun(() =>
                 {
+                    if (!ownPool.IsNull())
+                    {
+                        gd.Device.DestroyFence(ownFence, gd.Device.VkAllocator);
+                        gd.Device.DestroyCommandPool(ownPool, gd.Device.VkAllocator);
+                        ownPool = default;
+                    }
                     foreach (var scene in scenes.Values) Cleanup(ref error, scene.Dispose);
                     scenes.Clear();
                     if (waterDepth != null)
@@ -1233,6 +1245,15 @@ namespace AsAboveSoBelow
                 return r >= 65535f ? (ushort)65535 : (ushort)r;
             }
 
+            private static FinalDrawItem Make(DrawItemFactory maker, in MeshDrawCommand c, DrawPropertyArena arena, string keywords, int queueOrder)
+            {
+                ushort rank = Rank(in c);
+                if (!ABGpuTrace.NoSettings || c.PropertyRange.IsEmpty)
+                    return maker.TryMake(in c, arena, keywords, queueOrder, null, rank);
+                var plain = new MeshDrawCommand(c.Mesh, c.Material, default, c.Matrix, c.SubmeshIndex, c.PassId, c.Instancing, c.RenderQueueOverride, c.Layer, c.Storage);
+                return maker.TryMake(in plain, arena, keywords, queueOrder, null, rank);
+            }
+
             private static bool ViewOnlyDraw(in MeshDrawCommand c)
             {
                 return State.viewOnlyMaterials.Contains(c.Material) || State.viewOnlyMeshes.Contains(c.Mesh);
@@ -1361,7 +1382,7 @@ namespace AsAboveSoBelow
                     void Add(int at, int queueOrder)
                     {
                         MeshDrawCommand c = list[at];
-                        FinalDrawItem item = maker.TryMake(in c, arena, keywords, queueOrder, null, Rank(in c));
+                        FinalDrawItem item = Make(maker, in c, arena, keywords, queueOrder);
                         if (item != null)
                         {
                             made++;
@@ -1388,7 +1409,7 @@ namespace AsAboveSoBelow
                                 if (its[i].Binding.Shader.SceneGrab != null || ReadsWater(its[i]))
                                 {
                                     MeshDrawCommand cmd = entry.cmds[i];
-                                    var reader = maker.TryMake(in cmd, arena, keywords, entry.orders[i], null, Rank(in cmd));
+                                    var reader = Make(maker, in cmd, arena, keywords, entry.orders[i]);
                                     if (reader != null)
                                     {
                                         made++;
@@ -1586,7 +1607,7 @@ namespace AsAboveSoBelow
                         {
                             continue;
                         }
-                        FinalDrawItem item = maker.TryMake(in c, arena, keywords, Math.Min(order[k]++, 0x7FFFF), null, Rank(in c));
+                        FinalDrawItem item = Make(maker, in c, arena, keywords, Math.Min(order[k]++, 0x7FFFF));
                         if (item != null)
                         {
                             made++;
@@ -1768,13 +1789,60 @@ namespace AsAboveSoBelow
             /// <summary>Record nonempty floors deepest first. Stop before beginning an
             /// unusable pass. A short count prevents the map from sampling any of this stack.
             /// Failures inside a command buffer still propagate to the host.</summary>
-            public unsafe void RecordFloors(in FrameContext ctx, Payload p)
+            public void RecordFloors(in FrameContext ctx, Payload p)
+            {
+                if (normalBlend != ABGpuTrace.NormalBlend)
+                {
+                    normalBlend = !normalBlend;
+                    // Kept draws remember the pipeline they were first drawn with.
+                    for (int i = 0; i < renderers.Length; i++) Volatile.Read(ref renderers[i])?.BumpPipelineVersion();
+                }
+                if (ABGpuTrace.Separate && p.required > 0) RecordSeparately(in ctx, p);
+                else RecordInto(in ctx, p);
+            }
+
+            // Diagnostic switches, used on the render thread.
+            private static bool normalBlend;
+            private VkCommandPool ownPool;
+            private CommandBuffer ownCommands;
+            private VkFence ownFence;
+
+            /// <summary>Submits the lower floors alone and waits for them, as CameraTextureBaker does.
+            /// Earlier frames finish first, so nothing else is on the GPU.</summary>
+            private void RecordSeparately(in FrameContext ctx, Payload p)
+            {
+                DeviceEx device = gd.Device;
+                if (ownPool.IsNull())
+                {
+                    ownPool = device.CreateCommandPool(new VkCommandPoolCreateInfo
+                    {
+                        QueueFamilyIndex = gd.GraphicsFamilyIndex,
+                        Flags = VkCommandPoolCreateFlags.ResetCommandBufferBit,
+                    }, device.VkAllocator);
+                    ownCommands = device.AllocateCommandBuffer(new VkCommandBufferAllocateInfo
+                    {
+                        CommandPool = ownPool,
+                        Level = VkCommandBufferLevel.Primary,
+                    });
+                    ownFence = device.CreateFence(new VkFenceCreateInfo(), device.VkAllocator);
+                }
+                gd.WaitIdle();
+                ownCommands.Begin(VkCommandBufferUsageFlags.OneTimeSubmitBit);
+                RecordInto(new FrameContext(ctx.RenderContext, ctx.Resources, ownCommands), p);
+                ownCommands.End();
+                device.ResetFences(new ReadOnlySpan<VkFence>(in ownFence));
+                gd.SubmitGraphics(default, default, new Span<CommandBuffer>(ref ownCommands), default, ownFence, "ABStackedWaylith.cs", "RecordSeparately");
+                device.WaitForFence(ownFence, -1);
+                SeparateSubmits++;
+            }
+
+            private unsafe void RecordInto(in FrameContext ctx, Payload p)
             {
                 CommandBuffer cb = ctx.CommandBuffer;
                 int draws = 0;
                 foreach (FloorPass floor in p.floors)
                     if (!floor.empty) draws += floor.items.Count + floor.persistent.Count;
-                ABGpuTrace.StartFrame(draws);
+                ABGpuTrace.StartFrame(draws, p.captureNumber);
                 VkExtent2D extent = rc.GetExtent();
                 VkClearValue* clear = stackalloc VkClearValue[2];
                 for (int i = 0; i < p.floors.Count; i++)
@@ -1930,14 +1998,15 @@ namespace AsAboveSoBelow
                 cb.SetViewport(0, new ReadOnlySpan<VkViewport>(in viewport));
                 cb.SetScissor(0, new ReadOnlySpan<VkRect2D>(in scissor));
                 // The floor's pipelines keep alpha as coverage (ABStackedView.cs).
-                MeshPipelineCache outer = State.EnterScope(f.renderer);
+                bool scoped = !normalBlend;
+                MeshPipelineCache outer = scoped ? State.EnterScope(f.renderer) : null;
                 try
                 {
                     f.renderer.RecordPass(in fc, f.frame, RenderPassIds.MapMain, null, null, start, end, -1, mergeBySortKey: true);
                 }
                 finally
                 {
-                    State.ExitScope(outer);
+                    if (scoped) State.ExitScope(outer);
                 }
                 cb.EndRenderPass();
             }

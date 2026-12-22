@@ -700,6 +700,10 @@ namespace AsAboveSoBelow
                 if (before != value) Log.Message($"[AASB GPU] {label} = {value}");
             }
             Toggle("Mark individual GPU draws", ref ABGpuTrace.DrawMarkers);
+            Toggle("Draw lower floors without per-draw settings (fades and wounds look wrong)", ref ABGpuTrace.NoSettings);
+            Toggle("Skip lower-floor draws that have per-draw settings", ref ABGpuTrace.NoSettingsDraws);
+            Toggle("Draw lower floors separately and wait for the GPU (slow)", ref ABGpuTrace.Separate);
+            Toggle("Use normal blending on lower floors (may look wrong)", ref ABGpuTrace.NormalBlend);
             Toggle("Skip lower-floor water effects", ref ABGpuTrace.NoWater);
             Toggle("Skip lower-floor scene copies", ref ABGpuTrace.NoGrabs);
             Toggle("Skip lower-floor dynamic objects", ref ABGpuTrace.NoDynamic);
