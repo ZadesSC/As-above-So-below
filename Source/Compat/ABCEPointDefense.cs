@@ -37,6 +37,15 @@ internal static class ABCEPointDefense
     internal static bool KeepNativeFlight(Thing round, Thing shooter, Thing target) =>
         interceptSeams && interceptor.IsInstanceOfType(round) && OnAimFloor(shooter, target, out _);
 
+    internal static bool UsesProjectedAim(Verb verb, Thing shell) =>
+        projectileVerb?.IsInstanceOfType(verb) == true && TryGetProjection(verb.Caster, shell, out _);
+
+    private static bool TryGetProjection(Thing observer, Thing shell, out Vector3 offset)
+    {
+        offset = default;
+        return interceptSeams && OnAimFloor(observer, shell, out offset) && offset != Vector3.zero;
+    }
+
     private static bool interceptSeams;
 
     [HarmonyPatch]
@@ -47,7 +56,7 @@ internal static class ABCEPointDefense
 
         private static void Postfix(Verb __instance, Thing __0, int __1, ref IEnumerable<Vector3> __result)
         {
-            if (interceptSeams && OnAimFloor(__instance.Caster, __0, out Vector3 offset) && offset != Vector3.zero)
+            if (TryGetProjection(__instance.Caster, __0, out Vector3 offset))
                 __result = ABCEFlight.ProjectMortarPredictions(__0, __result, __1, offset);
         }
     }
@@ -88,7 +97,7 @@ internal static class ABCEPointDefense
         }
 
         private static Vector3 DrawInAimFloor(Thing target, Thing observer) =>
-            interceptSeams && OnAimFloor(observer, target, out Vector3 offset) && offset != Vector3.zero
+            TryGetProjection(observer, target, out Vector3 offset)
                 ? ABCEFlight.MortarDrawPosition(target, offset)
                 : target.DrawPos;
     }

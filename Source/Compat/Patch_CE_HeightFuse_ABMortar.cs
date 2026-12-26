@@ -29,6 +29,13 @@ internal static class Patch_CE_HeightFuse_ABMortar
         MethodInfo tick = AccessTools.DeclaredMethod(ABCECompat.ProjectileCE, "Tick", Type.EmptyTypes);
         foreach (CodeInstruction instruction in instructions)
         {
+            if (original.Name == "HeightFuseAirBurst" && instruction.opcode == OpCodes.Div)
+            {
+                yield return new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(instruction).MoveBlocksFrom(instruction);
+                yield return CodeInstruction.Call(typeof(Patch_CE_HeightFuse_ABMortar), nameof(BurstFraction));
+                continue;
+            }
+
             yield return instruction;
             if (instruction.Calls(height))
             {
@@ -46,6 +53,10 @@ internal static class Patch_CE_HeightFuse_ABMortar
             }
         }
     }
+
+    // A roof strike has already placed both ends of the step at the contact.
+    private static float BurstFraction(float riseToFuse, float stepHeight, Thing shell) =>
+        stepHeight == 0f && ABCEFlight.IsStrikingRoof(shell) ? 0f : riseToFuse / stepHeight;
 
     private static bool Stopped(Thing shell) => !shell.Spawned && ABCEFlight.IsPhysicalMortar(shell);
 

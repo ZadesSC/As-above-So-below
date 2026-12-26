@@ -120,8 +120,10 @@ namespace AsAboveSoBelow
             return true;
         }
 
+        internal static bool IsStrikingRoof(Thing shell) => strikingRoof == shell;
+
         internal static bool CheckNativeRoof(bool overhead, Thing shell) =>
-            overhead && (!IsPhysicalMortar(shell) || strikingRoof == shell);
+            overhead && (!IsPhysicalMortar(shell) || IsStrikingRoof(shell));
 
         internal static bool IsPhysicalMortar(Thing shell) =>
             MortarSweepPatched && MortarRoofPatched && ABCombatV2.Enabled && mortarRounds.TryGetValue(shell, out _);
@@ -1326,7 +1328,8 @@ namespace AsAboveSoBelow
                     return true;
                 }
                 LocalTargetInfo targ = __instance.CurrentTarget;
-                if (!targ.IsValid)
+                // CE takes the height of the projected intercept sample directly.
+                if (!targ.IsValid || ABCEPointDefense.UsesProjectedAim(__instance, targ.Thing))
                 {
                     return true;
                 }

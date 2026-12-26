@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
@@ -16,6 +17,11 @@ public sealed class CeMortarPointDefense : Rwtf.Scenario
     private static readonly Type Projectile = AccessTools.TypeByName("CombatExtended.ProjectileCE");
     private static readonly PropertyInfo Exact = Projectile == null ? null : AccessTools.Property(Projectile, "ExactPosition");
     private static readonly Type Interceptor = AccessTools.TypeByName("CombatExtended.ProjectileCE_CIWS");
+
+    private static CeMortarPointDefense observing;
+    private Harmony aimProbe;
+    private Vector3? interceptSample;
+    private readonly List<(Vector3 Sample, float SolverHeight)> aimObservations = new();
 
     private Building mortar, turret;
     private Verb ciws;
@@ -87,6 +93,45 @@ public sealed class CeMortarPointDefense : Rwtf.Scenario
         enableCiws.SetValue(settings, false);
         AccessTools.Property(ciws.GetType(), "HoldFire").SetValue(ciws, false);
         Load(ciws, null);
+
+        Type launchVerb = AccessTools.TypeByName("CombatExtended.Verb_LaunchProjectileCE");
+        Type report = AccessTools.TypeByName("CombatExtended.ShiftVecReport");
+        MethodInfo shift = AccessTools.DeclaredMethod(launchVerb, "ShiftTarget",
+            new[] { report, typeof(Vector3), typeof(float).MakeByRefType(), typeof(bool), typeof(bool) });
+        var projectileDef = (ThingDef)AccessTools.Property(ciws.GetType(), "Projectile").GetValue(ciws);
+        var props = projectileDef.projectile;
+        object worker = AccessTools.Property(props.GetType(), "TrajectoryWorker").GetValue(props);
+        MethodInfo solve = AccessTools.Method(worker.GetType(), "ShotAngle");
+        solve = AccessTools.DeclaredMethod(solve.DeclaringType, solve.Name);
+
+        aimProbe = new Harmony("aasb.test." + Id);
+        Type probe = typeof(CeMortarPointDefense);
+        aimProbe.Patch(shift,
+            prefix: new HarmonyMethod(probe, nameof(CaptureInterceptSample)),
+            finalizer: new HarmonyMethod(probe, nameof(ClearInterceptSample)));
+        aimProbe.Patch(solve, prefix: new HarmonyMethod(probe, nameof(CaptureSolverHeight)));
+        observing = this;
+    }
+
+    // CE passes its chosen intercept sample to ShiftTarget, then calls the worker after the verb's aim patches.
+    private static void CaptureInterceptSample(Verb __instance, Vector3 __1)
+    {
+        if (observing is { } scenario && __instance == scenario.ciws
+            && scenario.shell is { Spawned: true } target && __instance.CurrentTarget.Thing == target
+            && __instance.Caster.Position.z / Slot == 0 && target.Position.z / Slot == 3)
+            scenario.interceptSample = __1;
+    }
+
+    private static void CaptureSolverHeight(Vector3 __2)
+    {
+        if (observing?.interceptSample is Vector3 sample)
+            observing.aimObservations.Add((sample, __2.y));
+    }
+
+    private static void ClearInterceptSample()
+    {
+        if (observing is { } scenario)
+            scenario.interceptSample = null;
     }
 
     private void Launch(Context c)
@@ -145,12 +190,27 @@ public sealed class CeMortarPointDefense : Rwtf.Scenario
         return false;
     }
 
-    public override void Assert(Context c) =>
+    public override void Assert(Context c)
+    {
         c.Check("stock turret acquired and fired from the aimed floor while the shell was in band 3",
             enabled && acquired && firedAloft, new { enabled, acquired, firedAloft });
+        c.Check("trajectory solver uses the height of CE's projected intercept sample",
+            aimObservations.Count > 0 && aimObservations.All(aim =>
+                aim.Sample.z >= 0f && aim.Sample.z < Slot
+                && Mathf.Abs(aim.SolverHeight - aim.Sample.y) < 0.001f),
+            aimObservations.Select(aim => new
+            {
+                sampleZ = aim.Sample.z,
+                sampleHeight = aim.Sample.y,
+                solverHeight = aim.SolverHeight,
+                addedHeight = aim.SolverHeight - aim.Sample.y
+            }).ToArray());
+    }
 
     public override void Teardown(Context c)
     {
+        observing = null;
+        aimProbe?.UnpatchAll(aimProbe.Id);
         if (enableCiws != null)
             enableCiws.SetValue(settings, originalSetting);
     }

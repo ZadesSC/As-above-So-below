@@ -12,6 +12,8 @@ using Verse;
 public sealed class CeMortarFlightScenario : Rwtf.Scenario
 {
     private const int Slot = 32;
+    private static Thing observedFuse;
+    private static int fuseImpacts;
     private static readonly Type Projectile = AccessTools.TypeByName("CombatExtended.ProjectileCE");
     private static readonly PropertyInfo Exact = AccessTools.Property(Projectile, "ExactPosition");
     private static readonly MethodInfo Step = AccessTools.Method(Projectile, "Tick");
@@ -82,12 +84,12 @@ public sealed class CeMortarFlightScenario : Rwtf.Scenario
         c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
     }
 
-    private Thing Cast(Context c, int source, IntVec3 target, bool legal = true)
+    private Thing Cast(Context c, int source, IntVec3 target, bool legal = true, string ammoDef = null)
     {
         Building mortar = mortars[source];
         var verb = (Verb)AccessTools.Property(mortar.GetType(), "AttackVerb").GetValue(mortar);
         var ammo = verb.EquipmentSource.AllComps.Single(comp => comp.GetType().FullName == "CombatExtended.CompAmmoUser");
-        AccessTools.Method(ammo.GetType(), "ResetAmmoCount").Invoke(ammo, new object[] { null });
+        AccessTools.Method(ammo.GetType(), "ResetAmmoCount").Invoke(ammo, new object[] { ammoDef == null ? null : c.Def<ThingDef>(ammoDef) });
         var before = CrossLevelFireShow.Projectiles(c.Map);
         bool fired = CrossLevelFireShow.CastShot(verb, target);
         Thing shell = CrossLevelFireShow.Projectiles(c.Map).Except(before).SingleOrDefault();
@@ -210,8 +212,11 @@ public sealed class CeMortarFlightScenario : Rwtf.Scenario
                 CheckShield(c, shooter: 0, targetBand: 2);
                 SetLayer(c, 2, "AB_OpenAir", null);
                 return false;
+            case 7:
+                CheckRoofedWallFuse(c);
+                return false;
             default:
-                airborne = Cast(c, 0, GroundAim);
+                airborne = Cast(c, 0, GroundAim, ammoDef: "Shell_HighExplosive");
                 Fly(airborne, 80);
                 airborneId = airborne.GetUniqueLoadID();
                 savedPosition = Position(airborne);
@@ -219,6 +224,84 @@ public sealed class CeMortarFlightScenario : Rwtf.Scenario
                 c.Check("same-floor shot saved in open sky", airborne.Spawned && airborne.Position.z / Slot == 3);
                 return true;
         }
+    }
+
+    private void CheckRoofedWallFuse(Context c)
+    {
+        const float roofHeight = 2f;
+        Thing shell;
+        Rand.PushState(419);
+        try
+        {
+            shell = Cast(c, 0, GroundAim, ammoDef: "Shell_HighExplosive_HFuzed");
+        }
+        finally { Rand.PopState(); }
+
+        // Isolate the fuse contact from CE's deferred fragment ticks.
+        var comps = ((ThingWithComps)shell).AllComps;
+        var fragments = comps.Single(comp => comp.GetType().FullName == "CombatExtended.CompFragments");
+        comps.Remove(fragments);
+        c.Event("ce-roof-fuse-fragments-disabled", new { shell = shell.def.defName });
+
+        var wallCells = new HashSet<IntVec3>();
+        var walls = new List<Thing>();
+        ThingDef wallDef = c.Def<ThingDef>("Wall");
+        FieldInfo armed = AccessTools.Field(shell.GetType(), "armed");
+        var probe = new Harmony("aasb.test.ce-mortar-roof-fuse");
+        probe.Patch(AccessTools.DeclaredMethod(Projectile, "Impact", new[] { typeof(Thing) }),
+            prefix: new HarmonyMethod(typeof(CeMortarFlightScenario), nameof(CountFuseImpact)));
+        fuseImpacts = 0;
+        observedFuse = shell;
+        try
+        {
+            for (int i = 0; i < 850 && shell.Spawned; i++)
+            {
+                Vector3 before = Position(shell);
+                Step.Invoke(shell, null);
+                Vector3 after = Position(shell);
+                if (walls.Count == 0 && shell.Spawned && shell.Position.z / Slot == 3
+                    && after.y <= 4f && after.y > roofHeight && after.y < before.y
+                    && (bool)armed.GetValue(shell))
+                {
+                    foreach (IntVec3 cell in CellRect.CenteredOn(after.ToIntVec3(), 2))
+                    {
+                        c.Map.terrainGrid.SetTerrain(cell, c.Def<TerrainDef>("Concrete"));
+                        var wall = ThingMaker.MakeThing(wallDef, GenStuff.DefaultStuffFor(wallDef));
+                        walls.Add(GenSpawn.Spawn(wall, cell, c.Map));
+                        c.Map.roofGrid.SetRoof(cell, RoofDefOf.RoofConstructed);
+                        if (cell.GetEdifice(c.Map) == wall && wall.def.Fillage == FillCategory.Full)
+                            wallCells.Add(cell);
+                    }
+                }
+            }
+
+            Vector3 contact = Position(shell);
+            bool finite = float.IsFinite(contact.x) && float.IsFinite(contact.y) && float.IsFinite(contact.z);
+            c.Check("armed 81mm fuse reaches a roofed wall three bands above its aim and impacts once",
+                !shell.Spawned && wallCells.Count > 0 && finite && wallCells.Contains(contact.ToIntVec3())
+                && Mathf.Abs(contact.y - roofHeight) < 0.001f && fuseImpacts == 1,
+                new { walls = wallCells.Count, finite, contact = contact.ToString("F4"), fuseImpacts });
+        }
+        finally
+        {
+            observedFuse = null;
+            probe.UnpatchAll(probe.Id);
+            if (shell.Spawned)
+                shell.Destroy();
+            foreach (Thing wall in walls)
+            {
+                if (wall.Spawned)
+                    wall.Destroy();
+                c.Map.roofGrid.SetRoof(wall.Position, null);
+                c.Map.terrainGrid.SetTerrain(wall.Position, c.Def<TerrainDef>("AB_OpenAir"));
+            }
+        }
+    }
+
+    private static void CountFuseImpact(Thing __instance)
+    {
+        if (__instance == observedFuse)
+            fuseImpacts++;
     }
 
     private void CheckShield(Context c, int shooter, int targetBand)
@@ -256,7 +339,7 @@ public sealed class CeMortarFlightScenario : Rwtf.Scenario
         }
     }
 
-    public override void Assert(Context c) => c.Check("completed CE flight cases before reload", test == 8);
+    public override void Assert(Context c) => c.Check("completed CE flight cases before reload", test == 9);
 
     public override void AfterReload(Context c)
     {
