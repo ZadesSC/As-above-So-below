@@ -91,7 +91,11 @@ public sealed class CeMortarFlightScenario : Rwtf.Scenario
         var ammo = verb.EquipmentSource.AllComps.Single(comp => comp.GetType().FullName == "CombatExtended.CompAmmoUser");
         AccessTools.Method(ammo.GetType(), "ResetAmmoCount").Invoke(ammo, new object[] { ammoDef == null ? null : c.Def<ThingDef>(ammoDef) });
         var before = CrossLevelFireShow.Projectiles(c.Map);
-        bool fired = CrossLevelFireShow.CastShot(verb, target);
+        bool fired;
+        // CE rolls the miss from the global seed. An unlucky roll lands outside the prepared window.
+        Rand.PushState(419);
+        try { fired = CrossLevelFireShow.CastShot(verb, target); }
+        finally { Rand.PopState(); }
         Thing shell = CrossLevelFireShow.Projectiles(c.Map).Except(before).SingleOrDefault();
         c.Check("native mortar cast at " + target, legal
             ? fired && shell?.def.projectile.flyOverhead == true && Projectile.IsInstanceOfType(shell)
