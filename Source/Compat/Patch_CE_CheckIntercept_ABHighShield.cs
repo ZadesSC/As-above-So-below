@@ -31,7 +31,9 @@ internal static class Patch_CE_CheckIntercept_ABHighShield
         int a = code.FindIndex(i => i.Calls(center));
         int b = code.FindIndex(i => i.Calls(intersection));
         int c = code.FindIndex(i => i.Calls(trueCenter));
-        if (a < 0 || b <= a || c <= b)
+        MethodInfo toCell = AccessTools.Method(typeof(IntVec3Utility), nameof(IntVec3Utility.ToIntVec3), new[] { typeof(Vector3) });
+        int d = code.FindIndex(i => i.Calls(toCell));
+        if (a < 0 || b <= a || c <= b || d <= c)
         {
             Log.Warning(ABLog.Tag + " CE high shield could not locate the native geometry checks.");
             return code;
@@ -39,6 +41,7 @@ internal static class Patch_CE_CheckIntercept_ABHighShield
 
         nativeIntersection = (Func<Vector3, Vector3, Vector3, float, bool, bool, Map, Vector3?>)intersection.CreateDelegate(
             typeof(Func<Vector3, Vector3, Vector3, float, bool, bool, Map, Vector3?>));
+        Replace(d, nameof(EffectCell));
         Replace(c, nameof(EffectCenter));
         Replace(b, nameof(Intersection));
         Replace(a, nameof(CollisionCenter));
@@ -56,28 +59,46 @@ internal static class Patch_CE_CheckIntercept_ABHighShield
         }
     }
 
-    private static bool UsesHemisphere(Thing shell, Thing shield) =>
-        shell.def.projectile.flyOverhead && ABHighShield.IsHigh(shield) && ABCEFlight.IsPhysicalMortar(shell);
-
     private static Vector3 Offset(Thing shell, Thing shield)
     {
         ABBandMap bands = ABBands.CompOf(shell.Map);
-        int floors = bands.BandOf(shell.Position) - bands.BandOf(shield.Position);
-        return new Vector3(0f, -floors * ABShaft.StoreyHeight, floors * bands.Slot);
+        int shieldBand = bands.BandOf(shield.Position);
+        int shellBand = bands.BandOf(shell.Position);
+        return new Vector3(0f, (shieldBand - shellBand) * ABShaft.StoreyHeight,
+            (shellBand - shieldBand) * bands.Slot);
     }
 
-    private static Vector3 CollisionCenter(ref IntVec3 cell, float altitude, Thing shell, Thing shield) =>
-        UsesHemisphere(shell, shield) ? cell.ToVector3ShiftedWithAltitude(0f) + Offset(shell, shield)
-            : cell.ToVector3ShiftedWithAltitude(altitude);
+    private static Vector3 CollisionCenter(ref IntVec3 cell, float altitude, Thing shell, Thing shield)
+    {
+        if (!ABCEFlight.IsPhysicalMortar(shell))
+            return cell.ToVector3ShiftedWithAltitude(altitude);
+
+        return cell.ToVector3ShiftedWithAltitude(ABHighShield.IsHigh(shield) ? 0f : altitude)
+            + Offset(shell, shield);
+    }
 
     private static Vector3 EffectCenter(Thing thing, Thing shell, Thing shield) =>
-        UsesHemisphere(shell, shield) ? thing.TrueCenter() + Offset(shell, shield) : thing.TrueCenter();
+        ABCEFlight.IsPhysicalMortar(shell) ? thing.TrueCenter() + Offset(shell, shield) : thing.TrueCenter();
+
+    private static IntVec3 EffectCell(Vector3 contact, Thing shell, Thing shield) =>
+        ABCEFlight.IsPhysicalMortar(shell) && !ABHighShield.IsHigh(shield)
+            ? (contact - Offset(shell, shield)).ToIntVec3() : contact.ToIntVec3();
 
     private static Vector3? Intersection(Vector3 start, Vector3 end, Vector3 center, float radius,
         bool outgoing, bool spherical, Map map, Thing shell, Thing shield)
     {
-        if (!UsesHemisphere(shell, shield))
+        if (!ABCEFlight.IsPhysicalMortar(shell))
             return nativeIntersection(start, end, center, radius, outgoing, spherical, map);
+
+        if (!ABHighShield.IsHigh(shield))
+        {
+            // CE flies the legacy arc in the aimed band and passes no map to IntersectionPoint.
+            ABBandMap bands = ABBands.CompOf(shell.Map);
+            return ABCEFlight.TryGetMortarAimBand(shell, bands, out int aimBand)
+                && bands.BandOf(shield.Position) == aimBand
+                ? nativeIntersection(start, end, center, radius, outgoing, spherical, map)
+                : null;
+        }
 
         // Clip the segment at the hemisphere's equator, then let CE pick the
         // spherical contact and apply its own incoming/outgoing policy.

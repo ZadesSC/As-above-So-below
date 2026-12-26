@@ -86,17 +86,45 @@ namespace AsAboveSoBelow
         internal static bool MortarSweepPatched { get; set; }
         private static readonly Type mortarVerb = AccessTools.TypeByName("CombatExtended.Verb_ShootMortarCE");
         private static readonly FieldInfo mortarWorldTarget = mortarVerb == null ? null : AccessTools.Field(mortarVerb, "globalTargetInfo");
-        private static readonly ConditionalWeakTable<Thing, object> mortarRounds = new();
+        private sealed class MortarRound
+        {
+            public int AimBand = -1;
+        }
+
+        private static readonly ConditionalWeakTable<Thing, MortarRound> mortarRounds = new();
+        [ThreadStatic] private static Thing strikingRoof;
+
+        internal static bool MortarRoofPatched { get; set; }
 
         internal static bool IsLocalMortar(Verb verb, ThingDef shell) =>
-            MortarSweepPatched && mImpactSomething != null && shell?.projectile?.flyOverhead == true
+            MortarSweepPatched && MortarRoofPatched && mImpactSomething != null && shell?.projectile?.flyOverhead == true
             && mortarVerb?.IsInstanceOfType(verb) == true
             && mortarWorldTarget?.GetValue(verb) is RimWorld.Planet.GlobalTargetInfo target && !target.IsValid;
 
-        internal static void MarkMortar(Thing shell) => mortarRounds.GetValue(shell, _ => new object());
+        internal static void MarkMortar(Thing shell, int aimBand) =>
+            mortarRounds.GetOrCreateValue(shell).AimBand = aimBand;
+
+        internal static bool TryGetMortarAimBand(Thing shell, ABBandMap bands, out int aimBand)
+        {
+            aimBand = -1;
+            if (!IsPhysicalMortar(shell) || !mortarRounds.TryGetValue(shell, out MortarRound mortar))
+                return false;
+            // Recover the aimed band for rounds saved before it was recorded at launch.
+            if (mortar.AimBand < 0)
+            {
+                LocalTargetInfo target = (LocalTargetInfo)ABCECompat.fIntendedTarget.GetValue(shell);
+                mortar.AimBand = target.IsValid && target.Cell.InBounds(shell.Map) && !bands.InGutter(target.Cell)
+                    ? bands.BandOf(target.Cell) : bands.BandOf(shell.Position);
+            }
+            aimBand = mortar.AimBand;
+            return true;
+        }
+
+        internal static bool CheckNativeRoof(bool overhead, Thing shell) =>
+            overhead && (!IsPhysicalMortar(shell) || strikingRoof == shell);
 
         internal static bool IsPhysicalMortar(Thing shell) =>
-            MortarSweepPatched && ABCombatV2.Enabled && mortarRounds.TryGetValue(shell, out _);
+            MortarSweepPatched && MortarRoofPatched && ABCombatV2.Enabled && mortarRounds.TryGetValue(shell, out _);
 
         internal static bool HasWorldTarget(Thing shell) =>
             ((RimWorld.Planet.GlobalTargetInfo)fGlobalTarget.GetValue(shell)).IsValid;
@@ -184,10 +212,15 @@ namespace AsAboveSoBelow
 
             if (proj.def.projectile.flyOverhead)
             {
-                bool mortar = mortarRounds.TryGetValue(proj, out _);
+                bool mortar = mortarRounds.TryGetValue(proj, out MortarRound flight);
                 Scribe_Values.Look(ref mortar, "ab_physicalMortar");
-                if (Scribe.mode == LoadSaveMode.LoadingVars && mortar)
-                    MarkMortar(proj);
+                if (mortar)
+                {
+                    int aimBand = flight?.AimBand ?? -1;
+                    Scribe_Values.Look(ref aimBand, "ab_mortarAimBand", -1);
+                    if (Scribe.mode == LoadSaveMode.LoadingVars)
+                        MarkMortar(proj, aimBand);
+                }
             }
 
             bool exposed = returnRounds.TryGetValue(proj, out _);
@@ -414,7 +447,7 @@ namespace AsAboveSoBelow
 
             if (rising)
             {
-                while (start.y <= storey && end.y >= storey && end.y > start.y)
+                while (start.y <= storey && end.y > storey)
                 {
                     Vector3 meet = MeetPlane(end, start, storey);
                     IntVec3 cell = meet.ToIntVec3();
@@ -492,7 +525,16 @@ namespace AsAboveSoBelow
             {
                 pExactPosition.SetValue(shell, meet);
                 fLastPos.SetValue(shell, meet);
-                mImpactSomething.Invoke(shell, null);
+                Thing previousRoofStrike = strikingRoof;
+                strikingRoof = shell;
+                try
+                {
+                    mImpactSomething.Invoke(shell, null);
+                }
+                finally
+                {
+                    strikingRoof = previousRoofStrike;
+                }
                 return true;
             }
             if (roof != null)

@@ -1422,7 +1422,7 @@ namespace AsAboveSoBelow
                 bool guided = ABCEFlight.IsGuided(__instance);
                 bool physicalMortar = ABCEFlight.Armed && !guided && ABCEFlight.IsLocalMortar(verb, __instance.def);
                 if (physicalMortar)
-                    ABCEFlight.MarkMortar(__instance);
+                    ABCEFlight.MarkMortar(__instance, bandTo);
                 if (bandFrom == bandTo)
                     return;
                 if (!ABCEFlight.Armed || guided || (!physicalMortar
