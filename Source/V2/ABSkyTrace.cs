@@ -93,8 +93,8 @@ namespace AsAboveSoBelow
             if (!top)
             {
                 IntVec3 above = c + new IntVec3(0, 0, bands.Slot);
-                // Open air and a wall top stay non-surfaces even with a pawn on them; only a
-                // rooftop is held up by something standing on it.
+                // Open air and a wall top are never surfaces. A pod doesn't break a rooftop
+                // that has a pawn or building on it.
                 TerrainDef terrain = above.GetTerrain(map);
                 if (!ABBands.SeesThrough(terrain)
                     && (!ABBands.IsRooftop(terrain) || ABSkySync.RooftopOccupant(map, above) != null))

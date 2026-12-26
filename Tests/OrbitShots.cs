@@ -627,7 +627,12 @@ public abstract class OrbitShots : OrbitTiles
         if (Part("view")) foreach (var w in Views()) yield return w;
         if (Part("edges")) foreach (var w in Edges()) yield return w;
         if (Part("over")) foreach (var w in Over()) yield return w;
-        if (Orbit && Part("bottomless")) foreach (var w in Bottomless()) yield return w;
+        if (Orbit && Part("bottomless"))
+        {
+            // The parts before it leave decks and walls where this one needs open tiles.
+            ClearPlots();
+            foreach (var w in Bottomless()) yield return w;
+        }
         harmony.UnpatchAll(harmony.Id);
     }
 
@@ -690,7 +695,7 @@ public abstract class OrbitShots : OrbitTiles
             ("rock", 0, x => Build(ThingDefOf.Granite, x), true),
             ("bridges", 1, x => Grid.SetFoundation(x, Bridge), true),
             ("decks", 1, x => Grid.SetFoundation(x, TerrainDefOf.Substructure), true),
-            ("temporary landings", 1, x => Grid.SetTerrain(x, ABDefOf.AB_OrbitalLanding), true),
+            ("temporary bridges", 1, x => Grid.SetFoundation(x, ABDefOf.AB_TemporaryBridge ?? Bridge), true),
             ("fences", 0, x => Build(c.Def<ThingDef>("Fence"), x), false),
         };
         foreach (var (name, level, put, stops) in blocks)

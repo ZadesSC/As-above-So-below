@@ -54,8 +54,11 @@ internal static class ABRoofRemoval
     [HarmonyPatch(typeof(JobDriver_RemoveRoof), "DoEffect")]
     private static class CompletionPatch
     {
-        private static bool Prefix(JobDriver_RemoveRoof __instance)
+        private static bool Prefix(JobDriver_RemoveRoof __instance, out bool __state)
         {
+            // Vanilla also removes any roof this cuts off, which can have pawns above it.
+            __state = ABFalling.Deconstructing;
+            ABFalling.Deconstructing = true;
             if (Blocker(__instance.pawn.Map, __instance.job.targetA.Cell) is not string reason)
                 return true;
 
@@ -64,6 +67,11 @@ internal static class ABRoofRemoval
 
             __instance.EndJobWith(JobCondition.Incompletable);
             return false;
+        }
+
+        private static void Finalizer(bool __state)
+        {
+            ABFalling.Deconstructing = __state;
         }
     }
 }

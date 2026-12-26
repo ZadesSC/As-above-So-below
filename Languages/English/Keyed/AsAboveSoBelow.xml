@@ -24,6 +24,7 @@
 
   <AB_LinkNeedsApproach>Must have at least one open cell directly beside it (not diagonal) for pawns to step in from.</AB_LinkNeedsApproach>
   <AB_LandingBlocked>The landing on level {0} is blocked by {1}.</AB_LandingBlocked>
+  <AB_LandingNoGround>Nothing to land on at level {0}. Build a roof on level {1} below the landing first.</AB_LandingNoGround>
   <AB_LandingPairedLink>A link already lands here on level {0}. Place it one cell over.</AB_LandingPairedLink>
   <AB_LinkRotationUnpinned>Its far end could land facing the wrong way, because another mod changed how things are spawned. The log has the patch error.</AB_LinkRotationUnpinned>
   <AB_LinkNotConnectedPatch>{0} is not connected: {1}</AB_LinkNotConnectedPatch>

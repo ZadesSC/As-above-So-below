@@ -972,7 +972,7 @@ public class GravshipFloors : Rwtf.Scenario
             c.Check("walkable first landing " + delta, far.Position == end && far.Faction == Faction.OfPlayer
                 && origin.GetRoof(map) == (delta == 1 ? roof ?? RoofDefOf.RoofConstructed : roof)
                 && far.OccupiedRect().Cells.All(x => x.Walkable(map) && !x.Fogged(map))
-                && GenAdj.CellsAdjacentCardinal(far).All(x => x.GetTerrain(map) != ABDefOf.AB_OrbitalLanding));
+                && GenAdj.CellsAdjacentCardinal(far).All(x => x.GetTerrain(map) != ABDefOf.AB_TemporaryBridge));
             ABBandView.SetBand(map, band, false);
             float minZoom = Find.CameraDriver.config.sizeRange.min;
             Find.CameraDriver.config.sizeRange.min = 3;
@@ -1247,7 +1247,7 @@ public class GravshipFloors : Rwtf.Scenario
         {
             c.Check(label, source.Destroyed && far.Destroyed && origin.GetTerrain(map) == TerrainDefOf.OrbitalPlatform
                 && footprint.Cells.All(x => x.GetEdifice(map) == null && x.GetTerrain(map) ==
-                    (x == stranded ? ABDefOf.AB_OrbitalLanding : TerrainDefOf.Space)));
+                    (x == stranded ? ABDefOf.AB_TemporaryBridge : TerrainDefOf.Space)));
             CheckOccupant(c, map, label);
         }
 
@@ -1261,7 +1261,7 @@ public class GravshipFloors : Rwtf.Scenario
         source = (Building_ABStairs2)origin.GetEdifice(map);
         far = source.Counterparts.Single();
         foreach (var wait in Walk(c, pilot, start)) yield return wait;
-        c.Check("replacement owns full landing", footprint.Cells.All(x => x.GetTerrain(map) == ABDefOf.AB_OrbitalLanding));
+        c.Check("replacement owns full landing", footprint.Cells.All(x => x.GetTerrain(map) == ABDefOf.AB_TemporaryBridge));
         foreach (var wait in Walk(c, pilot, stranded)) yield return wait;
 
         far.Destroy(DestroyMode.Deconstruct);
@@ -1300,7 +1300,7 @@ public class GravshipFloors : Rwtf.Scenario
         var pilot = map.mapPawns.FreeColonistsSpawned.Single(p => p.thingIDNumber == pilotId);
         if (pilot.Position != stranded || !stranded.WalkableBy(map, pilot))
             throw new InvalidOperationException("Unsafe landing at " + stage);
-        c.Check(stage + " original pilot safe", !pilot.Dead && stranded.GetTerrain(map) == ABDefOf.AB_OrbitalLanding
+        c.Check(stage + " original pilot safe", !pilot.Dead && stranded.GetTerrain(map) == ABDefOf.AB_TemporaryBridge
             && pilot.pather.TryRecoverFromUnwalkablePosition() && pilot.Position == stranded);
     }
 

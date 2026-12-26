@@ -327,8 +327,8 @@ namespace AsAboveSoBelow
         }
     }
 
-    /// <summary>Deep-scanner finds go on the ground floor and the basement only. Rooftops,
-    /// wall tops and plateaus have the Heavy affordance the scanner asks for, so without this
+    /// <summary>Deep-scanner finds go on the ground floor and the basement only. Rooftops
+    /// and plateaus have the Heavy affordance the scanner asks for, so without this
     /// a lump could appear on a sky floor. Also applies to each cell of the lump.</summary>
     [HarmonyPatch(typeof(CompDeepScanner), "CanScatterAt")]
     internal static class Patch_CompDeepScanner_ABNoSkyLumps

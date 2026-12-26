@@ -211,7 +211,10 @@ namespace AsAboveSoBelow
                     MessageTypeDefOf.RejectInput, historical: false);
                 return false;
             }
-            List<int> targets = report.Bands;
+            // Nearest first: a stop turns the open tile above it into a wall top, which cancels a bridge planned
+            // there unless the temporary bridge is already in place.
+            int from = aBBandMap.BandOf(Position);
+            List<int> targets = report.Bands.OrderBy(band => Math.Abs(band - from)).ToList();
 
             // The far end must land in the rotation its landing was validated for. That is pinned inside
             // GenSpawn.Spawn (Patch_GenSpawn_ABLinkCancelsPlans); if another mod's patch kept the pin from
@@ -255,6 +258,8 @@ namespace AsAboveSoBelow
                     ABWormhole.Link(list2[k], list2[l]);
                 }
             }
+            // Listed by level.
+            counterparts.SortBy(end => aBBandMap.BandOf(end.Position));
             return list2.Count > 0;
         }
 
@@ -351,8 +356,9 @@ namespace AsAboveSoBelow
         internal static CellRect LandingApron(Map map, CellRect footprint, ThingDef connector) =>
             footprint.ClipInsideMap(map);
 
-        /// <summary>Makes the far end's footprint usable: digs out rock, gives an end above the
-        /// surface a roof to stand on, and unfogs. Rock dug out keeps its roof, as mining does.
+        /// <summary>Makes the far end's footprint usable: digs out rock, gives an upper end a roof
+        /// to stand on and a lower end over Space a temporary bridge, and unfogs. Rock dug out keeps
+        /// its roof, as mining does.
         ///
         /// TAKES THE FOOTPRINT, NOT THE CENTRE CELL. The original carved
         /// <c>CellRect.CenteredOn(center, 1)</c> - a fixed 3x3 around the building's
@@ -371,6 +377,8 @@ namespace AsAboveSoBelow
             ThingDef connector, CellRect nearFootprint)
         {
             bool sky = targetBand > bands.surfaceBand;
+            bool rising = targetBand > bands.BandOf(nearFootprint.CenterCell);
+            bool vacuum = ABOrbitRules.InVacuum(map);
             CellRect apron = LandingApron(map, footprint, connector);
             CellRect bandRect = bands.RectOfBand(targetBand);
             foreach (IntVec3 c in apron)
@@ -387,15 +395,10 @@ namespace AsAboveSoBelow
                     ABLinkLanding.Excavate(edifice, map, bands, bandRect, footprint, nearFootprint);
                 }
                 TerrainDef ground = map.terrainGrid.TerrainAt(c);
-                if (sky)
+                if (rising && (sky || vacuum && ABBands.SeesThrough(ground)))
                 {
-                    // §45: ROOF-BACKED. The platform above is a real constructed roof on
-                    // the origin apron below, not terrain magic - so the player's vanilla
-                    // remove-roof area below trims it, ABSkySync derives it, and it obeys
-                    // the same rules as every other rooftop. The stair def holdsRoof (via
-                    // DoorBase), and the apron is well inside the 6.9 support
-                    // range, so the apron roof can never collapse while the link stands.
-                    // Existing roofs (a natural roof above all) are never overwritten.
+                    // A real roof on the floor below, so vanilla's remove-roof area trims it. The link's
+                    // lower end holds it up. An existing roof is kept.
                     IntVec3 below = bands.Translate(c, targetBand - 1);
                     if (below.InBounds(map) && !bands.InGutter(below)
                         && map.roofGrid.RoofAt(below) == null)
@@ -407,14 +410,12 @@ namespace AsAboveSoBelow
                     TerrainDef top = map.terrainGrid.TerrainAt(c);
                     if (ABBands.SeesThrough(top))
                     {
-                        map.terrainGrid.SetTerrain(c, ABSkySync.Resolve(map, below, top, ABOrbitRules.InVacuum(map)));
+                        map.terrainGrid.SetTerrain(c, ABSkySync.Resolve(map, below, top, vacuum));
                     }
                 }
-                else if (ground == TerrainDefOf.Space || ground == ABDefOf.AB_WallTop)
+                else if (vacuum && ABBands.SeesThrough(ground))
                 {
-                    // Gravel would stay floating here, so this goes with the link. The wall top is over
-                    // a basement in orbit: the link's own near end holds one up.
-                    map.terrainGrid.SetTerrain(c, ABDefOf.AB_OrbitalLanding);
+                    map.terrainGrid.SetFoundation(c, ABDefOf.AB_TemporaryBridge);
                 }
                 else if (ground == ABDefOf.AB_OpenAir)
                 {

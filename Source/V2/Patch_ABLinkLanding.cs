@@ -73,7 +73,8 @@ namespace AsAboveSoBelow
                 }
             }
             int level = landing.BlockedCell.IsValid ? ABBands.LevelOf(map, landing.BlockedCell) : 0;
-            string message = "AB_LandingRevealed".Translate(built.label, level, landing.Blocker?.LabelShort ?? "?");
+            string message = landing.Reason == LandingBlock.NoGround ? landing.Message(map)
+                : (string)"AB_LandingRevealed".Translate(built.label, level, landing.Blocker?.LabelShort ?? "?");
             Refuse(__instance, map, message, landing.Blocker ?? __instance);
             return false;
         }

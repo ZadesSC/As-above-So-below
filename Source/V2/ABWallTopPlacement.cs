@@ -13,11 +13,9 @@ namespace AsAboveSoBelow
     /// reach CanPlaceBlueprintAt_NewTemp (the older CanPlaceBlueprintAt delegates to it), so
     /// this one postfix covers every vanilla route that creates player construction.
     ///
-    /// Only placement is refused. AB_WallTop keeps its Light, Medium and Heavy affordances
-    /// on purpose: vanilla's terrain-change recheck (TerrainGrid.DoTerrainChangedEffects)
-    /// cancels any blueprint or frame whose CanBuildOnTerrain fails, so removing them would
-    /// cancel existing orders and stocked frames when a roof over a wall is removed. Orders
-    /// and finishes made before a roof came off therefore stay and can still be finished.
+    /// AB_WallTop affords nothing, so vanilla already refuses most orders there, and cancels
+    /// existing ones when a roof is removed. This also stops buildings that need no terrain
+    /// support, such as wall attachments, and gives a reason that says what to do instead.
     ///
     /// The test reads the top layer only. A floor already lying on a wall top is its own
     /// walkable surface and is not exposed, so work on it is decided by vanilla's rules.
@@ -28,7 +26,7 @@ namespace AsAboveSoBelow
         public static void Postfix(BuildableDef entDef, IntVec3 center, Rot4 rot, Map map,
             ref AcceptanceReport __result)
         {
-            if (!__result.Accepted || map == null || entDef == null || ABDefOf.AB_WallTop == null)
+            if (map == null || entDef == null || ABDefOf.AB_WallTop == null)
             {
                 return;
             }

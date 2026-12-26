@@ -119,7 +119,7 @@ static class LateSupports
 public sealed class UpperFloorTerrain : Rwtf.Scenario
 {
     public override string Id => "aasb.upper-floor-terrain";
-    public override string Intent => "Wall tops keep raw support but refuse new orders from generation through repeated save and reload";
+    public override string Intent => "Wall tops support nothing and refuse new orders from generation through repeated save and reload";
     public override string[] SupportedGameVersions => new[] { "1.7" };
     public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2", "brrainz.harmony" };
     public override string[] RequiredCapabilities => new[] { "save-reload", "generated-map" };
@@ -155,8 +155,7 @@ public sealed class UpperFloorTerrain : Rwtf.Scenario
         ("Marble", 69, 381),
     };
 
-    // Raw terrain support. AB_WallTop keeps its affordances so existing orders survive a roof
-    // removal; AllowsWall is the separate placement answer, which refuses a bare wall top.
+    // SupportsWall is raw terrain support, AllowsWall the placement answer. A bare wall top refuses both.
     static bool SupportsWall(Map m, IntVec3 p) =>
         GenConstruct.CanBuildOnTerrain(ThingDefOf.Wall, p, m, Rot4.North, stuffDef: ThingDefOf.Steel);
 
@@ -220,12 +219,10 @@ public sealed class UpperFloorTerrain : Rwtf.Scenario
             rows.Add(row);
             if (build) supported++;
             if (place) placeable++;
-            // A holder's wall top keeps raw support, but no new order may be placed on it, and
-            // open air refuses both. Placement is therefore refused on every checked cell.
             if (edifice?.def.defName != expected || (edifice?.def.holdsRoof == true) != holder ||
                 below.Roofed(m) || terrain != (holder ? ABDefOf.AB_WallTop : ABDefOf.AB_OpenAir) ||
                 !ABBands.SeesThrough(terrain) || m.terrainGrid.UnderTerrainAt(p) != null ||
-                build != holder || place || walk || plant)
+                build || place || walk || plant)
                 errors[p] = row;
         }
 
@@ -234,8 +231,8 @@ public sealed class UpperFloorTerrain : Rwtf.Scenario
         {
             foreach (var (def, x, z) in pinned)
                 Check(new IntVec3(x, 0, z), def);
-            Observe(stage + " pinned wall terrain keeps support and refuses placement",
-                supported == pinned.Length && placeable == 0, new { supported, placeable });
+            Observe(stage + " pinned wall terrain refuses support and placement",
+                supported == 0 && placeable == 0, new { supported, placeable });
         }
         if (mode == "late")
         {
@@ -277,7 +274,9 @@ public sealed class UpperFloorTerrain : Rwtf.Scenario
         File.WriteAllLines(Path.Combine(c.Output, stage + ".tsv"), rows);
         File.WriteAllLines(Path.Combine(c.Output, stage + ".holders"), found);
         Observe(stage + " support, terrain, placement, pathing and vegetation",
-            errors.Count == 0 && empty > 0 && holders == (mode == "plain" ? 60 : pinned.Length + (mode == "late" ? 21 : 0)),
+            // Live leaves one wall of its own unroofed.
+            errors.Count == 0 && empty > 0 && holders == (mode == "plain" ? 60
+                : pinned.Length + (mode == "late" ? 21 : 0) + (structures.Count > 0 ? 1 : 0)),
             new { holders, empty, supported, placeable, errors = errors.Count, samples = errors.Values.Take(6).ToArray() });
     }
 
@@ -307,16 +306,13 @@ public sealed class UpperFloorTerrain : Rwtf.Scenario
             return thing;
         }
 
-        // A bare wall top supports existing work but accepts no new order. Every other
-        // supporting surface here (real roof, thin rock, mountain top) accepts both.
         void Expect(IntVec3 p, string name, bool support, bool walk)
         {
             var u = Up(p);
             bool build = SupportsWall(m, u), place = AllowsWall(m, u), path = u.Walkable(m);
-            bool allowed = support && name != "AB_WallTop";
             c.Check("live " + p + " gives " + name,
-                u.GetTerrain(m).defName == name && build == support && place == allowed && path == walk,
-                new { actual = Layers(m, u), build, place, allowed, path });
+                u.GetTerrain(m).defName == name && build == support && place == support && path == walk,
+                new { actual = Layers(m, u), build, place, path });
         }
 
         Expect(left, "AB_OpenAir", false, false);
@@ -324,7 +320,7 @@ public sealed class UpperFloorTerrain : Rwtf.Scenario
         {
             var thing = Add(left, name);
             c.Check(name + " is an unroofed holder", thing.def.holdsRoof && !left.Roofed(m));
-            Expect(left, "AB_WallTop", true, false);
+            Expect(left, "AB_WallTop", false, false);
             thing.DeSpawn();
             Expect(left, "AB_OpenAir", false, false);
         }
@@ -347,13 +343,13 @@ public sealed class UpperFloorTerrain : Rwtf.Scenario
         finally { field.SetValue(ABGuard.RoofSync, wasOn); }
 
         structures[left] = Add(left, "Wall").thingIDNumber;
-        Expect(left, "AB_WallTop", true, false);
+        Expect(left, "AB_WallTop", false, false);
         // Direct compatibility setups below: the plank and the stacked wall are written
         // straight to the grids, not ordered, so they do not go through placement.
         m.roofGrid.SetRoof(left, RoofDefOf.RoofConstructed);
         Expect(left, "AB_RoofSurface", true, true);
         m.roofGrid.SetRoof(left, null);
-        Expect(left, "AB_WallTop", true, false);
+        Expect(left, "AB_WallTop", false, false);
         m.terrainGrid.SetTerrain(Up(left), TerrainDefOf.WoodPlankFloor);
         void Plank(TerrainDef under) => c.Check("laid plank over " + under.defName,
             Up(left).GetTerrain(m) == TerrainDefOf.WoodPlankFloor && m.terrainGrid.UnderTerrainAt(Up(left)) == under);
@@ -361,7 +357,7 @@ public sealed class UpperFloorTerrain : Rwtf.Scenario
         m.roofGrid.SetRoof(left, RoofDefOf.RoofConstructed);
         Plank(ABDefOf.AB_RoofSurface);
         m.roofGrid.SetRoof(left, null);
-        Plank(ABDefOf.AB_WallTop);
+        Expect(left, "AB_WallTop", false, false);
 
         structures[center] = Add(center, "Column").thingIDNumber;
         structures[Up(center)] = Add(Up(center), "Wall").thingIDNumber;
@@ -376,7 +372,7 @@ public sealed class UpperFloorTerrain : Rwtf.Scenario
         Add(right, "Slate");
         Expect(right, "AB_ThinRockRooftop_Granite", true, true);
         m.roofGrid.SetRoof(right, null);
-        Expect(right, "AB_WallTop", true, false);
+        Expect(right, "AB_WallTop", false, false);
         m.roofGrid.SetRoof(right, RoofDefOf.RoofRockThin);
         Expect(right, "AB_ThinRockRooftop_Slate", true, true);
         var back = center + new IntVec3(0, 0, 3);

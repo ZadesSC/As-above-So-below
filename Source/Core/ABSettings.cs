@@ -216,14 +216,15 @@ namespace AsAboveSoBelow
             Scribe_Values.Look(ref pathHeuristic, "pathHeuristic", 1f);
             Scribe_Values.Look(ref upperLevels, "upperLevels", 1);
             Scribe_Values.Look(ref lowerLevels, "lowerLevels", 1);
+            // Mark new writes so a later surface-only choice survives reload.
+            bool migrated = true;
+            Scribe_Values.Look(ref migrated, "floorDefaultsMigrated", false);
             Scribe_Values.Look(ref allowMoreFloors, "allowMoreFloors", false);
             Scribe_Values.Look(ref askFloors, "askFloors", false);
             if (Scribe.mode == LoadSaveMode.LoadingVars)
             {
-                bool legacyEnabled = true;
-                Scribe_Values.Look(ref legacyEnabled, "multiLevel", true);
-                if (!legacyEnabled)
-                    upperLevels = lowerLevels = 0;
+                if (!migrated && upperLevels == 0 && lowerLevels == 0)
+                    upperLevels = lowerLevels = 1;
 
                 // Orbit can change the upper count independently of the saved ground basements.
                 // Apply the shared limit when deriving the active plan.

@@ -46,22 +46,15 @@ namespace AsAboveSoBelow
             return grid.FoundationAt(c) != null ? grid.BaseTerrainAt(c) : DerivedLayerAt(grid, c);
         }
 
+        /// <summary>True while vanilla destroys a roof. A floor lost that way is destroyed,
+        /// so it leaves no materials.</summary>
+        internal static bool Collapsing;
+
         /// <summary>
-        /// Write the derived terrain, preserving or clearing a player floor as appropriate.
+        /// Write the derived terrain. A finish stays while the cell is still a surface: one kind of
+        /// rooftop becoming another. It goes with a rooftop that opens or becomes a bare wall top.
         ///
-        /// TWO CASES, AND THE DIFFERENCE MATTERS TO THE PLAYER'S STOCKPILE:
-        ///  - the surface still exists, only its KIND changed (rooftop becomes wall top, say):
-        ///    the floor is still standing on something, so swap the layer underneath it and
-        ///    leave their work alone;
-        ///  - the surface is DISSOLVING to open air: a floor cannot hang in the void, so it
-        ///    goes too. `RemoveTopLayer` with leavings is used rather than letting SetTerrain
-        ///    silently wipe it, because vanilla's own Remove Floor refunds materials and a
-        ///    floor that vanishes because a roof was deconstructed two levels down should not
-        ///    be a worse deal than one the player removed by hand.
-        ///
-        /// ⚠ ORDER IS LOAD-BEARING. `SetTerrain` with a non-layerable terrain nulls the under
-        /// grid outright, so calling it FIRST would destroy the floor with no leavings and no
-        /// trace. Strip, then write.
+        /// Take the finish up before SetTerrain, which would clear it without leavings.
         ///
         /// A foundation holds up itself and its finish, so there only the layer beneath changes.
         /// </summary>
@@ -81,14 +74,17 @@ namespace AsAboveSoBelow
                     return;
                 }
             }
-            if (grid.UnderTerrainAt(target) != null)
+            TerrainDef under = grid.UnderTerrainAt(target);
+            if (under != null)
             {
-                if (foundation || !ABBands.PassesThrough(want))
+                bool supportLost = ABBands.PassesThrough(want)
+                    || (want == ABDefOf.AB_WallTop && ABBands.IsRooftop(under));
+                if (foundation || !supportLost)
                 {
                     grid.SetUnderTerrain(target, want);
                     return;
                 }
-                grid.RemoveTopLayer(target, doLeavings: true);
+                grid.RemoveTopLayer(target, doLeavings: !Collapsing);
             }
             grid.SetTerrain(target, want);
         }
@@ -116,8 +112,7 @@ namespace AsAboveSoBelow
         // neighbour is usable; the pawn simply has
         // nowhere to step. Walling yourself in is a thing RimWorld lets you do, and a
         // predictable rule the player can see and undo beats an invisible one that quietly
-        // refuses. SyncAbove still refuses to dissolve ground out from under a pawn or
-        // building that is standing on it right now, which is the case that actually matters.
+        // refuses. Colonists still won't remove a roof under a pawn or building (ABRoofRemoval).
 
         /// <summary>
         /// The map whose saved things are being respawned right now (Map.FinalizeLoading),
@@ -250,6 +245,7 @@ namespace AsAboveSoBelow
             {
                 case SyncStep.Write:
                     WriteDerived(map, target, want);
+                    ABFalling.Settle(map, target);
                     break;
                 case SyncStep.Retry:
                     ABPlannedLandings.Of(map)?.RetrySync(target);
@@ -324,7 +320,12 @@ namespace AsAboveSoBelow
             // may change, and a roofed cell may gain ground, but neither loses any. A link footprint
             // is left alone.
             bool roofed = map.roofGrid.RoofAt(target) != null;
+            // A frame is an order, not a building: when its ground goes, vanilla cancels it.
             Building edifice = foundation ? null : target.GetEdifice(map);
+            if (edifice is Frame)
+            {
+                edifice = null;
+            }
             if (roofed || edifice != null)
             {
                 if (!(edifice is Building_ABStairs2)
@@ -343,25 +344,21 @@ namespace AsAboveSoBelow
                 return SyncStep.Keep;
             }
 
-            // Ground is never dissolved out from under a standing pawn or building (§45), nor turned
-            // into an impassable wall top under a pawn. It changes once the cell is empty.
-            if (!foundation && (ABBands.PassesThrough(want)
-                ? RooftopOccupant(map, target) != null
-                : want == ABDefOf.AB_WallTop && ABBands.IsRooftop(current) && grid.UnderTerrainAt(target) == null
-                    && target.GetFirstPawn(map) != null))
+            // Ground is never dissolved out from under a building. Pawns fall or are moved off, and hold
+            // the cell only when there is nowhere for them to go.
+            bool opens = ABBands.PassesThrough(want);
+            if (!foundation && (opens || (want == ABDefOf.AB_WallTop && ABBands.IsRooftop(current)))
+                && (target.GetThingList(map).Exists(t => t.def.category == ThingCategory.Building && !t.def.IsFrame)
+                    || !ABFalling.CanClear(map, target, opens)))
             {
-                why = "a pawn or building stands on the target (retried until it has gone)";
+                why = "a building, or a pawn with nowhere to go, is on the target (retried until it has gone)";
                 return SyncStep.Retry;
             }
             why = "follows the floor below";
             return SyncStep.Write;
         }
 
-        /// <summary>Anything standing on the sky cell that dissolving to open air would
-        /// betray: pawns (they would be left on an impassable void) and buildings. Items do
-        /// not block: a stack on open air is odd but haulable, and blocking on items would
-        /// let one forgotten chunk pin a platform forever. Runs only on the solid -> open-air transition, never on the common
-        /// load path.</summary>
+        /// <summary>A pawn, building or building frame on an upper cell. Items don't count.</summary>
         internal static Thing RooftopOccupant(Map map, IntVec3 target)
         {
             System.Collections.Generic.List<Thing> things =
@@ -527,11 +524,46 @@ namespace AsAboveSoBelow
         }
     }
 
-    /// <summary>Taking up a floor laid straight on Space, by hand or by damage, bares a tile that
-    /// sync left alone while the floor covered it.</summary>
-    [HarmonyPatch(typeof(TerrainGrid), nameof(TerrainGrid.RemoveTopLayer))]
+    /// <summary>Where vanilla destroys roofs: the step of a collapse that takes the roof away, and a
+    /// tornado, which also removes the roofs it cuts off without a collapse.</summary>
+    [HarmonyPatch]
+    public static class Patch_RoofsDestroyed_ABCollapsing
+    {
+        private static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(RoofCollapserImmediate), "DropRoofInCellPhaseTwo");
+            yield return AccessTools.Method(typeof(Tornado), "DestroyRoofs");
+        }
+
+        private static void Prefix(out bool __state)
+        {
+            __state = ABSkySync.Collapsing;
+            ABSkySync.Collapsing = true;
+        }
+
+        private static void Finalizer(bool __state)
+        {
+            ABSkySync.Collapsing = __state;
+        }
+    }
+
+    /// <summary>Taking up a floor or foundation, by hand or by damage, can bare a tile that sync left
+    /// alone while it was covered, and takes the ground from under the pawns on it.</summary>
+    [HarmonyPatch]
     public static class Patch_TerrainGrid_ABSyncBared
     {
+        private static System.Collections.Generic.IEnumerable<System.Reflection.MethodBase> TargetMethods()
+        {
+            yield return AccessTools.Method(typeof(TerrainGrid), nameof(TerrainGrid.RemoveTopLayer));
+            yield return AccessTools.Method(typeof(TerrainGrid), nameof(TerrainGrid.RemoveFoundation));
+        }
+
+        private static void Prefix(bool doLeavings, out bool __state)
+        {
+            __state = ABFalling.Deconstructing;
+            ABFalling.Deconstructing = doLeavings;
+        }
+
         private static void Postfix(TerrainGrid __instance, Map ___map, IntVec3 c)
         {
             try
@@ -541,11 +573,17 @@ namespace AsAboveSoBelow
                 {
                     ABSkySync.SyncCell(___map, c);
                 }
+                ABFalling.Settle(___map, c);
             }
             catch (Exception e)
             {
                 ABGuard.Disable(ABGuard.RoofSync, e, "V2 sky floor removal sync");
             }
+        }
+
+        private static void Finalizer(bool __state)
+        {
+            ABFalling.Deconstructing = __state;
         }
     }
 
@@ -658,14 +696,9 @@ namespace AsAboveSoBelow
     /// assumption that you are bridging over water or a chasm and there is nothing worth
     /// remembering underneath.
     ///
-    /// ⚠ AB_WallTop IS IMPASSABLE AND STILL AFFORDS CONSTRUCTION, which is exactly the
-    /// combination vanilla never has to consider. New orders on a bare wall top are refused
-    /// at placement (Patch_GenConstruct_ABWallTopPlacement), but an order or frame placed on
-    /// a real roof can still be finished after that roof is removed over its wall. Finish a
-    /// floor there and the wall top silently became Sand in the under grid; the derive pipeline
-    /// then read Sand, concluded the cell was not its business, and froze that column for
-    /// good - the same permanent-freeze failure as the rooftop case, arriving by a different
-    /// route. Restoring the layer afterwards is the whole fix.
+    /// AB_WallTop is impassable, so a floor written straight onto one would leave Sand in the
+    /// under grid, and sync would no longer treat the cell as its own. Players can't order such
+    /// a floor (Patch_GenConstruct_ABWallTopPlacement); this covers code that sets terrain itself.
     ///
     /// AB_OpenAir is impassable too and is deliberately NOT restored: a floor over open air
     /// is the thing this mod refuses to have, and letting the sand-bridge behaviour stand

@@ -272,8 +272,8 @@ public sealed class RoofCase : Rwtf.Scenario
             support.GetEdifice(map) != null && IsThin(grid.TerrainAt(supportedUpper)));
         grid.SetTerrain(supportedUpper, finish);
         map.roofGrid.SetRoof(support, null);
-        c.Check("wall top retains the finish after roof removal",
-            grid.TerrainAt(supportedUpper) == finish && grid.UnderTerrainAt(supportedUpper) == wallTop);
+        c.Check("the finish goes with the roof and leaves a bare wall top",
+            grid.TerrainAt(supportedUpper) == wallTop && grid.UnderTerrainAt(supportedUpper) == null);
 
         var constructed = Cell(5);
         var upper = constructed + LevelOffset;

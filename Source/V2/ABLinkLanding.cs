@@ -33,6 +33,10 @@ namespace AsAboveSoBelow
         OutOfBand,
         /// <summary>Another link's planned landing (<see cref="PlannedLanding"/>) is here.</summary>
         Planned,
+
+        /// <summary>A link going down would land on an open tile or a wall top. Not in orbit, where it
+        /// gets a temporary bridge.</summary>
+        NoGround,
     }
 
     /// <summary>The result of <see cref="ABLinkLanding.Check"/>.</summary>
@@ -114,6 +118,8 @@ namespace AsAboveSoBelow
                     return (NoLevelAbove ? "AB_NoLevelAbove" : "AB_NoLevelBelow").Translate();
                 case LandingBlock.Planned:
                     return (Blocker as PlannedLanding)?.Describe() ?? "AB_LandingBlocked".Translate(level, label);
+                case LandingBlock.NoGround:
+                    return "AB_LandingNoGround".Translate(level, level - 1);
                 case LandingBlock.OutOfBand:
                     return "AB_LandingOutOfBand".Translate(level);
                 default:
@@ -133,7 +139,7 @@ namespace AsAboveSoBelow
     /// unpaired end of exactly the right link), leave it (items, pawns, plants, filth, conduits)
     /// or BLOCK.
     ///
-    /// A floor or foundation planned over Space blocks as well: the landing would replace the Space it needs.
+    /// A floor or foundation planned where the landing would leave nothing to build it on blocks as well.
     /// Candidates for blocking are exactly the things vanilla's own spawn would wipe
     /// (<see cref="GenSpawn.SpawningWipes"/>), so modded edifices are covered with no list. Steam
     /// geysers are not edifices and are never wiped, but a link over one wastes it, so they block
@@ -407,7 +413,10 @@ namespace AsAboveSoBelow
                     Building_ABStairs2 matchingEnd = null;
                     LandingBlock cellReason = LandingBlock.None;
                     Thing blocker = null;
-                    bool space = map.terrainGrid.TerrainAt(c) == TerrainDefOf.Space;
+                    TerrainDef ground = map.terrainGrid.TerrainAt(c);
+                    bool open = band < bands.BandOf(origin) && ABBands.SeesThrough(ground);
+                    bool vacuum = ABOrbitRules.InVacuum(map);
+                    bool bridged = open && vacuum || ground == ABDefOf.AB_TemporaryBridge;
                     List<Thing> things = c.GetThingList(map);
                     for (int i = 0; i < things.Count; i++)
                     {
@@ -422,8 +431,13 @@ namespace AsAboveSoBelow
                             matchingEnd = adopt;
                             continue;
                         }
-                        // A bridge planned here needs the Space the landing replaces, and vanilla would cancel it.
-                        if (space && why == LandingBlock.None && t.def.entityDefToBuild is TerrainDef)
+                        // Vanilla cancels a plan the landing's new terrain can't take: a temporary bridge takes bridges
+                        // and what needs no ground, a rooftop no bridges. A bridge must also be able to hold the link.
+                        if (why == LandingBlock.None && t.def.entityDefToBuild is BuildableDef plan
+                            && (bridged ? plan.terrainAffordanceNeeded != null
+                                    && !ABDefOf.AB_TemporaryBridge.affordances.Contains(plan.terrainAffordanceNeeded)
+                                    || plan is TerrainDef floor && !floor.affordances.Contains(cpDef.terrainAffordanceNeeded)
+                                : plan is TerrainDef && ground == TerrainDefOf.Space))
                             why = LandingBlock.Protected;
                         if (why != LandingBlock.None && cellReason == LandingBlock.None)
                         {
@@ -431,6 +445,8 @@ namespace AsAboveSoBelow
                             blocker = t;
                         }
                     }
+                    if (cellReason == LandingBlock.None && open && !vacuum)
+                        cellReason = LandingBlock.NoGround;
                     if (matchingEnd != null && (collectAll || cellReason == LandingBlock.None))
                         report.Adopt[band] = matchingEnd;
                     if (cellReason == LandingBlock.None)
