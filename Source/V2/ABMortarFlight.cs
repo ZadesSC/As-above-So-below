@@ -73,16 +73,6 @@ internal static class ABMortarFlight
         return true;
     }
 
-    private static int TargetBand(Projectile shell, Flight flight)
-    {
-        if (flight.targetBand >= 0)
-        {
-            return flight.targetBand;
-        }
-        // Older saves recorded the source band only.
-        return shell.usedTarget.IsValid ? ABBands.CompOf(shell.Map).BandOf(shell.usedTarget.Cell) : -1;
-    }
-
     internal static void Clear(Projectile shell)
     {
         if (shell.def.projectile.flyOverhead)
@@ -149,7 +139,7 @@ internal static class ABMortarFlight
         target = -1;
         if (!TryGetFlight(shell, out Flight flight))
             return false;
-        target = TargetBand(shell, flight);
+        target = flight.targetBand;
         return true;
     }
 

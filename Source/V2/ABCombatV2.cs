@@ -913,7 +913,7 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// Cross-band vanilla mortars launch at the muzzle, fly across the highest band and
+    /// Vanilla mortars launch at the muzzle, fly across the highest band and
     /// descend in their scattered landing column. Other overhead verbs launch in the
     /// muzzle's column on the target band. Direct fire follows the solved floor crossings.
     /// </summary>
