@@ -135,7 +135,7 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
         return true;
     }
 
-    private static Building_TurretGun PlaceMortar(Context c, int x, int band, string defName = "Turret_Mortar")
+    internal static Building_TurretGun PlaceMortar(Context c, int x, int band, string defName = "Turret_Mortar")
     {
         for (int b = 0; b < 4; b++)
         {
@@ -152,7 +152,7 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
         return mortar;
     }
 
-    private static void Clear(Context c, IntVec3 cell, TerrainDef terrain)
+    internal static void Clear(Context c, IntVec3 cell, TerrainDef terrain)
     {
         foreach (Thing thing in cell.GetThingList(c.Map).Where(t => t is not Pawn).ToArray())
         {
@@ -347,7 +347,7 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
             shell.Destroy();
     }
 
-    private static Thing SpawnStructure(Context c, string defName, IntVec3 cell) =>
+    internal static Thing SpawnStructure(Context c, string defName, IntVec3 cell) =>
         GenSpawn.Spawn(ThingMaker.MakeThing(c.Def<ThingDef>(defName), ThingDefOf.Steel), cell, c.Map);
 
     public override void Assert(Context c)
