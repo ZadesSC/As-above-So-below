@@ -177,6 +177,28 @@ internal static class ABGravshipTransport
 
     private static readonly ConditionalWeakTable<GravshipCapturer, StackImage> Pending = new();
 
+    [HarmonyPatch]
+    private static class FleetReadableCapture
+    {
+        private static bool Prepare()
+        {
+            if (ModLister.GetActiveModWithIdentifier("asunib.GravshipFleet", ignorePostfix: true) == null)
+                return false;
+            if (TargetMethod() != null) return true;
+            Log.Warning(ABLog.Tag + " Could not find Gravship Fleet's CapturePipeline.Route. "
+                + "Multi-deck takeoff images may be unreadable.");
+            return false;
+        }
+
+        private static MethodBase TargetMethod() =>
+            AccessTools.TypeByName("GravshipFleet.CapturePipeline")?.GetMethod("Route",
+                BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(GravshipCapturer) }, null);
+
+        // Leave vanilla's camera callback intact when Overlay needs CPU-readable pixels.
+        private static bool Prefix(GravshipCapturer __0) =>
+            __0 == null || !Pending.TryGetValue(__0, out _);
+    }
+
     private sealed class StackImage
     {
         private readonly CellRect bounds, padded;
