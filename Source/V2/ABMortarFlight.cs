@@ -123,7 +123,8 @@ internal static class ABMortarFlight
     [HarmonyPatch(typeof(CompProjectileInterceptor), nameof(CompProjectileInterceptor.CheckIntercept))]
     private static class InterceptOnRelatedBand
     {
-        private static bool Prefix(CompProjectileInterceptor __instance, Projectile projectile, ref bool __result)
+        private static bool Prefix(CompProjectileInterceptor __instance, Projectile projectile,
+            ref Vector3 lastExactPos, ref Vector3 newExactPos, ref bool __result)
         {
             if (!TryGetFlight(projectile, out Flight flight))
             {
@@ -132,12 +133,22 @@ internal static class ABMortarFlight
 
             ABBandMap bands = ABBands.CompOf(projectile.Map);
             int band = bands.BandOf(__instance.parent.Position);
-            if (band == bands.bandCount - 1 || band == TargetBand(projectile, flight))
+            int flightBand = bands.bandCount - 1;
+            if (band == flightBand)
             {
                 return true;
             }
-            __result = false;
-            return false;
+            if (band != TargetBand(projectile, flight))
+            {
+                __result = false;
+                return false;
+            }
+
+            // Compare both endpoints in the shield's coordinates for vanilla's boundary check and effects.
+            float offset = (band - flightBand) * bands.Slot;
+            lastExactPos.z += offset;
+            newExactPos.z += offset;
+            return true;
         }
     }
 
