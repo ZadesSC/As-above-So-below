@@ -78,6 +78,12 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
     private IntVec3 reloadLanding;
     private IntVec3 reloadPosition;
     private int reloadTicks;
+    private static MortarFlightScenario reloadObserver;
+    private Harmony reloadHooks;
+    private Projectile finalizedShell;
+    private IntVec3 finalizedPosition;
+    private int finalizedTicks;
+    private int nativeTicks;
 
     private enum Surface { Floor, Mountain, Wall, WallTop, OccupiedRooftop }
 
@@ -315,12 +321,18 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
     {
         var shell = CrossLevelFireShow.Projectiles(c.Map).OfType<Projectile>()
             .SingleOrDefault(p => p.GetUniqueLoadID() == airborne.GetUniqueLoadID());
-        c.Check("airborne shell reloads with the same identity and remaining clock",
-            shell != null && !ReferenceEquals(shell, airborne)
-            && shell.Position == reloadPosition && (int)Countdown.GetValue(shell) == reloadTicks);
+        RemoveReloadHooks();
+        c.Check("airborne shell reloads with the same identity, position and clock before the load tick",
+            shell != null && ReferenceEquals(shell, finalizedShell) && !ReferenceEquals(shell, airborne)
+            && finalizedPosition == reloadPosition && finalizedTicks == reloadTicks,
+            new { id = shell?.GetUniqueLoadID(), finalizedTicks, reloadTicks,
+                finalizedPosition = finalizedPosition.ToString(), reloadPosition = reloadPosition.ToString() });
         if (shell == null)
             return;
 
+        int callbackTicks = (int)Countdown.GetValue(shell);
+        c.Check("callback clock matches the observed native flight steps",
+            callbackTicks == reloadTicks - nativeTicks, new { callbackTicks, reloadTicks, nativeTicks });
         CheckTargetView(c, shell, "after reload");
         int elapsed = 0;
         while (shell.Spawned && elapsed < 240)
@@ -329,8 +341,8 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
             elapsed++;
         }
         c.Check("reloaded shell reaches the scattered target floor on the remaining clock",
-            !shell.Spawned && elapsed == reloadTicks && shell.Position == reloadLanding,
-            new { elapsed, expectedTicks = reloadTicks, landing = shell.Position.ToString(), expected = reloadLanding.ToString() });
+            !shell.Spawned && nativeTicks + elapsed == reloadTicks && shell.Position == reloadLanding,
+            new { elapsed, nativeTicks, expectedTicks = reloadTicks, landing = shell.Position.ToString(), expected = reloadLanding.ToString() });
         if (shell.Spawned)
             shell.Destroy();
     }
@@ -338,5 +350,46 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
     private static Thing SpawnStructure(Context c, string defName, IntVec3 cell) =>
         GenSpawn.Spawn(ThingMaker.MakeThing(c.Def<ThingDef>(defName), ThingDefOf.Steel), cell, c.Map);
 
-    public override void Assert(Context c) => c.Check("all mortar flights exercised", done);
+    public override void Assert(Context c)
+    {
+        c.Check("all mortar flights exercised", done);
+        if (!done)
+            return;
+
+        reloadObserver = this;
+        reloadHooks = new Harmony("aasb.test.mortar-flight.reload");
+        reloadHooks.Patch(AccessTools.Method(typeof(Game), nameof(Game.FinalizeInit)),
+            postfix: new HarmonyMethod(typeof(MortarFlightScenario), nameof(CaptureLoadedShell)));
+        reloadHooks.Patch(Step,
+            postfix: new HarmonyMethod(typeof(MortarFlightScenario), nameof(RecordNativeStep)));
+    }
+
+    private static void CaptureLoadedShell(Game __instance)
+    {
+        var observer = reloadObserver;
+        var shell = __instance.Maps.SelectMany(CrossLevelFireShow.Projectiles).OfType<Projectile>()
+            .SingleOrDefault(p => p.GetUniqueLoadID() == observer.airborne.GetUniqueLoadID());
+        observer.finalizedShell = shell;
+        if (shell == null)
+            return;
+
+        observer.finalizedPosition = shell.Position;
+        observer.finalizedTicks = (int)Countdown.GetValue(shell);
+    }
+
+    private static void RecordNativeStep(Projectile __instance, int delta)
+    {
+        var observer = reloadObserver;
+        if (ReferenceEquals(__instance, observer.finalizedShell))
+            observer.nativeTicks += delta;
+    }
+
+    private void RemoveReloadHooks()
+    {
+        reloadHooks?.UnpatchAll(reloadHooks.Id);
+        reloadHooks = null;
+        reloadObserver = null;
+    }
+
+    public override void Teardown(Context c) => RemoveReloadHooks();
 }
