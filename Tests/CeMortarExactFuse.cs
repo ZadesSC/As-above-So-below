@@ -17,6 +17,7 @@ public class CeMortarExactFuse : Rwtf.Scenario
     private static readonly Type Fuse = AccessTools.TypeByName("CombatExtended.ProjectileCE_HeightFuse");
     private static readonly PropertyInfo Exact = AccessTools.Property(Projectile, "ExactPosition");
     private static readonly FieldInfo Last = AccessTools.Field(Projectile, "LastPos");
+    private static readonly FieldInfo FlightTicks = AccessTools.Field(Projectile, "FlightTicks");
     private static readonly MethodInfo StrikingRoof = AccessTools.Method(
         AccessTools.TypeByName("AsAboveSoBelow.ABCEFlight"), "IsStrikingRoof");
     private static CeMortarExactFuse active;
@@ -28,6 +29,7 @@ public class CeMortarExactFuse : Rwtf.Scenario
     private int launchTick;
     private int burstCalls;
     private int impactCalls;
+    private int burstAge;
     private Vector3 beforeStep;
     private Vector3 burstStart;
     private Vector3 burstEnd;
@@ -37,6 +39,9 @@ public class CeMortarExactFuse : Rwtf.Scenario
     private bool fullAtBurst;
     private int contactTick = -1;
     private CellRect roofCells;
+    private ThingDef wallDef;
+    private TerrainDef concrete;
+    private bool roofLayoutReady;
 
     protected virtual string Surface => "open";
     private int BandCount => Surface == "thin" ? 4 : 5;
@@ -69,6 +74,11 @@ public class CeMortarExactFuse : Rwtf.Scenario
     public override void Setup(Context c)
     {
         map = c.Map;
+        if (Surface == "solid")
+        {
+            wallDef = c.Def<ThingDef>("Wall");
+            concrete = c.Def<TerrainDef>("Concrete");
+        }
         var sand = c.Def<TerrainDef>("Sand");
         var air = c.Def<TerrainDef>("AB_OpenAir");
         for (int band = 0; band < BandCount; band++)
@@ -105,6 +115,7 @@ public class CeMortarExactFuse : Rwtf.Scenario
             typeof(float), typeof(Thing), typeof(float)
         });
         probe.Patch(launch, prefix: Hook(nameof(SetLaunchAngle)));
+        probe.Patch(AccessTools.DeclaredMethod(Fuse, "Tick"), prefix: Hook(nameof(PrepareContact)));
         probe.Patch(AccessTools.DeclaredMethod(Fuse, "HeightFuseAirBurst"), prefix: Hook(nameof(ObserveBurst)));
         probe.Patch(AccessTools.DeclaredMethod(Projectile, "Impact", new[] { typeof(Thing) }),
             prefix: Hook(nameof(ObserveImpact)));
@@ -147,44 +158,21 @@ public class CeMortarExactFuse : Rwtf.Scenario
 
         int tick = Find.TickManager.TicksGame;
         if (shell.Spawned)
-        {
-            if (tick - launchTick == 340)
-            {
-                beforeStep = Position(shell);
-                if (Surface != "open")
-                {
-                    IntVec3 column = beforeStep.ToIntVec3();
-                    column.z = column.z % Slot + 3 * Slot;
-                    roofCells = CellRect.CenteredOn(column, 1);
-                    foreach (IntVec3 cell in roofCells)
-                    {
-                        if (Surface == "solid")
-                        {
-                            map.terrainGrid.SetTerrain(cell, c.Def<TerrainDef>("Concrete"));
-                            ThingDef wall = c.Def<ThingDef>("Wall");
-                            GenSpawn.Spawn(ThingMaker.MakeThing(wall, GenStuff.DefaultStuffFor(wall)), cell, map);
-                        }
-                        map.roofGrid.SetRoof(cell, RoofDefOf.RoofConstructed);
-                    }
-                    c.Check("fixture has the requested roof and occupancy before contact",
-                        column.GetRoof(map) == RoofDefOf.RoofConstructed
-                        && (column.GetEdifice(map)?.def.Fillage == FillCategory.Full) == (Surface == "solid"));
-                }
-            }
             return tick - launchTick > 400;
-        }
 
         if (contactTick < 0)
         {
             contactTick = tick;
+            if (Surface != "open")
+                c.Check("fixture has the requested roof and occupancy before contact", roofLayoutReady);
             c.Check("descending fuse sees the exact band-3 plane",
-                tick - launchTick == 341 && beforeStep.y == (BandCount == 5 ? 0.440f : 2.440f)
+                burstAge == 341 && beforeStep.y == (BandCount == 5 ? 0.440f : 2.440f)
                 && burstCalls == 1 && burstStart == burstEnd && burstEnd.y == 2f
                 && burstEnd.ToIntVec3().z / Slot == 3
                 && (Surface == "open" || roofCells.Contains(burstEnd.ToIntVec3()))
                 && roofStrike == (Surface == "solid") && roofAtBurst == (Surface == "solid")
                 && fullAtBurst == (Surface == "solid"),
-                new { age = tick - launchTick, previous = beforeStep.ToString("F4"), burstCalls,
+                new { age = burstAge, previous = beforeStep.ToString("F4"), burstCalls,
                     start = burstStart.ToString("F4"), end = burstEnd.ToString("F4"), roofStrike, roofAtBurst, fullAtBurst });
             c.Check("one finite CE base impact at the fuse contact", impactCalls == 1
                 && float.IsFinite(contact.x) && float.IsFinite(contact.y) && float.IsFinite(contact.z)
@@ -202,11 +190,38 @@ public class CeMortarExactFuse : Rwtf.Scenario
             __2 = Angle;
     }
 
+    private static void PrepareContact(Thing __instance)
+    {
+        if (__instance != active.shell || (int)FlightTicks.GetValue(__instance) != 340)
+            return;
+
+        active.beforeStep = Position(__instance);
+        if (active.Surface == "open")
+            return;
+
+        IntVec3 column = active.beforeStep.ToIntVec3();
+        column.z = column.z % Slot + 3 * Slot;
+        active.roofCells = CellRect.CenteredOn(column, 1);
+        foreach (IntVec3 cell in active.roofCells)
+        {
+            if (active.Surface == "solid")
+            {
+                active.map.terrainGrid.SetTerrain(cell, active.concrete);
+                Thing wall = ThingMaker.MakeThing(active.wallDef, GenStuff.DefaultStuffFor(active.wallDef));
+                GenSpawn.Spawn(wall, cell, active.map);
+            }
+            active.map.roofGrid.SetRoof(cell, RoofDefOf.RoofConstructed);
+        }
+        active.roofLayoutReady = column.GetRoof(active.map) == RoofDefOf.RoofConstructed
+            && (column.GetEdifice(active.map)?.def.Fillage == FillCategory.Full) == (active.Surface == "solid");
+    }
+
     private static void ObserveBurst(Thing __instance)
     {
         if (__instance != active.shell)
             return;
         active.burstCalls++;
+        active.burstAge = (int)FlightTicks.GetValue(__instance);
         active.burstStart = (Vector3)Last.GetValue(__instance);
         active.burstEnd = Position(__instance);
         active.roofStrike = (bool)StrikingRoof.Invoke(null, new object[] { __instance });
