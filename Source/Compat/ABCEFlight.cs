@@ -451,16 +451,20 @@ namespace AsAboveSoBelow
             {
                 while (start.y <= storey && end.y > storey)
                 {
-                    Vector3 meet = MeetPlane(end, start, storey);
-                    IntVec3 cell = meet.ToIntVec3();
-                    bool open = ABSkyTrace.LayerAbove(map, bands, cell, false) == ABSkyLayer.Open;
-                    bool hasAbove = bands.BandExists(band + 1);
-                    if (open && !hasAbove)
+                    if (!bands.BandExists(band + 1))
                         break;
+
+                    Vector3 meet = MeetPlane(end, start, storey);
+                    IntVec3 above = bands.Translate(meet.ToIntVec3(), band + 1);
+                    TerrainDef terrain = above.GetTerrain(map);
+                    // CE overhead flight ignores ordinary walls and roofs. A solid upper floor
+                    // or an occupied rooftop still forms a ceiling between bands.
+                    bool blocked = !ABBands.SeesThrough(terrain)
+                        && (!ABBands.IsRooftop(terrain) || ABSkySync.RooftopOccupant(map, above) != null);
                     pExactPosition.SetValue(shell, meet);
                     if ((bool)mCheckForCollisionBetween.Invoke(shell, null))
                         return true;
-                    if (!open)
+                    if (blocked)
                     {
                         ceilingHits++;
                         fLanded.SetValue(shell, true);
@@ -471,7 +475,7 @@ namespace AsAboveSoBelow
                     pExactPosition.SetValue(shell, end);
                     band++;
                     crossedUp++;
-                    Shift(shell, map, bands, 1, bands.Translate(cell, band), meet, sweepRemainder: false);
+                    Shift(shell, map, bands, 1, above, meet, sweepRemainder: false);
                     start = (Vector3)fLastPos.GetValue(shell);
                     end = ReadExact(shell);
                 }
