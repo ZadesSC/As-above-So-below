@@ -1,0 +1,209 @@
+using System;
+using HarmonyLib;
+using RimWorld;
+using Rwtf;
+using UnityEngine;
+using Verse;
+
+// Build with MortarFlight.cs and CrossLevelFireShow.cs.
+public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
+{
+    private const int Slot = 32;
+    private static readonly IntVec3 Center = new(24, 0, 14);
+    private static readonly System.Reflection.MethodInfo Step = AccessTools.Method(typeof(Projectile), "TickInterval");
+    private static readonly System.Reflection.FieldInfo Destination = AccessTools.Field(typeof(Projectile), "destination");
+    private static readonly System.Reflection.FieldInfo Countdown = AccessTools.Field(typeof(Projectile), "ticksToImpact");
+    private static readonly System.Reflection.FieldInfo LastHit = AccessTools.Field(typeof(CompProjectileInterceptor), "lastInterceptTicks");
+
+    public override string Id => "aasb.high-shield-hemisphere";
+    public override string Intent => "Exercise native high-shield eligibility and banded mortar flight against the upward dome";
+    public override string EvidenceLevel => "direct-api";
+    public override string ProgressionMode => "native-frames-v1";
+    public override string[] SupportedGameVersions => new[] { "1.7" };
+    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2", "ludeon.rimworld.royalty" };
+    public override string[] RequiredDefs => new[] { "ShieldGeneratorMortar", "ShieldGeneratorBullets", "Turret_Mortar" };
+    public override FixtureProvider Fixture => new MortarFlightFixture();
+
+    private static IntVec3 At(IntVec3 column, int band) => column + IntVec3.North * (band * Slot);
+
+    public override bool AdvanceNative(Context c)
+    {
+        var mortar = MortarFlightScenario.PlaceMortar(c, 96, 3);
+        TestSections(c, mortar);
+        RunSameFloor(c, mortar);
+
+        RunDescent(c, mortar, "intermediate shield intercepts descent in the scattered column",
+            ThingDefOf.ShieldGeneratorMortar, 0, blocked: true);
+        RunDescent(c, mortar, "lower shield aligns exact and grid impact on the intercepted band",
+            ThingDefOf.ShieldGeneratorMortar, 2, blocked: true, shieldBand: 0);
+        RunDescent(c, mortar, "low shield leaves overhead descent alone",
+            ThingDefOf.ShieldGeneratorBullets, 0, blocked: false);
+        RunDescent(c, mortar, "thick roof stops descent above an intermediate high shield",
+            ThingDefOf.ShieldGeneratorMortar, 3, blocked: false, thickRoof: true);
+        RunDescent(c, mortar, "occupied rooftop stops descent above an intermediate high shield",
+            ThingDefOf.ShieldGeneratorMortar, 3, blocked: false, occupiedRooftop: true);
+        return true;
+    }
+
+    private static CompProjectileInterceptor MakeShield(Context c, ThingDef def, int band)
+    {
+        var cell = At(Center, band);
+        MortarFlightScenario.Clear(c, cell, c.Def<TerrainDef>("Concrete"));
+        var thing = GenSpawn.Spawn(def, cell, c.Map);
+        thing.SetFaction(Faction.OfMechanoids);
+        thing.TryGetComp<CompCanBeDormant>()?.WakeUp();
+        var shield = thing.TryGetComp<CompProjectileInterceptor>();
+        c.Check("shield begins active", shield.Active);
+        return shield;
+    }
+
+    private static Projectile Launch(Context c, Building_TurretGun mortar, IntVec3 used, IntVec3 intended,
+        string ammo = "Shell_HighExplosive")
+    {
+        var shellDef = c.Def<ThingDef>(ammo).projectileWhenLoaded;
+        var shell = (Projectile)GenSpawn.Spawn(shellDef, mortar.DrawPos.ToIntVec3(), c.Map);
+        shell.Launch(mortar, mortar.DrawPos, used, intended, ProjectileHitFlags.IntendedTarget, equipment: mortar.gun);
+        return shell;
+    }
+
+    private static void TestSections(Context c, Building_TurretGun mortar)
+    {
+        var high = MakeShield(c, ThingDefOf.ShieldGeneratorMortar, 1);
+        var low = MakeShield(c, ThingDefOf.ShieldGeneratorBullets, 2);
+        var shell = Launch(c, mortar, At(Center, 3), At(Center, 3));
+        try
+        {
+            float radius = high.Props.radius;
+            Vector3 center = high.parent.Position.ToVector3Shifted();
+            Vector3 upper = center + Vector3.forward * (2 * Slot);
+            float section = Mathf.Sqrt(radius * radius - 16f);
+            Vector3 inner = upper + Vector3.right * (section - 0.05f);
+            Vector3 outer = upper + Vector3.right * (section + 0.05f);
+            Vector3 baseInner = center + Vector3.right * (radius - 0.05f);
+            Vector3 baseOuter = center + Vector3.right * (radius + 0.05f);
+            c.Check("same-floor high shield intercepts incoming fire", high.CheckIntercept(shell, baseOuter, baseInner));
+            c.Check("same-floor high shield leaves outgoing fire alone", !high.CheckIntercept(shell, baseInner, baseOuter));
+            c.Check("upper section excludes points inside the base circle", !high.CheckIntercept(shell,
+                upper + Vector3.right * (radius + 0.05f), outer));
+            c.Check("upper section intercepts incoming fire", high.CheckIntercept(shell, outer, inner));
+            c.Check("upper section leaves shots starting inside and going out alone", !high.CheckIntercept(shell, inner, outer));
+            c.Check("upper section leaves shots travelling wholly inside alone", !high.CheckIntercept(shell, inner, upper));
+            c.Check("hemisphere leaves shots below the generator alone",
+                !high.CheckIntercept(shell, baseOuter - Vector3.forward * Slot, baseInner - Vector3.forward * Slot));
+            c.Check("raw seam crossing leaves the high shield alone",
+                !high.CheckIntercept(shell, center + new Vector3(20f, 0f, 16f), center + Vector3.forward * 15f));
+            high.parent.SetFaction(Faction.OfPlayer);
+            c.Check("friendly shot passes through the upper section", !high.CheckIntercept(shell, outer, inner));
+            high.parent.SetFaction(Faction.OfMechanoids);
+            var empShell = Launch(c, mortar, At(Center, 3), At(Center, 3), "Shell_EMP");
+            try
+            {
+                c.Check("intercepted EMP shell disables the high shield and lets subsequent fire through",
+                    high.CheckIntercept(empShell, outer, inner) && !high.Active
+                    && !high.CheckIntercept(shell, outer, inner));
+            }
+            finally
+            {
+                empShell.Destroy();
+            }
+
+            Vector3 lowCenter = low.parent.Position.ToVector3Shifted();
+            Vector3 lowOuter = lowCenter + Vector3.right * (low.Props.radius + 0.05f);
+            Vector3 lowInner = lowCenter + Vector3.right * (low.Props.radius - 0.05f);
+            c.Check("low shield leaves same-floor overhead fire alone", !low.CheckIntercept(shell, lowOuter, lowInner));
+            var bullet = (Projectile)GenSpawn.Spawn(c.Def<ThingDef>("Bullet_Autopistol"), mortar.Position, c.Map);
+            try
+            {
+                bullet.Launch(mortar, mortar.DrawPos, mortar.Position, mortar.Position, ProjectileHitFlags.All);
+                c.Check("low shield still stops same-floor bullets and high shield leaves bullets alone",
+                    low.CheckIntercept(bullet, lowOuter, lowInner) && !high.CheckIntercept(bullet, baseOuter, baseInner));
+            }
+            finally
+            {
+                bullet.Destroy();
+            }
+        }
+        finally
+        {
+            shell.Destroy();
+            high.parent.Destroy();
+            low.parent.Destroy();
+        }
+    }
+
+    private static void RunSameFloor(Context c, Building_TurretGun mortar)
+    {
+        var shield = MakeShield(c, ThingDefOf.ShieldGeneratorMortar, 3);
+        var target = At(Center + IntVec3.East * 3, 3);
+        var shell = Launch(c, mortar, target, target);
+        int previous = (int)LastHit.GetValue(shield);
+        int clock = (int)Countdown.GetValue(shell);
+        int elapsed = 0;
+        while (shell.Spawned && elapsed < 250)
+        {
+            Step.Invoke(shell, new object[] { 1 });
+            elapsed++;
+        }
+        c.Check("same-floor mortar ends at the native shield boundary",
+            shell.Destroyed && elapsed < clock && (int)LastHit.GetValue(shield) != previous);
+        if (shell.Spawned)
+            shell.Destroy();
+        shield.parent.Destroy();
+    }
+
+    private static void RunDescent(Context c, Building_TurretGun mortar, string name,
+        ThingDef shieldDef, int terminalBand, bool blocked, bool thickRoof = false, bool occupiedRooftop = false,
+        int shieldBand = 1)
+    {
+        var shield = MakeShield(c, shieldDef, shieldBand);
+        Vector3 landing = (Center + new IntVec3(24, 0, 6)).ToVector3Shifted();
+        if (shieldBand == 0)
+        {
+            float radiusSquared = shield.Props.radius * shield.Props.radius;
+            float annulus = (Mathf.Sqrt(radiusSquared - 16f) + Mathf.Sqrt(radiusSquared - 4f)) / 2f;
+            landing = Center.ToVector3Shifted() + Vector3.right * annulus;
+        }
+        IntVec3 scatter = landing.ToIntVec3();
+        IntVec3 aim = Center + new IntVec3(42, 0, 0);
+        for (int band = 0; band < 4; band++)
+        {
+            string terrain = band == 0 ? "Concrete" : "AB_OpenAir";
+            MortarFlightScenario.Clear(c, At(scatter, band), c.Def<TerrainDef>(terrain));
+        }
+        var topCell = At(scatter, 3);
+        if (thickRoof)
+            c.Map.roofGrid.SetRoof(topCell, RoofDefOf.RoofRockThick);
+        if (occupiedRooftop)
+        {
+            MortarFlightScenario.SpawnStructure(c, "Column", At(scatter, 2));
+            c.Map.terrainGrid.SetTerrain(topCell, c.Def<TerrainDef>("AB_RoofSurface"));
+            var occupant = MortarFlightScenario.SpawnStructure(c, "Column", topCell);
+            c.Check("roof surface has an occupant", occupant.Spawned && topCell.GetTerrain(c.Map).defName == "AB_RoofSurface");
+        }
+
+        var shell = Launch(c, mortar, scatter, aim);
+        // Choose a point in the narrow annulus between the top and next cross-sections.
+        // Launch applies a fractional offset even to a supplied scattered target cell.
+        Destination.SetValue(shell, landing + Vector3.forward * (3 * Slot));
+        int clock = (int)Countdown.GetValue(shell);
+        int previous = (int)LastHit.GetValue(shield);
+        int elapsed = 0;
+        while (shell.Spawned && elapsed < 250)
+        {
+            Step.Invoke(shell, new object[] { 1 });
+            elapsed++;
+        }
+
+        IntVec3 expected = At(scatter, blocked && shieldBand == 1 ? 3 : terminalBand);
+        bool hit = (int)LastHit.GetValue(shield) != previous;
+        c.Check(name, shell.Destroyed && hit == blocked && elapsed == clock
+            && shell.Position == expected && shell.ExactPosition.ToIntVec3() == expected,
+            new { hit, elapsed, clock, finalCell = shell.Position.ToString(), exact = shell.ExactPosition.ToString(), expected = expected.ToString() });
+        if (shell.Spawned)
+            shell.Destroy();
+        if (shield.parent.Spawned)
+            shield.parent.Destroy();
+    }
+
+    public override void Assert(Context c) {}
+}

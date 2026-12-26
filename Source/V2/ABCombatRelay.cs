@@ -160,16 +160,8 @@ namespace AsAboveSoBelow
             return false;
         }
 
-        /// <summary>Called from the projectile origin patch, which is the producer - the one
-        /// place that knows a shot crossed bands.</summary>
-        /// <summary>The launcher is passed in rather than read off the projectile:
-        /// <c>Projectile.launcher</c> is protected, and the Launch prefix has it to hand
-        /// anyway.</summary>
-        /// <summary>Is a registered cross-band round on screen? It is when its starting or final
-        /// band is the one being viewed (it is drawn there for its whole flight, natively, then
-        /// by the relay) and where it is, seen in that band, is inside the camera's view. Such a
-        /// round must tick every tick rather than in vanilla's off-camera steps, which only test
-        /// its map cell against the view.</summary>
+        /// <summary>Use single-tick updates when the camera is watching a cross-band shot.
+        /// Project the projectile into the viewed band for the camera bounds check.</summary>
         public static bool WatchedFrom(Thing t)
         {
             Map map = t?.Map;
@@ -177,36 +169,44 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            if (!live.TryGetValue(map, out List<Live> list) || list.Count == 0)
+            bool registered = live.TryGetValue(map, out List<Live> list) && list.Count > 0;
+            if (!registered && (t is not Projectile shell || !shell.def.projectile.flyOverhead))
             {
                 return false;
             }
+
             int view = ABBandView.CurrentBand(map);
-            for (int i = 0; i < list.Count; i++)
+            if (ABMortarFlight.WatchesBand(t, view))
             {
-                if (list[i].proj == t)
+                return InProjectedView(t, map, view);
+            }
+            if (registered)
+            {
+                for (int i = 0; i < list.Count; i++)
                 {
-                    if (list[i].fromBand != view && list[i].band != view)
+                    Live e = list[i];
+                    if (e.proj == t)
                     {
-                        return false;
+                        return (e.fromBand == view || e.band == view) && InProjectedView(t, map, view);
                     }
-                    // On screen: where it is, seen in the viewed band, is inside the camera's
-                    // view (vanilla's own test, made band-aware).
-                    ABBandMap bands = ABBands.CompOf(map);
-                    if (bands == null || !bands.Banded)
-                    {
-                        return false;
-                    }
-                    IntVec3 cell = t.Position;
-                    if (!cell.InBounds(map) || bands.InGutter(cell))
-                    {
-                        return true;
-                    }
-                    IntVec3 seen = bands.Translate(cell, view);
-                    return Find.CameraDriver.CurrentViewRect.ExpandedBy(3).Contains(seen);
                 }
             }
             return false;
+        }
+
+        private static bool InProjectedView(Thing t, Map map, int view)
+        {
+            ABBandMap bands = ABBands.CompOf(map);
+            if (bands == null || !bands.Banded)
+            {
+                return false;
+            }
+            IntVec3 cell = t.Position;
+            if (!cell.InBounds(map) || bands.InGutter(cell))
+            {
+                return true;
+            }
+            return Find.CameraDriver.CurrentViewRect.ExpandedBy(3).Contains(bands.Translate(cell, view));
         }
 
         public static void Register(Thing proj, Thing launcher, int fromBand, int toBand,
