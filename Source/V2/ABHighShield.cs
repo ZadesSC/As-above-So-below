@@ -11,8 +11,6 @@ namespace AsAboveSoBelow;
 
 internal static class ABHighShield
 {
-    private const float HeightPerStorey = 2f;
-
     private enum Geometry { Native, Miss, Hit }
 
     // Descent supplies an already-tested vertical segment to vanilla's shield handling.
@@ -21,11 +19,11 @@ internal static class ABHighShield
 
     private static readonly Action<Projectile, Thing, bool> Impact =
         AccessTools.MethodDelegate<Action<Projectile, Thing, bool>>(
-            AccessTools.Method(typeof(Projectile), "Impact"));
+            AccessTools.Method(typeof(Projectile), "Impact"), virtualCall: true);
 
     private static float SectionRadiusSquared(float radius, int floors)
     {
-        float height = floors * HeightPerStorey;
+        float height = floors * ABShaft.StoreyHeight;
         return radius * radius - height * height;
     }
 
@@ -43,7 +41,8 @@ internal static class ABHighShield
             return Geometry.Hit;
 
         bool high = IsHigh(shield.parent) && ABCECompat.ProjectileCE?.IsInstanceOfType(shell) != true;
-        if (!high && !ABMortarFlight.TryGetTargetBand(shell, out _))
+        int target = -1;
+        if (!high && !ABMortarFlight.TryGetTargetBand(shell, out target))
             return Geometry.Native;
 
         Map map = shell.Map;
@@ -51,15 +50,12 @@ internal static class ABHighShield
         if (bands?.Banded != true)
             return Geometry.Native;
 
-        IntVec3 start = from.ToIntVec3();
-        IntVec3 end = to.ToIntVec3();
-        int flightBand = bands.BandOf(start);
         int shieldBand = bands.BandOf(shield.parent.Position);
         if (!high)
         {
             if (shieldBand == bands.bandCount - 1)
                 return Geometry.Native;
-            if (!ABMortarFlight.TryGetTargetBand(shell, out int target) || shieldBand != target)
+            if (shieldBand != target)
                 return Geometry.Miss;
             float offset = (shieldBand - (bands.bandCount - 1)) * bands.Slot;
             from.z += offset;
@@ -67,6 +63,9 @@ internal static class ABHighShield
             return Geometry.Native;
         }
 
+        IntVec3 start = from.ToIntVec3();
+        IntVec3 end = to.ToIntVec3();
+        int flightBand = bands.BandOf(start);
         if (flightBand != bands.BandOf(end) || bands.InGutter(start) || bands.InGutter(end)
             || flightBand < shieldBand)
             return Geometry.Miss;
@@ -103,6 +102,9 @@ internal static class ABHighShield
             return false;
 
         var interceptors = shell.Map.listerThings.ThingsInGroup(ThingRequestGroup.ProjectileInterceptor);
+        if (interceptors.Count == 0)
+            return false;
+
         Vector3 point = ABVanillaFlight.DestinationRef(shell);
         // Destination is still in the top band's coordinates during descent.
         point.z += (band - bands.BandOf(point.ToIntVec3())) * bands.Slot;
@@ -160,7 +162,10 @@ internal static class ABHighShield
             int outgoing = code.FindIndex(i => i.LoadsField(AccessTools.Field(typeof(CompProperties_ProjectileInterceptor),
                 nameof(CompProperties_ProjectileInterceptor.interceptOutgoingProjectiles)))) - 2;
             int outline = code.FindIndex(i => i.Calls(AccessTools.Method(typeof(GenGeo), nameof(GenGeo.IntersectLineCircleOutline))));
-            if (active < 0 || outgoing <= active || outline <= outgoing || code[outline + 1].operand is not Label effects)
+            if (active < 0 || outgoing <= active || outline <= outgoing
+                || code[active].opcode != OpCodes.Ldarg_0 || code[outgoing].opcode != OpCodes.Ldarg_0
+                || (code[outline + 1].opcode != OpCodes.Brtrue && code[outline + 1].opcode != OpCodes.Brtrue_S)
+                || code[outline + 1].operand is not Label effects)
                 throw new InvalidOperationException("Cannot locate vanilla shield eligibility and effect handling.");
 
             var geometry = il.DeclareLocal(typeof(Geometry));

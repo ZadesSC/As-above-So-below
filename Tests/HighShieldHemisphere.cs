@@ -55,9 +55,10 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
         return shield;
     }
 
-    private static Projectile Launch(Context c, Building_TurretGun mortar, IntVec3 used, IntVec3 intended)
+    private static Projectile Launch(Context c, Building_TurretGun mortar, IntVec3 used, IntVec3 intended,
+        string ammo = "Shell_HighExplosive")
     {
-        var shellDef = c.Def<ThingDef>("Shell_HighExplosive").projectileWhenLoaded;
+        var shellDef = c.Def<ThingDef>(ammo).projectileWhenLoaded;
         var shell = (Projectile)GenSpawn.Spawn(shellDef, mortar.DrawPos.ToIntVec3(), c.Map);
         shell.Launch(mortar, mortar.DrawPos, used, intended, ProjectileHitFlags.IntendedTarget, equipment: mortar.gun);
         return shell;
@@ -92,10 +93,17 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
             high.parent.SetFaction(Faction.OfPlayer);
             c.Check("friendly shot passes through the upper section", !high.CheckIntercept(shell, outer, inner));
             high.parent.SetFaction(Faction.OfMechanoids);
-            var emp = new DamageInfo(DamageDefOf.EMP, 100);
-            high.PostPreApplyDamage(ref emp, out _);
-            c.Check("EMP disables the high shield and lets incoming fire through",
-                !high.Active && !high.CheckIntercept(shell, outer, inner));
+            var empShell = Launch(c, mortar, At(Center, 3), At(Center, 3), "Shell_EMP");
+            try
+            {
+                c.Check("intercepted EMP shell disables the high shield and lets subsequent fire through",
+                    high.CheckIntercept(empShell, outer, inner) && !high.Active
+                    && !high.CheckIntercept(shell, outer, inner));
+            }
+            finally
+            {
+                empShell.Destroy();
+            }
 
             Vector3 lowCenter = low.parent.Position.ToVector3Shifted();
             Vector3 lowOuter = lowCenter + Vector3.right * (low.Props.radius + 0.05f);

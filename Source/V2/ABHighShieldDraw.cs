@@ -11,6 +11,7 @@ namespace AsAboveSoBelow;
 internal static class ABHighShieldDraw
 {
     [ThreadStatic] private static Thing projected;
+    [ThreadStatic] private static CompProperties_ProjectileInterceptor projectedProps;
     [ThreadStatic] private static int offset;
     [ThreadStatic] private static float radius;
 
@@ -29,6 +30,9 @@ internal static class ABHighShieldDraw
                 return;
 
             int viewBand = ABBandView.RenderBand(___map);
+            if (viewBand == 0)
+                return;
+
             CellRect view = Find.CameraDriver.CurrentViewRect;
             for (int i = 0; i < interceptors.Count; i++)
             {
@@ -46,6 +50,7 @@ internal static class ABHighShieldDraw
                     continue;
 
                 projected = thing;
+                projectedProps = shield.Props;
                 offset = floors * bands.Slot;
                 radius = slice;
                 try
@@ -55,6 +60,7 @@ internal static class ABHighShieldDraw
                 finally
                 {
                     projected = null;
+                    projectedProps = null;
                 }
             }
         }
@@ -69,7 +75,7 @@ internal static class ABHighShieldDraw
     }
 
     private static float DrawRadius(CompProperties_ProjectileInterceptor props) =>
-        projected != null && projected.TryGetComp<CompProjectileInterceptor>().Props == props ? radius : props.radius;
+        props == projectedProps ? radius : props.radius;
 
     [HarmonyPatch(typeof(CompProjectileInterceptor), nameof(CompProjectileInterceptor.PostDraw))]
     private static class ProjectNativeField
