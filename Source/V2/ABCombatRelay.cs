@@ -382,7 +382,8 @@ namespace AsAboveSoBelow
 
         private static bool ShowsBelow(Map map, ABBandMap bands, Thing proj, IntVec3 cell, int band, int viewBand) =>
             ABMortarFlight.IsShell(proj)
-                ? ABMortarFlight.PerceivedBelow(map, bands, cell, band, viewBand)
+                ? !map.fogGrid.IsFogged(bands.Translate(cell, viewBand))
+                    && ABMortarFlight.PerceivedBelow(map, bands, cell, band, viewBand)
                 : ABShaft.ColumnOpen(map, bands, cell, band, viewBand);
 
         private static void TryDrawFromAbove(Map map, ABBandMap bands, Thing proj, int band, int viewBand)

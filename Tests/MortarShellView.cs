@@ -11,7 +11,7 @@ using Verse.Sound;
 public sealed class MortarShellViewScenario : Rwtf.Scenario
 {
     private const int Slot = 32;
-    private static readonly IntVec3 Source = new(96, 0, 12);
+    private static readonly IntVec3 Source = new(84, 0, 12);
     private static readonly IntVec3 Aim = new(20, 0, 12);
     private static readonly CellRect Strip = new(40, 3, 40, 18);
     private static readonly System.Reflection.FieldInfo Draws =
@@ -19,12 +19,13 @@ public sealed class MortarShellViewScenario : Rwtf.Scenario
     private static readonly System.Reflection.FieldInfo Hum = AccessTools.Field(typeof(Projectile), "ambientSustainer");
     private static readonly System.Reflection.FieldInfo HumRoot = AccessTools.Field(typeof(Sustainer), "worldRootObject");
 
-    private static readonly (string name, string above, RoofDef roof, bool shown)[] Covers =
+    private static readonly (string name, string above, RoofDef roof, bool fogged, bool shown, bool heard)[] Covers =
     {
-        ("open", "AB_OpenAir", null, true),
-        ("roof", "AB_RoofSurface", RoofDefOf.RoofConstructed, true),
-        ("mountain", "AB_MountainTop", RoofDefOf.RoofRockThick, true),
-        ("built-floor", "Concrete", RoofDefOf.RoofConstructed, false),
+        ("open", "AB_OpenAir", null, false, true, true),
+        ("roof", "AB_RoofSurface", RoofDefOf.RoofConstructed, false, true, true),
+        ("mountain", "Soil", RoofDefOf.RoofRockThick, false, true, true),
+        ("fogged-mountain", "Soil", RoofDefOf.RoofRockThick, true, false, true),
+        ("built-floor", "Concrete", RoofDefOf.RoofConstructed, false, false, false),
     };
 
     private Building_TurretGun mortar;
@@ -63,7 +64,7 @@ public sealed class MortarShellViewScenario : Rwtf.Scenario
     {
         if (cover == Covers.Length)
             return true;
-        var (name, above, roof, shown) = Covers[cover];
+        var (name, above, roof, fogged, shown, heard) = Covers[cover];
         if (wait == 0)
         {
             CrossLevelFireShow.CloseDialogs();
@@ -71,7 +72,11 @@ public sealed class MortarShellViewScenario : Rwtf.Scenario
             {
                 c.Map.roofGrid.SetRoof(cell, roof);
                 c.Map.terrainGrid.SetTerrain(cell + IntVec3.North * Slot, c.Def<TerrainDef>(above));
+                if (!fogged)
+                    c.Map.fogGrid.Unfog(cell);
             }
+            if (fogged)
+                c.Map.fogGrid.Refog(Strip);
             CrossLevelFireShow.ViewLevel(c.Map, 0);
             Find.CameraDriver.SetRootPosAndSize(new Vector3(60f, 0f, 14f), 14f);
         }
@@ -108,7 +113,7 @@ public sealed class MortarShellViewScenario : Rwtf.Scenario
                 CrossLevelFireShow.Capture(c, "shell-over-" + name, "shell's ground cell", under.ToVector3Shifted());
                 c.Check(name + " column is as arranged", shell.Position.z / Slot == 3
                     && (under + IntVec3.North * Slot).GetTerrain(c.Map).defName == above && under.GetRoof(c.Map) == roof);
-                CheckHum(c, name, shown);
+                CheckHum(c, name, heard);
             }
             return false;
         }
@@ -137,7 +142,33 @@ public sealed class MortarShellViewScenario : Rwtf.Scenario
             new { hum = at.ToString("F2"), shell = shell.DrawPos.ToString("F2") });
     }
 
-    public override void Assert(Context c) => c.Check("watched every cover", cover == Covers.Length);
+    public override void Assert(Context c)
+    {
+        c.Check("watched every cover", cover == Covers.Length);
+
+        var type = AccessTools.TypeByName("AsAboveSoBelow.ABBandMap");
+        var bands = c.Map.components.Single(type.IsInstanceOfType);
+        var surface = AccessTools.Field(type, "surfaceBand");
+        object saved = surface.GetValue(bands);
+        IntVec3 ground = Strip.CenterCell + IntVec3.North * Slot;
+        var perceived = AccessTools.Method("AsAboveSoBelow.ABMortarFlight:PerceivedBelow");
+        bool Perceived() => (bool)perceived.Invoke(null,
+            new object[] { c.Map, bands, ground + IntVec3.North * (2 * Slot), 3, 0 });
+        foreach (string terrain in new[] { "AB_MountainTop", "Granite_Rough", "Granite_RoughHewn", "WaterShallow", "Soil" })
+        {
+            c.Map.terrainGrid.SetTerrain(ground, c.Def<TerrainDef>(terrain));
+            c.Check(terrain + " on a mountain doesn't hide the shell", Perceived());
+        }
+        c.Map.terrainGrid.SetTerrain(ground, c.Def<TerrainDef>("Concrete"));
+        c.Check("a floor laid on a mountain hides the shell", !Perceived());
+        c.Map.terrainGrid.SetTerrain(ground, c.Def<TerrainDef>("Soil"));
+        try
+        {
+            surface.SetValue(bands, 1);
+            c.Check("surface ground hides the shell from a basement", !Perceived());
+        }
+        finally { surface.SetValue(bands, saved); }
+    }
 
     public override void Teardown(Context c)
     {

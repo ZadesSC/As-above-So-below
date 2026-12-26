@@ -155,7 +155,8 @@ internal static class ABHighShield
     [HarmonyPatch(typeof(CompProjectileInterceptor), nameof(CompProjectileInterceptor.CheckIntercept))]
     private static class UseNativeIntercept
     {
-        // Vanilla impacts an intercepted shell where it is. Other air shields stop it on their own floor.
+        // Vanilla impacts an intercepted shell in the cell it held before this step.
+        // Other air shields stop it in that cell on their own floor.
         private static void Postfix(CompProjectileInterceptor __instance, Projectile projectile, bool __result)
         {
             if (!__result || IsHigh(__instance.parent) || !ABMortarFlight.IsInFlight(projectile))
@@ -163,7 +164,11 @@ internal static class ABHighShield
             ABBandMap bands = ABBands.CompOf(projectile.Map);
             int floors = bands.BandOf(__instance.parent.Position) - bands.BandOf(projectile.Position);
             if (floors != 0)
+            {
+                IntVec3 cell = projectile.Position;
                 ABMortarFlight.Translate(projectile, floors * bands.Slot);
+                projectile.Position = cell + IntVec3.North * (floors * bands.Slot);
+            }
         }
 
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, ILGenerator il)

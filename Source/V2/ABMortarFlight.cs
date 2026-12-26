@@ -64,14 +64,21 @@ internal static class ABMortarFlight
     {
         for (; band > viewBand; band--)
         {
-            TerrainDef terrain = bands.Translate(cell, band).GetTerrain(map);
-            if (!ABBands.SeesThrough(terrain) && !ABBands.IsRooftop(terrain) && !ABRockTops.IsMountainTop(terrain))
+            IntVec3 floor = bands.Translate(cell, band);
+            TerrainDef terrain = floor.GetTerrain(map);
+            if (!ABBands.SeesThrough(terrain) && !ABBands.IsRooftop(terrain)
+                && !(band > bands.surfaceBand && IsMountain(map, floor, terrain)))
             {
                 return false;
             }
         }
         return true;
     }
+
+    /// <summary>Bare rock, natural ground, water or a mined floor. A floor laid over them is built.</summary>
+    private static bool IsMountain(Map map, IntVec3 cell, TerrainDef terrain) =>
+        terrain.IsWater || SectionLayer_ABMountainCap.SurfaceOf(map.terrainGrid, cell, terrain)
+            is SectionLayer_ABMountainCap.RimSurface.Mass or SectionLayer_ABMountainCap.RimSurface.Ground;
 
     internal static void Clear(Projectile shell)
     {

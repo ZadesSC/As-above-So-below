@@ -32,8 +32,12 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
         TestSections(c, mortar);
         RunSameFloor(c, mortar);
         var ground = MortarFlightScenario.PlaceMortar(c, 88, 0);
-        RunGroundShield(c, ground, ThingDefOf.ShieldGeneratorMortar, impactBand: 3);
-        RunGroundShield(c, ground, c.Def<ThingDef>("GravshipShieldGenerator"), impactBand: 0);
+        // Off camera, projectiles advance up to 15 ticks per step.
+        foreach (int step in new[] { 1, 15 })
+        {
+            RunGroundShield(c, ground, ThingDefOf.ShieldGeneratorMortar, impactBand: 3, step);
+            RunGroundShield(c, ground, c.Def<ThingDef>("GravshipShieldGenerator"), impactBand: 0, step);
+        }
 
         RunDescent(c, mortar, "intermediate shield intercepts descent in the scattered column",
             ThingDefOf.ShieldGeneratorMortar, 0, blocked: true);
@@ -156,7 +160,7 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
 
     /// <summary>A ground shot at a ground shield with floors above. The high shield's dome stops the
     /// shell at its flight height; any other air shield stops it on the shield's own floor.</summary>
-    private static void RunGroundShield(Context c, Building_TurretGun mortar, ThingDef def, int impactBand)
+    private static void RunGroundShield(Context c, Building_TurretGun mortar, ThingDef def, int impactBand, int step)
     {
         MortarFlightScenario.Clear(c, Center, c.Def<TerrainDef>("Concrete"));
         var generator = GenSpawn.Spawn(ThingMaker.MakeThing(def, def.MadeFromStuff ? GenStuff.DefaultStuffFor(def) : null),
@@ -176,18 +180,23 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
         int previous = (int)LastHit.GetValue(shield);
         int clock = (int)Countdown.GetValue(shell);
         int elapsed = 0;
+        IntVec3 before = shell.Position;
         while (shell.Spawned && elapsed < 250)
         {
-            Step.Invoke(shell, new object[] { 1 });
-            elapsed++;
+            before = shell.Position;
+            Step.Invoke(shell, new object[] { step });
+            elapsed += step;
         }
         Vector3 contact = shell.ExactPosition;
         float distance = (contact - At(Center, contact.ToIntVec3().z / Slot).ToVector3Shifted()).Yto0().magnitude;
-        c.Check(def.defName + " stops a same-floor ground shell at its edge on band " + impactBand,
+        c.Check(def.defName + " stops a same-floor ground shell at its edge on band " + impactBand + ", step " + step,
             !shell.Spawned && elapsed < clock && (int)LastHit.GetValue(shield) != previous
             && shell.Position.z / Slot == impactBand && contact.ToIntVec3().z / Slot == impactBand
-            && Mathf.Abs(distance - shield.Props.radius) < 2f,
+            && Mathf.Abs(distance - shield.Props.radius) < 2f + step * 0.5f,
             new { cell = shell.Position.ToString(), contact = contact.ToString("F3"), distance, elapsed, clock });
+        c.Check(def.defName + " impacts in the cell held before the step, step " + step,
+            shell.Position.x == before.x && shell.Position.z % Slot == before.z % Slot,
+            new { cell = shell.Position.ToString(), before = before.ToString() });
         if (shell.Spawned)
             shell.Destroy();
         generator.Destroy();

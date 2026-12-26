@@ -160,6 +160,7 @@ public sealed class CeMortarAscentScenario : Rwtf.Scenario
 
     private IntVec3 Shoot(Context c, string label, bool blocked = false)
     {
+        c.Check(label + " still has its mortar", mortar.Spawned && mortar.Map == c.Map);
         var verb = (Verb)AccessTools.Property(mortar.GetType(), "AttackVerb").GetValue(mortar);
         LoadSmoke(c);
         c.Check(label + " permits native overhead targeting",
