@@ -230,7 +230,9 @@ namespace AsAboveSoBelow
             ABBandMap bands = ABBands.CompOf(map);
             if (ABShaft.IsOverheadFire(verb))
             {
-                return ABShaft.TrySolve(map, root, targ.Cell, range, minRange, overheadFire: true, out sol);
+                return (!ABMortarFlight.IsVanillaMortar(verb) || !verb.ProjectileFliesOverhead()
+                    || ABMortarFlight.CanAscend(map, bands, root == caster.Position ? caster.DrawPos.ToIntVec3() : root))
+                    && ABShaft.TrySolve(map, root, targ.Cell, range, minRange, overheadFire: true, out sol);
             }
 
             if (!root.InBounds(map) || !targ.Cell.InBounds(map) || bands.InGutter(root) || bands.InGutter(targ.Cell))
@@ -944,6 +946,7 @@ namespace AsAboveSoBelow
         {
             public string text = "vanilla";
             public bool flight;
+            internal bool mortar;
             public int bandFrom;
             public int bandTo;
             public bool solved;
@@ -966,6 +969,7 @@ namespace AsAboveSoBelow
                 // A second Launch of the same round (a mod re-launching it) starts a new
                 // flight: the old plan's crossings must not apply to it.
                 ABVanillaFlight.ClearPlan(__instance);
+                ABMortarFlight.Clear(__instance);
                 if (launcher == null || !launcher.Spawned || !usedTarget.IsValid)
                 {
                     return;
@@ -996,6 +1000,17 @@ namespace AsAboveSoBelow
                 ABShotSolution sol = default;
                 Verb verb = ABCombatV2.LaunchVerb(launcher, equipment);
                 bool overhead = ABCombatV2.LaunchIsOverhead(__instance.def, verb, verb?.verbProps);
+                if (__instance.def.projectile.flyOverhead && ABMortarFlight.IsVanillaMortar(verb))
+                {
+                    // Give Launch same-band endpoints so it computes the native flight time.
+                    // Restore the muzzle's band before the projectile can draw or tick.
+                    origin.z += (bandTo - bandFrom) * bands.Slot;
+                    __state.mortar = true;
+                    __state.bandFrom = bandFrom;
+                    __state.bandTo = bandTo;
+                    __state.text = "overhead mortar flight";
+                    return;
+                }
                 // ⚠ origin.y. StartingTicksToImpact divides the FULL 3D magnitude of (origin -
                 // destination) by the def speed, and a caster's DrawPos.y is ~8.45 (its
                 // altitude layer) while the destination's y is 0, so vanilla's own flights
@@ -1100,6 +1115,10 @@ namespace AsAboveSoBelow
                         ABBeamShot.Publish(__instance, beamSegments);
                         beamSegments = null;
                     }
+                }
+                if (__runOriginal && __state?.mortar == true)
+                {
+                    ABMortarFlight.Begin(__instance, __state.bandFrom, __state.bandTo);
                 }
                 if (__state != null && __state.flight)
                 {

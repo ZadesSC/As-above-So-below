@@ -578,7 +578,7 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
                 new { end = end.ToString("F2"), hit = imp.hit?.LabelShort, path = VRec.Path(r) });
         }));
 
-        // 7. The mortar keeps map coordinates.
+        // 7. The mortar launches into the sky and descends in the target column.
         steps.Add(Shot("mortar", cc =>
         {
             var gun = ((Building_TurretGun)mortar).gun;
@@ -591,9 +591,9 @@ public sealed class CrossLevelFireScenario : Rwtf.Scenario
             var imp = VRec.ImpactOf(r);
             Vector3 end = path.Count > 0 ? path[path.Count - 1] : Vector3.zero;
             float miss = new Vector2(end.x - 30.5f, end.z - 10.5f).magnitude;
-            cc.Check("mortar: the shell starts on the aimed level at the mortar's column (map coordinates), never crosses, and comes down by the aimed cell (within its forced-miss radius)",
-                r != null && path.Count > 0 && path[0].z < Slot && Mathf.Abs(path[0].x - 73.5f) < 1.5f
-                && !r.Spawned && VRec.Jumps(r) == 0 && path.All(v => v.z < Slot) && miss < 12f,
+            cc.Check("mortar: the shell starts at the mortar and descends to the scattered target on the ground",
+                r != null && path.Count > 0 && path[0].z >= Slot && Mathf.Abs(path[0].x - 73.5f) < 1.5f
+                && !r.Spawned && end.z < Slot && miss < 12f,
                 new { start = path.Count > 0 ? path[0].ToString("F2") : "-", end = end.ToString("F2"), miss, path = VRec.Path(r) });
         }, 1500));
 
