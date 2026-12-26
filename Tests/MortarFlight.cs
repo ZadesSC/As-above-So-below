@@ -9,16 +9,22 @@ using Verse;
 
 public sealed class MortarFlightFixture : FixtureProvider
 {
+    private readonly int size;
+
+    public MortarFlightFixture() : this(128) { }
+
+    internal MortarFlightFixture(int size) => this.size = size;
+
     public override FixtureContract Contract => new FixtureContract
     {
-        Id = "aasb-mortar-flight",
+        Id = size == 128 ? "aasb-mortar-flight" : "aasb-mortar-flight-wide",
         Version = "1",
         Intent = "Four aligned bands with controlled mortar columns",
         HorizonTicks = 1200,
         Capabilities = new[] { "generated-map", "environment", "save-reload" },
         Interventions = new[] { "manual-four-band-layout", "controlled-flight-columns", "storyteller-disabled",
             "fixed-weather-temperature", "ambient-wildlife-disabled" },
-        Invariants = new Dictionary<string, double> { { "bands", 4 }, { "width", 128 } }
+        Invariants = new Dictionary<string, double> { { "bands", 4 }, { "width", size } }
     };
 
     private static Type BandType => AccessTools.TypeByName("AsAboveSoBelow.ABBandMap");
@@ -35,7 +41,7 @@ public sealed class MortarFlightFixture : FixtureProvider
         {
             above.SetValue(settings, 0);
             below.SetValue(settings, 0);
-            new MapRecipe { Size = 128, Biome = "Desert", Weather = "Clear", Temperature = 21 }.Generate(c);
+            new MapRecipe { Size = size, Biome = "Desert", Weather = "Clear", Temperature = 21 }.Generate(c);
         }
         finally
         {
@@ -48,7 +54,7 @@ public sealed class MortarFlightFixture : FixtureProvider
             Weather = "Clear", OutdoorC = 21, Storyteller = false,
             RandomDiseases = false, RandomMentalStates = false, SuppressWildlife = true
         });
-        AccessTools.Method(BandType, "Setup").Invoke(Bands(c.Map), new object[] { 4, 30, 0 });
+        AccessTools.Method(BandType, "Setup").Invoke(Bands(c.Map), new object[] { 4, size / 4 - 2, 0 });
         AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABBandedGeneration"), "Carve")
             .Invoke(null, new object[] { c.Map, Bands(c.Map) });
         Bands(c.Map).FinalizeInit();
@@ -57,7 +63,7 @@ public sealed class MortarFlightFixture : FixtureProvider
 
     public override void Validate(Context c, string stage)
     {
-        bool passed = c.Map.Size.x == 128 && (int)AccessTools.Field(BandType, "bandCount").GetValue(Bands(c.Map)) == 4;
+        bool passed = c.Map.Size.x == size && (int)AccessTools.Field(BandType, "bandCount").GetValue(Bands(c.Map)) == 4;
         c.Check("four-band map at " + stage, passed);
         c.Event("fixture-validation", new { stage, supported = true, passed, invariants = Contract.Invariants });
     }

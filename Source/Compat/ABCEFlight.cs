@@ -418,7 +418,7 @@ namespace AsAboveSoBelow
             {
                 refExact = null;
             }
-            tLerped = AccessTools.TypeByName("CombatExtended.LerpedTrajectoryWorker");
+            tLerped = lerpedWorker;
             mImpactSomething = AccessTools.DeclaredMethod(p, "ImpactSomething", Type.EmptyTypes);
             Armed = fExact != null && fLastPos != null && fOrigin != null && fOriginIV3 != null
                 && fDestination != null && fShotHeight != null && fShotSpeed != null
@@ -889,6 +889,51 @@ namespace AsAboveSoBelow
             {
                 fExact.SetValue(proj, exact);
             }
+        }
+
+        private static readonly Type lerpedWorker = AccessTools.TypeByName("CombatExtended.LerpedTrajectoryWorker");
+        private static readonly Type baseWorker = AccessTools.TypeByName("CombatExtended.BaseTrajectoryWorker");
+        private static readonly MethodInfo lerpedPositionAtTick = lerpedWorker == null ? null
+            : AccessTools.DeclaredMethod(lerpedWorker, "GetPositionAtTick");
+        private static readonly MethodInfo exactToDraw = baseWorker == null ? null
+            : AccessTools.Method(baseWorker, "ExactPosToDrawPos");
+        private static readonly FieldInfo ticksToTruePosition = ABCECompat.ProjectileCE == null ? null
+            : AccessTools.Field(ABCECompat.ProjectileCE, "ticksToTruePosition");
+
+        internal static bool HasMortarDrawPosition => exactToDraw != null && ticksToTruePosition != null;
+
+        internal static Vector3 MortarDrawPosition(Thing shell, Vector3 offset)
+        {
+            return (Vector3)exactToDraw.Invoke(pTrajectoryWorker.GetValue(shell), new object[]
+            {
+                ReadExact(shell) + offset, fFlightTicks.GetValue(shell), ticksToTruePosition.GetValue(shell),
+                shell.def.Altitude
+            });
+        }
+
+        internal static IEnumerable<Vector3> ProjectMortarPredictions(Thing shell, IEnumerable<Vector3> samples,
+            int requestedTicks, Vector3 offset)
+        {
+            int count = 0;
+            foreach (Vector3 sample in samples)
+            {
+                count++;
+                yield return sample + offset;
+            }
+
+            // CE caps lerped samples at the countdown for the current floor. Extend the same
+            // trajectory to the aimed floor when the cast asks for samples beyond that plane.
+            object worker = pTrajectoryWorker.GetValue(shell);
+            if (count >= requestedTicks || offset.y <= 0f || lerpedPositionAtTick == null
+                || worker.GetType() != tLerped
+                || !TryLerpedFlight(shell, (Vector2)fOrigin.GetValue(shell),
+                    (float)fShotHeight.GetValue(shell) + offset.y, out float seconds, out _))
+                yield break;
+
+            int flightTicks = (int)fFlightTicks.GetValue(shell);
+            int remaining = Mathf.Min(requestedTicks, Mathf.CeilToInt(seconds * 60f) - flightTicks);
+            for (int i = count; i < remaining; i++)
+                yield return (Vector3)lerpedPositionAtTick.Invoke(worker, new object[] { shell, flightTicks + i }) + offset;
         }
 
         /// <summary>CE's lerped flight from the round's current launch fields: seconds until it

@@ -1415,6 +1415,11 @@ namespace AsAboveSoBelow
                 }
                 int bandFrom = bands.BandOf(root);
                 int bandTo = bands.BandOf(intended.Cell);
+                if (ABCEPointDefense.KeepNativeFlight(__instance, __0, intended.Thing))
+                {
+                    ABCEFlight.MarkMapCoordinates(__instance);
+                    return;
+                }
                 bool overhead = __instance.def.projectile.flyOverhead;
                 if ((!overhead && bandFrom == bandTo) || (overhead && ABCEFlight.Armed && ABCEFlight.HasWorldTarget(__instance)))
                     return;
