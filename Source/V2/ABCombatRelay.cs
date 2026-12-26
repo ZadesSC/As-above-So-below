@@ -176,7 +176,8 @@ namespace AsAboveSoBelow
             }
 
             int view = ABBandView.CurrentBand(map);
-            if (ABMortarFlight.WatchesBand(t, view))
+            // An open column can show a mortar from any floor along its path.
+            if (ABMortarFlight.IsInFlight(t))
             {
                 return InProjectedView(t, map, view);
             }

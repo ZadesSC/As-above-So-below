@@ -45,9 +45,8 @@ internal static class ABMortarFlight
         return shell.def.projectile.flyOverhead && flights.TryGetValue(shell, out flight);
     }
 
-    internal static bool WatchesBand(Thing thing, int band) =>
-        thing is Projectile shell && TryGetFlight(shell, out Flight flight)
-        && (flight.sourceBand == band || TargetBand(shell, flight) == band);
+    internal static bool IsInFlight(Thing thing) =>
+        thing is Projectile shell && TryGetFlight(shell, out _);
 
     private static int TargetBand(Projectile shell, Flight flight)
     {

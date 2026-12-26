@@ -298,16 +298,17 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
         Clear(c, reloadLanding + IntVec3.North * Slot, c.Def<TerrainDef>("AB_OpenAir"));
         reloadTicks = (int)Countdown.GetValue(airborne);
         reloadPosition = airborne.Position;
-        CheckTargetView(c, airborne, "before reload");
+        CheckProjectedView(c, airborne, "intermediate floor", 1);
+        CheckProjectedView(c, airborne, "target before reload", 2);
     }
 
-    private static void CheckTargetView(Context c, Projectile shell, string phase)
+    private static void CheckProjectedView(Context c, Projectile shell, string phase, int band)
     {
-        CrossLevelFireShow.ViewLevel(c.Map, 2);
-        var targetViewCell = shell.Position - IntVec3.North * Slot;
+        CrossLevelFireShow.ViewLevel(c.Map, band);
+        var targetViewCell = At(shell.Position.x, shell.Position.z % Slot, band);
         var camera = Find.CameraDriver;
         // The batch frame has already computed the camera rect. Set its cached value
-        // to exercise both native culling and the projected target-band tick rate.
+        // to exercise both native culling and the projected tick rate.
         var rect = AccessTools.Field(typeof(CameraDriver), "lastViewRect");
         var frame = AccessTools.Field(typeof(CameraDriver), "lastViewRectGetFrame");
         object previousRect = rect.GetValue(camera);
@@ -317,7 +318,7 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
             rect.SetValue(camera, CellRect.CenteredOn(targetViewCell, 6));
             frame.SetValue(camera, Time.frameCount);
             var view = camera.CurrentViewRect.ExpandedBy(3);
-            c.Check("airborne shell advances each tick from the target view " + phase,
+            c.Check("airborne shell advances each tick from the " + phase,
                 view.Contains(targetViewCell) && !view.Contains(shell.Position) && shell.UpdateRateTicks == 1,
                 new { shell = shell.Position.ToString(), targetViewCell = targetViewCell.ToString(),
                     rate = shell.UpdateRateTicks, view = view.ToString() });
@@ -345,7 +346,7 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
         int callbackTicks = (int)Countdown.GetValue(shell);
         c.Check("callback clock matches the observed native flight steps",
             callbackTicks == reloadTicks - nativeTicks, new { callbackTicks, reloadTicks, nativeTicks });
-        CheckTargetView(c, shell, "after reload");
+        CheckProjectedView(c, shell, "target after reload", 2);
         int elapsed = 0;
         while (shell.Spawned && elapsed < 240)
         {
