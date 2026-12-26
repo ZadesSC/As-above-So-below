@@ -54,9 +54,9 @@ internal static class Patch_CE_HeightFuse_ABMortar
         }
     }
 
-    // A roof strike has already placed both ends of the step at the contact.
+    // A physical mortar step can begin and end at the contact after clipping to a plane.
     private static float BurstFraction(float riseToFuse, float stepHeight, Thing shell) =>
-        stepHeight == 0f && ABCEFlight.IsStrikingRoof(shell) ? 0f : riseToFuse / stepHeight;
+        stepHeight == 0f && ABCEFlight.IsPhysicalMortar(shell) ? 0f : riseToFuse / stepHeight;
 
     private static bool Stopped(Thing shell) => !shell.Spawned && ABCEFlight.IsPhysicalMortar(shell);
 
