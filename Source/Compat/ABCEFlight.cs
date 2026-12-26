@@ -82,6 +82,54 @@ namespace AsAboveSoBelow
         private static PropertyInfo pTrajectoryWorker;
         private static MethodInfo mImpact;
         private static MethodInfo mCheckForCollisionBetween;
+        private static MethodInfo mImpactSomething;
+        internal static bool MortarSweepPatched { get; set; }
+        private static readonly Type mortarVerb = AccessTools.TypeByName("CombatExtended.Verb_ShootMortarCE");
+        private static readonly FieldInfo mortarWorldTarget = mortarVerb == null ? null : AccessTools.Field(mortarVerb, "globalTargetInfo");
+        private sealed class MortarRound
+        {
+            public int AimBand = -1;
+        }
+
+        private static readonly ConditionalWeakTable<Thing, MortarRound> mortarRounds = new();
+        [ThreadStatic] private static Thing strikingRoof;
+
+        internal static bool MortarRoofPatched { get; set; }
+
+        internal static bool IsLocalMortar(Verb verb, ThingDef shell) =>
+            MortarSweepPatched && MortarRoofPatched && mImpactSomething != null && shell?.projectile?.flyOverhead == true
+            && mortarVerb?.IsInstanceOfType(verb) == true
+            && mortarWorldTarget?.GetValue(verb) is RimWorld.Planet.GlobalTargetInfo target && !target.IsValid;
+
+        internal static void MarkMortar(Thing shell, int aimBand) =>
+            mortarRounds.GetOrCreateValue(shell).AimBand = aimBand;
+
+        internal static bool TryGetMortarAimBand(Thing shell, ABBandMap bands, out int aimBand)
+        {
+            aimBand = -1;
+            if (!IsPhysicalMortar(shell) || !mortarRounds.TryGetValue(shell, out MortarRound mortar))
+                return false;
+            // Recover the aimed band for rounds saved before it was recorded at launch.
+            if (mortar.AimBand < 0)
+            {
+                LocalTargetInfo target = (LocalTargetInfo)ABCECompat.fIntendedTarget.GetValue(shell);
+                mortar.AimBand = target.IsValid && target.Cell.InBounds(shell.Map) && !bands.InGutter(target.Cell)
+                    ? bands.BandOf(target.Cell) : bands.BandOf(shell.Position);
+            }
+            aimBand = mortar.AimBand;
+            return true;
+        }
+
+        internal static bool IsStrikingRoof(Thing shell) => strikingRoof == shell;
+
+        internal static bool CheckNativeRoof(bool overhead, Thing shell) =>
+            overhead && (!IsPhysicalMortar(shell) || IsStrikingRoof(shell));
+
+        internal static bool IsPhysicalMortar(Thing shell) =>
+            MortarSweepPatched && MortarRoofPatched && ABCombatV2.Enabled && mortarRounds.TryGetValue(shell, out _);
+
+        internal static bool HasWorldTarget(Thing shell) =>
+            ((RimWorld.Planet.GlobalTargetInfo)fGlobalTarget.GetValue(shell)).IsValid;
         private static AccessTools.FieldRef<Thing, Vector3> refExact;
         private static Type tLerped;
 
@@ -162,6 +210,19 @@ namespace AsAboveSoBelow
             if (Scribe.mode == LoadSaveMode.LoadingVars && marked)
             {
                 MarkMapCoordinates(proj);
+            }
+
+            if (proj.def.projectile.flyOverhead)
+            {
+                bool mortar = mortarRounds.TryGetValue(proj, out MortarRound flight);
+                Scribe_Values.Look(ref mortar, "ab_physicalMortar");
+                if (mortar)
+                {
+                    int aimBand = flight?.AimBand ?? -1;
+                    Scribe_Values.Look(ref aimBand, "ab_mortarAimBand", -1);
+                    if (Scribe.mode == LoadSaveMode.LoadingVars)
+                        MarkMortar(proj, aimBand);
+                }
             }
 
             bool exposed = returnRounds.TryGetValue(proj, out _);
@@ -265,7 +326,7 @@ namespace AsAboveSoBelow
 
         /// <summary>
         /// Does this CE round fly by map coordinates instead of crossing floors? A shell
-        /// (flyOverhead) does, and so does an instant round from a verb that needs no line of
+        /// (flyOverhead) does outside the local mortar verb, as does an instant round from a verb that needs no line of
         /// sight. requireLineOfSight=false otherwise decides only targeting: an ordinary round
         /// from such a verb (Local's Javelin) leaves from the shooter and crosses floors where
         /// its arc does, so solid floors and ceilings stop it. Guided rounds are checked
@@ -273,6 +334,8 @@ namespace AsAboveSoBelow
         /// </summary>
         internal static bool FliesByMapCoordinates(ThingDef proj, Verb verb, VerbProperties props)
         {
+            if (IsLocalMortar(verb, proj))
+                return false;
             object projectile = proj?.projectile;
             if (projectile == null || proj.projectile.flyOverhead)
             {
@@ -357,7 +420,8 @@ namespace AsAboveSoBelow
             {
                 refExact = null;
             }
-            tLerped = AccessTools.TypeByName("CombatExtended.LerpedTrajectoryWorker");
+            tLerped = lerpedWorker;
+            mImpactSomething = AccessTools.DeclaredMethod(p, "ImpactSomething", Type.EmptyTypes);
             Armed = fExact != null && fLastPos != null && fOrigin != null && fOriginIV3 != null
                 && fDestination != null && fShotHeight != null && fShotSpeed != null
                 && fShotAngle != null && fShotRotation != null && fGravityPerWidth != null
@@ -367,6 +431,119 @@ namespace AsAboveSoBelow
                 && pExactPosition.PropertyType == typeof(Vector3) && pExactPosition.CanWrite
                 && pTrajectoryWorker != null && mImpact != null && tLerped != null
                 && mCheckForCollisionBetween != null;
+        }
+
+        // Called at CE's normal sweep seam, after movement and before it commits the tick endpoint.
+        // Sweep to each plane first, then hand the remaining segment back to CE in the next band.
+        internal static bool CrossMortarPlanes(Thing shell, ref Vector3 end)
+        {
+            if (!shell.def.projectile.flyOverhead || !IsPhysicalMortar(shell))
+                return false;
+
+            Map map = shell.Map;
+            ABBandMap bands = ABBands.CompOf(map);
+            Vector3 start = (Vector3)fLastPos.GetValue(shell);
+            bool rising = end.y > start.y;
+            float storey = ABShaft.StoreyHeight;
+            int band = bands.BandOf(shell.Position);
+
+            if (rising)
+            {
+                while (start.y <= storey && end.y > storey)
+                {
+                    Vector3 meet = MeetPlane(end, start, storey);
+                    IntVec3 cell = meet.ToIntVec3();
+                    bool open = ABSkyTrace.LayerAbove(map, bands, cell, false) == ABSkyLayer.Open;
+                    bool hasAbove = bands.BandExists(band + 1);
+                    if (open && !hasAbove)
+                        break;
+                    pExactPosition.SetValue(shell, meet);
+                    if ((bool)mCheckForCollisionBetween.Invoke(shell, null))
+                        return true;
+                    if (!open)
+                    {
+                        ceilingHits++;
+                        fLanded.SetValue(shell, true);
+                        mImpact.Invoke(shell, new object[] { null });
+                        return true;
+                    }
+
+                    pExactPosition.SetValue(shell, end);
+                    band++;
+                    crossedUp++;
+                    Shift(shell, map, bands, 1, bands.Translate(cell, band), meet, sweepRemainder: false);
+                    start = (Vector3)fLastPos.GetValue(shell);
+                    end = ReadExact(shell);
+                }
+            }
+            else
+            {
+                // Only the highest roof lacks a band above it to supply the crossing plane.
+                if (band == bands.bandCount - 1 && start.y > storey && end.y <= storey)
+                {
+                    Vector3 meet = MeetPlane(start, end, storey);
+                    IntVec3 cell = meet.ToIntVec3();
+                    if (cell.Roofed(map))
+                    {
+                        pExactPosition.SetValue(shell, meet);
+                        if ((bool)mCheckForCollisionBetween.Invoke(shell, null) || StrikeRoof(shell, map, cell, meet, end))
+                            return true;
+                        start = meet;
+                    }
+                }
+
+                while (band > 0 && start.y >= 0f && end.y <= 0f && end.y < start.y)
+                {
+                    Vector3 meet = MeetPlane(start, end, 0f);
+                    IntVec3 cell = meet.ToIntVec3();
+                    pExactPosition.SetValue(shell, meet);
+                    if ((bool)mCheckForCollisionBetween.Invoke(shell, null))
+                        return true;
+                    if (ABMortarFlight.StopsOnFloor(map, bands, cell, band))
+                    {
+                        mImpactSomething.Invoke(shell, null);
+                        return true;
+                    }
+
+                    pExactPosition.SetValue(shell, end);
+                    crossedDown++;
+                    Shift(shell, map, bands, -1, cell, meet, sweepRemainder: false);
+                    start = (Vector3)fLastPos.GetValue(shell);
+                    end = ReadExact(shell);
+                    band--;
+                    IntVec3 below = start.ToIntVec3();
+                    if (StrikeRoof(shell, map, below, start, end))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool StrikeRoof(Thing shell, Map map, IntVec3 cell, Vector3 meet, Vector3 end)
+        {
+            RoofDef roof = cell.GetRoof(map);
+            bool full = cell.GetEdifice(map)?.def.Fillage == FillCategory.Full;
+            if (roof?.isThickRoof == true || full)
+            {
+                pExactPosition.SetValue(shell, meet);
+                fLastPos.SetValue(shell, meet);
+                Thing previousRoofStrike = strikingRoof;
+                strikingRoof = shell;
+                try
+                {
+                    mImpactSomething.Invoke(shell, null);
+                }
+                finally
+                {
+                    strikingRoof = previousRoofStrike;
+                }
+                return true;
+            }
+            if (roof != null)
+                RoofCollapserImmediate.DropRoofInCells(cell, map);
+            pExactPosition.SetValue(shell, end);
+            fLastPos.SetValue(shell, meet);
+            return false;
         }
 
         /// <summary>exactPosition without boxing where the runtime allows a field ref.</summary>
@@ -716,6 +893,51 @@ namespace AsAboveSoBelow
             }
         }
 
+        private static readonly Type lerpedWorker = AccessTools.TypeByName("CombatExtended.LerpedTrajectoryWorker");
+        private static readonly Type baseWorker = AccessTools.TypeByName("CombatExtended.BaseTrajectoryWorker");
+        private static readonly MethodInfo lerpedPositionAtTick = lerpedWorker == null ? null
+            : AccessTools.DeclaredMethod(lerpedWorker, "GetPositionAtTick");
+        private static readonly MethodInfo exactToDraw = baseWorker == null ? null
+            : AccessTools.Method(baseWorker, "ExactPosToDrawPos");
+        private static readonly FieldInfo ticksToTruePosition = ABCECompat.ProjectileCE == null ? null
+            : AccessTools.Field(ABCECompat.ProjectileCE, "ticksToTruePosition");
+
+        internal static bool HasMortarDrawPosition => exactToDraw != null && ticksToTruePosition != null;
+
+        internal static Vector3 MortarDrawPosition(Thing shell, Vector3 offset)
+        {
+            return (Vector3)exactToDraw.Invoke(pTrajectoryWorker.GetValue(shell), new object[]
+            {
+                ReadExact(shell) + offset, fFlightTicks.GetValue(shell), ticksToTruePosition.GetValue(shell),
+                shell.def.Altitude
+            });
+        }
+
+        internal static IEnumerable<Vector3> ProjectMortarPredictions(Thing shell, IEnumerable<Vector3> samples,
+            int requestedTicks, Vector3 offset)
+        {
+            int count = 0;
+            foreach (Vector3 sample in samples)
+            {
+                count++;
+                yield return sample + offset;
+            }
+
+            // CE caps lerped samples at the countdown for the current floor. Extend the same
+            // trajectory to the aimed floor when the cast asks for samples beyond that plane.
+            object worker = pTrajectoryWorker.GetValue(shell);
+            if (count >= requestedTicks || offset.y <= 0f || lerpedPositionAtTick == null
+                || worker.GetType() != tLerped
+                || !TryLerpedFlight(shell, (Vector2)fOrigin.GetValue(shell),
+                    (float)fShotHeight.GetValue(shell) + offset.y, out float seconds, out _))
+                yield break;
+
+            int flightTicks = (int)fFlightTicks.GetValue(shell);
+            int remaining = Mathf.Min(requestedTicks, Mathf.CeilToInt(seconds * 60f) - flightTicks);
+            for (int i = count; i < remaining; i++)
+                yield return (Vector3)lerpedPositionAtTick.Invoke(worker, new object[] { shell, flightTicks + i }) + offset;
+        }
+
         /// <summary>CE's lerped flight from the round's current launch fields: seconds until it
         /// returns to height 0, and the Destination that goes with it. Written out because
         /// CE_Utility.MaxProjectileRange treats a launch height under 0.001 as zero, and a
@@ -782,7 +1004,7 @@ namespace AsAboveSoBelow
         /// in the band it is leaving.
         /// </summary>
         private static void Shift(Thing proj, Map map, ABBandMap bands, int dir, IntVec3 upperCell,
-            Vector3 meet)
+            Vector3 meet, bool sweepRemainder = true)
         {
             float dz = dir * bands.Slot;
             float dy = -dir * ABShaft.StoreyHeight;
@@ -818,7 +1040,7 @@ namespace AsAboveSoBelow
                     float starting = seconds * 60f;
                     fStartingTicks.SetValue(proj, starting);
                     fDestination.SetValue(proj, destination);
-                    if ((int)fTicksToImpact.GetValue(proj) >= 0)
+                    if (!sweepRemainder || (int)fTicksToImpact.GetValue(proj) >= 0)
                     {
                         fTicksToImpact.SetValue(proj, Mathf.Max(1, Mathf.CeilToInt(starting) - flightTicks));
                     }
@@ -856,7 +1078,7 @@ namespace AsAboveSoBelow
                     + " -> " + moved.ToString("F2") + ", shotHeight " + shotHeight.ToString("F2")
                     + ", ticksToImpact " + fTicksToImpact.GetValue(proj));
             }
-            if (mCheckForCollisionBetween != null && (entered - moved).sqrMagnitude > 0.0001f)
+            if (sweepRemainder && mCheckForCollisionBetween != null && (entered - moved).sqrMagnitude > 0.0001f)
             {
                 swept++;
                 try
@@ -1057,7 +1279,7 @@ namespace AsAboveSoBelow
     /// target into the shooter's band. Lowering (or raising) the target by one storey per
     /// band makes <c>TryFindShotAngle</c> aim at where the target really is, so the round's
     /// own arc crosses the floor between them. Instant shots use a straight ray at the same
-    /// height difference. Shells, instant no-line-of-sight shots and guided shots keep their
+    /// height difference. Other overhead shots, instant no-line-of-sight shots and guided shots keep their
     /// map-coordinate aim (<see cref="ABCEFlight.FliesByMapCoordinates"/>).
     /// </summary>
     [HarmonyPatch]
@@ -1106,7 +1328,8 @@ namespace AsAboveSoBelow
                     return true;
                 }
                 LocalTargetInfo targ = __instance.CurrentTarget;
-                if (!targ.IsValid)
+                // CE takes the height of the projected intercept sample directly.
+                if (!targ.IsValid || ABCEPointDefense.UsesProjectedAim(__instance, targ.Thing))
                 {
                     return true;
                 }

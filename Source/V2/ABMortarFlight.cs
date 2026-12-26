@@ -78,7 +78,7 @@ internal static class ABMortarFlight
         Register(shell, flight, sourceBand);
     }
 
-    private static void Translate(Projectile shell, int rows)
+    internal static void Translate(Projectile shell, int rows)
     {
         var offset = new Vector3(0f, 0f, rows);
         ABVanillaFlight.OriginRef(shell) += offset;
@@ -129,6 +129,14 @@ internal static class ABMortarFlight
         return true;
     }
 
+    internal static bool StopsOnFloor(Map map, ABBandMap bands, IntVec3 cell, int band)
+    {
+        TerrainDef terrain = cell.GetTerrain(map);
+        return (ABBands.IsRooftop(terrain) ? ABSkySync.RooftopOccupant(map, cell) != null
+                : terrain != ABDefOf.AB_WallTop && !ABBands.OpenOnFloor(bands, band, terrain))
+            || cell.GetEdifice(map)?.def.Fillage == FillCategory.Full;
+    }
+
     [HarmonyPatch(typeof(Projectile), "ImpactSomething")]
     private static class Descend
     {
@@ -146,18 +154,8 @@ internal static class ABMortarFlight
             int band = startBand;
             for (; band > 0; band--)
             {
-                TerrainDef terrain = cell.GetTerrain(map);
-                bool rooftop = ABBands.IsRooftop(terrain);
-                // A wall-top tile represents the wall in the cell below.
-                if (rooftop ? ABSkySync.RooftopOccupant(map, cell) != null
-                    : terrain != ABDefOf.AB_WallTop && !ABBands.OpenOnFloor(bands, band, terrain))
-                {
+                if (StopsOnFloor(map, bands, cell, band))
                     break;
-                }
-                if (cell.GetEdifice(map)?.def.Fillage == FillCategory.Full)
-                {
-                    break;
-                }
 
                 RoofDef roof = cell.GetRoof(map);
                 if (roof?.isThickRoof == true)

@@ -34,6 +34,8 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
 
         RunDescent(c, mortar, "intermediate shield intercepts descent in the scattered column",
             ThingDefOf.ShieldGeneratorMortar, 0, blocked: true);
+        RunDescent(c, mortar, "lower shield aligns exact and grid impact on the intercepted band",
+            ThingDefOf.ShieldGeneratorMortar, 2, blocked: true, shieldBand: 0);
         RunDescent(c, mortar, "low shield leaves overhead descent alone",
             ThingDefOf.ShieldGeneratorBullets, 0, blocked: false);
         RunDescent(c, mortar, "thick roof stops descent above an intermediate high shield",
@@ -150,16 +152,24 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
     }
 
     private static void RunDescent(Context c, Building_TurretGun mortar, string name,
-        ThingDef shieldDef, int terminalBand, bool blocked, bool thickRoof = false, bool occupiedRooftop = false)
+        ThingDef shieldDef, int terminalBand, bool blocked, bool thickRoof = false, bool occupiedRooftop = false,
+        int shieldBand = 1)
     {
-        IntVec3 scatter = Center + new IntVec3(24, 0, 6);
+        var shield = MakeShield(c, shieldDef, shieldBand);
+        Vector3 landing = (Center + new IntVec3(24, 0, 6)).ToVector3Shifted();
+        if (shieldBand == 0)
+        {
+            float radiusSquared = shield.Props.radius * shield.Props.radius;
+            float annulus = (Mathf.Sqrt(radiusSquared - 16f) + Mathf.Sqrt(radiusSquared - 4f)) / 2f;
+            landing = Center.ToVector3Shifted() + Vector3.right * annulus;
+        }
+        IntVec3 scatter = landing.ToIntVec3();
         IntVec3 aim = Center + new IntVec3(42, 0, 0);
         for (int band = 0; band < 4; band++)
         {
             string terrain = band == 0 ? "Concrete" : "AB_OpenAir";
             MortarFlightScenario.Clear(c, At(scatter, band), c.Def<TerrainDef>(terrain));
         }
-        var shield = MakeShield(c, shieldDef, 1);
         var topCell = At(scatter, 3);
         if (thickRoof)
             c.Map.roofGrid.SetRoof(topCell, RoofDefOf.RoofRockThick);
@@ -174,7 +184,7 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
         var shell = Launch(c, mortar, scatter, aim);
         // Choose a point in the narrow annulus between the top and next cross-sections.
         // Launch applies a fractional offset even to a supplied scattered target cell.
-        Destination.SetValue(shell, topCell.ToVector3Shifted());
+        Destination.SetValue(shell, landing + Vector3.forward * (3 * Slot));
         int clock = (int)Countdown.GetValue(shell);
         int previous = (int)LastHit.GetValue(shield);
         int elapsed = 0;
@@ -184,10 +194,11 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
             elapsed++;
         }
 
-        IntVec3 expected = At(scatter, blocked ? 3 : terminalBand);
+        IntVec3 expected = At(scatter, blocked && shieldBand == 1 ? 3 : terminalBand);
         bool hit = (int)LastHit.GetValue(shield) != previous;
-        c.Check(name, shell.Destroyed && hit == blocked && elapsed == clock && shell.Position == expected,
-            new { hit, elapsed, clock, finalCell = shell.Position.ToString(), expected = expected.ToString() });
+        c.Check(name, shell.Destroyed && hit == blocked && elapsed == clock
+            && shell.Position == expected && shell.ExactPosition.ToIntVec3() == expected,
+            new { hit, elapsed, clock, finalCell = shell.Position.ToString(), exact = shell.ExactPosition.ToString(), expected = expected.ToString() });
         if (shell.Spawned)
             shell.Destroy();
         if (shield.parent.Spawned)

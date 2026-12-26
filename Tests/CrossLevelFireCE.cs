@@ -524,8 +524,8 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
         bool indirectTargeting = (bool)overheadFire.Invoke(null, new object[] { indirectVerb });
         bool rifleByMap = flies == null || (bool)flies.Invoke(null, new object[] { rifleRound, indirectVerb, indirectVerb.verbProps });
         bool shellByMap = flies != null && shell != null && (bool)flies.Invoke(null, new object[] { shell, MortarVerb, MortarVerb.verbProps });
-        c.Check("#202: a rifle verb without line of sight targets by map coordinates, but its ordinary round flies for real; the mortar shell keeps map coordinates",
-            indirectTargeting && !rifleByMap && shellByMap,
+        c.Check("the no-line-of-sight rifle and the local mortar both use physical flight",
+            indirectTargeting && !rifleByMap && shell != null && !shellByMap,
             new { found = flies != null, indirectTargeting, rifleByMap, shellByMap, rifleRound = rifleRound?.defName, shell = shell?.defName });
 
         edgeSolution = CrossLevelSol.Solve(map, EdgeShooterCell, FarTargetCell, 100f);
@@ -1123,17 +1123,19 @@ public sealed class CrossLevelFireCEScenario : Rwtf.Scenario
             });
         }
 
-        // 7. A mortar shell keeps map coordinates and lands on the aimed level.
+        // 7. A mortar shell launches at its muzzle and descends to the aimed level.
         steps.Add(Shot("mortar", cc => Cast(cc.Map, MortarVerb, new LocalTargetInfo(MortarAimCell), false), (cc, name, round) =>
         {
             var path = CeRecorder.Samples(round);
             var imp = CeRecorder.ImpactOf(round);
-            Vector2 origin = round != null ? (Vector2)AccessTools.Field(ProjectileCE, "origin").GetValue(round) : Vector2.zero;
+            Vector3 muzzle = mortar.TrueCenter();
             float miss = imp.recorded ? new Vector2(imp.at.x - MortarAimCell.x - 0.5f, imp.at.z - MortarAimCell.z - 0.5f).magnitude : -1f;
-            cc.Check("mortar: the CE shell starts on the aimed level at the mortar's own column (map coordinates) and lands there",
-                round != null && origin.y < Slot && Mathf.Abs(origin.x - (MortarCell.x + 0.5f)) < 1.5f
-                && imp.recorded && imp.at.z < Slot && miss < 20f && CeRecorder.Jumps(round) == 0,
-                new { origin = origin.ToString("F2"), impact = imp.at.ToString("F2"), miss, flyOverhead = round?.def.projectile.flyOverhead });
+            Vector3 first = path.FirstOrDefault();
+            cc.Check("mortar: first launch comes from the upper muzzle and the shell descends to the target floor",
+                round?.def.projectile.flyOverhead == true && first.z >= Slot
+                && (first - muzzle).Yto0().magnitude < 1f
+                && imp.recorded && imp.at.z < Slot && miss < 20f && CeRecorder.Jumps(round) == 1,
+                new { first = first.ToString("F2"), impact = imp.at.ToString("F2"), miss });
         }, 1200));
 
         // Media: a long shot along the roof edge, the round followed frame by frame from the
