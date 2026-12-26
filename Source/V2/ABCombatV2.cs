@@ -988,6 +988,11 @@ namespace AsAboveSoBelow
                 {
                     // Give Launch same-band endpoints so it computes the native flight time.
                     // Restore the muzzle's band before the projectile can draw or tick.
+                    // The aim gives the band: the scattered cell can lie past the floor's edge.
+                    if (intendedTarget.IsValid)
+                    {
+                        bandTo = bands.BandOf(intendedTarget.Cell);
+                    }
                     origin.z += (bandTo - bandFrom) * bands.Slot;
                     __state.mortar = true;
                     __state.bandFrom = bandFrom;
@@ -1162,7 +1167,8 @@ namespace AsAboveSoBelow
                         + __instance.def.projectile.SpeedTilesPerTick.ToString("0.000")
                         + " | " + __state.text);
                 }
-                if (bandO == bandD)
+                // A mortar shell can be aimed past its floor's edge. It vanishes there.
+                if (bandO == bandD || __state?.mortar == true)
                 {
                     return;
                 }
@@ -1183,7 +1189,7 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// A MISS MUST STAY ON ITS OWN LEVEL.
+    /// A MISS MUST STAY ON ITS OWN LEVEL. A mortar's can leave it: the shell vanishes at the edge.
     ///
     /// <c>Verb_LaunchProjectile.TryCastShot</c> resolves a failed accuracy roll by calling
     /// <c>ShootLine.ChangeDestToMissWild</c>, which scatters the destination around the
@@ -1354,7 +1360,7 @@ namespace AsAboveSoBelow
         {
             try
             {
-                if (__state.band < 0)
+                if (__state.band < 0 || ABMortarFlight.IsVanillaMortar(ABCombatV2.LaunchVerb(null, null)))
                 {
                     return;
                 }
@@ -1377,7 +1383,8 @@ namespace AsAboveSoBelow
         }
     }
 
-    /// <summary>Clip a forced miss around the aimed cell to the same floor as a wild miss.</summary>
+    /// <summary>Clip a forced miss around the aimed cell to the same floor as a wild miss.
+    /// Mortar shells aren't clipped: they fly off the floor's edge, as off the map's edge in vanilla.</summary>
     [HarmonyPatch(typeof(Verb_LaunchProjectile), "GetForcedMissTarget")]
     public static class Patch_VerbLaunchProjectile_ABForcedMissStaysInBand
     {
@@ -1398,7 +1405,8 @@ namespace AsAboveSoBelow
                 }
                 Map map = caster.Map;
                 ABBandMap bands = ABBands.CompOf(map);
-                if (bands == null || !bands.Banded || !ABCombatV2.Enabled)
+                if (bands == null || !bands.Banded || !ABCombatV2.Enabled
+                    || ABMortarFlight.IsVanillaMortar(__instance))
                 {
                     return;
                 }
