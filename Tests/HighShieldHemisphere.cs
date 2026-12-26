@@ -20,8 +20,8 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
     public override string EvidenceLevel => "direct-api";
     public override string ProgressionMode => "native-frames-v1";
     public override string[] SupportedGameVersions => new[] { "1.7" };
-    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2", "ludeon.rimworld.royalty" };
-    public override string[] RequiredDefs => new[] { "ShieldGeneratorMortar", "ShieldGeneratorBullets", "Turret_Mortar" };
+    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2", "ludeon.rimworld.royalty", "ludeon.rimworld.odyssey" };
+    public override string[] RequiredDefs => new[] { "ShieldGeneratorMortar", "ShieldGeneratorBullets", "GravshipShieldGenerator", "Turret_Mortar" };
     public override FixtureProvider Fixture => new MortarFlightFixture();
 
     private static IntVec3 At(IntVec3 column, int band) => column + IntVec3.North * (band * Slot);
@@ -31,6 +31,9 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
         var mortar = MortarFlightScenario.PlaceMortar(c, 96, 3);
         TestSections(c, mortar);
         RunSameFloor(c, mortar);
+        var ground = MortarFlightScenario.PlaceMortar(c, 88, 0);
+        RunGroundShield(c, ground, ThingDefOf.ShieldGeneratorMortar, impactBand: 3);
+        RunGroundShield(c, ground, c.Def<ThingDef>("GravshipShieldGenerator"), impactBand: 0);
 
         RunDescent(c, mortar, "intermediate shield intercepts descent in the scattered column",
             ThingDefOf.ShieldGeneratorMortar, 0, blocked: true);
@@ -149,6 +152,45 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
         if (shell.Spawned)
             shell.Destroy();
         shield.parent.Destroy();
+    }
+
+    /// <summary>A ground shot at a ground shield with floors above. The high shield's dome stops the
+    /// shell at its flight height; any other air shield stops it on the shield's own floor.</summary>
+    private static void RunGroundShield(Context c, Building_TurretGun mortar, ThingDef def, int impactBand)
+    {
+        MortarFlightScenario.Clear(c, Center, c.Def<TerrainDef>("Concrete"));
+        var generator = GenSpawn.Spawn(ThingMaker.MakeThing(def, def.MadeFromStuff ? GenStuff.DefaultStuffFor(def) : null),
+            Center, c.Map);
+        generator.SetFaction(Faction.OfMechanoids);
+        generator.TryGetComp<CompCanBeDormant>()?.WakeUp();
+        var shield = generator.TryGetComp<CompProjectileInterceptor>();
+        if (shield.HitPointsMax > 0)
+        {
+            shield.currentHitPoints = shield.HitPointsMax;
+            shield.Activate();
+        }
+        c.Check(def.defName + " on the ground is active", shield.Active && shield.Props.interceptAirProjectiles);
+
+        IntVec3 target = Center + IntVec3.East * 3;
+        var shell = Launch(c, mortar, target, target);
+        int previous = (int)LastHit.GetValue(shield);
+        int clock = (int)Countdown.GetValue(shell);
+        int elapsed = 0;
+        while (shell.Spawned && elapsed < 250)
+        {
+            Step.Invoke(shell, new object[] { 1 });
+            elapsed++;
+        }
+        Vector3 contact = shell.ExactPosition;
+        float distance = (contact - At(Center, contact.ToIntVec3().z / Slot).ToVector3Shifted()).Yto0().magnitude;
+        c.Check(def.defName + " stops a same-floor ground shell at its edge on band " + impactBand,
+            !shell.Spawned && elapsed < clock && (int)LastHit.GetValue(shield) != previous
+            && shell.Position.z / Slot == impactBand && contact.ToIntVec3().z / Slot == impactBand
+            && Mathf.Abs(distance - shield.Props.radius) < 2f,
+            new { cell = shell.Position.ToString(), contact = contact.ToString("F3"), distance, elapsed, clock });
+        if (shell.Spawned)
+            shell.Destroy();
+        generator.Destroy();
     }
 
     private static void RunDescent(Context c, Building_TurretGun mortar, string name,
