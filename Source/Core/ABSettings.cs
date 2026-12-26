@@ -31,7 +31,7 @@ namespace AsAboveSoBelow
         public bool allowMoreFloors;
 
         /// <summary>Ask for the floors of each new map instead of using the game's default.</summary>
-        public bool askFloors;
+        public bool askFloors = true;
 
         // ---- camera ---------------------------------------------------------
         //
@@ -220,7 +220,7 @@ namespace AsAboveSoBelow
             bool migrated = true;
             Scribe_Values.Look(ref migrated, "floorDefaultsMigrated", false);
             Scribe_Values.Look(ref allowMoreFloors, "allowMoreFloors", false);
-            Scribe_Values.Look(ref askFloors, "askFloors", false);
+            Scribe_Values.Look(ref askFloors, "askFloors", true);
             if (Scribe.mode == LoadSaveMode.LoadingVars)
             {
                 if (!migrated && upperLevels == 0 && lowerLevels == 0)

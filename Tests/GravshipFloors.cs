@@ -207,7 +207,7 @@ public class GravshipFloors : Rwtf.Scenario
         ABMod.Settings.upperLevels = InitialAbove;
         ABMod.Settings.lowerLevels = InitialBelow;
         ABMod.Settings.allowMoreFloors = false;
-        ABMod.Settings.askFloors = true;
+        c.Check("new settings ask for floors", ABMod.Settings.askFloors);
         ask = c.Parameter("ask", "true") == "true";
 
         IntVec3 center = ShipStairs || transport ? home.GetComponent<ABBandMap>().RectOfBand(basementStairs ? 1 : 0).CenterCell : home.Center;

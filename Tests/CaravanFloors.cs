@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using AsAboveSoBelow;
 using HarmonyLib;
@@ -205,7 +206,15 @@ public abstract class CaravanFloorCase : Rwtf.Scenario
         Prefs.MaxNumberOfPlayerSettlements = 5;
         ABMod.Settings.upperLevels = ABMod.Settings.lowerLevels = 1;
         ABMod.Settings.allowMoreFloors = false;
-        ABMod.Settings.askFloors = Ask;
+        c.Check("new settings ask for floors", ABMod.Settings.askFloors);
+        if (!Ask)
+        {
+            // Older settings files do not hold this choice, and turning it off must last.
+            bool asks = Reread().askFloors;
+            c.Check("a settings file without the choice asks for floors", asks && !SettingsFile().Contains("askFloors"));
+            ABMod.Settings.askFloors = false;
+            c.Check("turning the prompt off is saved", !Reread().askFloors);
+        }
         var warnings = AccessTools.Method(typeof(SettlementProximityGoodwillUtility), "GetConfirmationDescriptions");
         destination = Enumerable.Range(100, Find.WorldGrid.TilesCount - 100).Select(i => (PlanetTile)i)
             .First(t => t.Tile.PrimaryBiome.defName == "TemperateForest" && TileFinder.IsValidTileForNewSettlement(t)
@@ -215,6 +224,20 @@ public abstract class CaravanFloorCase : Rwtf.Scenario
         travelerId = pawn.thingIDNumber;
         party = CaravanMaker.MakeCaravan(new[] { pawn }, Faction.OfPlayer, destination, true);
         c.Check("caravan ready", party.Spawned && party.IsPlayerControlled);
+    }
+
+    private static ABSettings Reread()
+    {
+        ABMod.Settings.Write();
+        Mod mod = ABMod.Settings.Mod;
+        return LoadedModManager.ReadModSettings<ABSettings>(mod.Content.FolderName, mod.GetType().Name);
+    }
+
+    private static string SettingsFile()
+    {
+        Mod mod = ABMod.Settings.Mod;
+        return File.ReadAllText((string)AccessTools.Method(typeof(LoadedModManager), "GetSettingsFilename")
+            .Invoke(null, new object[] { mod.Content.FolderName, mod.GetType().Name }));
     }
 
     private void Open(Context c, int below)
