@@ -988,6 +988,11 @@ namespace AsAboveSoBelow
                 {
                     // Give Launch same-band endpoints so it computes the native flight time.
                     // Restore the muzzle's band before the projectile can draw or tick.
+                    // The aim gives the band: the scattered cell can lie past the floor's edge.
+                    if (intendedTarget.IsValid)
+                    {
+                        bandTo = bands.BandOf(intendedTarget.Cell);
+                    }
                     origin.z += (bandTo - bandFrom) * bands.Slot;
                     __state.mortar = true;
                     __state.bandFrom = bandFrom;
@@ -1377,7 +1382,8 @@ namespace AsAboveSoBelow
         }
     }
 
-    /// <summary>Clip a forced miss around the aimed cell to the same floor as a wild miss.</summary>
+    /// <summary>Clip a forced miss around the aimed cell to the same floor as a wild miss.
+    /// Mortar shells aren't clipped: they fly off the floor's edge, as off the map's edge in vanilla.</summary>
     [HarmonyPatch(typeof(Verb_LaunchProjectile), "GetForcedMissTarget")]
     public static class Patch_VerbLaunchProjectile_ABForcedMissStaysInBand
     {
@@ -1398,7 +1404,8 @@ namespace AsAboveSoBelow
                 }
                 Map map = caster.Map;
                 ABBandMap bands = ABBands.CompOf(map);
-                if (bands == null || !bands.Banded || !ABCombatV2.Enabled)
+                if (bands == null || !bands.Banded || !ABCombatV2.Enabled
+                    || ABMortarFlight.IsVanillaMortar(__instance))
                 {
                     return;
                 }

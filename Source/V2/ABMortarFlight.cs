@@ -116,12 +116,12 @@ internal static class ABMortarFlight
     [HarmonyPatch(typeof(Projectile), "TickInterval")]
     private static class EnterSky
     {
-        private static void Prefix(Projectile __instance)
+        private static bool Prefix(Projectile __instance, int delta)
         {
             if (!TryGetFlight(__instance, out Flight flight)
                 || !__instance.Spawned || ABVanillaFlight.LandedRef(__instance))
             {
-                return;
+                return true;
             }
 
             ABBandMap bands = ABBands.CompOf(__instance.Map);
@@ -138,6 +138,18 @@ internal static class ABMortarFlight
             {
                 Register(__instance, flight, band);
             }
+
+            // Vanilla destroys a shell whose next step leaves the map. A floor's edge is its map edge.
+            ref int ticks = ref ABVanillaFlight.TicksRef(__instance);
+            ticks -= delta;
+            IntVec3 next = __instance.ExactPosition.ToIntVec3();
+            ticks += delta;
+            if (next.InBounds(__instance.Map) && (bands.BandOf(next) != band || bands.InGutter(next)))
+            {
+                __instance.Destroy();
+                return false;
+            }
+            return true;
         }
     }
 
