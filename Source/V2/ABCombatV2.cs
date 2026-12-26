@@ -1167,7 +1167,8 @@ namespace AsAboveSoBelow
                         + __instance.def.projectile.SpeedTilesPerTick.ToString("0.000")
                         + " | " + __state.text);
                 }
-                if (bandO == bandD)
+                // A mortar shell can be aimed past its floor's edge. It vanishes there.
+                if (bandO == bandD || __state?.mortar == true)
                 {
                     return;
                 }
@@ -1188,7 +1189,7 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// A MISS MUST STAY ON ITS OWN LEVEL.
+    /// A MISS MUST STAY ON ITS OWN LEVEL. A mortar's can leave it: the shell vanishes at the edge.
     ///
     /// <c>Verb_LaunchProjectile.TryCastShot</c> resolves a failed accuracy roll by calling
     /// <c>ShootLine.ChangeDestToMissWild</c>, which scatters the destination around the
@@ -1359,7 +1360,7 @@ namespace AsAboveSoBelow
         {
             try
             {
-                if (__state.band < 0)
+                if (__state.band < 0 || ABMortarFlight.IsVanillaMortar(ABCombatV2.LaunchVerb(null, null)))
                 {
                     return;
                 }
