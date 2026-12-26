@@ -95,7 +95,7 @@ public sealed class BasementGenerationFixture : Issue101Fixture
     internal static float groundShare;
     private static bool throwing, inProbe, shape, throwInLowest;
     private static BiomeDef floorBiome;
-    private static float groundMin, groundMax;
+    private static float groundMin, groundMax, groundOutdoor;
     private static State before;
     /// <summary>Geological Landforms' own biomes for the cells of each basement before it is made: left over from the ground.</summary>
     internal static readonly Dictionary<int, object> glBiomes = new Dictionary<int, object>();
@@ -159,6 +159,7 @@ public sealed class BasementGenerationFixture : Issue101Fixture
         floorBiome = bands.basementBiome ?? DefDatabase<BiomeDef>.GetNamed("AB_Underground");
         groundMin = Find.WorldGrid[map.Tile].MinTemperature;
         groundMax = Find.WorldGrid[map.Tile].MaxTemperature;
+        groundOutdoor = map.mapTemperature.OutdoorTemp;
         var grid = map.components.FirstOrDefault(x => x.GetType().FullName == "GeologicalLandforms.BiomeGrid");
         if (grid != null)
         {
@@ -264,6 +265,16 @@ public sealed class BasementGenerationFixture : Issue101Fixture
         Want(!MapGenUtility.IsMixedBiome(map), "counts as a mixed biome map");
         Want(map.TileInfo.MinTemperature == groundMin && map.TileInfo.MaxTemperature == groundMax, "temperatures "
             + map.TileInfo.MinTemperature + " to " + map.TileInfo.MaxTemperature);
+        // Making a room reads this, and a mod may rebuild rooms during a step (Dubs Bad Hygiene does).
+        try
+        {
+            float outdoor = map.mapTemperature.OutdoorTemp;
+            Want(outdoor == (floorBiome.constantOutdoorTemperature ?? groundOutdoor), "outdoor temperature " + outdoor);
+        }
+        catch (NullReferenceException e)
+        {
+            Want(false, "outdoor temperature: " + e.Message);
+        }
     }
 
     private static void AfterRocks(Map map)

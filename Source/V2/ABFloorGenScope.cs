@@ -25,7 +25,8 @@ namespace AsAboveSoBelow
         // Only what the steps read from a generator def. Never registered as a def.
         private static readonly MapGeneratorDef UndergroundGenerator = new MapGeneratorDef
         {
-            defName = "AB_BasementFloor", isUnderground = true
+            defName = "AB_BasementFloor", isUnderground = true,
+            pocketMapProperties = new PocketMapProperties()
         };
 
         private readonly Map map;
@@ -77,6 +78,8 @@ namespace AsAboveSoBelow
         /// of its own biome: no surface mutators, landform or neighbouring biomes, and not covered by water.</summary>
         internal void MakeUnderground(BiomeDef biome)
         {
+            // A pocket map reads its outdoor temperature from its generator, unless its biome has a fixed one.
+            UndergroundGenerator.pocketMapProperties.temperature = map.mapTemperature.OutdoorTemp;
             map.pocketTileInfo = UndergroundTile(map, biome);
             map.MixedBiomeComp.biomeGrid = null;
             resumeLandforms = GeologicalLandformsCompat.SuspendSurface(map);
