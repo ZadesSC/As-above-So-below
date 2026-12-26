@@ -345,7 +345,7 @@ namespace AsAboveSoBelow
                 bool emitted = false;
                 FillDrops(map);
                 var drops = new CachedDrops(this, map);
-                bool clearCorners = ABStackedWaylith.Check();
+                bool clearCorners = ABStacked.UseStackedTerrain;
                 foreach (IntVec3 cell in section.CellRect)
                 {
                     CapCell kind = Classify(map, bands, cell, drops, out RimSurface surface, out int mask, out ThingDef rock, out Material atlas);

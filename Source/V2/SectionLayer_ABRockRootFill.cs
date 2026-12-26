@@ -131,7 +131,7 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
 
             bool flag2 = (byte)num != 0;
             bool shadowFixActive = ShadowFixActive;
-            bool stacked = flag && ABStackedWaylith.Check();
+            bool stacked = flag && ABStacked.UseStackedTerrain;
             Building[] innerArray = map.edificeGrid.InnerArray;
             CellIndices cellIndices = map.cellIndices;
             RoofGrid roofGrid = map.roofGrid;
@@ -345,7 +345,7 @@ public class SectionLayer_ABRockRootFill : ABProjectedSectionLayer
         sample = IntVec3.Invalid;
         drop = 0;
         int num = bands.BandOf(c);
-        bool stacked = ABStackedWaylith.Check();
+        bool stacked = ABStacked.UseStackedTerrain;
         for (int i = 0; i < Search.Length; i++)
         {
             IntVec3 intVec = c + Search[i];

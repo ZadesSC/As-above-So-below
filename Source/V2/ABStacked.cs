@@ -26,9 +26,12 @@ namespace AsAboveSoBelow
     [StaticConstructorOnStartup]
     public static partial class ABStacked
     {
-        /// <summary>False once a rendering failure has switched the mod's rendering off
-        /// (ABGuard.Rendering).</summary>
-        public static bool On => ABGuard.On(ABGuard.Rendering);
+        // A settings click can arrive between issuing the composite and capturing it.
+        // Finish that frame before retiring its images and cached draws.
+        public static bool On => ABGuard.On(ABGuard.Rendering) &&
+            (ABMod.Settings?.RenderLowerFloors != false || (CompositeFrame >= 0 && CompositeFrame == Time.frameCount));
+
+        internal static bool UseStackedTerrain => ABMod.Settings?.RenderLowerFloors != false && ABStackedWaylith.Check();
 
         /// <summary>Limits and default of the per-level dim (settings depthFalloffPerLevel).</summary>
         public const float MinFalloff = 0.60f, MaxFalloff = 1f, DefaultFalloff = 0.85f;
@@ -276,7 +279,12 @@ namespace AsAboveSoBelow
         internal static void RenderingRearmed()
         {
             ResetFailures();
-            ABStackedWaylith.DropKept("rendering re-armed");
+            RefreshLayers();
+        }
+
+        internal static void RefreshLayers()
+        {
+            ABStackedWaylith.DropKept("stacked rendering changed");
             if (Find.Maps == null)
                 return;
 

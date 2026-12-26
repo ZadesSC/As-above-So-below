@@ -46,7 +46,8 @@ using Verse.AI.Group;
 //             Optional atomicThrow=1 exercises the real ErrorOnce path. Run separately and expect
 //             the harness to report the one injected target creation error even on the fixed build.
 //   shade-stop Run alone at 1920x1200. Compare prebuilt shade before and after regeneration
-//             following a managed terminal stop, or use shadeStop=guard to exercise re-arm.
+//             following a managed terminal stop, shadeStop=guard for re-arm, or shadeStop=setting
+//             to switch floors with stacked rendering off and then restore it.
 //   view-setup-stop Run alone. Inject a managed depth provisioning fault. Run separately with
 //             viewFormatter=reenter, null or throw. Refuse setup during cleanup and formatting.
 //   check     Verify one lower and one viewed feature surround the host map feature.
@@ -3077,7 +3078,8 @@ public sealed class StackedRender : Rwtf.Scenario
 
     void AddShadeStop()
     {
-        bool guard = c.Parameter("shadeStop", "terminal") == "guard";
+        string mode = c.Parameter("shadeStop", "terminal");
+        bool guard = mode == "guard", setting = mode == "setting";
         var focus = Up(Up(bug, -1), 1);
         RectInt edge = default, far = default, solid = default;
         StackedPixels.Image healthy = null, fallback = null;
@@ -3104,9 +3106,16 @@ public sealed class StackedRender : Rwtf.Scenario
             int clearFrames = Time.frameCount - noticeClosedAt;
             Check("unobstructed shade " + stage, blockers.Length == 0 && clearFrames > 1, new { blockers, clearFrames });
         }
-        foreach (string phase in guard ? new[] { "healthy", "fallback", "rebuilt", "rearmed" }
+        foreach (string phase in guard || setting ? new[] { "healthy", "fallback", "rebuilt", "rearmed" }
                                        : new[] { "healthy", "fallback", "rebuilt" })
         {
+            if (setting && phase == "rebuilt")
+                Add(new StackedStep
+                {
+                    name = "setting-surface", band = s0, centre = Up(focus, -1), shot = false,
+                    post = () => Check("switch to surface with stacking off", ABBandView.CurrentBand(m) == s0 &&
+                        !ABStacked.On && SW.PassCount == 0 && ABStacked.LiveImages == 0)
+                });
             Add(new StackedStep
             {
                 name = "shade-stop-" + phase, band = s0 + 1, centre = focus, size = 11f, settle = 25,
@@ -3123,6 +3132,14 @@ public sealed class StackedRender : Rwtf.Scenario
                             m.mapDrawer.RegenerateEverythingNow();
                             break;
                         case "fallback":
+                            if (setting)
+                            {
+                                ABMod.Settings.RenderLowerFloors = false;
+                                Save();
+                                var saved = LoadedModManager.ReadModSettings<ABSettings>(ABMod.ModContent.FolderName, nameof(ABMod));
+                                Check("render lower floors stays off in saved settings", !saved.RenderLowerFloors);
+                                break;
+                            }
                             shadeStopErrors = 0;
                             ShadeStopObserver.Patch(AccessTools.DeclaredMethod(typeof(Log), nameof(Log.Error), new[] { typeof(string) }),
                                 prefix: new HarmonyMethod(typeof(StackedRender), nameof(ObserveShadeStop)));
@@ -3138,7 +3155,8 @@ public sealed class StackedRender : Rwtf.Scenario
                             m.mapDrawer.RegenerateEverythingNow();
                             break;
                         case "rearmed":
-                            ABGuard.ReArm(ABGuard.Rendering);
+                            if (setting) ABMod.Settings.RenderLowerFloors = true;
+                            else ABGuard.ReArm(ABGuard.Rendering);
                             break;
                     }
                 },
@@ -3172,7 +3190,10 @@ public sealed class StackedRender : Rwtf.Scenario
                             count > 0);
                         return;
                     }
-                    Check("ordinary drawing " + phase, ABStacked.On != guard && SW.Check() == guard &&
+                    if (setting)
+                        Check("setting leaves guard healthy and drains lower passes " + phase,
+                            ABGuard.On(ABGuard.Rendering) && SW.PassCount == 0 && ABStacked.LiveImages == 0, ABStacked.Report());
+                    Check("ordinary drawing " + phase, ABStacked.On != (guard || setting) && SW.Check() == (guard || setting) &&
                         ABStacked.LastFloors == 0 && SW.RedirectedFrames <= redirects + 2,
                         new { ABStacked.On, ABStacked.LastFloors, SW.RedirectedFrames, redirects });
                     double solidReference = StackedPixels.LumaMean(healthy, solid);
@@ -3189,7 +3210,7 @@ public sealed class StackedRender : Rwtf.Scenario
                     if (phase == "fallback")
                     {
                         fallback = image;
-                        Check("one injected stop diagnostic", shadeStopErrors == 1, shadeStopErrors);
+                        if (!setting) Check("one injected stop diagnostic", shadeStopErrors == 1, shadeStopErrors);
                         return;
                     }
                     int dEdge = StackedPixels.Diff(fallback, image, edge, 0, out int nEdge, out _);
@@ -4337,6 +4358,7 @@ public sealed class StackedRender : Rwtf.Scenario
                 Check("oldsettings: a settings file with stackedRender and belowPawnCache loads without errors",
                     loaded != null && threw == null && errors == 0 && Math.Abs(loaded.depthFalloffPerLevel - 0.7f) < 0.001f && loaded.depthFalloff,
                     new { errors, threw, perLevel = loaded?.depthFalloffPerLevel });
+                Check("oldsettings: legacy stackedRender does not turn off lower floors", loaded?.RenderLowerFloors == true);
                 Check("oldsettings: a file without the cache keys loads them at their defaults (on, 1 s)",
                     loaded != null && loaded.cacheLowerFloors && loaded.lowerFloorRefreshSeconds == ABSettings.DefaultRefreshSeconds,
                     new { cache = loaded?.cacheLowerFloors, refresh = loaded?.lowerFloorRefreshSeconds });

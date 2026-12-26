@@ -48,6 +48,20 @@ namespace AsAboveSoBelow
         // keys that are no longer read (stackedRender, belowPawnCache, perspective mode);
         // RimWorld ignores unknown keys.
 
+        private bool renderLowerFloors = true;
+
+        public bool RenderLowerFloors
+        {
+            get => renderLowerFloors;
+            set
+            {
+                if (renderLowerFloors == value) return;
+                renderLowerFloors = value;
+                ABStacked.RefreshLayers();
+                Log.Message(ABLog.Tag + " Render lower floors: " + value);
+            }
+        }
+
         /// <summary>Lower levels seen through an opening are dimmed, once more per level
         /// down (ABStacked.TintPerLevel). The key keeps its old name, from when this was a
         /// shrink, so existing settings files keep their choice.</summary>
@@ -243,6 +257,7 @@ namespace AsAboveSoBelow
                 ABBasementBiomes.RandomChoice);
             Scribe_Values.Look(ref edgeMode, "edgeMode", ABEdgeMode.AllFloors);
             Scribe_Values.Look(ref randomFloorMode, "randomFloorMode", ABRandomFloorMode.AllFloors);
+            Scribe_Values.Look(ref renderLowerFloors, "renderLowerFloors", true);
             Scribe_Values.Look(ref depthFalloff, "depthFalloff", true);
             Scribe_Values.Look(ref depthFalloffPerLevel, "depthFalloffPerLevel",
                 ABStacked.DefaultFalloff);
@@ -401,8 +416,6 @@ namespace AsAboveSoBelow
 
         // ---- visuals tab -----------------------------------------------------
 
-        /// <summary>The depth dim compounds per level, so the readout spells out the value
-        /// three levels down.</summary>
         private void DoVisuals(Listing_Standard list)
         {
             Text.Font = GameFont.Medium;
@@ -420,6 +433,33 @@ namespace AsAboveSoBelow
             list.CheckboxLabeled("AB_TransitAnim".Translate(), ref transitAnim,
                 "AB_TransitAnimTip".Translate());
 
+            bool render = RenderLowerFloors;
+            list.CheckboxLabeled("AB_RenderLowerFloors".Translate(), ref render,
+                "AB_RenderLowerFloorsTip".Translate());
+            RenderLowerFloors = render;
+            if (render) DoLowerFloors(list);
+
+            list.Gap(10f);
+            list.CheckboxLabeled("AB_ClampZoom".Translate(), ref clampZoomToLevel,
+                "AB_ClampZoomTip".Translate());
+            // Only shown to players who actually run Perspective Shift: a checkbox about a
+            // mod you do not have is noise.
+            if (PerspectiveShiftCompat.Present)
+            {
+                list.CheckboxLabeled("AB_PSFreezePeek".Translate(),
+                    ref psFreezeAvatarWhilePeeking, "AB_PSFreezePeekTip".Translate());
+            }
+            if (ImmersiveOpeningCompat.Present)
+            {
+                list.CheckboxLabeled("AB_IOStackTour".Translate(), ref ioStackTour,
+                    "AB_IOStackTourTip".Translate());
+            }
+        }
+
+        /// <summary>The depth dim compounds per level, so the readout spells out the value
+        /// three levels down.</summary>
+        private void DoLowerFloors(Listing_Standard list)
+        {
             list.CheckboxLabeled("AB_DepthDim".Translate(), ref depthFalloff,
                 "AB_DepthDimTip".Translate());
             if (depthFalloff)
@@ -464,22 +504,6 @@ namespace AsAboveSoBelow
                 float picked = list.Slider(refresh <= 0f ? 0f : refresh, 0f, MaxRefreshSeconds);
                 picked = Mathf.Round(picked * 4f) / 4f;
                 lowerFloorRefreshSeconds = picked < MinRefreshSeconds ? 0f : picked;
-            }
-
-            list.Gap(10f);
-            list.CheckboxLabeled("AB_ClampZoom".Translate(), ref clampZoomToLevel,
-                "AB_ClampZoomTip".Translate());
-            // Only shown to players who actually run Perspective Shift: a checkbox about a
-            // mod you do not have is noise.
-            if (PerspectiveShiftCompat.Present)
-            {
-                list.CheckboxLabeled("AB_PSFreezePeek".Translate(),
-                    ref psFreezeAvatarWhilePeeking, "AB_PSFreezePeekTip".Translate());
-            }
-            if (ImmersiveOpeningCompat.Present)
-            {
-                list.CheckboxLabeled("AB_IOStackTour".Translate(), ref ioStackTour,
-                    "AB_IOStackTourTip".Translate());
             }
         }
 
