@@ -21,7 +21,7 @@ internal static class Patch_CE_Tick_ABFloorBounds
 
     private static bool Prepare() => TargetMethod() != null;
 
-    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, MethodBase original)
+    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, MethodBase original, ILGenerator il)
     {
         List<CodeInstruction> code = instructions.ToList();
         Type projectile = original.DeclaringType;
@@ -38,6 +38,35 @@ internal static class Patch_CE_Tick_ABFloorBounds
         {
             Log.Warning(ABLog.Tag + " CE projectile floor bounds could not locate the movement bounds check.");
             return code;
+        }
+
+        ABCEFlight.MortarSweepPatched = false;
+        // CE loads the same endpoint local for the bounds check and ExactPosition setter.
+        MethodInfo sweep = AccessTools.DeclaredMethod(projectile, "CheckForCollisionBetween", Type.EmptyTypes);
+        int collision = code.FindIndex(i => i.Calls(sweep));
+        if (collision > commit && code[collision - 1].opcode == OpCodes.Ldarg_0 && code[commit - 1].IsLdloc())
+        {
+            CodeInstruction endpoint = code[commit - 1];
+            int index = endpoint.opcode == OpCodes.Ldloc_0 ? 0 : endpoint.opcode == OpCodes.Ldloc_1 ? 1
+                : endpoint.opcode == OpCodes.Ldloc_2 ? 2 : endpoint.opcode == OpCodes.Ldloc_3 ? 3
+                : ((LocalBuilder)endpoint.operand).LocalIndex;
+            Label nativeSweep = il.DefineLabel();
+            CodeInstruction loadShell = code[collision - 1];
+            var prefix = new CodeInstruction(OpCodes.Ldarg_0).MoveLabelsFrom(loadShell).MoveBlocksFrom(loadShell);
+            loadShell.labels.Add(nativeSweep);
+            code.InsertRange(collision - 1, new[]
+            {
+                prefix,
+                new CodeInstruction(OpCodes.Ldloca, (short)index),
+                CodeInstruction.Call(typeof(ABCEFlight), nameof(ABCEFlight.CrossMortarPlanes)),
+                new CodeInstruction(OpCodes.Brfalse, nativeSweep),
+                new CodeInstruction(OpCodes.Ret)
+            });
+            ABCEFlight.MortarSweepPatched = true;
+        }
+        else
+        {
+            Log.Warning(ABLog.Tag + " CE mortar could not locate the movement collision sweep.");
         }
 
         CodeInstruction originalCheck = code[check];

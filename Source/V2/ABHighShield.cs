@@ -40,7 +40,7 @@ internal static class ABHighShield
         if (shell == descendingShell && shield == descendingShield)
             return Geometry.Hit;
 
-        bool high = IsHigh(shield.parent) && ABCECompat.ProjectileCE?.IsInstanceOfType(shell) != true;
+        bool high = IsHigh(shield.parent);
         int target = -1;
         if (!high && !ABMortarFlight.TryGetTargetBand(shell, out target))
             return Geometry.Native;
@@ -144,7 +144,7 @@ internal static class ABHighShield
             }
             if (intercepted)
             {
-                shell.Position = cell;
+                ABMortarFlight.Translate(shell, (band - bands.BandOf(shell.Position)) * bands.Slot);
                 Impact(shell, null, true);
                 return true;
             }

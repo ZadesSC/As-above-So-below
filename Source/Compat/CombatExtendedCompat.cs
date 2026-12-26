@@ -1351,9 +1351,8 @@ namespace AsAboveSoBelow
     ///     bands includes a whole Slot, so nearby bystanders could never be hit; it is
     ///     recomputed from the band-local distance;
     ///   * the relay registration, which draws the round from whichever band is viewed.
-    /// SHELLS keep the map-coordinate rule: the shell's origin moves to its own column on
-    /// the target's level (TryRemap). A verb that needs no line of sight is targeted by map
-    /// coordinates, but its ordinary round flies for real (ABCEFlight.FliesByMapCoordinates).
+    /// Local CE mortars use their real muzzle and cross floors along the arc. Ordinary
+    /// projectiles from no-line-of-sight verbs cross floors along their own trajectories too.
     /// </summary>
     [HarmonyPatch]
     public static class Patch_CE_ProjectileLaunch_ABCrossBand
@@ -1416,14 +1415,18 @@ namespace AsAboveSoBelow
                 }
                 int bandFrom = bands.BandOf(root);
                 int bandTo = bands.BandOf(intended.Cell);
-                if (bandFrom == bandTo)
-                {
+                bool overhead = __instance.def.projectile.flyOverhead;
+                if ((!overhead && bandFrom == bandTo) || (overhead && ABCEFlight.Armed && ABCEFlight.HasWorldTarget(__instance)))
                     return;
-                }
-
                 Verb verb = ABCombatV2.LaunchVerb(__0, __2);
-                if (ABCEFlight.FliesByMapCoordinates(__instance.def, verb, verb?.verbProps) || !ABCEFlight.Armed
-                    || ABCEFlight.IsGuided(__instance))
+                bool guided = ABCEFlight.IsGuided(__instance);
+                bool physicalMortar = ABCEFlight.Armed && !guided && ABCEFlight.IsLocalMortar(verb, __instance.def);
+                if (physicalMortar)
+                    ABCEFlight.MarkMortar(__instance);
+                if (bandFrom == bandTo)
+                    return;
+                if (!ABCEFlight.Armed || guided || (!physicalMortar
+                    && ABCEFlight.FliesByMapCoordinates(__instance.def, verb, verb?.verbProps)))
                 {
                     LaunchByMapCoordinates(__instance, __0, map, bands, ref __1, verb);
                     return;
