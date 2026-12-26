@@ -55,6 +55,24 @@ internal static class ABMortarFlight
     internal static bool IsInFlight(Thing thing) =>
         thing is Projectile shell && TryGetFlight(shell, out _);
 
+    /// <summary>True for a mortar shell, vanilla or Combat Extended, that flies over the floors.</summary>
+    internal static bool IsShell(Thing thing) => IsInFlight(thing) || ABCEFlight.IsPhysicalMortar(thing);
+
+    /// <summary>Can a shell above <paramref name="cell"/> be seen and heard from a lower floor?
+    /// Roofs and mountains don't hide it, as in vanilla. A built floor does.</summary>
+    internal static bool PerceivedBelow(Map map, ABBandMap bands, IntVec3 cell, int band, int viewBand)
+    {
+        for (; band > viewBand; band--)
+        {
+            TerrainDef terrain = bands.Translate(cell, band).GetTerrain(map);
+            if (!ABBands.SeesThrough(terrain) && !ABBands.IsRooftop(terrain) && !ABRockTops.IsMountainTop(terrain))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static int TargetBand(Projectile shell, Flight flight)
     {
         if (flight.targetBand >= 0)

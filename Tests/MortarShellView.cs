@@ -1,0 +1,148 @@
+using System;
+using System.Linq;
+using HarmonyLib;
+using RimWorld;
+using Rwtf;
+using UnityEngine;
+using Verse;
+using Verse.Sound;
+
+// Build with MortarFlight.cs and CrossLevelFireShow.cs. Run with --rendered.
+public sealed class MortarShellViewScenario : Rwtf.Scenario
+{
+    private const int Slot = 32;
+    private static readonly IntVec3 Source = new(96, 0, 12);
+    private static readonly IntVec3 Aim = new(20, 0, 12);
+    private static readonly CellRect Strip = new(40, 3, 40, 18);
+    private static readonly System.Reflection.FieldInfo Draws =
+        AccessTools.Field(AccessTools.TypeByName("AsAboveSoBelow.ABCombatRelay"), "relayDraws");
+    private static readonly System.Reflection.FieldInfo Hum = AccessTools.Field(typeof(Projectile), "ambientSustainer");
+    private static readonly System.Reflection.FieldInfo HumRoot = AccessTools.Field(typeof(Sustainer), "worldRootObject");
+
+    private static readonly (string name, string above, RoofDef roof, bool shown)[] Covers =
+    {
+        ("open", "AB_OpenAir", null, true),
+        ("roof", "AB_RoofSurface", RoofDefOf.RoofConstructed, true),
+        ("mountain", "AB_MountainTop", RoofDefOf.RoofRockThick, true),
+        ("built-floor", "Concrete", RoofDefOf.RoofConstructed, false),
+    };
+
+    private Building_TurretGun mortar;
+    private Projectile shell;
+    private int cover, wait, drawsBefore, frames;
+    private bool captured;
+
+    public override string Id => "aasb.mortar-shell-view";
+    public override string Intent => "Watch and hear a same-floor shell from the ground as it passes over roofs, mountain and a built floor";
+    public override string EvidenceLevel => "direct-api";
+    public override string ProgressionMode => "native-frames-v1";
+    public override string[] SupportedGameVersions => new[] { "1.7" };
+    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2" };
+    public override string[] RequiredDefs => new[] { "Turret_Mortar", "Shell_HighExplosive" };
+    public override FixtureProvider Fixture => new MortarFlightFixture();
+
+    public override void Setup(Context c)
+    {
+        foreach (IntVec3 cell in new CellRect(4, 2, 110, 20))
+        {
+            for (int band = 0; band < 4; band++)
+            {
+                IntVec3 here = cell + IntVec3.North * (band * Slot);
+                MortarFlightScenario.Clear(c, here, c.Def<TerrainDef>(band == 0 ? "Sand" : "AB_OpenAir"));
+                c.Map.fogGrid.Unfog(here);
+            }
+        }
+        var def = c.Def<ThingDef>("Turret_Mortar");
+        mortar = (Building_TurretGun)GenSpawn.Spawn(
+            ThingMaker.MakeThing(def, def.MadeFromStuff ? GenStuff.DefaultStuffFor(def) : null), Source, c.Map, Rot4.North);
+        mortar.SetFaction(Faction.OfPlayer);
+        CrossLevelFireShow.Daylight(true);
+    }
+
+    public override bool AdvanceNative(Context c)
+    {
+        if (cover == Covers.Length)
+            return true;
+        var (name, above, roof, shown) = Covers[cover];
+        if (wait == 0)
+        {
+            CrossLevelFireShow.CloseDialogs();
+            foreach (IntVec3 cell in Strip)
+            {
+                c.Map.roofGrid.SetRoof(cell, roof);
+                c.Map.terrainGrid.SetTerrain(cell + IntVec3.North * Slot, c.Def<TerrainDef>(above));
+            }
+            CrossLevelFireShow.ViewLevel(c.Map, 0);
+            Find.CameraDriver.SetRootPosAndSize(new Vector3(60f, 0f, 14f), 14f);
+        }
+        if (wait++ < 20)
+            return false;
+        if (shell == null)
+        {
+            mortar.gun.TryGetComp<CompChangeableProjectile>().LoadShell(c.Def<ThingDef>("Shell_HighExplosive"), 1);
+            var before = CrossLevelFireShow.Projectiles(c.Map);
+            bool fired;
+            Rand.PushState(412);
+            try { fired = CrossLevelFireShow.CastShot(mortar.AttackVerb, Aim); }
+            finally { Rand.PopState(); }
+            shell = CrossLevelFireShow.Projectiles(c.Map).Except(before).OfType<Projectile>().Single();
+            c.Check(name + " fires one shell", fired);
+            frames = 0;
+            captured = false;
+            return false;
+        }
+
+        // Watch only while the shell is well inside the covered strip and in view.
+        if (shell.Spawned && shell.Position.x > 70)
+        {
+            drawsBefore = (int)Draws.GetValue(null);
+            return false;
+        }
+        if (shell.Spawned && shell.Position.x > 50)
+        {
+            frames++;
+            if (!captured && shell.Position.x <= 62)
+            {
+                captured = true;
+                IntVec3 under = new(shell.Position.x, 0, shell.Position.z % Slot);
+                CrossLevelFireShow.Capture(c, "shell-over-" + name, "shell's ground cell", under.ToVector3Shifted());
+                c.Check(name + " column is as arranged", shell.Position.z / Slot == 3
+                    && (under + IntVec3.North * Slot).GetTerrain(c.Map).defName == above && under.GetRoof(c.Map) == roof);
+                CheckHum(c, name, shown);
+            }
+            return false;
+        }
+
+        int drawn = (int)Draws.GetValue(null) - drawsBefore;
+        c.Check(name + (shown ? " shows" : " hides") + " the shell from the ground",
+            captured && frames > 3 && (shown ? drawn >= frames - 2 : drawn <= 1), new { drawn, frames });
+        if (shell.Spawned)
+            shell.Destroy();
+        shell = null;
+        wait = 0;
+        cover++;
+        return false;
+    }
+
+    private void CheckHum(Context c, string name, bool heard)
+    {
+        var hum = (Sustainer)Hum.GetValue(shell);
+        var root = hum == null ? null : (GameObject)HumRoot.GetValue(hum);
+        c.Check(name + " shell has a hum", root != null, new { ambient = shell.def.projectile.soundAmbient?.defName });
+        if (root == null)
+            return;
+        Vector3 at = root.transform.position;
+        c.Check(name + (heard ? " brings" : " keeps") + " the hum " + (heard ? "to the viewed floor" : "on the shell's floor"),
+            (int)at.z / Slot == (heard ? 0 : 3) && Mathf.Abs(at.x - shell.DrawPos.x) < 3f,
+            new { hum = at.ToString("F2"), shell = shell.DrawPos.ToString("F2") });
+    }
+
+    public override void Assert(Context c) => c.Check("watched every cover", cover == Covers.Length);
+
+    public override void Teardown(Context c)
+    {
+        CrossLevelFireShow.Daylight(false);
+        if (shell?.Spawned == true)
+            shell.Destroy();
+    }
+}

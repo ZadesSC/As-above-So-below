@@ -26,9 +26,8 @@ namespace AsAboveSoBelow
     /// ABShaft.ColumnOpen looking up - the exact predicates the eyes already use), rebuild
     /// the SoundInfo anchored at the translated cell. What you can see, you can hear.
     ///
-    /// ⚠ DELIBERATELY NOT COVERED, v1: SUSTAINERS (fire crackle, mortar hums) - they hold a
-    /// live reference to their anchor and re-anchoring one mid-life is a different, stateful
-    /// problem. And sounds through a SOLID floor stay vanilla-distant rather than "muffled":
+    /// ⚠ SUSTAINERS (fire crackle) ARE NOT COVERED, except a mortar shell's hum
+    /// (<see cref="Patch_Sustainer_ABMortarHum"/>). And sounds through a SOLID floor stay vanilla-distant rather than "muffled":
     /// mirroring visible-only keeps one rule for every sense, and a muffle pass would want
     /// volume design, not just geometry.
     ///
@@ -57,7 +56,7 @@ namespace AsAboveSoBelow
         /// perceivable from <paramref name="viewBand"/>? The shared pair of rules: descent
         /// rule looking down, strict open column looking up.</summary>
         internal static bool PerceivableFrom(Map map, ABBandMap bands, IntVec3 cell,
-            int srcBand, int viewBand, out int dz)
+            int srcBand, int viewBand, out int dz, Thing source = null)
         {
             dz = (viewBand - srcBand) * bands.Slot;
             IntVec3 shown = new IntVec3(cell.x, cell.y, cell.z + dz);
@@ -71,7 +70,9 @@ namespace AsAboveSoBelow
                     out int _) && below.x == cell.x && below.z == cell.z;
             }
             return !bands.InGutter(cell)
-                && ABShaft.ColumnOpen(map, bands, cell, srcBand, viewBand);
+                && (source != null && ABMortarFlight.IsShell(source)
+                    ? ABMortarFlight.PerceivedBelow(map, bands, cell, srcBand, viewBand)
+                    : ABShaft.ColumnOpen(map, bands, cell, srcBand, viewBand));
         }
     }
 
@@ -118,7 +119,7 @@ namespace AsAboveSoBelow
                     return; // the whole common case ends here
                 }
                 if (!ABBandSenses.PerceivableFrom(map, bands, cell, srcBand, viewBand,
-                        out int dz))
+                        out int dz, maker.Thing))
                 {
                     return; // behind a solid floor: stays vanilla-distant, not our problem
                 }
@@ -142,6 +143,30 @@ namespace AsAboveSoBelow
             catch (Exception e)
             {
                 ABGuard.Disable(ABGuard.Rendering, e, "V2 cross-band audio");
+            }
+        }
+    }
+
+    /// <summary>A mortar shell's hum follows it on the viewed floor. The game re-places a
+    /// sustainer at its thing every update, so only the result needs moving.</summary>
+    [HarmonyPatch(typeof(Sustainer), "UpdateRootObjectPosition")]
+    public static class Patch_Sustainer_ABMortarHum
+    {
+        private static void Postfix(Sustainer __instance, GameObject ___worldRootObject)
+        {
+            if (___worldRootObject == null || __instance.info.IsOnCamera || __instance.info.Maker.Thing is not { Spawned: true } shell
+                || !ABMortarFlight.IsShell(shell) || shell.Map != Find.CurrentMap || !ABGuard.On(ABGuard.Rendering))
+            {
+                return;
+            }
+            Map map = shell.Map;
+            ABBandMap bands = ABBands.CompOf(map);
+            IntVec3 cell = shell.Position;
+            int band = bands.BandOf(cell);
+            int view = ABBandView.CurrentBand(map);
+            if (band != view && ABBandSenses.PerceivableFrom(map, bands, cell, band, view, out int dz, shell))
+            {
+                ___worldRootObject.transform.position += new Vector3(0f, 0f, dz);
             }
         }
     }

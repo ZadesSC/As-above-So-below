@@ -380,6 +380,11 @@ namespace AsAboveSoBelow
             }
         }
 
+        private static bool ShowsBelow(Map map, ABBandMap bands, Thing proj, IntVec3 cell, int band, int viewBand) =>
+            ABMortarFlight.IsShell(proj)
+                ? ABMortarFlight.PerceivedBelow(map, bands, cell, band, viewBand)
+                : ABShaft.ColumnOpen(map, bands, cell, band, viewBand);
+
         private static void TryDrawFromAbove(Map map, ABBandMap bands, Thing proj, int band, int viewBand)
         {
             // ⚠ The column is tested at the round's true cell (Position): a lerped CE round's
@@ -391,7 +396,7 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            if (!ABShaft.ColumnOpen(map, bands, cell, band, viewBand))
+            if (!ShowsBelow(map, bands, proj, cell, band, viewBand))
             {
                 return;
             }
@@ -470,7 +475,7 @@ namespace AsAboveSoBelow
                         {
                             continue; // over the seam or off its own band: nothing to see
                         }
-                        if (!ABShaft.ColumnOpen(map, bands, cell, e.band, viewBand))
+                        if (!ShowsBelow(map, bands, e.proj, cell, e.band, viewBand))
                         {
                             continue; // ceiling is solid here
                         }
