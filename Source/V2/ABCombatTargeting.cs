@@ -190,12 +190,6 @@ namespace AsAboveSoBelow
                         < verb.verbProps.EffectiveMinRange(targ, __instance);
                     string message = tooClose ? "MessageTargetBelowMinimumRange".Translate()
                         : "MessageTargetBeyondMaximumRange".Translate();
-                    if (!tooClose && horizontal <= verb.EffectiveRange
-                        && ABMortarFlight.IsVanillaMortar(verb) && verb.ProjectileFliesOverhead()
-                        && !ABMortarFlight.CanAscend(__instance.Map, bands, __instance.DrawPos.ToIntVec3()))
-                    {
-                        message = "CannotFire".Translate() + ": " + "Roofed".Translate().CapitalizeFirst();
-                    }
                     Messages.Message(message, __instance, MessageTypeDefOf.RejectInput, historical: false);
                     return false;
                 }

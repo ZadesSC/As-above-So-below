@@ -117,21 +117,7 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
         IntVec3 aimDown = At(24, 14, 0);
         c.Check("minimum range uses the in-band distance",
             !lower.AttackVerb.TryFindShootLineFromTo(lower.Position, At(81, 14, 2), out _));
-        IntVec3 muzzleCell = lower.DrawPos.ToIntVec3();
-        IntVec3 aboveMuzzle = muzzleCell + IntVec3.North * Slot;
-        c.Map.terrainGrid.SetTerrain(aboveMuzzle, c.Def<TerrainDef>("Concrete"));
-        c.Check("a floor in the launch column blocks ascent",
-            !lower.AttackVerb.TryFindShootLineFromTo(lower.Position, aimUp, out _),
-            new { muzzle = muzzleCell.ToString(), terrain = aboveMuzzle.GetTerrain(c.Map).defName,
-                overhead = lower.AttackVerb.ProjectileFliesOverhead() });
-        lower.OrderAttack(aimUp);
-        var messages = (System.Collections.IEnumerable)AccessTools.Field(typeof(Messages), "liveMessages").GetValue(null);
-        string lastMessage = messages.Cast<object>().Select(m => AccessTools.Field(m.GetType(), "text")
-            .GetValue(m).ToString()).LastOrDefault();
-        string roofedMessage = "CannotFire".Translate() + ": " + "Roofed".Translate().CapitalizeFirst();
-        c.Check("an in-range blocked order reports the native roofed reason",
-            lastMessage == roofedMessage && !lower.ForcedTarget.IsValid, new { lastMessage, roofedMessage });
-        c.Map.terrainGrid.SetTerrain(aboveMuzzle, c.Def<TerrainDef>("AB_OpenAir"));
+        CheckLaunchRoof(c, lower, aimDown, aimUp);
 
         RunShot(c, "up to solid floor", lower, aimUp, floorBand: 2);
         RunShot(c, "down through two rooftops", upper, aimDown, floorBand: 0);
@@ -145,6 +131,56 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
         SaveAirborneShot(c, autoMortar, aimUp);
         done = true;
         return true;
+    }
+
+    /// <summary>Both turrets must treat a floor or roof on any upper level over their anchor cell
+    /// as vanilla treats a roof there, for targets on every floor.</summary>
+    internal static void CheckLaunchRoof(Context c, Building_Turret turret, params IntVec3[] aims)
+    {
+        IntVec3 Up(int levels) => turret.Position + IntVec3.North * (Slot * levels);
+        void With(string label, IntVec3 cell, string terrain, bool roof, bool refused)
+        {
+            TerrainDef original = cell.GetTerrain(c.Map);
+            if (terrain != null) c.Map.terrainGrid.SetTerrain(cell, c.Def<TerrainDef>(terrain));
+            if (roof) c.Map.roofGrid.SetRoof(cell, RoofDefOf.RoofConstructed);
+            try { Check(label, refused); }
+            finally
+            {
+                if (roof) c.Map.roofGrid.SetRoof(cell, null);
+                if (terrain != null) c.Map.terrainGrid.SetTerrain(cell, original);
+            }
+        }
+        void Check(string label, bool refused)
+        {
+            string reason = "CannotFire".Translate() + ": " + "Roofed".Translate().CapitalizeFirst();
+            var command = turret.GetGizmos().OfType<Command_VerbTarget>().Single();
+            c.Check(label + (refused ? " disables" : " allows") + " the attack command",
+                command.Disabled == refused && (!refused || command.disabledReason == reason),
+                new { command.Disabled, command.disabledReason });
+            c.Check(label + (refused ? " shows" : " omits") + " the roofed reason",
+                turret.GetInspectString().Contains(reason) == refused);
+            var forced = AccessTools.Field(typeof(Building_Turret), "forcedTarget");
+            var warmup = AccessTools.Field(turret.GetType(), "burstWarmupTicksLeft");
+            foreach (IntVec3 aim in aims)
+            {
+                forced.SetValue(turret, new LocalTargetInfo(aim));
+                warmup.SetValue(turret, 0);
+                AccessTools.Method(turret.GetType(), "TryStartShootSomething").Invoke(turret, new object[] { false });
+                int ticks = (int)warmup.GetValue(turret);
+                c.Check(label + (refused ? " refuses" : " starts") + " a shot at " + aim,
+                    ticks > 0 != refused && turret.CurrentTarget.IsValid != refused,
+                    new { ticks, target = turret.CurrentTarget.ToString() });
+                AccessTools.Method(turret.GetType(), "ResetForcedTarget").Invoke(turret, null);
+                AccessTools.Method(turret.GetType(), "ResetCurrentTarget").Invoke(turret, null);
+            }
+        }
+
+        Check("open sky", false);
+        With("a floor directly above", Up(1), "Concrete", false, true);
+        With("a floor two levels up", Up(2), "Concrete", false, true);
+        With("a roof on the level above", Up(1), null, true, true);
+        With("a roof on the mortar's own level", Up(0), null, true, true);
+        With("a floor over a cell other than the anchor", Up(1) + IntVec3.East, "Concrete", false, false);
     }
 
     internal static Building_TurretGun PlaceMortar(Context c, int x, int band, string defName = "Turret_Mortar")

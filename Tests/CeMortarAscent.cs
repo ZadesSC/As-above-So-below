@@ -108,6 +108,10 @@ public sealed class CeMortarAscentScenario : Rwtf.Scenario
                 WithObstacle(c, "occupied rooftop in flight path", "Sandbags", Above(planeCell),
                     roof: planeCell, terrain: "AB_RoofSurface", blocked: true);
                 return false;
+            case 7:
+                LoadSmoke(c);
+                MortarFlightScenario.CheckLaunchRoof(c, (Building_Turret)mortar, Aim, Aim + IntVec3.North * (Slot * 2));
+                return false;
             default:
                 return true;
         }
@@ -147,11 +151,17 @@ public sealed class CeMortarAscentScenario : Rwtf.Scenario
         }
     }
 
-    private IntVec3 Shoot(Context c, string label, bool blocked = false)
+    private void LoadSmoke(Context c)
     {
         var verb = (Verb)AccessTools.Property(mortar.GetType(), "AttackVerb").GetValue(mortar);
         var ammo = verb.EquipmentSource.AllComps.Single(comp => comp.GetType().FullName == "CombatExtended.CompAmmoUser");
         AccessTools.Method(ammo.GetType(), "ResetAmmoCount").Invoke(ammo, new object[] { c.Def<ThingDef>("Shell_Smoke") });
+    }
+
+    private IntVec3 Shoot(Context c, string label, bool blocked = false)
+    {
+        var verb = (Verb)AccessTools.Property(mortar.GetType(), "AttackVerb").GetValue(mortar);
+        LoadSmoke(c);
         c.Check(label + " permits native overhead targeting",
             !Source.Roofed(c.Map) && verb.TryFindShootLineFromTo(Source, Aim, out _));
 
@@ -212,5 +222,5 @@ public sealed class CeMortarAscentScenario : Rwtf.Scenario
             cell, c.Map, Rot4.North);
     }
 
-    public override void Assert(Context c) => c.Check("completed all CE ascent cases", test == 8);
+    public override void Assert(Context c) => c.Check("completed all CE ascent cases", test == 9);
 }

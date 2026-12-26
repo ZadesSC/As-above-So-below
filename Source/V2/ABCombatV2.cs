@@ -230,9 +230,7 @@ namespace AsAboveSoBelow
             ABBandMap bands = ABBands.CompOf(map);
             if (ABShaft.IsOverheadFire(verb))
             {
-                return (!ABMortarFlight.IsVanillaMortar(verb) || !verb.ProjectileFliesOverhead()
-                    || ABMortarFlight.CanAscend(map, bands, root == caster.Position ? caster.DrawPos.ToIntVec3() : root))
-                    && ABShaft.TrySolve(map, root, targ.Cell, range, minRange, overheadFire: true, out sol);
+                return ABShaft.TrySolve(map, root, targ.Cell, range, minRange, overheadFire: true, out sol);
             }
 
             if (!root.InBounds(map) || !targ.Cell.InBounds(map) || bands.InGutter(root) || bands.InGutter(targ.Cell))

@@ -22,21 +22,28 @@ internal static class ABMortarFlight
         verb is Verb_LaunchProjectile && verb.caster?.def.building?.IsMortar == true
         && ABCECompat.VerbCE?.IsInstanceOfType(verb) != true;
 
-    internal static bool CanAscend(Map map, ABBandMap bands, IntVec3 muzzle)
+    /// <summary>True when any floor or roof lies over the cell, on its own floor or above.</summary>
+    internal static bool Covered(Map map, IntVec3 cell)
     {
-        if (!muzzle.InBounds(map) || bands.InGutter(muzzle))
+        if (cell.Roofed(map))
+        {
+            return true;
+        }
+
+        ABBandMap bands = ABBands.CompOf(map);
+        if (!ABCombatV2.Enabled || bands?.Banded != true || bands.InGutter(cell))
         {
             return false;
         }
 
-        for (int band = bands.BandOf(muzzle); band < bands.bandCount; band++)
+        for (int band = bands.BandOf(cell); band < bands.bandCount; band++)
         {
-            if (ABSkyTrace.LayerAbove(map, bands, bands.Translate(muzzle, band), false) != ABSkyLayer.Open)
+            if (ABSkyTrace.LayerAbove(map, bands, bands.Translate(cell, band), false) != ABSkyLayer.Open)
             {
-                return false;
+                return true;
             }
         }
-        return true;
+        return false;
     }
 
     private static bool TryGetFlight(Projectile shell, out Flight flight)
