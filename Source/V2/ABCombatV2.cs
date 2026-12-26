@@ -915,15 +915,9 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// The vanilla launch seam for cross-band rounds.
-    ///   * OVERHEAD FIRE (mortars and verbs that need no line of sight) keeps the map-coordinate
-    ///     rule: the origin moves to the shell's own column on the target's level.
-    ///   * EVERYTHING ELSE flies for real (cross-floor ballistics phase 3): the round keeps
-    ///     its real muzzle, and the postfix plans its flight - the destination brought into
-    ///     the shooter's band, and the crossings where its line meets each floor - which
-    ///     ABVanillaFlight then flies. Phases 1 and 2 launched these rounds at the solved
-    ///     crossing on the target's level instead.
-    /// The crossing is still solved here for THIS round (issue #11).
+    /// Cross-band vanilla mortars launch at the muzzle, fly across the highest band and
+    /// descend in their scattered landing column. Other overhead verbs launch in the
+    /// muzzle's column on the target band. Direct fire follows the solved floor crossings.
     /// </summary>
     [HarmonyPatch(typeof(Projectile), nameof(Projectile.Launch), new Type[]
     {

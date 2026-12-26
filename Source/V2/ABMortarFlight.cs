@@ -120,46 +120,23 @@ internal static class ABMortarFlight
         }
     }
 
-    [HarmonyPatch(typeof(CompProjectileInterceptor), nameof(CompProjectileInterceptor.CheckIntercept))]
-    private static class InterceptOnRelatedBand
+    internal static bool TryGetTargetBand(Projectile shell, out int target)
     {
-        private static bool Prefix(CompProjectileInterceptor __instance, Projectile projectile,
-            ref Vector3 lastExactPos, ref Vector3 newExactPos, ref bool __result)
-        {
-            if (!TryGetFlight(projectile, out Flight flight))
-            {
-                return true;
-            }
-
-            ABBandMap bands = ABBands.CompOf(projectile.Map);
-            int band = bands.BandOf(__instance.parent.Position);
-            int flightBand = bands.bandCount - 1;
-            if (band == flightBand)
-            {
-                return true;
-            }
-            if (band != TargetBand(projectile, flight))
-            {
-                __result = false;
-                return false;
-            }
-
-            // Compare both endpoints in the shield's coordinates for vanilla's boundary check and effects.
-            float offset = (band - flightBand) * bands.Slot;
-            lastExactPos.z += offset;
-            newExactPos.z += offset;
-            return true;
-        }
+        target = -1;
+        if (!TryGetFlight(shell, out Flight flight))
+            return false;
+        target = TargetBand(shell, flight);
+        return true;
     }
 
     [HarmonyPatch(typeof(Projectile), "ImpactSomething")]
     private static class Descend
     {
-        private static void Prefix(Projectile __instance)
+        private static bool Prefix(Projectile __instance)
         {
             if (!TryGetFlight(__instance, out _))
             {
-                return;
+                return true;
             }
 
             Map map = __instance.Map;
@@ -191,6 +168,8 @@ internal static class ABMortarFlight
                 {
                     RoofCollapserImmediate.DropRoofInCells(cell, map);
                 }
+                if (ABHighShield.InterceptDescent(__instance, bands, cell, band))
+                    return false;
                 cell = bands.Translate(cell, band - 1);
             }
 
@@ -198,6 +177,7 @@ internal static class ABMortarFlight
             {
                 Translate(__instance, (band - startBand) * bands.Slot);
             }
+            return true;
         }
     }
 
