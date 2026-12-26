@@ -983,16 +983,8 @@ namespace AsAboveSoBelow
                 }
                 int bandFrom = bands.BandOf(root);
                 int bandTo = bands.BandOf(usedTarget.Cell);
-                if (bandFrom == bandTo)
-                {
-                    __state.text = "same-band";
-                    return;
-                }
-                Vector3 before = origin;
-                ABShotSolution sol = default;
-                Verb verb = ABCombatV2.LaunchVerb(launcher, equipment);
-                bool overhead = ABCombatV2.LaunchIsOverhead(__instance.def, verb, verb?.verbProps);
-                if (__instance.def.projectile.flyOverhead && ABMortarFlight.IsVanillaMortar(verb))
+                if (__instance.def.projectile.flyOverhead
+                    && ABMortarFlight.IsVanillaMortar(ABCombatV2.LaunchVerb(launcher, equipment)))
                 {
                     // Give Launch same-band endpoints so it computes the native flight time.
                     // Restore the muzzle's band before the projectile can draw or tick.
@@ -1003,6 +995,15 @@ namespace AsAboveSoBelow
                     __state.text = "overhead mortar flight";
                     return;
                 }
+                if (bandFrom == bandTo)
+                {
+                    __state.text = "same-band";
+                    return;
+                }
+                Vector3 before = origin;
+                ABShotSolution sol = default;
+                Verb verb = ABCombatV2.LaunchVerb(launcher, equipment);
+                bool overhead = ABCombatV2.LaunchIsOverhead(__instance.def, verb, verb?.verbProps);
                 // ⚠ origin.y. StartingTicksToImpact divides the FULL 3D magnitude of (origin -
                 // destination) by the def speed, and a caster's DrawPos.y is ~8.45 (its
                 // altitude layer) while the destination's y is 0, so vanilla's own flights

@@ -126,6 +126,11 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
         RunShot(c, "down stopped by a roofless wall", upper, aimDown, floorBand: 2, Surface.Wall);
         RunShot(c, "down stopped by a wall top", upper, aimDown, floorBand: 2, Surface.WallTop);
         RunShot(c, "down stopped by an occupied rooftop", upper, aimDown, floorBand: 2, Surface.OccupiedRooftop);
+        IntVec3 aimAcross = At(24, 14, 3);
+        RunShot(c, "same floor to open ground", lower, aimDown, floorBand: 0);
+        RunShot(c, "same floor stopped by an upper floor", lower, aimDown, floorBand: 2);
+        RunShot(c, "same floor on the top level", upper, aimAcross, floorBand: 3);
+        RunShot(c, "same floor on the top level through open air", upper, aimAcross, floorBand: 1);
         var autoMortar = PlaceMortar(c, 88, 0, "Turret_AutoMortar");
         RunShot(c, "auto mortar up to solid floor", autoMortar, aimUp, floorBand: 2);
         SaveAirborneShot(c, autoMortar, aimUp);
@@ -313,7 +318,7 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
             {
                 c.Check(name + " preserves or breaches the correct roofs",
                     At(scatter.x, z, 0).Roofed(c.Map) == (thick || floorBand > 0)
-                    && At(scatter.x, z, 1).Roofed(c.Map) == (floorBand == 2));
+                    && At(scatter.x, z, 1).Roofed(c.Map) == (floorBand >= 2));
             }
         }
         finally
