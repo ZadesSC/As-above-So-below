@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using HarmonyLib;
+using RimWorld;
 using UnityEngine;
 using Verse;
 
@@ -10,6 +11,7 @@ internal static class ABMortarFlight
     private sealed class Flight
     {
         internal int sourceBand = -1;
+        internal int targetBand = -1;
         internal bool ascending;
         internal bool relayed;
     }
@@ -17,7 +19,7 @@ internal static class ABMortarFlight
     private static readonly ConditionalWeakTable<Projectile, Flight> flights = new();
 
     internal static bool IsVanillaMortar(Verb verb) =>
-        verb is Verb_LaunchProjectile && verb.caster?.def.defName == "Turret_Mortar"
+        verb is Verb_LaunchProjectile && verb.caster?.def.building?.IsMortar == true
         && ABCECompat.VerbCE?.IsInstanceOfType(verb) != true;
 
     internal static bool CanAscend(Map map, ABBandMap bands, IntVec3 muzzle)
@@ -37,7 +39,33 @@ internal static class ABMortarFlight
         return true;
     }
 
-    internal static void Clear(Projectile shell) => flights.Remove(shell);
+    private static bool TryGetFlight(Projectile shell, out Flight flight)
+    {
+        flight = null;
+        return shell.def.projectile.flyOverhead && flights.TryGetValue(shell, out flight);
+    }
+
+    internal static bool WatchesBand(Thing thing, int band) =>
+        thing is Projectile shell && TryGetFlight(shell, out Flight flight)
+        && (flight.sourceBand == band || TargetBand(shell, flight) == band);
+
+    private static int TargetBand(Projectile shell, Flight flight)
+    {
+        if (flight.targetBand >= 0)
+        {
+            return flight.targetBand;
+        }
+        // Older saves recorded the source band only.
+        return shell.usedTarget.IsValid ? ABBands.CompOf(shell.Map).BandOf(shell.usedTarget.Cell) : -1;
+    }
+
+    internal static void Clear(Projectile shell)
+    {
+        if (shell.def.projectile.flyOverhead)
+        {
+            flights.Remove(shell);
+        }
+    }
 
     internal static void Begin(Projectile shell, int sourceBand, int targetBand)
     {
@@ -45,6 +73,7 @@ internal static class ABMortarFlight
         Translate(shell, (sourceBand - targetBand) * bands.Slot);
         Flight flight = flights.GetOrCreateValue(shell);
         flight.sourceBand = sourceBand;
+        flight.targetBand = targetBand;
         flight.ascending = sourceBand < bands.bandCount - 1;
         Register(shell, flight, sourceBand);
     }
@@ -68,7 +97,7 @@ internal static class ABMortarFlight
     {
         private static void Prefix(Projectile __instance)
         {
-            if (!flights.TryGetValue(__instance, out Flight flight) || flight.sourceBand < 0
+            if (!TryGetFlight(__instance, out Flight flight)
                 || !__instance.Spawned || ABVanillaFlight.LandedRef(__instance))
             {
                 return;
@@ -91,12 +120,33 @@ internal static class ABMortarFlight
         }
     }
 
+    [HarmonyPatch(typeof(CompProjectileInterceptor), nameof(CompProjectileInterceptor.CheckIntercept))]
+    private static class InterceptOnRelatedBand
+    {
+        private static bool Prefix(CompProjectileInterceptor __instance, Projectile projectile, ref bool __result)
+        {
+            if (!TryGetFlight(projectile, out Flight flight))
+            {
+                return true;
+            }
+
+            ABBandMap bands = ABBands.CompOf(projectile.Map);
+            int band = bands.BandOf(__instance.parent.Position);
+            if (band == bands.bandCount - 1 || band == TargetBand(projectile, flight))
+            {
+                return true;
+            }
+            __result = false;
+            return false;
+        }
+    }
+
     [HarmonyPatch(typeof(Projectile), "ImpactSomething")]
     private static class Descend
     {
         private static void Prefix(Projectile __instance)
         {
-            if (!flights.TryGetValue(__instance, out Flight flight) || flight.sourceBand < 0)
+            if (!TryGetFlight(__instance, out _))
             {
                 return;
             }
@@ -109,26 +159,28 @@ internal static class ABMortarFlight
             for (; band > 0; band--)
             {
                 TerrainDef terrain = cell.GetTerrain(map);
-                IntVec3 below = bands.Translate(cell, band - 1);
-                // Mountain-top terrain can represent the thick roof of the room below.
-                bool thickRoofTop = ABRockTops.IsMountainTop(terrain) && below.GetRoof(map)?.isThickRoof == true;
-                if (!ABBands.SeesThrough(terrain) && !ABBands.IsRooftop(terrain) && !thickRoofTop)
+                bool rooftop = ABBands.IsRooftop(terrain);
+                // A wall-top tile represents the wall in the cell below.
+                if (rooftop ? ABSkySync.RooftopOccupant(map, cell) != null
+                    : terrain != ABDefOf.AB_WallTop && !ABBands.OpenOnFloor(bands, band, terrain))
+                {
+                    break;
+                }
+                if (cell.GetEdifice(map)?.def.Fillage == FillCategory.Full)
                 {
                     break;
                 }
 
-                // Match Projectile.ImpactSomething on each roof. At a stopping cell,
-                // vanilla still owns the impact, including thick rock and full edifices.
                 RoofDef roof = cell.GetRoof(map);
+                if (roof?.isThickRoof == true)
+                {
+                    break;
+                }
                 if (roof != null)
                 {
-                    if (roof.isThickRoof || cell.GetEdifice(map)?.def.Fillage == FillCategory.Full)
-                    {
-                        break;
-                    }
                     RoofCollapserImmediate.DropRoofInCells(cell, map);
                 }
-                cell = below;
+                cell = bands.Translate(cell, band - 1);
             }
 
             if (band != startBand)
@@ -143,15 +195,27 @@ internal static class ABMortarFlight
     {
         private static void Postfix(Projectile __instance)
         {
-            if (Scribe.mode == LoadSaveMode.LoadingVars
-                && __instance.def.projectile.flyOverhead)
+            if (!__instance.def.projectile.flyOverhead)
             {
-                flights.GetOrCreateValue(__instance);
+                return;
             }
 
-            if (flights.TryGetValue(__instance, out Flight flight))
+            if (Scribe.mode == LoadSaveMode.LoadingVars)
+            {
+                int sourceBand = -1;
+                Scribe_Values.Look(ref sourceBand, "abMortarSourceBand", -1);
+                if (sourceBand >= 0)
+                {
+                    Flight loaded = flights.GetOrCreateValue(__instance);
+                    loaded.sourceBand = sourceBand;
+                    Scribe_Values.Look(ref loaded.targetBand, "abMortarTargetBand", -1);
+                    Scribe_Values.Look(ref loaded.ascending, "abMortarAscending", false);
+                }
+            }
+            else if (Scribe.mode == LoadSaveMode.Saving && TryGetFlight(__instance, out Flight flight))
             {
                 Scribe_Values.Look(ref flight.sourceBand, "abMortarSourceBand", -1);
+                Scribe_Values.Look(ref flight.targetBand, "abMortarTargetBand", -1);
                 Scribe_Values.Look(ref flight.ascending, "abMortarAscending", false);
             }
         }

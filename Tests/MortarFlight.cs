@@ -74,6 +74,12 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
     private Building_TurretGun lower;
     private Building_TurretGun upper;
     private bool done;
+    private Projectile airborne;
+    private IntVec3 reloadLanding;
+    private IntVec3 reloadPosition;
+    private int reloadTicks;
+
+    private enum Surface { Floor, Mountain, Wall, WallTop, OccupiedRooftop }
 
     public override string Id => "aasb.mortar-flight";
     public override string Intent => "Cast mortar shells and exercise native launch, flight and impact across four bands";
@@ -81,7 +87,7 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
     public override string ProgressionMode => "native-frames-v1";
     public override string[] SupportedGameVersions => new[] { "1.7" };
     public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2" };
-    public override string[] RequiredDefs => new[] { "Turret_Mortar", "Shell_HighExplosive" };
+    public override string[] RequiredDefs => new[] { "Turret_Mortar", "Turret_AutoMortar", "Shell_HighExplosive" };
     public override FixtureProvider Fixture => new MortarFlightFixture();
 
     public override bool AdvanceNative(Context c)
@@ -100,17 +106,30 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
             !lower.AttackVerb.TryFindShootLineFromTo(lower.Position, aimUp, out _),
             new { muzzle = muzzleCell.ToString(), terrain = aboveMuzzle.GetTerrain(c.Map).defName,
                 overhead = lower.AttackVerb.ProjectileFliesOverhead() });
+        lower.OrderAttack(aimUp);
+        var messages = (System.Collections.IEnumerable)AccessTools.Field(typeof(Messages), "liveMessages").GetValue(null);
+        string lastMessage = messages.Cast<object>().Select(m => AccessTools.Field(m.GetType(), "text")
+            .GetValue(m).ToString()).LastOrDefault();
+        string roofedMessage = "CannotFire".Translate() + ": " + "Roofed".Translate().CapitalizeFirst();
+        c.Check("an in-range blocked order reports the native roofed reason",
+            lastMessage == roofedMessage && !lower.ForcedTarget.IsValid, new { lastMessage, roofedMessage });
         c.Map.terrainGrid.SetTerrain(aboveMuzzle, c.Def<TerrainDef>("AB_OpenAir"));
 
         RunShot(c, "up to solid floor", lower, aimUp, floorBand: 2);
         RunShot(c, "down through two rooftops", upper, aimDown, floorBand: 0);
         RunShot(c, "down stopped by intermediate floor", upper, aimDown, floorBand: 1);
-        RunShot(c, "down stopped by thick rock", upper, aimDown, floorBand: 0, thick: true);
+        RunShot(c, "down stopped by mountain top", upper, aimDown, floorBand: 2, Surface.Mountain);
+        RunShot(c, "down stopped by a roofless wall", upper, aimDown, floorBand: 2, Surface.Wall);
+        RunShot(c, "down stopped by a wall top", upper, aimDown, floorBand: 2, Surface.WallTop);
+        RunShot(c, "down stopped by an occupied rooftop", upper, aimDown, floorBand: 2, Surface.OccupiedRooftop);
+        var autoMortar = PlaceMortar(c, 88, 0, "Turret_AutoMortar");
+        RunShot(c, "auto mortar up to solid floor", autoMortar, aimUp, floorBand: 2);
+        SaveAirborneShot(c, autoMortar, aimUp);
         done = true;
         return true;
     }
 
-    private static Building_TurretGun PlaceMortar(Context c, int x, int band)
+    private static Building_TurretGun PlaceMortar(Context c, int x, int band, string defName = "Turret_Mortar")
     {
         for (int b = 0; b < 4; b++)
         {
@@ -119,7 +138,7 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
                 Clear(c, cell, c.Def<TerrainDef>(b == band || b == 0 ? "Concrete" : "AB_OpenAir"));
             }
         }
-        var def = c.Def<ThingDef>("Turret_Mortar");
+        var def = c.Def<ThingDef>(defName);
         var mortar = (Building_TurretGun)GenSpawn.Spawn(
             ThingMaker.MakeThing(def, def.MadeFromStuff ? GenStuff.DefaultStuffFor(def) : null),
             At(x, 14, band), c.Map, Rot4.North);
@@ -139,10 +158,10 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
     }
 
     private static void RunShot(Context c, string name, Building_TurretGun mortar, IntVec3 aim, int floorBand,
-        bool thick = false)
+        Surface surface = Surface.Floor)
     {
         var ammo = mortar.gun.TryGetComp<CompChangeableProjectile>();
-        if (!ammo.Loaded)
+        if (ammo is { Loaded: false })
             ammo.LoadShell(c.Def<ThingDef>("Shell_HighExplosive"), 1);
         c.Check(name + " has a valid shoot line",
             mortar.AttackVerb.TryFindShootLineFromTo(mortar.Position, aim, out _));
@@ -151,7 +170,7 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
         bool fired = CrossLevelFireShow.CastShot(mortar.AttackVerb, aim);
         Projectile shell = CrossLevelFireShow.Projectiles(c.Map).Except(before).OfType<Projectile>().Single();
         c.Check(name + " starts at the muzzle and consumes its shell",
-            fired && !ammo.Loaded && shell.def.projectile.flyOverhead
+            fired && ammo?.Loaded != true && shell.def.projectile.flyOverhead
             && shell.Position == muzzle.ToIntVec3() && (shell.DrawPos - muzzle).Yto0().sqrMagnitude < 0.0001f);
 
         Vector3 destination = (Vector3)Destination.GetValue(shell);
@@ -170,12 +189,50 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
             Clear(c, At(scatter.x, z, band), c.Def<TerrainDef>(terrain));
         }
         bool down = mortar.Position.z / Slot == 3;
+        bool thick = surface == Surface.Mountain;
+        IntVec3 landing = At(scatter.x, z, floorBand);
+        IntVec3 belowLanding = landing - IntVec3.North * Slot;
         if (down)
         {
             c.Map.roofGrid.SetRoof(At(scatter.x, z, 0), RoofDefOf.RoofConstructed);
             c.Map.roofGrid.SetRoof(At(scatter.x, z, 1), thick ? RoofDefOf.RoofRockThick : RoofDefOf.RoofConstructed);
         }
 
+        Thing occupant = null;
+        if (surface == Surface.Wall)
+        {
+            occupant = SpawnStructure(c, "Wall", landing);
+            c.Map.terrainGrid.SetTerrain(landing, c.Def<TerrainDef>("AB_OpenAir"));
+            c.Map.terrainGrid.SetTerrain(landing + IntVec3.North * Slot, c.Def<TerrainDef>("AB_OpenAir"));
+            c.Check(name + " fixture has a full edifice in open air without roof",
+                occupant == landing.GetEdifice(c.Map) && occupant.def.Fillage == FillCategory.Full
+                && !landing.Roofed(c.Map) && landing.GetTerrain(c.Map).defName == "AB_OpenAir");
+        }
+        else if (surface == Surface.WallTop)
+        {
+            occupant = SpawnStructure(c, "Wall", landing);
+            var wallTop = landing + IntVec3.North * Slot;
+            c.Check(name + " fixture has a wall top over the unroofed wall",
+                !landing.Roofed(c.Map) && wallTop.GetTerrain(c.Map).defName == "AB_WallTop");
+        }
+        else if (surface == Surface.OccupiedRooftop)
+        {
+            SpawnStructure(c, "Column", belowLanding);
+            c.Map.terrainGrid.SetTerrain(landing, c.Def<TerrainDef>("AB_RoofSurface"));
+            occupant = SpawnStructure(c, "Column", landing);
+            c.Check(name + " fixture has a non-full occupant on an unroofed roof surface",
+                occupant.def.Fillage != FillCategory.Full && !landing.Roofed(c.Map)
+                && landing.GetTerrain(c.Map).defName == "AB_RoofSurface");
+        }
+        else if (thick)
+        {
+            c.Map.terrainGrid.SetTerrain(landing, c.Def<TerrainDef>("AB_MountainTop"));
+            var rockTops = AccessTools.TypeByName("AsAboveSoBelow.ABRockTops");
+            c.Check("mountain cap covers the thick roof", belowLanding.GetRoof(c.Map)?.isThickRoof == true &&
+                (bool)AccessTools.Method(rockTops, "IsMountainTop").Invoke(null, new object[] { landing.GetTerrain(c.Map) }));
+        }
+        int hp = occupant?.HitPoints ?? 0;
+        var existingExplosions = c.Map.listerThings.ThingsOfDef(ThingDefOf.Explosion).ToArray();
         try
         {
             int elapsed = 0;
@@ -186,15 +243,23 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
                 if (elapsed == 1)
                     c.Check(name + " uses the top band for native flight", shell.Spawned && shell.Position.z / Slot == 3);
             }
-            IntVec3 landing = At(scatter.x, z, thick ? 1 : floorBand);
             c.Check(name + " resolves at the scattered landing cell on time",
                 !shell.Spawned && shell.Position == landing && elapsed == ticks,
                 new { actual = shell.Position.ToString(), expected = landing.ToString(), elapsed, ticks });
+            var explosion = c.Map.listerThings.ThingsOfDef(ThingDefOf.Explosion)
+                .Except(existingExplosions).OfType<Explosion>().SingleOrDefault();
+            c.Check(name + " explodes on the landing band", explosion?.Position == landing);
+            if (occupant != null && explosion != null)
+            {
+                AccessTools.Method(typeof(Explosion), "Tick").Invoke(explosion, null);
+                c.Check(name + " damages the occupant", occupant.Destroyed || occupant.HitPoints < hp,
+                    new { before = hp, after = occupant.HitPoints });
+            }
             if (down)
             {
                 c.Check(name + " preserves or breaches the correct roofs",
                     At(scatter.x, z, 0).Roofed(c.Map) == (thick || floorBand > 0)
-                    && At(scatter.x, z, 1).Roofed(c.Map) == thick);
+                    && At(scatter.x, z, 1).Roofed(c.Map) == (floorBand == 2));
             }
         }
         finally
@@ -203,5 +268,75 @@ public sealed class MortarFlightScenario : Rwtf.Scenario
         }
     }
 
-    public override void Assert(Context c) => c.Check("all four mortar flights exercised", done);
+    private void SaveAirborneShot(Context c, Building_TurretGun mortar, IntVec3 aim)
+    {
+        var before = CrossLevelFireShow.Projectiles(c.Map);
+        c.Check("auto mortar fires the reload shot", CrossLevelFireShow.CastShot(mortar.AttackVerb, aim));
+        airborne = CrossLevelFireShow.Projectiles(c.Map).Except(before).OfType<Projectile>().Single();
+        Step.Invoke(airborne, new object[] { 1 });
+        IntVec3 scatter = ((Vector3)Destination.GetValue(airborne)).ToIntVec3();
+        reloadLanding = At(scatter.x, scatter.z % Slot, 2);
+        Clear(c, reloadLanding, c.Def<TerrainDef>("Concrete"));
+        Clear(c, reloadLanding + IntVec3.North * Slot, c.Def<TerrainDef>("AB_OpenAir"));
+        reloadTicks = (int)Countdown.GetValue(airborne);
+        reloadPosition = airborne.Position;
+        CheckTargetView(c, airborne, "before reload");
+    }
+
+    private static void CheckTargetView(Context c, Projectile shell, string phase)
+    {
+        CrossLevelFireShow.ViewLevel(c.Map, 2);
+        var targetViewCell = shell.Position - IntVec3.North * Slot;
+        var camera = Find.CameraDriver;
+        // The batch frame has already computed the camera rect. Set its cached value
+        // to exercise both native culling and the projected target-band tick rate.
+        var rect = AccessTools.Field(typeof(CameraDriver), "lastViewRect");
+        var frame = AccessTools.Field(typeof(CameraDriver), "lastViewRectGetFrame");
+        object previousRect = rect.GetValue(camera);
+        object previousFrame = frame.GetValue(camera);
+        try
+        {
+            rect.SetValue(camera, CellRect.CenteredOn(targetViewCell, 6));
+            frame.SetValue(camera, Time.frameCount);
+            var view = camera.CurrentViewRect.ExpandedBy(3);
+            c.Check("airborne shell advances each tick from the target view " + phase,
+                view.Contains(targetViewCell) && !view.Contains(shell.Position) && shell.UpdateRateTicks == 1,
+                new { shell = shell.Position.ToString(), targetViewCell = targetViewCell.ToString(),
+                    rate = shell.UpdateRateTicks, view = view.ToString() });
+        }
+        finally
+        {
+            rect.SetValue(camera, previousRect);
+            frame.SetValue(camera, previousFrame);
+        }
+    }
+
+    public override void AfterReload(Context c)
+    {
+        var shell = CrossLevelFireShow.Projectiles(c.Map).OfType<Projectile>()
+            .SingleOrDefault(p => p.GetUniqueLoadID() == airborne.GetUniqueLoadID());
+        c.Check("airborne shell reloads with the same identity and remaining clock",
+            shell != null && !ReferenceEquals(shell, airborne)
+            && shell.Position == reloadPosition && (int)Countdown.GetValue(shell) == reloadTicks);
+        if (shell == null)
+            return;
+
+        CheckTargetView(c, shell, "after reload");
+        int elapsed = 0;
+        while (shell.Spawned && elapsed < 240)
+        {
+            Step.Invoke(shell, new object[] { 1 });
+            elapsed++;
+        }
+        c.Check("reloaded shell reaches the scattered target floor on the remaining clock",
+            !shell.Spawned && elapsed == reloadTicks && shell.Position == reloadLanding,
+            new { elapsed, expectedTicks = reloadTicks, landing = shell.Position.ToString(), expected = reloadLanding.ToString() });
+        if (shell.Spawned)
+            shell.Destroy();
+    }
+
+    private static Thing SpawnStructure(Context c, string defName, IntVec3 cell) =>
+        GenSpawn.Spawn(ThingMaker.MakeThing(c.Def<ThingDef>(defName), ThingDefOf.Steel), cell, c.Map);
+
+    public override void Assert(Context c) => c.Check("all mortar flights exercised", done);
 }
