@@ -241,7 +241,15 @@ namespace AsAboveSoBelow
 
             if (walls.Count > 0)
             {
-                ABUpperOre.Scatter(map, bands, cellRect, walls);
+                // As in MapGenerator.GenerateContentsIntoMap: a failed step is logged and generation goes on.
+                try
+                {
+                    ABUpperOre.Scatter(map, bands, cellRect, walls);
+                }
+                catch (Exception e)
+                {
+                    Log.Error(ABLog.Tag + " Error in upper floor ore: " + e);
+                }
             }
 
             // Vanilla reveals the first wall beside open space, including diagonals.

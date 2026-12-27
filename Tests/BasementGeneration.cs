@@ -29,6 +29,8 @@ using Verse;
 //                         floor's elevation, as such a mod does, and vanilla's cave worker must then stand down.
 //   "BMT_FungalForest", "BMT_CrystalCaverns", "BMT_EarthenDepths"  the real biomes, with the Biomes! mods loaded.
 // throw=1 makes the terrain step of the lowest basement throw in the real run: the other floors must be unaffected.
+// badore=1 makes vanilla's ore step pick something that is no building on the first upper floor, as a mod's filter can, so the
+// step throws there: that floor gets no ore and everything else must be unaffected. Use upper=2.
 // ruins=big makes the ruins 30 cells wide, so some reach past their floor's edge and must be cut off there.
 // landform=Gorge gives the tile that Geological Landforms landform. mutator=Dunes adds that mutator to the tile.
 // The framework's own start map must hold no pawns, and the cavern mods put animals on every map.
@@ -94,6 +96,10 @@ public sealed class BasementGenerationFixture : Issue101Fixture
     internal static int workerRuns, postTerrainRuns, basementsMade, throwsSeen, throwsRestored, shaped, stepsChecked;
     internal static float groundShare;
     private static bool throwing, inProbe, shape, throwInLowest;
+    private static bool badOre, badOreFloor;
+    internal static int badPicks;
+    /// <summary>How often each upper floor's ore step ran. A second run means the first pass over the floors failed.</summary>
+    internal static readonly Dictionary<int, int> upperOreRuns = new Dictionary<int, int>();
     private static BiomeDef floorBiome;
     private static float groundMin, groundMax, groundOutdoor;
     private static State before;
@@ -336,10 +342,21 @@ public sealed class BasementGenerationFixture : Issue101Fixture
 
     private static void BeforeUpperOre(Map map, ABBandMap bands, CellRect floor, List<IntVec3> walls)
     {
-        upperWalls[bands.BandOf(floor.CenterCell)] = walls.ToList();
+        int band = bands.BandOf(floor.CenterCell);
+        upperWalls[band] = walls.ToList();
+        upperOreRuns[band] = upperOreRuns.TryGetValue(band, out int runs) ? runs + 1 : 1;
+        badOreFloor = badOre && band == bands.surfaceBand + 1;
         var ground = bands.RectOfBand(bands.surfaceBand).Cells.Select(x => x.GetEdifice(map)?.def.building)
             .Where(x => x?.isNaturalRock == true).ToList();
         groundShare = ground.Count == 0 ? 0f : (float)ground.Count(x => x.isResourceRock) / ground.Count;
+    }
+
+    private static void PickBadOre(ref ThingDef __result)
+    {
+        if (!badOreFloor || !OnFloor || AccessTools.Field(Scope, "LumpCells").GetValue(null) == null)
+            return;
+        badPicks++;
+        __result = ThingDefOf.Steel;
     }
 
     // What a cavern biome mod does: open part of the floor through the elevation grid, keyed on the map's biome.
@@ -375,6 +392,7 @@ public sealed class BasementGenerationFixture : Issue101Fixture
 
     internal static string Choice(Context c) => c.Parameter("basement", "Vanilla");
     internal static bool Throws(Context c) => c.Parameter("throw", "0") == "1";
+    internal static bool BadOre(Context c) => c.Parameter("badore", "0") == "1";
     internal static bool StandIn(Context c) => Choice(c) == "TropicalRainforest";
 
     public override void Setup(Context c)
@@ -383,6 +401,9 @@ public sealed class BasementGenerationFixture : Issue101Fixture
         workerRunsPerFloor.Clear(); glBiomes.Clear();
         workerRuns = basementsMade = throwsSeen = throwsRestored = stepsChecked = 0;
         throwInLowest = Throws(c);
+        upperOreRuns.Clear();
+        badPicks = 0;
+        badOre = BadOre(c);
         shape = c.Parameter("shape", "0") == "1";
         var generator = MapGeneratorDefOf.Base_Player;
         var added = new List<GenStepDef>();
@@ -423,6 +444,7 @@ public sealed class BasementGenerationFixture : Issue101Fixture
                 probe.Patch(AccessTools.Method(step, "Generate"), postfix: Mine(nameof(AfterFloorStep)));
             probe.Patch(AccessTools.Method(typeof(GenStep_RocksFromGrid), "Generate"), postfix: Mine(nameof(AfterRocks)));
             probe.Patch(AccessTools.Method(typeof(GenStep_ScatterLumpsMineable), "ScatterAt"), postfix: Mine(nameof(AfterLump)));
+            probe.Patch(AccessTools.Method(typeof(GenStep_ScatterLumpsMineable), "ChooseThingDef"), postfix: Mine(nameof(PickBadOre)));
             probe.Patch(AccessTools.Method(typeof(GenStep_ScatterRuinsSimple), "ScatterAt"), Mine(nameof(BeforeRuin)), Mine(nameof(AfterRuin)));
             probe.Patch(AccessTools.Method(typeof(SketchGen), "Generate"), Mine(nameof(BeforeSketch)));
             probe.Patch(AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABUpperOre"), "Scatter"), Mine(nameof(BeforeUpperOre)));
@@ -472,6 +494,12 @@ public sealed class BasementGenerationScenario : Rwtf.Scenario
         {
             ExceptionType = "System.InvalidOperationException",
             MessagePrefix = "[As above, So below] Error in basement GenStep: System.InvalidOperationException: test: terrain step throws",
+        },
+        new KnownGameError("test-bad-ore", "The test makes this step pick an ore that is no building", "Error",
+            "RimWorld.GenStep_ScatterLumpsMineable.ScatterAt")
+        {
+            ExceptionType = "System.NullReferenceException",
+            MessagePrefix = "[As above, So below] Error in upper floor ore: System.NullReferenceException",
         },
     };
 
@@ -620,6 +648,14 @@ public sealed class BasementGenerationScenario : Rwtf.Scenario
             int overshoot = mine.Count == 0 ? 0 : mine.Max(p => p.cells.Count);
             c.Event("upper-ore", new { floor = i - b.surfaceBand, rock = walls.Count, ore = ore.Count, target, share, BasementGenerationFixture.groundShare, pockets = mine.Count });
             c.Check("upper floor " + (i - b.surfaceBand) + " has rock to hold ore", walls.Count > 0 && target > 0);
+            c.Check("upper floor " + (i - b.surfaceBand) + " was made in one pass",
+                BasementGenerationFixture.upperOreRuns.TryGetValue(i, out int runs) && runs == 1, runs);
+            if (BasementGenerationFixture.BadOre(c) && i == b.surfaceBand + 1)
+            {
+                c.Check("the bad ore pick ended this floor's ore and left its rock", BasementGenerationFixture.badPicks == 1
+                    && ore.Count == 0 && walls.All(x => Rock(m, x)), new { BasementGenerationFixture.badPicks, ore = ore.Count });
+                continue;
+            }
             c.Check("upper floor " + (i - b.surfaceBand) + " matches the ground's ore share", ore.Count >= target * 0.8f
                 && ore.Count <= target + overshoot, new { ore = ore.Count, target, overshoot });
             c.Check("upper floor " + (i - b.surfaceBand) + " has ore only where it had rock", ore.All(walls.Contains));
