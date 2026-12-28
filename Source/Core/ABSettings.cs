@@ -558,8 +558,11 @@ namespace AsAboveSoBelow
 
         private void DoFloors(Listing_Standard list)
         {
-            list.CheckboxLabeled("AB_AskFloors".Translate(), ref askFloors, "AB_AskFloorsTip".Translate());
-            if (Current.ProgramState != ProgramState.Playing)
+            bool playing = Current.ProgramState == ProgramState.Playing;
+            // In a game, in line with the checkbox in the floor controls below.
+            list.CheckboxLabeled("AB_AskFloors".Translate(), ref askFloors, "AB_AskFloorsTip".Translate(),
+                labelPct: playing ? (ABFloorChooser.CheckboxRight - Widgets.CheckboxSize) / list.ColumnWidth : 1f);
+            if (!playing)
             {
                 bool before = allowMoreFloors;
                 list.CheckboxLabeled("AB_FloorsAllowMore".Translate(ABFloorPlan.StandardLimit), ref allowMoreFloors,
@@ -679,7 +682,7 @@ namespace AsAboveSoBelow
             {
                 ABGuardSwitch s = switches[i];
                 Rect row = list.GetRect(26f);
-                Widgets.CheckboxDraw(row.x, row.y + 3f, s.IsOn, disabled: false, 20f);
+                Widgets.CheckboxDraw(row.x, row.y + 1f, s.IsOn, disabled: false, 20f);
                 Rect name = new Rect(row.x + 26f, row.y, 150f, row.height);
                 Widgets.Label(name, s.Name);
                 if (s.IsOn)

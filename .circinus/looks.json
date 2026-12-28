@@ -1,0 +1,633 @@
+{
+  "open": [],
+  "verdicts": [
+    {
+      "at": "2026-12-27T00:58:24.928643+00:00",
+      "chat": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+      "pictures": [
+        "d197e35d01c4-20261226-195542.png",
+        "d197e35d01c4-20261226-195605.png",
+        "d197e35d01c4-20261226-195642.png",
+        "d197e35d01c4-20261226-195653.png",
+        "d197e35d01c4-20261226-195705.png",
+        "d197e35d01c4-20261226-195718.png",
+        "d197e35d01c4-20261226-195741.png",
+        "d197e35d01c4-20261226-195801.png"
+      ],
+      "faults": [
+        {
+          "picture": "d197e35d01c4-20261226-195741.png",
+          "where": "centre, the red see-through stairs preview",
+          "fault": "The preview of the grand stairs is drawn about one cell too high for the 3x3 area it will occupy. Its posts stick out over the upper walk-in cells and the bottom row of the area is left empty, while the built grand stairs in screenshot 8 reach the bottom edge of their area. The player sees the stairs in a different place from where they will stand.",
+          "blocks": true
+        },
+        {
+          "picture": "d197e35d01c4-20261226-195741.png",
+          "where": "centre, the red message under the pointer",
+          "fault": "The red text \u0022The landing on level -1 is blocked by steel wall.\u0022 has no backing and runs across tan floor, a white outline band and dark shadow. Its contrast is weak, most of all over the shadow, so it takes effort to read.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-195542.png",
+          "where": "front edge of the dark decks under the grand stairs, stairs and ladder",
+          "fault": "Only the top of the temporary bridge is darker. Its front face has the same light grey as the vanilla heavy bridge, so a bright strip sits under a dark deck and it does not read as the same bridge in a darker shade.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-195542.png",
+          "where": "the ladder, right of the middle",
+          "fault": "The ladder\u0027s feet reach past the deck and hang over the bridge\u0027s front face down to its lower edge, so the ladder does not look as if it stands on the deck.",
+          "blocks": false
+        }
+      ],
+      "seen": [
+        "TerrainDef AB_TemporaryBridge",
+        "HolstersCompat.ReadPose",
+        "Patch_VEFAbility_ABCrossBand.DrawRange",
+        "Patch_GenDraw_ABLiftTargetHighlightThing.Prefix",
+        "Patch_AbilityDestination_ABPreview.Prefix",
+        "PlaceWorker_ABLinkApproach.DrawPlaceMouseAttachments",
+        "PlaceWorker_ABLinkApproach.DrawGhost",
+        "Building_ABStairs2.GetGizmos",
+        "ABJumpRing.Draw",
+        "Patch_VerbProperties_ABBandRangeRing.Prefix",
+        "ABStacked.IssueFloors"
+      ],
+      "notShown": [
+        "ABSettings.DoFloors",
+        "ABSettings.DoBasement",
+        "ABSettings.DoWindowContents",
+        "ABSettings.DoSky",
+        "ABSettings.DoDiagnostics",
+        "ABDevTools.V2RockEdgeProbe",
+        "Dialog_ABSettlementFloors.InitialSize",
+        "Dialog_ABSettlementFloors.DoWindowContents",
+        "ABFloorChooser.Postfix",
+        "ABFloorChooser.ControlsHeight",
+        "ABFloorChooser.DrawControls",
+        "ABFloorChooser.Prefix",
+        "ABGravshipFloors.DestinationDialog.DoWindowContents",
+        "ABGravshipFloors.DestinationDialog.MinimumHeight",
+        "ABGravshipFloors.DestinationDialog.InitialSize",
+        "ABFloorChooser.StepButton"
+      ],
+      "byOperator": false
+    },
+    {
+      "at": "2026-12-27T01:07:26.0279447+00:00",
+      "chat": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+      "pictures": [
+        "d197e35d01c4-20261226-200418.png",
+        "d197e35d01c4-20261226-200628.png",
+        "d197e35d01c4-20261226-200636.png",
+        "d197e35d01c4-20261226-200644.png",
+        "d197e35d01c4-20261226-195430.png",
+        "d197e35d01c4-20261226-195434.png",
+        "d197e35d01c4-20261226-195438.png",
+        "d197e35d01c4-20261226-200714.png"
+      ],
+      "faults": [
+        {
+          "picture": "d197e35d01c4-20261226-200418.png",
+          "where": "centre, the red message under the 300 steel cost",
+          "fault": "Still there from the earlier look: the red text \u0022The landing on level -1 is blocked by steel wall.\u0022 has no backing and runs across tan floor, a white band and dark shadow. The red is about as bright as the floor, so contrast is weak, most of all at \u0022steel wall.\u0022 over the shadow. It is the text that tells the player why the stairs cannot be placed.",
+          "blocks": true
+        },
+        {
+          "picture": "d197e35d01c4-20261226-200628.png",
+          "where": "right window, the Floors block and the warning text below it",
+          "fault": "The Floors heading, its rows and the line \u0022This gravship needs level \u002B1 at the destination.\u0022 start about 170 px further right than the warning \u0022Since this location is within 4 tiles\u2026\u0022 directly below. The two blocks have different left edges and do not line up, while in the other two dialogs everything starts at the left margin.",
+          "blocks": true
+        },
+        {
+          "picture": "d197e35d01c4-20261226-200628.png",
+          "where": "right window, between the warning text and the buttons",
+          "fault": "About half of the window\u0027s height is empty between the warning and the Go back and Confirm buttons, so the window is far taller than its content needs.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-200644.png",
+          "where": "Floors tab, top left",
+          "fault": "The explanation \u0022Default floors for new maps in this save. Existing maps don\u0027t change.\u0022 stands above the \u0022Floors\u0022 heading it belongs to, and the tab starts with a checkbox and no heading, unlike the Sky levels, Basement and Diagnostics tabs.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-200644.png",
+          "where": "Floors tab, the two checkboxes",
+          "fault": "The checkbox for \u0022Ask how many floors when entering a new map\u0022 is at the far right edge, while the one for \u0022Allow more than 7 floors\u0022 is in the middle of the tab, so two checkboxes on one page are not in the same column.",
+          "blocks": false
+        }
+      ],
+      "seen": [
+        "ABSettings.DoFloors",
+        "ABSettings.DoBasement",
+        "ABSettings.DoWindowContents",
+        "ABSettings.DoSky",
+        "ABSettings.DoDiagnostics",
+        "ABDevTools.V2RockEdgeProbe",
+        "Dialog_ABSettlementFloors.InitialSize",
+        "ABFloorChooser.Postfix",
+        "ABFloorChooser.ControlsHeight",
+        "ABFloorChooser.DrawControls",
+        "ABFloorChooser.Prefix",
+        "ABGravshipFloors.DestinationDialog.DoWindowContents",
+        "ABGravshipFloors.DestinationDialog.MinimumHeight",
+        "ABGravshipFloors.DestinationDialog.InitialSize",
+        "PlaceWorker_ABLinkApproach.DrawPlaceMouseAttachments",
+        "PlaceWorker_ABLinkApproach.DrawGhost",
+        "Dialog_ABSettlementFloors.DoWindowContents",
+        "ABFloorChooser.StepButton"
+      ],
+      "notShown": [
+        "TerrainDef AB_TemporaryBridge",
+        "HolstersCompat.ReadPose",
+        "Patch_VEFAbility_ABCrossBand.DrawRange",
+        "Patch_GenDraw_ABLiftTargetHighlightThing.Prefix",
+        "Patch_AbilityDestination_ABPreview.Prefix",
+        "Building_ABStairs2.GetGizmos",
+        "ABJumpRing.Draw",
+        "Patch_VerbProperties_ABBandRangeRing.Prefix",
+        "ABStacked.IssueFloors"
+      ],
+      "byOperator": false
+    },
+    {
+      "at": "2026-12-27T01:09:29.5124749+00:00",
+      "chat": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+      "pictures": [
+        "d197e35d01c4-20261226-195542.png",
+        "d197e35d01c4-20261226-195605.png",
+        "d197e35d01c4-20261226-195642.png",
+        "d197e35d01c4-20261226-195653.png",
+        "d197e35d01c4-20261226-195705.png",
+        "d197e35d01c4-20261226-195718.png",
+        "d197e35d01c4-20261226-195801.png"
+      ],
+      "faults": [
+        {
+          "picture": "d197e35d01c4-20261226-195718.png",
+          "where": "white outline around the ship, north and east of it and along the front edge of the roof",
+          "fault": "The Flameball outline does not agree with the rifle outline in picture 4, though Martin stands in the same cell and both are said to use line of sight. Flameball includes the Space just north and east of the deck, which the rifle outline leaves out as hidden by the roof. It also leaves out the row of deck directly in front of the roof edge, which the rifle outline includes. The picture does not show which is right, so the line of sight check should be compared.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-195542.png",
+          "where": "right of centre, the ladder on its one-cell deck",
+          "fault": "About the lower third of the ladder is drawn below the deck, over the front rim, so its feet hang in front of the bridge instead of standing on it. The stairs and grand stairs beside it stand fully on their decks.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-195642.png",
+          "where": "right side of the rooftop, two cells near the top and two near the bottom",
+          "fault": "Four rooftop cells are flat light grey while the rest of the roof is almost black, so they look like unfinished patches. They are the same in pictures 4 to 6. The author does not say what they are, and the pictures do not show whether they come from this change.",
+          "blocks": false
+        }
+      ],
+      "seen": [
+        "TerrainDef AB_TemporaryBridge",
+        "HolstersCompat.ReadPose",
+        "Patch_VEFAbility_ABCrossBand.DrawRange",
+        "Patch_GenDraw_ABLiftTargetHighlightThing.Prefix",
+        "Patch_AbilityDestination_ABPreview.Prefix",
+        "Building_ABStairs2.GetGizmos",
+        "ABJumpRing.Draw",
+        "Patch_VerbProperties_ABBandRangeRing.Prefix",
+        "ABStacked.IssueFloors"
+      ],
+      "notShown": [
+        "ABSettings.DoFloors",
+        "ABSettings.DoBasement",
+        "ABSettings.DoWindowContents",
+        "ABSettings.DoSky",
+        "ABSettings.DoDiagnostics",
+        "ABDevTools.V2RockEdgeProbe",
+        "Dialog_ABSettlementFloors.InitialSize",
+        "ABFloorChooser.Postfix",
+        "ABFloorChooser.ControlsHeight",
+        "ABFloorChooser.DrawControls",
+        "ABFloorChooser.Prefix",
+        "ABGravshipFloors.DestinationDialog.MinimumHeight",
+        "ABGravshipFloors.DestinationDialog.InitialSize",
+        "PlaceWorker_ABLinkApproach.DrawGhost",
+        "Dialog_ABSettlementFloors.DoWindowContents",
+        "ABFloorChooser.StepButton",
+        "ABGravshipFloors.DestinationDialog.DoWindowContents",
+        "PlaceWorker_ABLinkApproach.DrawPlaceMouseAttachments"
+      ],
+      "byOperator": false
+    },
+    {
+      "at": "2026-12-27T01:14:34.4561518+00:00",
+      "chat": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+      "pictures": [
+        "d197e35d01c4-20261226-201424.png",
+        "d197e35d01c4-20261226-201220.png",
+        "d197e35d01c4-20261226-200636.png",
+        "d197e35d01c4-20261226-200644.png",
+        "d197e35d01c4-20261226-195430.png",
+        "d197e35d01c4-20261226-195434.png",
+        "d197e35d01c4-20261226-195438.png",
+        "d197e35d01c4-20261226-200714.png"
+      ],
+      "faults": [
+        {
+          "picture": "d197e35d01c4-20261226-201424.png",
+          "where": "left of centre, the red grand staircase preview inside the white approach strips",
+          "fault": "The preview art does not sit on the 3x3 block of cells that the approach strips frame. It is about 0.9 of a cell too far north: its two arms stick out about 0.6 of a cell over the northern approach strip, and the whole southern row of the block is empty. The built staircase on the right is drawn at the same height, but its cells are not marked, so the picture does not show whether the art or the marked cells are wrong.",
+          "blocks": true
+        },
+        {
+          "picture": "d197e35d01c4-20261226-201220.png",
+          "where": "right window, the lines under \u0022Allow more than 7 floors\u0022",
+          "fault": "Uneven gaps: \u0022This gravship needs level \u002B1 at the destination.\u0022 sits tight under the orange \u0022Extra floors can slow the game...\u0022 line, so the two read as one paragraph, while the lines above and below have clearly more room. In the middle window the same gravship line has a wide gap above it.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-200644.png",
+          "where": "Floors tab, the two checkboxes",
+          "fault": "The two checkboxes in this tab are not in line: the one for \u0022Ask how many floors when entering a new map\u0022 is at the far right edge, and the one for \u0022Allow more than 7 floors\u0022 is in the middle of the tab under the numbers.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-195438.png",
+          "where": "Subsystem health list, green ticks at the left",
+          "fault": "The ticks sit a few pixels lower than the names and the \u0022running\u0022 text in their rows, while the Verbose logging tick above is level with its label.",
+          "blocks": false
+        }
+      ],
+      "seen": [
+        "ABSettings.DoFloors",
+        "ABSettings.DoBasement",
+        "ABSettings.DoWindowContents",
+        "ABSettings.DoSky",
+        "ABSettings.DoDiagnostics",
+        "ABDevTools.V2RockEdgeProbe",
+        "Dialog_ABSettlementFloors.InitialSize",
+        "ABFloorChooser.Postfix",
+        "ABFloorChooser.ControlsHeight",
+        "ABFloorChooser.DrawControls",
+        "ABFloorChooser.Prefix",
+        "ABGravshipFloors.DestinationDialog.MinimumHeight",
+        "ABGravshipFloors.DestinationDialog.InitialSize",
+        "PlaceWorker_ABLinkApproach.DrawGhost",
+        "Dialog_ABSettlementFloors.DoWindowContents",
+        "ABFloorChooser.StepButton",
+        "ABGravshipFloors.DestinationDialog.DoWindowContents",
+        "PlaceWorker_ABLinkApproach.DrawPlaceMouseAttachments"
+      ],
+      "notShown": [
+        "TerrainDef AB_TemporaryBridge",
+        "HolstersCompat.ReadPose",
+        "Patch_VEFAbility_ABCrossBand.DrawRange",
+        "Patch_GenDraw_ABLiftTargetHighlightThing.Prefix",
+        "Patch_AbilityDestination_ABPreview.Prefix",
+        "Building_ABStairs2.GetGizmos",
+        "ABJumpRing.Draw",
+        "Patch_VerbProperties_ABBandRangeRing.Prefix",
+        "ABStacked.IssueFloors"
+      ],
+      "byOperator": false
+    },
+    {
+      "at": "2026-12-27T02:09:06.6277831+00:00",
+      "chat": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+      "pictures": [
+        "d197e35d01c4-20261226-204951.png",
+        "d197e35d01c4-20261226-205040.png",
+        "d197e35d01c4-20261226-210711.png",
+        "d197e35d01c4-20261226-210728.png",
+        "d197e35d01c4-20261226-210738.png",
+        "d197e35d01c4-20261226-210751.png",
+        "d197e35d01c4-20261226-210829.png",
+        "d197e35d01c4-20261226-210851.png"
+      ],
+      "faults": [
+        {
+          "picture": "d197e35d01c4-20261226-204951.png",
+          "where": "top left window, Floors tab, the two checkboxes",
+          "fault": "Still there from the earlier look: the two checkboxes are not in line. The one for \u0022Ask how many floors when entering a new map\u0022 is at the far right edge, the one for \u0022Allow more than 7 floors\u0022 is in the middle of the tab under the numbers.",
+          "blocks": true
+        },
+        {
+          "picture": "d197e35d01c4-20261226-205040.png",
+          "where": "middle window, the lines under \u0022Allow more than 7 floors\u0022",
+          "fault": "Still there from the earlier look: uneven gaps. \u0022This gravship needs level \u002B1 at the destination.\u0022 is about 20 px below the orange \u0022Extra floors can slow the game and use more memory.\u0022, while the gaps above and below that pair are about 30 px. In the window without the orange line the same gravship line has about 50 px above it.",
+          "blocks": true
+        },
+        {
+          "picture": "d197e35d01c4-20261226-210851.png",
+          "where": "middle, the red grand staircase preview, and the built staircase on the right",
+          "fault": "Still there from the earlier look: the art does not sit on its 3x3 cells. Its arms stick out about 0.6 of a cell over the northern approach strip and the southern row of the block is empty. The shadow of the built staircase shows that its cells are in the same rows as the marked block, so the art is off its cells there too. Not blocking only because the author says that the owner set this offset and this change does not touch it, which the picture cannot confirm.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-204951.png",
+          "where": "bottom right window, Subsystem health list, green ticks at the left",
+          "fault": "Still there from the earlier look, but small: the ticks sit about 2 px lower than the names and the \u0022running\u0022 text in their rows, while the Verbose logging tick is level with its label.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-210738.png",
+          "where": "the inner outline round the building, left and right side (the same in screenshot 7)",
+          "fault": "The inner line is 5 cells from the roof on the left and 4 on the right, although Kino stands in the middle of the roof. In screenshots 4 and 6 it is 4 cells on both sides.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-210829.png",
+          "where": "the open space round the platform, compared with screenshot 5",
+          "fault": "The two range outlines treat the open space beside the platform differently from the same roof: Flameball\u0027s runs on across it, while the rifle\u0027s stops at the platform edge and starts again several cells further out. The pictures do not show which one is right.",
+          "blocks": false
+        }
+      ],
+      "seen": [
+        "TerrainDef AB_TemporaryBridge",
+        "HolstersCompat.ReadPose",
+        "Patch_VEFAbility_ABCrossBand.DrawRange",
+        "ABSettings.DoFloors",
+        "ABSettings.DoBasement",
+        "ABSettings.DoWindowContents",
+        "ABSettings.DoSky",
+        "ABSettings.DoDiagnostics",
+        "ABDevTools.V2RockEdgeProbe",
+        "Patch_GenDraw_ABLiftTargetHighlightThing.Prefix",
+        "Dialog_ABSettlementFloors.InitialSize",
+        "Patch_AbilityDestination_ABPreview.Prefix",
+        "ABFloorChooser.Postfix",
+        "ABFloorChooser.ControlsHeight",
+        "ABFloorChooser.DrawControls",
+        "ABFloorChooser.Prefix",
+        "ABGravshipFloors.DestinationDialog.MinimumHeight",
+        "ABGravshipFloors.DestinationDialog.InitialSize",
+        "PlaceWorker_ABLinkApproach.DrawGhost",
+        "Building_ABStairs2.GetGizmos",
+        "ABJumpRing.Draw",
+        "Patch_VerbProperties_ABBandRangeRing.Prefix",
+        "ABStacked.IssueFloors",
+        "Dialog_ABSettlementFloors.DoWindowContents",
+        "ABFloorChooser.StepButton",
+        "ABGravshipFloors.DestinationDialog.DoWindowContents",
+        "PlaceWorker_ABLinkApproach.DrawPlaceMouseAttachments"
+      ],
+      "notShown": [],
+      "byOperator": false
+    },
+    {
+      "at": "2026-12-27T02:17:58.4169659+00:00",
+      "chat": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+      "pictures": [
+        "d197e35d01c4-20261226-211745.png",
+        "d197e35d01c4-20261226-211732.png",
+        "d197e35d01c4-20261226-210711.png",
+        "d197e35d01c4-20261226-210728.png",
+        "d197e35d01c4-20261226-210738.png",
+        "d197e35d01c4-20261226-210751.png",
+        "d197e35d01c4-20261226-210829.png",
+        "d197e35d01c4-20261226-210851.png"
+      ],
+      "faults": [
+        {
+          "picture": "d197e35d01c4-20261226-210738.png",
+          "where": "the open space left and right of the platform, compared with screenshot 7",
+          "fault": "Still there from the earlier look: the rifle\u0027s range outline stops at the platform edge and starts again about 5 cells further out, leaving an empty band on both sides. Flameball\u0027s outline in screenshot 7, from the same roof, covers the nearest 3 or so of those same cells. The two contradict each other and the author does not explain it; the pictures do not show which one is right.",
+          "blocks": true
+        },
+        {
+          "picture": "d197e35d01c4-20261226-210738.png",
+          "where": "the inner outline round the building, left and right side (the same in screenshot 7)",
+          "fault": "Still there from the earlier look: the inner line is 5 cells from the roof on the left and 4 on the right, although Kino stands in the middle of the roof. In screenshots 4 and 6 it is 4 cells on both sides. The pictures do not show whether the line of sight really differs by that cell.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-210851.png",
+          "where": "middle, the red grand staircase preview, and the built staircase on the right",
+          "fault": "Still there from the earlier look: the art does not sit on its 3x3 cells. Its arms stick out about 0.6 of a cell over the northern approach strip, and the southern row of the block is empty. Preview and built stairs match each other. Not blocking only because the author says that the owner set this offset and this change does not touch it, which the picture cannot confirm.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-211745.png",
+          "where": "top left window, Floors tab, first row",
+          "fault": "The label \u0022Ask how many floors when entering a new map\u0022 now wraps and leaves \u0022map\u0022 alone on a second line, although the right half of the tab is empty. The end of its first line is only about 6 px from the tick.",
+          "blocks": false
+        }
+      ],
+      "seen": [
+        "TerrainDef AB_TemporaryBridge",
+        "HolstersCompat.ReadPose",
+        "Patch_VEFAbility_ABCrossBand.DrawRange",
+        "ABSettings.DoBasement",
+        "ABSettings.DoWindowContents",
+        "ABSettings.DoSky",
+        "ABDevTools.V2RockEdgeProbe",
+        "Patch_GenDraw_ABLiftTargetHighlightThing.Prefix",
+        "Dialog_ABSettlementFloors.InitialSize",
+        "Patch_AbilityDestination_ABPreview.Prefix",
+        "ABFloorChooser.Postfix",
+        "ABFloorChooser.ControlsHeight",
+        "ABFloorChooser.Prefix",
+        "ABGravshipFloors.DestinationDialog.MinimumHeight",
+        "PlaceWorker_ABLinkApproach.DrawGhost",
+        "Building_ABStairs2.GetGizmos",
+        "ABJumpRing.Draw",
+        "Patch_VerbProperties_ABBandRangeRing.Prefix",
+        "ABStacked.IssueFloors",
+        "Dialog_ABSettlementFloors.DoWindowContents",
+        "ABFloorChooser.StepButton",
+        "PlaceWorker_ABLinkApproach.DrawPlaceMouseAttachments",
+        "ABSettings.DoFloors",
+        "ABSettings.DoDiagnostics",
+        "ABFloorChooser.CheckboxRight",
+        "ABFloorChooser.DrawControls",
+        "ABGravshipFloors.DestinationDialog.DoWindowContents",
+        "ABGravshipFloors.DestinationDialog.InitialSize"
+      ],
+      "notShown": [],
+      "byOperator": false
+    },
+    {
+      "at": "2026-12-27T02:26:29.7069605+00:00",
+      "chat": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+      "pictures": [
+        "d197e35d01c4-20261226-211745.png",
+        "d197e35d01c4-20261226-211732.png",
+        "d197e35d01c4-20261226-210711.png",
+        "d197e35d01c4-20261226-212615.png",
+        "d197e35d01c4-20261226-212552.png",
+        "d197e35d01c4-20261226-210751.png",
+        "d197e35d01c4-20261226-212609.png",
+        "d197e35d01c4-20261226-210851.png"
+      ],
+      "faults": [
+        {
+          "picture": "d197e35d01c4-20261226-211745.png",
+          "where": "top left window, Floors tab, first row",
+          "fault": "Still there from the earlier look: the label \u0022Ask how many floors when entering a new map\u0022 wraps and leaves \u0022map\u0022 alone on a second line, and its first line ends only about 6 px from the tick. The line of text below it runs on well past the tick, so there is room. It is readable and stands beside its tick.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-212552.png",
+          "where": "the inner outline round the building, left and right side (the same in screenshot 7)",
+          "fault": "Still there from the earlier look: the inner line is 5 cells from the roof on the left and 4 on the right, although Lynch stands in the middle of the roof. The author says the shot really is refused in that extra column and that the outline matches what can be shot at; the picture cannot confirm it.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-210851.png",
+          "where": "middle, the red grand staircase preview, and the built staircase on the right",
+          "fault": "Still there from the earlier look: the art does not sit on its 3x3 cells. Its arms stick out about 0.6 of a cell over the northern approach strip and the southern row of the block is empty. Preview and built stairs match each other. Not blocking only because the author says the owner set this offset and this change does not touch it, which the picture cannot confirm.",
+          "blocks": false
+        }
+      ],
+      "seen": [
+        "TerrainDef AB_TemporaryBridge",
+        "HolstersCompat.ReadPose",
+        "Patch_VEFAbility_ABCrossBand.DrawRange",
+        "ABSettings.DoWindowContents",
+        "ABDevTools.V2RockEdgeProbe",
+        "Patch_GenDraw_ABLiftTargetHighlightThing.Prefix",
+        "Dialog_ABSettlementFloors.InitialSize",
+        "Patch_AbilityDestination_ABPreview.Prefix",
+        "ABFloorChooser.Postfix",
+        "ABFloorChooser.ControlsHeight",
+        "ABFloorChooser.Prefix",
+        "ABGravshipFloors.DestinationDialog.MinimumHeight",
+        "PlaceWorker_ABLinkApproach.DrawGhost",
+        "Building_ABStairs2.GetGizmos",
+        "ABStacked.IssueFloors",
+        "Dialog_ABSettlementFloors.DoWindowContents",
+        "ABFloorChooser.StepButton",
+        "PlaceWorker_ABLinkApproach.DrawPlaceMouseAttachments",
+        "ABJumpRing.Draw",
+        "Patch_VerbProperties_ABBandRangeRing.Prefix"
+      ],
+      "notShown": [
+        "ABSettings.DoBasement",
+        "ABSettings.DoSky",
+        "ABSettings.DoFloors",
+        "ABSettings.DoDiagnostics",
+        "ABFloorChooser.CheckboxRight",
+        "ABFloorChooser.DrawControls",
+        "ABGravshipFloors.DestinationDialog.DoWindowContents",
+        "ABGravshipFloors.DestinationDialog.InitialSize"
+      ],
+      "byOperator": false
+    },
+    {
+      "at": "2026-12-27T02:32:15.8960112+00:00",
+      "chat": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+      "pictures": [
+        "d197e35d01c4-20261226-213151.png",
+        "d197e35d01c4-20261226-213202.png",
+        "d197e35d01c4-20261226-210711.png",
+        "d197e35d01c4-20261226-213138.png",
+        "d197e35d01c4-20261226-213127.png",
+        "d197e35d01c4-20261226-210751.png",
+        "d197e35d01c4-20261226-212609.png",
+        "d197e35d01c4-20261226-210851.png"
+      ],
+      "faults": [
+        {
+          "picture": "d197e35d01c4-20261226-213151.png",
+          "where": "top left window, Floors tab, first row",
+          "fault": "Still there from the earlier look: the label \u0022Ask how many floors when entering a new map\u0022 wraps and leaves \u0022map\u0022 alone on a second line, and its first line ends only about 6 px from the tick, although there is free room to the right. It is readable and stands beside its tick.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-213127.png",
+          "where": "the inner outline round the building, left and right side (the same in screenshot 7)",
+          "fault": "Still there from the earlier look: the inner line is 5 cells from the roof on the left and 4 on the right, although the shooter stands in the middle of the roof; the jump outline in screenshot 4 is 4 cells on both sides. The author says every cell agrees with what can be shot at; the picture cannot confirm it.",
+          "blocks": false
+        },
+        {
+          "picture": "d197e35d01c4-20261226-210851.png",
+          "where": "middle, the red grand staircase preview, and the built staircase on the right",
+          "fault": "Still there from the earlier look: the art does not sit on its 3x3 cells. Its arms stick out about 0.6 of a cell over the northern approach strip and the southern row of the block is empty. Preview and built stairs match each other. Not blocking only because the author says the owner set this offset before this change; the picture cannot confirm that, so the owner should.",
+          "blocks": false
+        }
+      ],
+      "seen": [
+        "TerrainDef AB_TemporaryBridge",
+        "HolstersCompat.ReadPose",
+        "Patch_VEFAbility_ABCrossBand.DrawRange",
+        "ABSettings.DoBasement",
+        "ABSettings.DoWindowContents",
+        "ABSettings.DoSky",
+        "ABDevTools.V2RockEdgeProbe",
+        "Patch_GenDraw_ABLiftTargetHighlightThing.Prefix",
+        "Dialog_ABSettlementFloors.InitialSize",
+        "Patch_AbilityDestination_ABPreview.Prefix",
+        "ABFloorChooser.Postfix",
+        "ABFloorChooser.ControlsHeight",
+        "ABFloorChooser.Prefix",
+        "ABGravshipFloors.DestinationDialog.MinimumHeight",
+        "PlaceWorker_ABLinkApproach.DrawGhost",
+        "Building_ABStairs2.GetGizmos",
+        "ABStacked.IssueFloors",
+        "Dialog_ABSettlementFloors.DoWindowContents",
+        "ABFloorChooser.StepButton",
+        "PlaceWorker_ABLinkApproach.DrawPlaceMouseAttachments",
+        "ABSettings.DoFloors",
+        "ABSettings.DoDiagnostics",
+        "ABFloorChooser.CheckboxRight",
+        "ABFloorChooser.DrawControls",
+        "ABGravshipFloors.DestinationDialog.DoWindowContents",
+        "ABGravshipFloors.DestinationDialog.InitialSize",
+        "ABJumpRing.Draw",
+        "Patch_VerbProperties_ABBandRangeRing.Prefix"
+      ],
+      "notShown": [],
+      "byOperator": false
+    },
+    {
+      "at": "2026-12-27T04:52:02.8764163+00:00",
+      "chat": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+      "pictures": [
+        "d197e35d01c4-20261226-235157.png",
+        "d197e35d01c4-20261226-235140.png"
+      ],
+      "faults": [
+        {
+          "picture": "d197e35d01c4-20261226-235157.png",
+          "where": "tooltip of the greyed out Below surface row, left window (not visible in the picture, stated by the author)",
+          "fault": "The tooltip that should explain why floors below are locked still has Lorem ipsum placeholder text. A player who hovers over the greyed out row will see it.",
+          "blocks": true
+        },
+        {
+          "picture": "d197e35d01c4-20261226-235157.png",
+          "where": "right edge of the Confirm button, in both windows",
+          "fault": "The one pixel dark outline is missing on the right side of Confirm, while Go back has it on all four sides. The button seems to be cut off at the edge of the content area.",
+          "blocks": false
+        }
+      ],
+      "seen": [
+        "ABFloorChooser.Postfix",
+        "ABFloorChooser.DrawControls",
+        "ABGravshipFloors.DestinationDialog.DoWindowContents",
+        "ABFloorChooser.Prefix"
+      ],
+      "notShown": [],
+      "byOperator": false
+    },
+    {
+      "at": "2026-12-27T04:57:28.3980791+00:00",
+      "chat": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+      "pictures": [
+        "d197e35d01c4-20261226-235719.png"
+      ],
+      "faults": [
+        {
+          "picture": "d197e35d01c4-20261226-235719.png",
+          "where": "right edge of the Confirm button, in the middle and the right window",
+          "fault": "Still there from the earlier look: the one pixel dark outline is missing on the right side of Confirm, while its other three sides and all four sides of Go back have it. The button looks cut off at the edge of the content area.",
+          "blocks": false
+        }
+      ],
+      "seen": [
+        "ABFloorChooser.Postfix",
+        "ABFloorChooser.DrawControls",
+        "ABGravshipFloors.DestinationDialog.DoWindowContents",
+        "ABFloorChooser.Prefix"
+      ],
+      "notShown": [],
+      "byOperator": false
+    }
+  ]
+}

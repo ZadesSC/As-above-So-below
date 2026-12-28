@@ -23,6 +23,8 @@ internal static class ABFloorChooser
     private const float ControlsWidth = 134f;
     // Start the steppers at the second vanilla listing column.
     internal const float FloorWidth = 200f + 17f + ControlsWidth;
+    // Center the vanilla 24px checkbox under the count.
+    internal const float CheckboxRight = FloorWidth - ControlsWidth / 2f + Widgets.CheckboxSize / 2f;
     private const float RowHeight = 38f;
 
     private static readonly ConditionalWeakTable<Dialog_AdvancedGameConfig, ScrollPosition> Scroll = new();
@@ -67,14 +69,17 @@ internal static class ABFloorChooser
 
         ABSettings settings = ABMod.Settings;
         bool allowMore = settings.allowMoreFloors;
-        var (above, below) = ABFloorPlan.Normalize(settings.upperLevels, settings.lowerLevels, allowMore);
+        bool allowBelow = !ABOrbitRules.StartsInSpace();
+        var (above, below) = ABFloorPlan.Normalize(settings.upperLevels, allowBelow ? settings.lowerLevels : 0, allowMore);
         var initial = (above, below, allowMore);
         Widgets.DrawLineHorizontal(0f, FloorsTop, inRect.width);
-        DrawControls(FloorsTop, inRect.width, ref above, ref below, ref allowMore);
+        DrawControls(FloorsTop, inRect.width, ref above, ref below, ref allowMore, allowBelow: allowBelow);
         if ((above, below, allowMore) != initial)
         {
             settings.upperLevels = above;
-            settings.lowerLevels = below;
+            // An orbital start shows 0. Keep the number for maps on the ground.
+            if (allowBelow)
+                settings.lowerLevels = below;
             settings.allowMoreFloors = allowMore;
             settings.Write();
             MapPreviewCompat.RefreshFloorPlan();
@@ -93,7 +98,7 @@ internal static class ABFloorChooser
     }
 
     internal static void DrawControls(float y, float width, ref int above, ref int below,
-        ref bool allowMore, int minAbove = 0)
+        ref bool allowMore, int minAbove = 0, bool allowBelow = true)
     {
         int limit = ABFloorPlan.Limit(allowMore);
         GameFont font = Text.Font;
@@ -107,13 +112,14 @@ internal static class ABFloorChooser
         float row = FloorRowHeight();
         above = DrawCount(y, FloorWidth, row, "AB_LevelsAbove".Translate(), above, limit - 1 - below, minAbove);
         y += row;
-        below = DrawCount(y, FloorWidth, row, "AB_LevelsBelow".Translate(), below, limit - 1 - above);
+        below = DrawCount(y, FloorWidth, row, "AB_LevelsBelow".Translate(), below, allowBelow ? limit - 1 - above : 0);
+        if (!allowBelow)
+            TooltipHandler.TipRegion(new Rect(0f, y, FloorWidth, row), "AB_LevelsBelowOrbit".Translate());
 
         y += row;
 
-        // Center the vanilla 24px checkbox under the count. It stays on when the minimum needs it.
-        float center = FloorWidth - ControlsWidth / 2f;
-        Widgets.CheckboxLabeled(new Rect(0f, y + row, center + 12f, row),
+        // It stays on when the minimum needs it.
+        Widgets.CheckboxLabeled(new Rect(0f, y + row, CheckboxRight, row),
             "AB_FloorsAllowMore".Translate(ABFloorPlan.StandardLimit), ref allowMore,
             disabled: minAbove >= ABFloorPlan.StandardLimit);
         (above, below) = ABFloorPlan.Normalize(above, below, allowMore);
@@ -166,8 +172,9 @@ internal static class ABFloorChooser
     private static bool StepButton(float x, float y, string label, bool enabled)
     {
         Color original = GUI.color;
+        // Dimmed, not transparent: the pieces of the button texture overlap and would show as a cross.
         if (!enabled)
-            GUI.color = original * new Color(1f, 1f, 1f, 0.4f);
+            GUI.color = original * new Color(0.45f, 0.45f, 0.45f);
         bool pressed = Widgets.ButtonText(new Rect(x, y, ButtonSize, ButtonSize), label,
             doMouseoverSound: enabled, active: enabled);
         GUI.color = original;
