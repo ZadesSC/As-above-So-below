@@ -1,17 +1,23 @@
 {
   "trackOnLeaderboard": false,
-  "lastPublishedAt": 1797826926199,
+  "lastPublishedAt": 1798002109518,
   "game": "rimworld",
   "pinned": false,
   "archived": false,
   "collectionId": null,
   "license": "MIT",
   "gitBackupRemote": "https://github.com/Astryls/As-above-So-below.git",
-  "gitBackupPushedAt": 1797910426627,
+  "gitBackupPushedAt": 1798002158653,
   "gitBackupCopy": "https://circinus.sh/git/As-above-So-below-II.git",
   "gitBackupCopiedAt": 1797791126740,
   "gitBackupCopyError": "one commit (2675540, 207.3 MB packed) is bigger than circinus.sh takes in one push. Raise the limit on the host or the proxy in front of it, or link the copy over ssh.",
   "versionHistory": [
+    {
+      "version": "3.0.3",
+      "publishedAt": 1798002113965,
+      "source": "manual",
+      "notes": "3.0.3\n\n- Changelog for 3.0.3; relabel 3.0.0 and 1.5.6; modVersion 3.0.3\n- Tint the whole rooftop cell and drop the unused wall atlas lookup\n- Cut overhangs at their floor's edge and refresh both floors\n- Keep overhangs of two floors in one section apart\n- Fix overhangs in map exports and on growing plants\n- Test overhanging trees and buildings\n- Draw trees and buildings whole over the edges of the floors above\n- Make the roof edge art check an allow-list so it catches copied walls\n- Show the real walls below at roof edges instead of redrawing them\n- Correct shot distance before vanilla computes factors so mod penalties survive\n- Ask each district once whether a dig exit reaches the colony\n- Check that earlier shot report corrections survive\n- Use physical distance for vanilla cross-floor shot accuracy\n- Test digging out across floors\n- Search once for a dig-out exit, and dig across floors\n- Clarify why the offscreen context's frame slot is unsafe here\n- Give each frame in flight its own lower-floor draw buffers\n- Keep using the current shared grid owner for pawnless region searches\n- Support both Vehicle Framework region search APIs\n- Keep ledge misses directional and resolve floor coordinates before muzzle offsets\n- Use exact portal approach distances through 32 eligible entrances\n- Use a worker-side portal heuristic for SkipTech paths\n- Use the engine projectile clock for cross-floor launches and crossings\n- Use the live vehicle grid owner for ramp reachability fallback\n- Retry blocked SkipTech detours when exits become eligible\n- Use the current portal edge constructor in the heuristic regression fixture\n- Scale SkipTech routing with shared door topology\n- Defer ramp edge lookup until the test adapter runs\n- Link ramp mouths through longer shared vehicle grids\n- Revalidate subsequent registered connections before landing\n- Fix blocked and disconnected SkipTech exits\n- Expose eligible registered portals to vanilla job discovery\n- Let pawns yield on opposing registered portal crossings\n- Integrate SkipTech automatic travel with native portals\n- Support registered native transport portals on RimWorld 1.7\n- Transition viewed floor images before binding and isolate pooled frame observations\n- Ship the frozen 1.6 DLL as a pinned prebuilt assembly\n- Package the frozen 1.6 build in CI\n- Normalize line endings to LF\n- Add .gitattributes for line endings\n- Run CI only in ZadesSC/As-above-So-below\n- Restore CI workflows and .gitignore removed upstream\n- Changes on this machine before merging ZadesSC, Darren Cheng and 2 others\n- Restore the Zades copyright lines in LICENSE (the publish step rewrote it from the MIT template)"
+    },
     {
       "version": "3.0.0",
       "publishedAt": 1797826927773,

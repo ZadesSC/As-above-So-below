@@ -67,7 +67,10 @@ public class GravshipFloors : Rwtf.Scenario
     private int orbitRenderFrame, orbitReachRebuilds, orbitTerrainUpdates;
     private float orbitOpenEdgeLight, orbitCoveredEdgeLight;
     private bool Layers => !SaveInFlight && !SurfaceOnly && !LandDecks && target is ("asteroid" or "basic");
-    private int InitialAbove => ShipStairs || transport || construction || renderDebris ? 2 : Layers ? 3 : 1;
+    private bool OrbitWithoutBasement => target is "open" or "station";
+    private int DestinationBelow => OrbitWithoutBasement ? 0 : InitialBelow;
+    private int InitialAbove => construction && target == "station" ? 4
+        : ShipStairs || transport || construction || (OrbitWithoutBasement && !SurfaceOnly) ? 2 : Layers ? 3 : 1;
     private int InitialBelow => !construction && Layers && target == "asteroid" ? 2 : 1;
     private readonly Dictionary<int, int> counts = new();
     private readonly HashSet<IntVec3> mined = new();
@@ -767,7 +770,7 @@ public class GravshipFloors : Rwtf.Scenario
             if (!secondLeg) press = "−";
         }
         // The first press took the only upper floor, so this one takes the basement.
-        if (!Direct && SurfaceOnly && !secondLeg && (frame == 47 || frame == 101)) press = "−";
+        if (!Direct && SurfaceOnly && !OrbitWithoutBasement && !secondLeg && (frame == 47 || frame == 101)) press = "−";
         if (!Direct && (frame == 52 || frame == 80))
             ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(c.Output, (secondLeg ? "again-" : "") + (frame == 52 ? "prompt.png" : "back.png")));
         if (!Direct && frame == 60)
@@ -916,11 +919,23 @@ public class GravshipFloors : Rwtf.Scenario
         pilot.skills.GetSkill(SkillDefOf.Mining).Level = 20;
         foreach (string project in new[] { "AB2_Ladders", "AB2_Stairs", "HeavyBridges" })
             Find.ResearchManager.FinishProject(c.Def<ResearchProjectDef>(project), doCompletionLetter: false);
+        int sourceBand = bands.surfaceBand;
+        if (target == "station")
+        {
+            // A down-only link needs an isolated landing clear of station rooftops on +1.
+            sourceBand = bands.BandForLevel(occupied ? 3 : 2);
+            foreach (var cell in CellRect.CenteredOn(bands.RectOfBand(sourceBand).CenterCell, 8).Cells)
+            {
+                map.terrainGrid.SetTerrain(cell, TerrainDefOf.OrbitalPlatform);
+                map.fogGrid.Unfog(cell);
+            }
+            ABBandView.SetBand(map, sourceBand, false);
+        }
         foreach (int delta in new[] { 1, -1 })
         {
             if (occupied && delta > 0) continue;
             var def = c.Def<ThingDef>("AB2_" + c.Parameter("LINK", "") + (delta > 0 ? "Up" : "Down"));
-            int band = bands.surfaceBand + delta;
+            int band = sourceBand + delta;
             IntVec3 Far(IntVec3 cell) => bands.Translate(cell, band);
             // An asteroid's ledges are rooftops over its thin rock roof.
             bool Free(IntVec3 far) => far.GetTerrain(map) == TerrainDefOf.Space || Layers && ABBands.IsRooftop(far.GetTerrain(map));
@@ -936,7 +951,7 @@ public class GravshipFloors : Rwtf.Scenario
                         x.GetEdifice(map) == null && x.GetTerrain(map) == cell.GetTerrain(map)
                         && map.terrainGrid.FoundationAt(x) == null && !x.Fogged(map));
             }
-            var origin = bands.RectOfBand(bands.surfaceBand).ContractedBy(5).Cells.First(Suitable);
+            var origin = bands.RectOfBand(sourceBand).ContractedBy(5).Cells.First(Suitable);
             var end = Far(origin);
             var targetCell = end + IntVec3.East;
             if (!Layers && delta == 1)
@@ -966,7 +981,7 @@ public class GravshipFloors : Rwtf.Scenario
                 suit = pilot.GetStatValue(StatDefOf.VacuumResistance), fog = end.Fogged(map) });
             foreach (var wait in Construct(c, map, pilot, def, origin))
                 yield return wait;
-            c.Check("finished from surface " + delta, bands.BandOf(pilot.Position) == bands.surfaceBand);
+            c.Check("finished from source " + delta, bands.BandOf(pilot.Position) == sourceBand);
             var source = (Building_ABStairs2)origin.GetEdifice(map);
             var far = source.Counterparts.Single();
             c.Check("walkable first landing " + delta, far.Position == end && far.Faction == Faction.OfPlayer
@@ -1209,8 +1224,7 @@ public class GravshipFloors : Rwtf.Scenario
         ABBandView.SetBand(map, bands.surfaceBand, false);
     }
 
-    // OCCUPIED=true with a station LINK. Start with a fixture link on the
-    // lower level, beyond vanilla's recovery radius from the station.
+    // OCCUPIED=true removes a station link while the pilot stands on its temporary bridge.
     private bool occupied;
     private IntVec3 stranded;
 
@@ -1368,7 +1382,7 @@ public class GravshipFloors : Rwtf.Scenario
                 var terrain = site.target.GetTerrain(map);
                 source.Destroy();
                 c.Check("removed only landing " + site.id,
-                    footprint.Cells.All(x => x.GetEdifice(map) == null && (bands.LevelOf(x) > 0
+                    footprint.Cells.All(x => x.GetEdifice(map) == null && (bands.BandOf(x) > bands.BandOf(site.source)
                         ? ABBands.IsRooftop(x.GetTerrain(map)) : x.GetTerrain(map) == TerrainDefOf.Space))
                     && site.target.GetTerrain(map) == terrain);
             }
@@ -1501,7 +1515,7 @@ public class GravshipFloors : Rwtf.Scenario
         grid.SetTerrain(origin, original);
 
         // The link makes its own landing, so what is there doesn't matter.
-        var far = bands.Translate(origin, bands.surfaceBand + 1);
+        var far = bands.Translate(origin, bands.BandOf(origin) + 1);
         foreach (var terrain in new[] { TerrainDefOf.Soil, c.Def<TerrainDef>("Mud"), TerrainDefOf.Space })
         {
             grid.SetTerrain(far, terrain);
@@ -1842,9 +1856,9 @@ public class GravshipFloors : Rwtf.Scenario
         if (target != "ground")
         {
             var root = marker.Position;
-            var upper = bands.Translate(root, 2);
+            var upper = bands.Translate(root, bands.surfaceBand + 1);
             var orbital = move.CanDesignateCell(root);
-            c.Check("orbit anchor and blocker", marker.Spawned && bands.surfaceBand == 1 && surface.Contains(root)
+            c.Check("orbit anchor and blocker", marker.Spawned && bands.surfaceBand == DestinationBelow && surface.Contains(root)
                 && map.landingBlockers.Any(r => r.Contains(upper)) && !move.CanDesignateCell(upper).Accepted,
                 new { orbital.Reason, cell = upper.ToString(), terrain = upper.GetTerrain(map).defName,
                     ordinary = GenConstruct.CanBuildOnTerrain(TerrainDefOf.Substructure, upper, map, Rot4.North) });
@@ -2372,7 +2386,7 @@ public class GravshipFloors : Rwtf.Scenario
             new { upperThruster, position = thruster.Position.ToString() });
         if (propulsion) CheckPropulsion(c, landed, rotation, remainingFuel, stage);
         if (FilmFlight) c.Check(stage + " gold on upper wing",
-            FindId(wingGold).Position == bands.Translate(landed.Position, 2) + Rotate(Wing));
+            FindId(wingGold).Position == bands.Translate(landed.Position, bands.surfaceBand + 1) + Rotate(Wing));
         if (secondLeg) c.Check(stage + " pilot identity", landed.launchInfo.pilot.thingIDNumber == crew[1]);
         if (target == "ground" && !secondLeg) c.Check(stage + " stationary under overhang", FindId(stationary).Position == wingCell
             && map.terrainGrid.FoundationAt(wingCell) == null
@@ -2380,7 +2394,7 @@ public class GravshipFloors : Rwtf.Scenario
             new { stationary, position = wingCell.ToString() });
         for (int i = 0; i <= 1; i++)
         {
-            var root = bands.Translate(landed.Position, i + 1);
+            var root = bands.Translate(landed.Position, bands.BandForLevel(i));
             var freight = root + Rotate(Freight);
             var seat = secondLeg ? landed.Position + boarding[i] : root + Rotate(Berth);
             c.Check(stage + " native deck " + i, FindId(cargo[i]).Position == freight && FindId(crew[i]).Position == seat
@@ -2671,12 +2685,13 @@ public class GravshipFloors : Rwtf.Scenario
         public void Landed(Map map, IntVec3 root, Rot4 rotation, string stage)
         {
             Thing FindId(int id) => map.listerThings.AllThings.Single(t => t.thingIDNumber == id);
+            var bands = ABBands.CompOf(map);
             foreach (var (id, deck, offset) in patients)
             {
                 var (guest, worker, steel, nearby, _) = riders[deck];
                 var patient = (Pawn)FindId(id);
                 var area = map.areaManager.GetLabeled("Deck" + deck);
-                IntVec3 At(IntVec3 pos) => ABBands.CompOf(map).Translate(root, deck + 1)
+                IntVec3 At(IntVec3 pos) => bands.Translate(root, bands.BandForLevel(deck))
                     + PrefabUtility.GetAdjustedLocalPosition(pos, rotation);
                 c.Check(stage + " patient restriction " + deck, patient.Position == At(Berth)
                     && area.ActiveCells.Single() == At(Freight) && patient.playerSettings.AreaRestrictionInPawnCurrentMap == area,
@@ -2959,8 +2974,8 @@ public class GravshipFloors : Rwtf.Scenario
             var choice = Choice(ship.Engine);
             c.Check(stage + " trip selection", choice != null
                 && Traverse.Create(choice).Field("tile").GetValue<PlanetTile>() == destination
-                && Traverse.Create(choice).Field("above").GetValue<int>() == (transport ? 1 : 0)
-                && Traverse.Create(choice).Field("below").GetValue<int>() == 1);
+                && Traverse.Create(choice).Field("above").GetValue<int>() == InitialAbove - 1
+                && Traverse.Create(choice).Field("below").GetValue<int>() == DestinationBelow);
             return;
         }
         if (capacity)
@@ -2998,7 +3013,7 @@ public class GravshipFloors : Rwtf.Scenario
                 t.thingIDNumber == stairId || t.thingIDNumber == oldEndId));
         }
         c.Check(stage + " selected layout, original settings",
-            (SurfaceOnly ? !bands.Banded : bands.bandCount == InitialAbove + InitialBelow + (secondLeg ? 1 : 0) && bands.surfaceBand == InitialBelow)
+            (SurfaceOnly ? !bands.Banded : bands.bandCount == InitialAbove + DestinationBelow + (secondLeg ? 1 : 0) && bands.surfaceBand == DestinationBelow)
             && ABMod.Settings.upperLevels == InitialAbove && ABMod.Settings.lowerLevels == InitialBelow);
         if (!ask) c.Check(stage + " keeps the game's default floors", GameFloors.Value == (1, 1), new { GameFloors.Value.above, GameFloors.Value.below });
         if (target == "station")
@@ -3023,7 +3038,7 @@ public class GravshipFloors : Rwtf.Scenario
         {
             c.Check(stage + " revisit keeps map", GetOrGenerateMapUtility.GetOrGenerateMap(destination,
                 Find.World.info.initialMapSize, map.Parent.def) == map);
-            var extra = bands.RectOfBand(0);
+            var extra = bands.RectOfBand(OrbitWithoutBasement ? bands.surfaceBand + 1 : 0);
             c.Check(stage + " orbital layout", bands.basementBiome == null && bands.bandHeight == map.Size.x);
             if (occupied)
             {
@@ -3048,6 +3063,11 @@ public class GravshipFloors : Rwtf.Scenario
                 CheckBuild(c, map, stage);
             else if (Layers)
                 CheckLayers(c, map, bands, stage);
+            else if (OrbitWithoutBasement)
+                c.Check(stage + " unoccupied upper floor", extra.Cells.All(x =>
+                    !x.Roofed(map) && (x.GetTerrain(map) == TerrainDefOf.Space
+                        || ABBands.IsRooftop(x.GetTerrain(map)) || x.GetTerrain(map) == ABDefOf.AB_WallTop))
+                    && !map.listerThings.AllThings.Any(t => extra.Contains(t.Position)));
             else
                 c.Check(stage + " empty vacuum", extra.Cells.All(x => x.GetTerrain(map) == TerrainDefOf.Space && !x.Roofed(map))
                     && !map.listerThings.AllThings.Any(t => extra.Contains(t.Position)));

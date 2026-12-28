@@ -31,6 +31,8 @@ internal sealed class Dialog_ABSettlementFloors : Window
     {
         ABFloorChooser.DrawControls(0f, inRect.width, ref above, ref below, ref allowMore);
 
+        // DrawControls restores the font it was given, which can be tiny.
+        Text.Font = GameFont.Small;
         float width = (inRect.width - 12f) / 2f;
         if (Widgets.ButtonText(new Rect(0f, inRect.yMax - 40f, width, 40f), "Cancel".Translate()))
             Close();

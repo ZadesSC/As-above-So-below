@@ -30,6 +30,8 @@ internal static class ABFloorPlan
             return (0, 0);
 
         var (above, below) = Defaults;
+        if (!ABOrbitRules.AllowsFloorsBelow(tile))
+            below = 0;
         return Normalize(above, below, ABMod.Settings?.allowMoreFloors ?? false);
     }
 }

@@ -96,6 +96,7 @@ internal sealed class ABGravshipFloors
         private bool allowMore;
         private int above;
         private int below;
+        private readonly bool allowBelow;
         private readonly bool hasWarning;
 
         public DestinationDialog(ABGravshipFloors request, Dialog_MessageBox warning)
@@ -105,6 +106,9 @@ internal sealed class ABGravshipFloors
             hasWarning = warning != null;
             var settings = ABMod.Settings;
             (above, below) = ABFloorPlan.Defaults;
+            allowBelow = ABOrbitRules.AllowsFloorsBelow(request.tile);
+            if (!allowBelow)
+                below = 0;
             minimum = request.top;
             bool requiredExtra = !settings.allowMoreFloors && minimum >= ABFloorPlan.StandardLimit;
             allowMore = settings.allowMoreFloors || requiredExtra;
@@ -112,6 +116,8 @@ internal sealed class ABGravshipFloors
                 : ABFloorPlan.Normalize(Math.Max(above, minimum), below, allowMore);
             buttonAAction = acceptAction = () => request.Confirm(above, below);
         }
+
+        private const float LineGap = 12f;
 
         private static float ControlsHeight => ABFloorChooser.ControlsHeight(ABFloorChooser.FloorWidth);
 
@@ -128,7 +134,7 @@ internal sealed class ABGravshipFloors
             }
         }
 
-        private float TopHeight => ControlsHeight + MinimumHeight + 12f;
+        private float TopHeight => ControlsHeight + (minimum > 0 ? LineGap + MinimumHeight : 0f) + LineGap;
 
         public override Vector2 InitialSize => new(
             hasWarning ? base.InitialSize.x : ABFloorChooser.FloorWidth + 2 * StandardMargin,
@@ -140,12 +146,13 @@ internal sealed class ABGravshipFloors
         {
             float width = ABFloorChooser.FloorWidth;
             float height = TopHeight;
-            Widgets.BeginGroup(new Rect((inRect.width - width) / 2, 0, width, height));
-            ABFloorChooser.DrawControls(0, width, ref above, ref below, ref allowMore, minAbove: minimum);
+            Widgets.BeginGroup(new Rect(0f, 0f, width, height));
+            ABFloorChooser.DrawControls(0, width, ref above, ref below, ref allowMore,
+                minAbove: minimum, allowBelow: allowBelow);
             if (minimum > 0)
             {
                 Text.Font = GameFont.Small;
-                Widgets.Label(new Rect(0, ControlsHeight, width, MinimumHeight), "AB_GravshipMissingLevel".Translate(minimum));
+                Widgets.Label(new Rect(0, ControlsHeight + LineGap, width, MinimumHeight), "AB_GravshipMissingLevel".Translate(minimum));
             }
             Widgets.EndGroup();
 
@@ -270,6 +277,9 @@ internal sealed class ABGravshipFloors
             if (choice.tile == tile)
                 (above, below, allowMore) = (choice.above, choice.below, true);
         }
+        // A choice saved by an older build can still hold floors below a platform.
+        if (!ABOrbitRules.AllowsFloorsBelow(tile))
+            below = 0;
         int top = Top(ship);
         (above, below) = !allowMore && top >= ABFloorPlan.StandardLimit ? (top, 0)
             : ABFloorPlan.Normalize(Math.Max(above, top), below, allowMore);

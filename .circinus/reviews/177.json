@@ -1,0 +1,288 @@
+{
+  "version": 1,
+  "buildId": 177,
+  "buildIdNote": null,
+  "reviewedAt": "2026-12-27T05:42:17.171Z",
+  "conversationId": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+  "focus": "Release readiness of 3.1.0: save compatibility with 3.0.3, exceptions that could break map generation or loading, and whether About/Changelog.txt states only what the code does. The owner accepted PR #11's design as it is, so report defects, not design preferences.",
+  "diffSource": "since build 162 (2026-12-23T03:56:09Z), the last reviewed build, from the build log",
+  "parsed": true,
+  "problem": null,
+  "stoppedBecause": null,
+  "counts": {
+    "must": 0,
+    "should": 4,
+    "note": 8
+  },
+  "findings": [
+    {
+      "severity": "should",
+      "title": "Changelog says asteroids have thin rock roofs on every floor, but only new maps get them",
+      "detail": "The only code that roofs the extra asteroid floors is ABAsteroidLayers.Grow, which is called only from the generation carve (Source/V2/ABBandedGeneration.cs:667). I found no load-time pass that adds these roofs, so rock on the extra floors of an asteroid map made in 3.0.3 stays unroofed. The closing 'Works in existing saves' paragraph does not say so. Change the line in About/Changelog.txt to start 'New asteroid maps have thin rock roofs on every floor'.",
+      "evidence": {
+        "kind": "index",
+        "ref": "Source/V2/ABAsteroidLayers.cs:45"
+      }
+    },
+    {
+      "severity": "should",
+      "title": "Orbital landings from older saves are never removed, even after their link is gone",
+      "detail": "AB_OrbitalLanding is marked 'No longer placed (#395)', but its description says it was the walking surface under a link over open space, removed after the link. Nothing in the mod now converts or removes it. ABPlannedLandings.TryReleaseLanding (Source/V2/ABPlannedLanding.cs:543) returns true for any cell whose foundation is not AB_TemporaryBridge, so it treats an old landing as already released. ABSkySync.IsDerived (Source/V2/ABSkySync.cs:27-34) does not list the terrain either. If a colony has such a landing and the player removes the link, the tiles stay in Space for good. The def lists no affordances, so nothing that needs ground support, bridges included, can be built on them. I inferred that 3.0.3 placed this terrain from the def and comments, not from its source. Change: in TryReleaseLanding, also handle a cell whose BaseTerrainAt is AB_OrbitalLanding by setting it back to Space once no pawn or link is on it.",
+      "evidence": {
+        "kind": "index",
+        "ref": "Source/Core/ABDefOf.cs:31"
+      }
+    },
+    {
+      "severity": "should",
+      "title": "Changelog says the changed floor settings can be set back in the Floors tab, but that tab does not edit them",
+      "detail": "About/Changelog.txt:24 says settings with no floors change once to one of each and 'You can set them back in the Floors tab'. The migration changes ABSettings.upperLevels and lowerLevels (ABSettings.cs:226-227), the starting choice for new colonies. DoFloors never writes those two fields. From the main menu it shows only the two checkboxes, and in a game it writes game.Floors for that save only (line 585). The starting choice is edited only on the advanced game config screen (Source/V2/ABFloorChooser.cs:79-82). A surface-only player who follows the changelog fixes one save and still gets 1/1 for the next new colony. Change the sentence to say: set it for a save in the Floors tab, and for new colonies on the advanced setup screen when starting a game.",
+      "evidence": {
+        "kind": "index",
+        "ref": "Source/Core/ABSettings.cs:565"
+      }
+    },
+    {
+      "severity": "should",
+      "title": "Changelog says the extra vegetation setting is gone, but a vegetation slider remains and still works",
+      "detail": "About/Changelog.txt:16 says the settings for 'ore density, cavern shape and extra vegetation are gone'. The vegetation setting removed here is the bandVegetationParity checkbox, which switched between vanilla's plant pass and the mod's thinner one. The Sky tab still has the 'Summit vegetation' slider from 0x to 2x, and Source/V2/ABBandDressing.cs:294 still multiplies upper floor plant density by it. Players will read the line as saying that slider was removed. Change the wording to name the removed checkbox, or say that upper floors now always use the game's own plant step and the Summit vegetation slider stays.",
+      "evidence": {
+        "kind": "index",
+        "ref": "Source/Core/ABSettings.cs:515"
+      }
+    },
+    {
+      "severity": "note",
+      "title": "The 3.1.0 changelog heading still says 'unreleased'",
+      "detail": "About.xml already has modVersion 3.1.0, while the changelog heading reads '3.1.0 - unreleased'. The 3.0.3 heading carries a date. Set the date when you publish.",
+      "evidence": {
+        "kind": "index",
+        "ref": "About/Changelog.txt:4"
+      }
+    },
+    {
+      "severity": "note",
+      "title": "The Vanilla Expanded Framework changelog line leaves out basements",
+      "detail": "The postfix also rejects every floor below the ground floor (band >= bands.surfaceBand), wall tops and the gaps between floors. The changelog mentions only open air and rooftops. The line is true but incomplete: players will also stop seeing these objects in new basements. Adding 'or in basements' would cover it.",
+      "evidence": {
+        "kind": "index",
+        "ref": "Source/Compat/VEFObjectSpawnCompat.cs:37"
+      }
+    },
+    {
+      "severity": "note",
+      "title": "Combat Extended rounds now cross floors through Space in orbit, and the changelog does not say so",
+      "detail": "The crossing tests changed from AB_OpenAir only to ABBands.PassesThrough, which also accepts Space. With Combat Extended in orbit, rounds that used to stop at a Space cell on an upper floor now continue to the next floor. This matches the aiming solver (ABShaft.FloorOpen uses the same test), so the code is right. It is a visible fix that could have its own line.",
+      "evidence": {
+        "kind": "index",
+        "ref": "Source/Compat/ABCEFlight.cs:444"
+      }
+    },
+    {
+      "severity": "note",
+      "title": "The AI landing search no longer caps how many line tests it runs",
+      "detail": "CanHitTargetFrom used to run on at most 40 cells per scan. It now runs on every valid landing cell until 40 jumpable ones are found, so a pawn with few or no jumpable cells tests nearly the whole disc (the file's own comment says about two thousand cells). HasDirectLine stops at the first closed floor, and a pawn that finds nothing waits 300 ticks, so this does not block the release. If raids with many jumpers show up in a profile, cap the line tests here.",
+      "evidence": {
+        "kind": "index",
+        "ref": "Source/V2/ABBandLeapAI.cs:444"
+      }
+    },
+    {
+      "severity": "note",
+      "title": "The spawn guard's empty catch now also hides errors from CanBuildOnTerrain",
+      "detail": "Floating now calls GenConstruct.CanBuildOnTerrain, which this mod transpiles and other mods can patch. If it throws, the prefix swallows the error and the thing spawns on open air with no log line and no counter change. The empty catch is older than this diff, but the call inside it is new. A Log.WarningOnce in this catch, as the escape jump clamp in ABBandLeapAI.cs does, would make such a report traceable.",
+      "evidence": {
+        "kind": "index",
+        "ref": "Source/V2/ABAirSpawnGuard.cs:312"
+      }
+    },
+    {
+      "severity": "note",
+      "title": "CaptureSteps keeps steps that vanilla sorts or removes",
+      "detail": "GenerateContentsIntoMap sorts the steps by order and index, then drops any step that another one lists in preventsGenSteps. CaptureSteps stores the raw input instead. The other floors can therefore replay a step the ground skipped, and in a different sequence. The file's own comment admits the filter gap, but basement formations, pollution and snow now read this list too. Applying the same sort and filter in CaptureSteps would fix all of them. Three Odyssey defs use preventsGenSteps. I did not see which steps they block, so I can't name a map where this shows.",
+      "evidence": {
+        "kind": "index",
+        "ref": "Source/V2/ABBandDressing.cs:50"
+      }
+    },
+    {
+      "severity": "note",
+      "title": "Failed scatterers and mutators on other floors are reported only through ABLog.Dev",
+      "detail": "The new plant, pollution and snow passes report failures with Log.Error. The mutator catch (line 180) and the scatterer catch (line 264) use ABLog.Dev with only e.Message. Generation continues safely either way, but a player's log may show nothing, and there is no stack trace. An error in PaintBand also skips that floor's mutators. Logging the full exception with Log.Error at these two places would match the other passes. I did not read ABLog, so I am inferring that Dev is quiet in release from how it is used elsewhere.",
+      "evidence": {
+        "kind": "index",
+        "ref": "Source/V2/ABBandDressing.cs:264"
+      }
+    },
+    {
+      "severity": "note",
+      "title": "Changelog says the 'extra vegetation' setting is gone, but the Summit vegetation slider still works",
+      "detail": "The setting this file stopped reading is bandVegetationParity, labelled 'Full biome vegetation on every level' in the 1.6 language file. The 'Summit vegetation' slider is still in the settings (ABSettings.cs:515) and still scales plants on upper floors here. Using the removed toggle's own label in About/Changelog.txt would stop players thinking the slider went too.",
+      "evidence": {
+        "kind": "index",
+        "ref": "Source/V2/ABBandDressing.cs:294"
+      }
+    }
+  ],
+  "checked": [
+    "Save compatibility: none of the 11 changed files adds, removes or renames a saved field in this diff",
+    "verify_patches: MapGenerator.GenerateContentsIntoMap, TerrainGrid.SetTerrain, RoofGrid.SetRoof and WildAnimalSpawner.DesiredTotalAnimalWeight all bind",
+    "HolstersCompat: the three target names, the constructor signature and the parameter names pawn and pawnRotation match the decompiled Holsters source; missing targets log one warning, and Install is w…",
+    "HolstersCompat: posed is reset on every DrawWeaponsFor call, so a stale pose cannot reach the next pawn, and Holsters catches exceptions from its own draw call",
+    "VEFObjectSpawnCompat: CanSpawnAt(IntVec3, Map, ObjectSpawnsDef) exists, is public static and returns bool in a decompiled copy of VEF; Prepare skips the patch when VEF is absent, and single-floor map…",
+    "GeologicalLandformsCompat.SuspendSurface: GeneratingLandforms has a private setter that reflection can use, and BiomeGrid.Enabled is a plain read/write property; ABFloorGenScope.Dispose restores both…",
+    "ABAsteroidLayers: vanilla GenStep_Asteroid also roofs its rock with RoofRockThin; sky sync is suspended during the carve and restored in a finally block",
+    "ABOrbitRules.IsAsteroid finds the asteroid step in both the map generator and the parent's extra steps, which supports the changelog's item stash asteroid claim",
+    "VanillaGravshipCompat: VanillaGravshipExpanded2.MapParent_WarPlatform is the worldObjectClass in Vanilla Gravship Expanded Chapter 2's 1.7 defs; without that mod IsAttackMap is false",
+    "VEFAbilityCompat: AbilityExtension_Projectile.projectile exists in the VEF source; HasDirectLine rejects out-of-bounds, same-floor and gutter cells before doing any work",
+    "ABCEFlight: all five changed terrain tests use the same PassesThrough rule as ABShaft.FloorOpen, so aiming and flight agree",
+    "ABCombatV2, ABDevTools.V2, ABSpaceBackdrop and ABBandFauna: the changes are helper swaps or comments, with no fault found",
+    "Source/Core/ABGameComp.cs: a 3.0.3 save without floorsAbove/floorsBelow falls back to the current settings, a new game follows the settings until it is loaded or changed, and forceSave writes values …",
+    "Source/Core/ABSettings.cs ExposeData: the 0/0 migration runs only when floorDefaultsMigrated is missing, and a later surface-only choice survives because the marker is written with every save of the …",
+    "Source/Core/ABSettings.cs window: seven tabs match seven viewHeights entries, and the Floors, Sky and Basement tab keys exist in Languages/English/Keyed/AsAboveSoBelow.xml",
+    "Source/Core/ABSettings.cs: no code under Source still reads the removed ore, cavern, vegetation parity or wind settings, and the remaining sky and basement settings are still read by generation code",
+    "Default floors from ABGameComp.Floors are clamped by ABFloorPlan.Normalize in CountsFor, the caravan dialog and the gravship layout",
+    "Source/Core/ABDefOf.cs: every field has a matching def, AB_TemporaryBridge is gated on Odyssey in both C# and XML, and its uses in ABLinkLanding, ABPlannedLanding, ABTemporaryBridge and Building_ABSt…",
+    "Source/Core/HarmonyBoot.cs: the Holsters install is deferred like the other late installs, runs only when Holsters is active, and catches its own exceptions",
+    "Source/V2/ABBandEnv.cs: no leftover references to the wind factors under Source, and no wind turbine code remains, which matches the changelog's wind line",
+    "Source/V2/ABStackedRimSignal.cs and ABDevTools.V2Mine.cs: ABBands.SeesThrough covers open air, Space and wall tops and handles a null terrain",
+    "The changelog's Floors tab line (default floors per save, question for caravans and gravships can be turned off) matches DoFloors, ABCaravanFloors and ABGravshipFloors",
+    "About/About.xml has modVersion 3.1.0 and lists VPE Skipdoor Pathing Redux as incompatible, as the changelog says",
+    "verify_patches: GenSpawn.Spawn, JobGiver_AIJumpToJobTarget.TryGiveJob and JobGiver_AIJumpEscapeEnemies.TryGiveJob all bind",
+    "Save compatibility: no saved data in the three files, and the spawn guard returns early for respawningAfterLoad",
+    "Map generation: the guard stands down while CarveInProgress is true, and ABAsteroidLayers and ABSkyBandGen set the terrain before they spawn rock on it",
+    "Removed members (ForgetWindow, ArmDecorationWindow, DecorationWindowOpenFor, decorMoved, VerticalCostPerLevel, MaxDriftPerLevel) have no references left in Source or Tests",
+    "IsLooseDecoration is still there with the same signature for the add-on named in #384",
+    "TryFindFooting cannot pick a Space, open air or wall top cell: all three terrains are Impassable, so they fail the Standable test",
+    "Gravship landing: vanilla spawns foundations and terrain before things, and sky sync changes only the layer under a foundation, so things on upper deck substructure do not count as floating",
+    "TryFindLanding: the full range disc covers every cell the 3D distance rule can accept, and Insert's removed bounds check is now made by its only caller",
+    "Tests/CrossLevelJump.cs covers the AI landing choice near a roof edge",
+    "SectionLayer_ABMountainCap: SeesThrough covers open air, Space and wall tops and handles null terrain; no ShowsBelow call is left in Source",
+    "VEFObjectSpawnCompat targets CanSpawnAt(IntVec3, Map, ObjectSpawnsDef), which matches the decompiled VEF copy in the corpus",
+    "About/Changelog.txt 3.1.0 lines on jumps, wall lamps and Vanilla Expanded Framework objects against the code",
+    "pyxis_mod_errors: no error classes are attributed to this mod",
+    "ABBandMap.ExposeData: AB2_climateWind is no longer read, so the old node is ignored; AB2_floorPlants is absent from 3.0.3 saves and is recreated on first use",
+    "Upgraded saves: a ground plant spawner whose saved cycleIndex is past one floor's area is reset by vanilla before the per-floor cell order is indexed",
+    "ABFloorPlants save data: null entries for the ground, and plant counts rebuilt from the map's plant list after loading",
+    "Dress: DressFlora, ABFloorCover.Run and ReplayScatters each catch their own errors, and the band scope is released in finally blocks and checked at the end",
+    "ReplayScatters with ABFloorGenScope: ShowRock writes to the scope's temporary elevation grid, and Dispose restores the map's grids, pocket-map flag, generator def and rock noises",
+    "DressFeatures with the default basement (basementBiome null): ProfileFor(null) returns null and does not throw",
+    "DressFlora against vanilla GenStep_Plants: same density, desired count and 0.001 skip, plus an open-air check",
+    "GenStep_ScatterThings.Generate does not call the base, so the ground scope patch misses it; ABRandomFloors still limits CellFinder.RandomNotEdgeCell to the ground during generation (I did not read va…",
+    "ABBandRocks.InitRockNoises: rocks and noises come from one palette of equal length, and InitPalette is cleared in a finally block",
+    "ABCombatAbilities: Skip destinations use HasDirectLine with the ability's range, matching the changelog line on straight lines; the preview uses the same ClickedCell as clicks",
+    "ABSkyfallerRelay: OpenOnFloor also hides the shadow over Space on upper floors and leaves the ground floor's Space as vanilla",
+    "Changelog lines on per-floor wild plants and wind turbines: they match the code; the remaining turbine patch only trims wind path blockages to the turbine's own floor",
+    "verify_patches: the GenStep_Scatterer.Generate target exists but is chosen at runtime, so only a launch confirms it; MemoryUtility.ClearAllMapsAndWorld and the ABCombatAbilities and ABSkyfallerRelay …",
+    "ClearAllMapsAndWorld uses a void prefix, the most common approach in the corpus list in the brief",
+    "About.xml modVersion is 3.1.0",
+    "Pyxis board: 0 error classes attributed to this mod, fetched 5 hours ago, so it says nothing about this unreleased build"
+  ],
+  "unreviewed": [
+    "Source/V2/ABBandedGeneration.cs",
+    "Source/V2/ABBandFlora.cs",
+    "Source/V2/ABBandLeap.cs",
+    "Source/V2/ABBandMutators.cs",
+    "Source/V2/ABBands.cs",
+    "Source/V2/ABBandSafety.cs",
+    "Source/V2/ABBandScope.cs",
+    "Source/V2/ABBandWeather.cs",
+    "Source/V2/ABBasementBiomeDef.cs",
+    "Source/V2/ABBasementGen.cs",
+    "Source/V2/ABBelowClickThrough.cs",
+    "Source/V2/ABCaravanFloors.cs",
+    "Source/V2/ABCavernFormations.cs",
+    "Source/V2/ABCavernGen.cs",
+    "Source/V2/ABDevTools.V2Combat.cs",
+    "Source/V2/ABDevTools.V2Diagnostics.cs",
+    "Source/V2/ABDoomedBands.cs",
+    "Source/V2/ABFalling.cs",
+    "Source/V2/ABFloorChooser.cs",
+    "Source/V2/ABFloorCover.cs",
+    "Source/V2/ABFloorEdges.cs",
+    "Source/V2/ABFloorGenScope.cs",
+    "Source/V2/ABFloorPlan.cs",
+    "Source/V2/ABFloorPlants.cs",
+    "Source/V2/ABFogReveal.cs",
+    "Source/V2/ABGenerationBounds.cs",
+    "Source/V2/ABGenProfile.cs",
+    "Source/V2/ABGravshipConstruction.cs",
+    "Source/V2/ABGravshipDeparture.cs",
+    "Source/V2/ABGravshipFloors.cs",
+    "Source/V2/ABGravshipLanding.cs",
+    "Source/V2/ABGravshipMembership.cs",
+    "Source/V2/ABGravshipReservation.cs",
+    "Source/V2/ABGravshipTransport.cs",
+    "Source/V2/ABGroundOnly.cs",
+    "Source/V2/ABGroundSteps.cs",
+    "Source/V2/ABLinkLanding.cs",
+    "Source/V2/ABMouseDescend.cs",
+    "Source/V2/ABOrbitRules.cs",
+    "Source/V2/ABPathBandScope.cs",
+    "Source/V2/ABPlannedLanding.cs",
+    "Source/V2/ABPodDescent.cs",
+    "Source/V2/ABPollutionCount.cs",
+    "Source/V2/ABRandomFloors.cs",
+    "Source/V2/ABRangeOverlay.cs",
+    "Source/V2/ABRockOreGen.cs",
+    "Source/V2/ABRoofEdge.cs",
+    "Source/V2/ABRoofRemoval.cs",
+    "Source/V2/ABSeeBelowDirty.cs",
+    "Source/V2/ABShaft.cs",
+    "Source/V2/ABSharedGeysers.cs",
+    "Source/V2/ABSkyBandGen.cs",
+    "Source/V2/ABSkyLanding.cs",
+    "Source/V2/ABSkySync.cs",
+    "Source/V2/ABSkyTrace.cs",
+    "Source/V2/ABStacked.cs",
+    "Source/V2/ABStackedReach.cs",
+    "Source/V2/ABStructureFit.cs",
+    "Source/V2/ABTemporaryBridge.cs",
+    "Source/V2/ABWallTopPlacement.cs",
+    "Source/V2/Building_ABStairs2.cs",
+    "Source/V2/Patch_ABLinkLanding.cs",
+    "Source/V2/Patch_TerrainEdges_ABUpperFloors.cs",
+    "Source/V2/Patch_Translate_ABSurfaceCentre.cs",
+    "Source/V2/PlaceWorker_ABLinkApproach.cs",
+    "Source/V2/SectionLayer_ABOverhang.cs",
+    "Source/V2/SectionLayer_ABRockRootFill.cs",
+    "Source/V2/SectionLayer_ABRoofEdge.cs",
+    "Source/V2/SectionLayer_ABStackedShade.cs",
+    "Source/V2/SectionLayer_ABStackedSolid.cs",
+    "Source/V2/Showcase.cs",
+    "Defs/Biomes/AB_BasementBiomes_BiomesCaverns.xml",
+    "Defs/Terrain/AB_Terrain.xml"
+  ],
+  "outOfScope": [],
+  "reviewed": [
+    "Source/Compat/ABCEFlight.cs",
+    "Source/Compat/GeologicalLandformsCompat.cs",
+    "Source/Compat/HolstersCompat.cs",
+    "Source/Compat/VanillaGravshipCompat.cs",
+    "Source/Compat/VEFAbilityCompat.cs",
+    "Source/Compat/VEFObjectSpawnCompat.cs",
+    "Source/Core/ABDefOf.cs",
+    "Source/Core/ABGameComp.cs",
+    "Source/Core/ABSettings.cs",
+    "Source/Core/HarmonyBoot.cs",
+    "Source/V2/ABAirSpawnGuard.cs",
+    "Source/V2/ABAsteroidLayers.cs",
+    "Source/V2/ABBandDressing.cs",
+    "Source/V2/ABBandEnv.cs",
+    "Source/V2/ABBandFauna.cs",
+    "Source/V2/ABBandLeapAI.cs",
+    "Source/V2/ABBandMap.cs",
+    "Source/V2/ABBandRocks.cs",
+    "Source/V2/ABCombatAbilities.cs",
+    "Source/V2/ABCombatV2.cs",
+    "Source/V2/ABDevTools.V2.cs",
+    "Source/V2/ABDevTools.V2Mine.cs",
+    "Source/V2/ABSkyfallerRelay.cs",
+    "Source/V2/ABSpaceBackdrop.cs",
+    "Source/V2/ABStackedRimSignal.cs",
+    "Source/V2/SectionLayer_ABMountainCap.cs"
+  ],
+  "parts": 4,
+  "buildCommit": "b429d614c12f9e18095cb13009f5c439f5c1a771",
+  "partial": false
+}

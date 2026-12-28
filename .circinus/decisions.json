@@ -1,8 +1,9 @@
 {
   "version": 1,
-  "next": 39,
+  "next": 49,
   "items": [
     {
+      "status": "decided",
       "n": 1,
       "header": "Merge scope",
       "question": "How should the ZadesSC fork come into the mod?",
@@ -27,7 +28,6 @@
         "chatTitle": "Look at the fork ZadesSC/As-above-So-below (branch main) wit"
       },
       "askedAt": 1797820328402,
-      "status": "decided",
       "answer": {
         "choices": [
           "Whole fork on a branch, with tag and zip backup (Recommended"
@@ -40,6 +40,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 2,
       "header": "RimWorld 1.6",
       "question": "The fork is 1.7 only. Keep our frozen 1.6 DLL folder so 1.6 players still load the old build?",
@@ -60,7 +61,6 @@
         "chatTitle": "Look at the fork ZadesSC/As-above-So-below (branch main) wit"
       },
       "askedAt": 1797820328402,
-      "status": "decided",
       "answer": {
         "choices": [
           "Keep the frozen 1.6 build (Recommended)"
@@ -73,6 +73,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 3,
       "header": "About.xml text",
       "question": "Their About.xml replaces our description with a one line blurb and sets modVersion 2.0.3. Which do we keep?",
@@ -97,7 +98,6 @@
         "chatTitle": "Look at the fork ZadesSC/As-above-So-below (branch main) wit"
       },
       "askedAt": 1797820328402,
-      "status": "decided",
       "answer": {
         "choices": [
           "Their About.xml as is"
@@ -110,6 +110,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 4,
       "header": "ZadesSC fork merge",
       "question": "How to take the ZadesSC/As-above-So-below fork, whether to keep 1.6, and which About.xml to keep",
@@ -121,7 +122,6 @@
         "chatTitle": "Look at the fork ZadesSC/As-above-So-below (branch main) wit"
       },
       "askedAt": 1797820456235,
-      "status": "decided",
       "answer": {
         "choices": [],
         "text": "Take the whole fork as it is, on a branch, with a pre-zades-merge tag and a zip backup for rollback. Keep the frozen 1.6 build so 1.6 players still load. Use the fork's About.xml as is (one-line description, modVersion 2.0.3).",
@@ -132,6 +132,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 5,
       "header": "Lost crossing on load",
       "question": "Should a 1.5.x save's in-flight crossing be restored on 2.0.3?",
@@ -143,7 +144,6 @@
         "chatTitle": "Look at the fork ZadesSC/As-above-So-below (branch main) wit"
       },
       "askedAt": 1797822546424,
-      "status": "decided",
       "answer": {
         "choices": [],
         "text": "Acceptable as is: the pawn stops at the stairs and waits for a new order. No migration.",
@@ -154,6 +154,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 6,
       "header": "Workshop page rewrite",
       "question": "What happens to the Workshop description after the merge?",
@@ -165,7 +166,6 @@
         "chatTitle": "Look at the fork ZadesSC/As-above-So-below (branch main) wit"
       },
       "askedAt": 1797822546425,
-      "status": "decided",
       "answer": {
         "choices": [],
         "text": "Rewrite it for 2.0.3, crediting Zades and the fork's contributors. Done after the elevator is tested, before finishing the merge and pushing.",
@@ -176,6 +176,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 7,
       "header": "Elevator rebuild",
       "question": "What happens to the elevator the fork disabled?",
@@ -187,7 +188,6 @@
         "chatTitle": "Look at the fork ZadesSC/As-above-So-below (branch main) wit"
       },
       "askedAt": 1797822546425,
-      "status": "decided",
       "answer": {
         "choices": [],
         "text": "Build a new, more robust and more performant elevator set on the fork's own code (native portals), not by restoring our old elevator.",
@@ -198,6 +198,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 8,
       "header": "Bug triage pass",
       "question": "Is a Pyxis triage pass part of the release work?",
@@ -209,7 +210,6 @@
         "chatTitle": "Look at the fork ZadesSC/As-above-So-below (branch main) wit"
       },
       "askedAt": 1797822551590,
-      "status": "decided",
       "answer": {
         "choices": [],
         "text": "Yes: a triage pass over the board goes with finishing the merge and the push.",
@@ -220,6 +220,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 9,
       "header": "Elevator scope",
       "question": "The new elevator rides on the fork's native portal routing: every car cell is its own lane, pawns enter from any side, and each pair of levels gets a direct edge priced by distance, so pathfinding takes a 3-level ride as one trip. Should 'elevator set' be one 2x2 elevator, or a family of sizes?",
@@ -240,7 +241,6 @@
         "chatTitle": "Look at the fork ZadesSC/As-above-So-below (branch main) wit"
       },
       "askedAt": 1797822621373,
-      "status": "decided",
       "answer": {
         "choices": [
           "One 2x2 elevator (Recommended)"
@@ -253,6 +253,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 10,
       "header": "Elevator power",
       "question": "Should the elevator need power to run?",
@@ -273,7 +274,6 @@
         "chatTitle": "Look at the fork ZadesSC/As-above-So-below (branch main) wit"
       },
       "askedAt": 1797822621373,
-      "status": "decided",
       "answer": {
         "choices": [
           "No power, as before (Recommended)"
@@ -286,6 +286,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 11,
       "header": "Ride time",
       "question": "Stairs hold a pawn 90 ticks per level and ladders 110. How long should an elevator ride take?",
@@ -310,7 +311,6 @@
         "chatTitle": "Look at the fork ZadesSC/As-above-So-below (branch main) wit"
       },
       "askedAt": 1797822621373,
-      "status": "decided",
       "answer": {
         "choices": [
           "75 ticks plus 25 per level (Recommended)"
@@ -323,6 +323,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 12,
       "header": "Elevator test launch",
       "question": "Build 0118 has the new elevator (lanes on every car cell, direct ride to any level, 75 + 25 ticks per level). May I launch an isolated test that loads AASB_157_OldSave, checks its two old elevators now connect, builds a fresh one, and sends colonists on one-level and three-level rides at the same time?",
@@ -343,7 +344,6 @@
         "chatTitle": "Look at the fork ZadesSC/As-above-So-below (branch main) wit"
       },
       "askedAt": 1797823420924,
-      "status": "decided",
       "answer": {
         "choices": [
           "Launch the test (Recommended)"
@@ -356,6 +356,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 13,
       "header": "Elevator relaunch",
       "question": "Run #9 closed before I could drive it (the log shows AASB_203_Resaved loaded and level switching, then the game ended). Build 0121 now has the review fixes. May I relaunch and run the elevator test myself: old save's elevators, a fresh elevator, one-level and three-level rides at once?",
@@ -376,7 +377,6 @@
         "chatTitle": "Look at the fork ZadesSC/As-above-So-below (branch main) wit"
       },
       "askedAt": 1797824591311,
-      "status": "decided",
       "answer": {
         "choices": [
           "Relaunch and test (Recommended)"
@@ -389,6 +389,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 14,
       "header": "Stairs let anyone through",
       "question": "In 2.0.3, stairs and ladders count as doors that are always open (FreePassage true), so prisoners, penned animals and wild predators can walk through them just as they would through a door held open. Elevators still check who may pass. 1.5.x let through only colonists, colony animals, humanlike raiders and harmless wild grazers. What should 2.0.3.x do?",
@@ -413,7 +414,6 @@
         "chatTitle": "Look at the fork ZadesSC/As-above-So-below (branch main) wit"
       },
       "askedAt": 1797826098215,
-      "status": "decided",
       "answer": {
         "choices": [
           "Keep the fork's behaviour"
@@ -426,6 +426,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 15,
       "header": "Hooks run while waiting",
       "question": "While a pawn waits at a stairs opening or rides an elevator, the game keeps calling the step hook (TryEnterNextPathCell) on every tick, and other mods' postfixes on it run each time: Fortified trample, Dubs Apparel Tweaks' apparel check, Agility's terrain XP, Lights Out's room check. Do you want this fixed in a point release?",
@@ -446,7 +447,6 @@
         "chatTitle": "Look at the fork ZadesSC/As-above-So-below (branch main) wit"
       },
       "askedAt": 1797826098215,
-      "status": "decided",
       "answer": {
         "choices": [
           "Leave it until someone reports it"
@@ -459,6 +459,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 16,
       "header": "Walls under a roof",
       "question": "Today a roofed building seen from the floor above is a flat dark grey slab: vanilla roofs the wall cells too, so the rooftop hides every wall. True Levels shows only the outer walls, as a strip along the roof edge where it meets open air. Which walls of the floor below should show on our rooftops?",
@@ -483,7 +484,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797827433429,
-      "status": "decided",
       "answer": {
         "choices": [
           "Outer walls only (Recommended)"
@@ -496,6 +496,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 17,
       "header": "How the edge wall looks",
       "question": "True Levels fakes its half walls: it samples a screen picture of the level below in fixed strips (0.45 cell on the south side, 0.325 on east and west, 0.15 on the north), rebuilt every frame, so modded or thicker walls do not line up. How should our roof edge draw the wall below?",
@@ -520,7 +521,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797827433429,
-      "status": "decided",
       "answer": {
         "choices": [
           "Both, chosen in mod settings"
@@ -533,6 +533,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 18,
       "header": "Rooftop surface",
       "question": "The rooftop itself is vanilla's generic floor tile tinted to 32% grey on every building. What should a rooftop look like?",
@@ -557,7 +558,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797827433429,
-      "status": "decided",
       "answer": {
         "choices": [
           "Tinted by the walls below (Recommended)"
@@ -570,6 +570,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 19,
       "header": "Extras from True Levels",
       "question": "True Levels has a few more display touches around roofs and the floor below. Which should come along in this piece of work?",
@@ -598,7 +599,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797827433429,
-      "status": "decided",
       "answer": {
         "choices": [
           "Haze and colour drain sliders",
@@ -613,6 +613,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 20,
       "header": "Roof display test",
       "question": "Build 0125 has roof edges (whole and half wall), wall-coloured rooftops, edge lines, tree crowns over edges and the haze and colour drain sliders. May I launch an isolated test, build a roofed wooden and a granite building with an L-shaped corner myself, look at them from the floor above in both modes, and take screenshots?",
@@ -633,7 +634,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797829457674,
-      "status": "decided",
       "answer": {
         "choices": [
           "Launch the test (Recommended)"
@@ -646,6 +646,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 21,
       "header": "Half wall look",
       "question": "The mockup roof-edge-half-wall.html (Code panel) shows build 0128 and two ways to make the half wall read as stacked on the floor below. Which is closer to what you mean?",
@@ -670,7 +671,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797831366205,
-      "status": "decided",
       "answer": {
         "choices": [
           "B. Storeys stacked downward (Recommended)"
@@ -683,6 +683,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 22,
       "header": "Line between storeys",
       "question": "Where one storey's plank face meets the next, should a darker board line mark the floor, or should the planks run on as one face?",
@@ -703,7 +704,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797831366205,
-      "status": "decided",
       "answer": {
         "choices": [
           "One continuous face"
@@ -716,6 +716,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 23,
       "header": "Test the stacked face",
       "question": "Build 0134 has the two-storey wall face (option B, one continuous face) and walls built upstairs joining the roof edge. May I launch an isolated test, build the L-shaped wooden building with a short wall on floor 2 over its south wall myself, set Half mode, and take zoomed screenshots from floor 2?",
@@ -736,7 +737,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797833568407,
-      "status": "decided",
       "answer": {
         "choices": [
           "Launch the test (Recommended)"
@@ -749,6 +749,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 24,
       "header": "Wall end look",
       "question": "Where a two-storey face ends at a building corner (screenshot .circinus/pictures/run2-south-wall.png, both ends of the south wall), each storey has its own slanted end, so the corner shows two small slants stacked. Keep that, or draw the whole two-storey face as one taller face with a single slanted end (the planks get about twice as tall)?",
@@ -769,7 +770,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797855858043,
-      "status": "decided",
       "answer": {
         "choices": [],
         "text": "show me a mockup of both",
@@ -780,6 +780,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 25,
       "header": "Relaunch for build 0135",
       "question": "Build 0135 removes the light line still showing between the two storeys and lines the floor 2 wall's top edge up with the rim's. May I relaunch the test, rebuild the same scene and take screenshots in Half and Full?",
@@ -800,7 +801,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797855858043,
-      "status": "decided",
       "answer": {
         "choices": [
           "Not now"
@@ -813,6 +813,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 26,
       "header": "Wall end look",
       "question": "Where a two-storey face ends at a building corner: one slant per storey, or one tall face with a single slant?",
@@ -824,7 +825,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797866947153,
-      "status": "decided",
       "answer": {
         "choices": [],
         "text": "B: one tall face stretched over both storeys, a single slanted end and one light top edge (planks about twice as tall).",
@@ -835,6 +835,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 27,
       "header": "Test the tall face",
       "question": "Build 0139 draws a two-storey wall as one tall face with a single slanted end (your pick B). May I launch an isolated test, rebuild the same scene (L-shaped wooden building, three walls built on floor 2 over its south wall), and take zoomed screenshots from floor 2 in Half and Full?",
@@ -855,7 +856,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797868090064,
-      "status": "decided",
       "answer": {
         "choices": [
           "Not now"
@@ -868,6 +868,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 28,
       "header": "Lower wall colour",
       "question": "In both screenshots the part of the floor below's wall drawn on the roof edge is brighter than the same wall seen through an opening, because the floor below is dimmed per level and the roof edge is not. Should I dim the roof edge and its hanging face by the same amount, so the whole wall below is one colour?",
@@ -888,7 +889,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797871523728,
-      "status": "decided",
       "answer": {
         "choices": [
           "Dim it to match (Recommended)"
@@ -901,6 +901,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 29,
       "header": "Lower wall alignment",
       "question": "Where the roof edge's tall face meets a wall of the floor below that you see through an opening (no roof over it), the tall face reaches 0.4 cell lower than that wall's own face. Which way should they line up?",
@@ -925,7 +926,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797871523728,
-      "status": "decided",
       "answer": {
         "choices": [
           "Show me a mockup first"
@@ -938,6 +938,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 30,
       "header": "Lower wall colour",
       "question": "The roof edge wall was brighter than the same wall seen through an opening. Dim it like the floor below?",
@@ -949,7 +950,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797871662355,
-      "status": "decided",
       "answer": {
         "choices": [],
         "text": "Dim it to match: the roof edge and its hanging face take the floor below's per-level darkening.",
@@ -960,6 +960,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 31,
       "header": "Lower wall alignment",
       "question": "Where the roof edge's tall face meets a floor-below wall seen through an opening, which way should they line up?",
@@ -971,7 +972,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797871899248,
-      "status": "decided",
       "answer": {
         "choices": [],
         "text": "A: every lower wall hangs. Floor-below walls seen through openings get the same tall face hanging 0.4 cell into the cell south of them.",
@@ -982,6 +982,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 32,
       "header": "Wall face grows upward",
       "question": "Should the two-storey wall face hang down into the cell south of the wall (D21/D31), or grow upward?",
@@ -993,7 +994,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797899947601,
-      "status": "decided",
       "answer": {
         "choices": [],
         "text": "Grow upward: the face hanging downward pushed walls down instead of giving height and clipped items, buildings and objects on the first floor. Replaces D21's downward stacking; D22/D26 one tall face and D31 open walls matching still apply.",
@@ -1004,6 +1004,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 33,
       "header": "Default roof edge view",
       "question": "Which roof edge view is the default, Half wall or Whole wall?",
@@ -1015,7 +1016,6 @@
         "chatTitle": "Can you look at how true levels does it roof displays and ma"
       },
       "askedAt": 1797909534821,
-      "status": "decided",
       "answer": {
         "choices": [],
         "text": "Half wall is the default before shipping (replaces D17's Full default); Whole wall and Off stay in settings.",
@@ -1026,6 +1026,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 34,
       "header": "Test the 3.0.2 merge",
       "question": "Zades' v3.0.2 is merged on the branch zades-302-merge and both DLLs build. May I launch an isolated test with SkipTech and Vehicle Framework loaded as companions, check the startup lines (ramps active, SkipTech routing on), walk colonists up stairs and an elevator, and look at a roof edge in Half mode?",
@@ -1050,7 +1051,6 @@
         "chatTitle": "https://github.com/ZadesSC/As-above-So-below/releases/tag/v3"
       },
       "askedAt": 1797914715145,
-      "status": "decided",
       "answer": {
         "choices": [
           "Launch with SkipTech and VF (Recommended)"
@@ -1063,6 +1063,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 35,
       "header": "Roof edges facing Space",
       "question": "Zades now treats Space as an opening for the stacked view, so on a multi-deck gravship in orbit you see the lower deck through Space beside a deck. Our roof edges, tree crowns and edge lines still treat Space as solid, so a rooftop beside Space ends flat with no wall face. Make them treat Space like open air?",
@@ -1083,7 +1084,6 @@
         "chatTitle": "https://github.com/ZadesSC/As-above-So-below/releases/tag/v3"
       },
       "askedAt": 1797914715145,
-      "status": "decided",
       "answer": {
         "choices": [
           "Yes, treat Space like open air (Recommended)"
@@ -1096,6 +1096,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 36,
       "header": "Orbit roofs from above",
       "question": "On orbital maps, a roofed room seen from the floor above shows its dark interior because the mod puts no rooftop on Space. What should a roofed room look like from above in orbit?",
@@ -1120,7 +1121,6 @@
         "chatTitle": "https://github.com/ZadesSC/As-above-So-below/releases/tag/v3"
       },
       "askedAt": 1797917356741,
-      "status": "decided",
       "answer": {
         "choices": [
           "Draw a roof look, not walkable (Recommended)"
@@ -1133,6 +1133,7 @@
       "earlier": []
     },
     {
+      "status": "decided",
       "n": 37,
       "header": "Orbit roofs from above",
       "question": "What should a roofed room look like from the floor above on an orbital map?",
@@ -1144,7 +1145,6 @@
         "chatTitle": "https://github.com/ZadesSC/As-above-So-below/releases/tag/v3"
       },
       "askedAt": 1797918090437,
-      "status": "decided",
       "answer": {
         "choices": [],
         "text": "Make roofs in orbit walkable rooftops, like on the ground. Replaces D36/D37 (draw-only roof look).",
@@ -1163,6 +1163,7 @@
       ]
     },
     {
+      "status": "decided",
       "n": 38,
       "header": "Orbit roofs walkable",
       "question": "Which roofs in orbit get a walkable rooftop above them, and what does a gravship carry?",
@@ -1174,11 +1175,319 @@
         "chatTitle": "https://github.com/ZadesSC/As-above-So-below/releases/tag/v3"
       },
       "askedAt": 1797918828220,
-      "status": "decided",
       "answer": {
         "choices": [],
         "text": "Every built roof gets a walkable rooftop, gravship or not. A rooftop over a roof not on gravship substructure is not carried when the ship leaves.",
         "at": 1797918828220,
+        "how": "recorded",
+        "heard": true
+      },
+      "earlier": []
+    },
+    {
+      "status": "decided",
+      "n": 39,
+      "header": "Test build 0163",
+      "question": "Build 0163 (PRs #355 and #356 merged) is green. Launch it in game so I can check roof edges, overhanging trees and buildings, and orbit rooftops myself?",
+      "options": [
+        {
+          "label": "Surface then orbit (Recommended)",
+          "description": "Quick test map for roof edges and overhangs, then a second launch on the orbit-gravship start for D35 Space edges and rooftops."
+        },
+        {
+          "label": "Surface only",
+          "description": "One launch: roof edges in Half and Full, drop shadow by a roof edge, trees and buildings overhanging an upper floor."
+        },
+        {
+          "label": "Not now",
+          "description": "Leave the merge built but untested."
+        }
+      ],
+      "multi": false,
+      "why": "Every launch needs your OK; two launches covers the Space edge case the review flagged.",
+      "askedBy": {
+        "conversationId": "01a29fec-374a-7447-bd48-c388f7ed80be",
+        "chatTitle": "Test \"As above, So below II\" in RimWorld now. Run the full t"
+      },
+      "askedAt": 1797998842891,
+      "answer": {
+        "choices": [
+          "Surface then orbit (Recommended)"
+        ],
+        "text": "",
+        "at": 1797999314536,
+        "how": "operator",
+        "heard": true
+      },
+      "earlier": []
+    },
+    {
+      "status": "decided",
+      "n": 40,
+      "header": "Next version",
+      "question": "The Workshop has 3.0.0 (build 0122); Zades has tagged 3.0.1 and 3.0.2 and will likely tag 3.0.3 next with #355/#356. Which version should the new changelog entry (and modVersion) use?",
+      "options": [
+        {
+          "label": "3.1.0 (Recommended)",
+          "description": "New features (overhangs, roof edges, orbit rooftops, dig-out) and clear of any 3.0.x patch tag Zades cuts."
+        },
+        {
+          "label": "3.0.3",
+          "description": "Continues his numbering; collides if Zades tags his own 3.0.3."
+        },
+        {
+          "label": "3.0.2",
+          "description": "Matches the current modVersion and his tag, but his 3.0.2 lacks PR #9, #355, #356 and our roof work."
+        }
+      ],
+      "multi": false,
+      "why": "",
+      "askedBy": {
+        "conversationId": "01a29fec-374a-7447-bd48-c388f7ed80be",
+        "chatTitle": "Test \"As above, So below II\" in RimWorld now. Run the full t"
+      },
+      "askedAt": 1798001749866,
+      "answer": {
+        "choices": [
+          "3.0.3"
+        ],
+        "text": "",
+        "at": 1798001826898,
+        "how": "operator",
+        "heard": true
+      },
+      "earlier": []
+    },
+    {
+      "status": "decided",
+      "n": 41,
+      "header": "Old unreleased headers",
+      "question": "The changelog file still has \"2.0.3 - unreleased\" (the fork take-over that shipped as 3.0.0 on 21 December) and \"1.5.6 - unreleased\" (shipped 17 October). Relabel them with their shipped versions and dates?",
+      "options": [
+        {
+          "label": "Relabel both (Recommended)",
+          "description": "2.0.3 becomes 3.0.0 - 2026-12-21, 1.5.6 gets 2026-10-17. Text unchanged."
+        },
+        {
+          "label": "Leave them",
+          "description": "Only add the new entry on top."
+        }
+      ],
+      "multi": false,
+      "why": "",
+      "askedBy": {
+        "conversationId": "01a29fec-374a-7447-bd48-c388f7ed80be",
+        "chatTitle": "Test \"As above, So below II\" in RimWorld now. Run the full t"
+      },
+      "askedAt": 1798001749866,
+      "answer": {
+        "choices": [
+          "Relabel both (Recommended)"
+        ],
+        "text": "",
+        "at": 1798001835329,
+        "how": "operator",
+        "heard": true
+      },
+      "earlier": []
+    },
+    {
+      "status": "decided",
+      "n": 42,
+      "header": "PR #11",
+      "question": "Which of PR #11's changes do we take, and what do we fix on top?",
+      "options": [],
+      "multi": false,
+      "why": "Said in chat after the review of PR #11 (card #1310).",
+      "askedBy": {
+        "conversationId": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+        "chatTitle": "https://github.com/Astryls/As-above-So-below/pull/11 Let's r"
+      },
+      "askedAt": 1798331868060,
+      "answer": {
+        "choices": [],
+        "text": "Good with all of the changes, except: restore the ABUpperOre safeguard (the error catch around upper floor ore).",
+        "at": 1798331868060,
+        "how": "recorded",
+        "heard": true
+      },
+      "earlier": []
+    },
+    {
+      "status": "decided",
+      "n": 43,
+      "header": "Test build 0164",
+      "question": "Shall I start RimWorld now and test build 0164 (PR #11 with the ore safeguard) on a new mountain map with extra floors, making the ore step fail on purpose?",
+      "options": [
+        {
+          "label": "Test it now (Recommended)",
+          "description": "Closes RimWorld if it is open and takes over the screen for a few minutes. Your own mod list is not touched."
+        },
+        {
+          "label": "No test",
+          "description": "I finish here. The merged code has then only been built, not run on this machine."
+        }
+      ],
+      "multi": false,
+      "why": "The merged code has not run in the game here yet.",
+      "askedBy": {
+        "conversationId": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+        "chatTitle": "https://github.com/Astryls/As-above-So-below/pull/11 Let's r"
+      },
+      "askedAt": 1798332044673,
+      "answer": {
+        "choices": [
+          "Test it now (Recommended)"
+        ],
+        "text": "",
+        "at": 1798332395228,
+        "how": "operator",
+        "heard": true
+      },
+      "earlier": []
+    },
+    {
+      "status": "decided",
+      "n": 44,
+      "header": "Game view hidden",
+      "question": "The test game is running but its view is hidden behind another screen of the app, so I can't take screenshots. Can you open the game's view and leave it in front for about five minutes?",
+      "options": [
+        {
+          "label": "It's open now (Recommended)",
+          "description": "I take the remaining pictures and run the visual check straight away."
+        },
+        {
+          "label": "Stop here",
+          "description": "I leave the check open and tell you what is still missing."
+        }
+      ],
+      "multi": false,
+      "why": "I need four or five more pictures for the visual check. The scenes are already set up and the game is paused.",
+      "askedBy": {
+        "conversationId": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+        "chatTitle": "https://github.com/Astryls/As-above-So-below/pull/11 Let's r"
+      },
+      "askedAt": 1798336647013,
+      "answer": {
+        "choices": [
+          "It's open now (Recommended)"
+        ],
+        "text": "",
+        "at": 1798337224003,
+        "how": "operator",
+        "heard": true
+      },
+      "earlier": []
+    },
+    {
+      "status": "decided",
+      "n": 45,
+      "header": "Game view, last two",
+      "question": "The new test game is running, but its view is hidden behind another screen of the app again. Can you open the game's view and leave it in front for about two minutes?",
+      "options": [
+        {
+          "label": "It's open now (Recommended)",
+          "description": "I take both pictures and run the visual check again."
+        },
+        {
+          "label": "Stop here",
+          "description": "The fixes stay in build 0170 and the visual check stays open."
+        }
+      ],
+      "multi": false,
+      "why": "Only two pictures are left: the settings tabs and the floor dialogs after the spacing fixes.",
+      "askedBy": {
+        "conversationId": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+        "chatTitle": "https://github.com/Astryls/As-above-So-below/pull/11 Let's r"
+      },
+      "askedAt": 1798337775997,
+      "answer": {
+        "choices": [
+          "It's open now (Recommended)"
+        ],
+        "text": "",
+        "at": 1798337818947,
+        "how": "operator",
+        "heard": true
+      },
+      "earlier": []
+    },
+    {
+      "status": "decided",
+      "n": 46,
+      "header": "Floors below in orbit",
+      "question": "Should maps in orbit have floors below the surface?",
+      "options": [],
+      "multi": false,
+      "why": "Zades' 93198152 removed the 1.4.3 block in 3.0.0.",
+      "askedBy": {
+        "conversationId": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+        "chatTitle": "https://github.com/Astryls/As-above-So-below/pull/11 Let's r"
+      },
+      "askedAt": 1798338969817,
+      "answer": {
+        "choices": [],
+        "text": "Orbital platforms should not have lower floors, asteroids can.",
+        "at": 1798338969817,
+        "how": "recorded",
+        "heard": true
+      },
+      "earlier": []
+    },
+    {
+      "status": "decided",
+      "n": 47,
+      "header": "Orbit floors tooltip",
+      "question": "What should the tooltip on the greyed out \"Below surface\" row say when a new map is in orbit and isn't an asteroid?",
+      "options": [
+        {
+          "label": "Use the sentence below (Recommended)",
+          "description": "In orbit, only asteroids can have floors below the surface."
+        },
+        {
+          "label": "No tooltip",
+          "description": "The row stays greyed out at 0 without an explanation."
+        },
+        {
+          "label": "Wait for the local writer",
+          "description": "The placeholder stays and the check stays open until the writer is back online."
+        }
+      ],
+      "multi": false,
+      "why": "The local writer is offline, so the tooltip is still Lorem ipsum and the visual check blocks on it.",
+      "askedBy": {
+        "conversationId": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+        "chatTitle": "https://github.com/Astryls/As-above-So-below/pull/11 Let's r"
+      },
+      "askedAt": 1798347234632,
+      "answer": {
+        "choices": [
+          "Use the sentence below (Recommended)"
+        ],
+        "text": "",
+        "at": 1798347286514,
+        "how": "operator",
+        "heard": true
+      },
+      "earlier": []
+    },
+    {
+      "status": "decided",
+      "n": 48,
+      "header": "Next version",
+      "question": "Which version number does the release with PR #11 get?",
+      "options": [],
+      "multi": false,
+      "why": "",
+      "askedBy": {
+        "conversationId": "01a2b4bd-ea38-7543-ba9f-96b5eed40d39",
+        "chatTitle": "https://github.com/Astryls/As-above-So-below/pull/11 Let's r"
+      },
+      "askedAt": 1798348428114,
+      "answer": {
+        "choices": [],
+        "text": "3.1.0. Test falling and an older asteroid save first, then changelog and Workshop text. No push or publish until told.",
+        "at": 1798348428114,
         "how": "recorded",
         "heard": true
       },

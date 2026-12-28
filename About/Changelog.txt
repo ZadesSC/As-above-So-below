@@ -1,7 +1,46 @@
 Changelog
 As above, So below II
 
-## 3.0.3 - unreleased
+## 3.1.0 - 2026-12-27
+
+Includes ZadesSC's work up to 26 December.
+
+New
+- Pawns fall when the floor under them goes. If a roof collapses under a pawn, the pawn lands on the first solid floor below and takes 15 to 30 damage per floor. When colonists take a floor up by hand, pawns step aside.
+- Every new gravship destination asks how many floors you want, and always gives at least as many as the ship needs.
+- Mod settings have a Floors tab with the default floors for new maps in this save. You can turn off the question for caravans and gravships there.
+- Every new basement can have small underground ruins.
+- Stairs, ladders and elevators in orbit follow the same rules as on the ground. One going down over open space gets a temporary bridge to land on, which goes when the link does.
+
+Changes
+- New floors are made with the game's own steps. Basements get the game's caves and ore, and upper floors get the same share of ore as the ground. The settings for ore density, cavern shape and "Full biome vegetation on every level" are gone.
+- Basements are vanilla caves by default and only rarely a cavern biome. You can still pick one in the Basement tab.
+- Every floor grows its own wild plants. Plants upstairs or in a cavern no longer count against the ground's share.
+- New maps in orbit have no floors below the surface, except on asteroids. Existing maps keep their floors.
+- With Vanilla Gravship Expanded Chapter 2, war platform maps have enough floors above for your tallest gravship to land.
+- New asteroid maps have thin rock roofs on every floor, and orbital item stash asteroids have rock above and below too.
+- Jump packs, jump abilities and Skip between floors need a clear straight line, like shots. They no longer pass through solid roofs.
+- Wind turbines make the same power on every floor, as in vanilla. The bonus on upper floors and its Wind settings tab are gone.
+- If your settings had no floors above or below, they change once to one of each. Set it for a save in the Floors tab, and for new colonies in the Advanced section of the new colony screen.
+- VPE Skipdoor Pathing Redux is marked incompatible. With it, pawns can't use stairs or get stuck at skipdoors. Use SkipTech to have pawns path through Vanilla Psycasts Expanded skipdoors.
+
+Fixes
+- Weapon range outlines on other floors match what a click can hit.
+- Clicks and orders over an opening reach a blueprint, lamp or item on the floor you are viewing before anything below it.
+- Wall lamps on upper walls beside open air no longer drop to the floor below and fill the log with errors.
+- Laid floors and build orders no longer stay on a rooftop tile that has lost its roof.
+- Building a landing no longer reveals sealed rooms behind a wall.
+- Utility columns no longer stay behind when the gravship they stand on leaves.
+- With Holsters, weapons no longer float away from pawns on stairs, ladders and elevators.
+- With Dubs Bad Hygiene, new maps with a basement no longer fail to generate properly.
+- With Vanilla Expanded Framework, its map objects no longer spawn in open air, on rooftops or in basements, and caravans settling a mountain no longer arrive on an upper floor.
+
+Under the hood
+- An error while placing ore on upper floors is logged and the rest of the map still generates.
+
+Works in existing saves. Floors you already have keep their ground, rock and ore. On asteroids, thin rock roofs get a walkable rooftop one floor up when the save loads.
+
+## 3.0.3 - 2026-12-23
 
 Includes ZadesSC's 3.0.1 and 3.0.2 and his pull requests #347, #348, #355 and #356.
 
@@ -11,7 +50,6 @@ New
 - Trees and buildings standing under an opening are drawn whole over the edge of every floor above that they reach, instead of being cut off where that floor begins. Turn it off with "Trees and buildings overhang edges above" in Mod settings, Visuals.
 - In orbit, every built roof raises a walkable rooftop on the floor above. Colonists climb stairs onto it and can build there. A rooftop over a roof that is not on substructure stays behind when the gravship leaves.
 - With SkipTech, pawns route through skipdoors on the same floor and to other floors, and wait for an unpowered door to charge.
-- VPE Skipdoor Pathing Redux is marked incompatible: with it, pawns can't use stairs or get stuck at skipdoors. To have pawns path through Vanilla Psycasts Expanded skipdoors, use MigCorp - Skiptech instead.
 - In orbit, the deck below shows through Space on the floors above it.
 
 Changes
@@ -21,7 +59,6 @@ Changes
 - Pawns choosing between stairs, ladders and elevators compare the walking distance through each, up to 32 of them.
 - Vehicle ramps work with both region search versions of Vehicle Framework for 1.7.
 - Orbital debris is drawn once instead of on every floor.
-- Wind turbines make the same power on every floor, as in vanilla. The bonus on upper floors and its Wind settings tab are gone.
 
 Under the hood
 - Two new shaders ship in 1.7/Shaders: AB_OverhangMask and AB_HeightOffset. The stacked floor view needs both and turns itself off if one fails to load.

@@ -13,16 +13,26 @@ namespace AsAboveSoBelow
     {
         internal static void Scatter(Map map, ABBandMap bands, CellRect floor, List<IntVec3> walls)
         {
-            int target = Mathf.RoundToInt(walls.Count * OreShare(map, bands.RectOfBand(bands.surfaceBand)));
-            if (target <= 0)
+            // Other mods patch the lump step. Vanilla logs a failing step and goes on; without this the
+            // whole carve would stop. LevelGen is not tripped, since that would leave later basements solid.
+            try
             {
-                return;
+                int target = Mathf.RoundToInt(walls.Count * OreShare(map, bands.RectOfBand(bands.surfaceBand)));
+                if (target <= 0)
+                {
+                    return;
+                }
+                var rock = new HashSet<IntVec3>(walls);
+                using (new ABFloorGenScope(map, floor))
+                {
+                    ABBandScope.LumpCells = rock;
+                    new Lumps { count = target, oreCells = target }.Generate(map, default);
+                }
             }
-            var rock = new HashSet<IntVec3>(walls);
-            using (new ABFloorGenScope(map, floor))
+            catch (Exception e)
             {
-                ABBandScope.LumpCells = rock;
-                new Lumps { count = target, oreCells = target }.Generate(map, default);
+                Log.Error(ABLog.Tag + " V2: ore scatter failed on floor "
+                    + (bands.BandOf(floor.CenterCell) - bands.surfaceBand) + ": " + e);
             }
         }
 

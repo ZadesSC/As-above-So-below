@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "kind": "description",
+      "subject": "Tooltip on the greyed out 'Below surface' floor count when the new map is in orbit and is not an asteroid",
+      "facts": [
+        "Maps in orbit have no floors below the surface.",
+        "Asteroids are the exception: they can have floors below."
+      ],
+      "defType": null,
+      "like": "orbital platform asteroid map setting tooltip",
+      "styleOf": null,
+      "maxWords": 20,
+      "id": "wmy58ngtd",
+      "placeholder": "Lorem ipsum ea aliqua ullamco ad. Sint esse excepteur enim dolore mollit amet elit occaecat. Incididunt proident pariatur incididunt ad.",
+      "createdAt": "2026-12-27T02:37:52.225Z"
+    }
+  ]
+}
