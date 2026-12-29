@@ -3532,6 +3532,7 @@ public class LandingOpposedCollision : LandingCase
 
     protected virtual bool ExerciseHandoff => false;
     protected virtual bool ExerciseTouch => false;
+    protected virtual bool ExerciseMovingTargets => false;
 
     private sealed class Traveler
     {
@@ -3677,6 +3678,12 @@ public class LandingOpposedCollision : LandingCase
             return;
         }
 
+        if (ExerciseMovingTargets)
+        {
+            ExerciseMoving(c);
+            return;
+        }
+
         Do(() => View(_preferred.Mouth, 7f));
         foreach (bool animated in new[] { true, false })
         {
@@ -3731,6 +3738,44 @@ public class LandingOpposedCollision : LandingCase
         });
         Until("the same blocked orders resume when a bay reopens", Finished, 600);
         Do(() => ConfirmFinished(c, "reopened bay", _other));
+    }
+
+    private void ExerciseMoving(Context c)
+    {
+        var targets = new Thing[2];
+        int nextMove = 0, moves = 0;
+        Do(() =>
+        {
+            for (int i = 0; i < 2; i++)
+                targets[i] = GenSpawn.Spawn(ThingDefOf.Steel, _pair[i].Goal, Map);
+            Speed(TimeSpeed.Normal);
+        });
+        // Put the waiting pawn's 30-tick path check just after both 90-tick holds end, during the step aside.
+        Until("path check lines up with the step aside", () => (c.Tick + 96 + _other.Pawn.HashOffset()) % 30 == 0, 300);
+        Do(() => StartOrders(c, animated: true, targets: targets));
+        Until("opposed orders with moving targets finish", () =>
+        {
+            if (c.Tick >= nextMove && _pair.All(t => t.Carries == 0))
+            {
+                nextMove = c.Tick + 20;
+                moves++;
+                for (int i = 0; i < 2; i++)
+                    targets[i].Position = _pair[i].Goal + IntVec3.East * (moves % 2 + 1);
+            }
+            else if (_pair.Any(t => t.Carries > 0))
+            {
+                for (int i = 0; i < 2; i++)
+                    if (targets[i].Spawned && targets[i].Position != _pair[i].Goal)
+                        targets[i].Position = _pair[i].Goal;
+            }
+            return Finished();
+        }, 900);
+        Do(() =>
+        {
+            c.Check("the waiting pawn kept its first hold while the other stepped aside", _other.Holds == 1 && moves > 3,
+                new { moves, waiting = _other.Holds, yielding = _preferred.Holds });
+            ConfirmFinished(c, "moving targets", _preferred);
+        });
     }
 
     private void ExerciseTouchArrival(Context c, IntVec3 benchCell)
@@ -3791,7 +3836,7 @@ public class LandingOpposedCollision : LandingCase
         return changed;
     }
 
-    private void StartOrders(Context c, bool animated, Thing touchTarget = null)
+    private void StartOrders(Context c, bool animated, Thing touchTarget = null, Thing[] targets = null)
     {
         _collision = _blockedLanding = false;
         ABMod.Settings.transitAnim = animated;
@@ -3809,7 +3854,8 @@ public class LandingOpposedCollision : LandingCase
         foreach (Traveler t in _pair)
         {
             bool touch = touchTarget != null && t == _pair[0];
-            LocalTargetInfo goal = touch ? new LocalTargetInfo(touchTarget) : new LocalTargetInfo(t.Goal);
+            LocalTargetInfo goal = touch ? new LocalTargetInfo(touchTarget)
+                : targets != null ? new LocalTargetInfo(targets[Array.IndexOf(_pair, t)]) : new LocalTargetInfo(t.Goal);
             var endMode = touch ? PathEndMode.Touch : PathEndMode.OnCell;
             Job job = JobMaker.MakeJob(touch ? JobDefOf.Deconstruct : JobDefOf.Goto, goal);
             job.collideWithPawns = true;
@@ -3894,6 +3940,13 @@ public sealed class LandingOpposedCollisionTouch : LandingOpposedCollision
     public override string Id => "landing.opposed-collision-touch";
     public override string Intent => "An opposed traveler yields into the only bay while the worker starts a Touch toil from the mouth.";
     protected override bool ExerciseTouch => true;
+}
+
+public sealed class LandingOpposedCollisionMovingTargets : LandingOpposedCollision
+{
+    public override string Id => "landing.opposed-collision-moving";
+    public override string Intent => "Opposed travelers pass each other while both of their targets keep moving.";
+    protected override bool ExerciseMovingTargets => true;
 }
 
 public sealed class LandingOpposedCollisionHandoff : LandingOpposedCollision
