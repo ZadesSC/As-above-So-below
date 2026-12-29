@@ -3467,6 +3467,52 @@ public sealed class LandingPawnBlocker : LandingCase
                 blocker.mindState.anyCloseHostilesRecently = false;
             });
         }
+
+        // A moved target makes the blocked pawn look for another way, once per move.
+        IntVec3 movedGoal = goal + IntVec3.East * 2;
+        Thing target = null;
+        Job chase = null;
+        int movedAt = 0;
+        Do(() =>
+        {
+            target = GenSpawn.Spawn(ThingDefOf.Steel, goal, Map);
+            walker.Position = entry;
+            walker.Notify_Teleported();
+            MoveBlocker(exit);
+            _combatStates.Add(walker.mindState);
+            _combatStates.Add(blocker.mindState);
+            MaintainCombatState(walker.mindState);
+            MaintainCombatState(blocker.mindState);
+            _firstFar = IntVec3.Invalid;
+            _attempts = 0;
+            chase = JobMaker.MakeJob(JobDefOf.Goto, target);
+            chase.collideWithPawns = true;
+            c.Check("moved target: order accepted at the entry", walker.jobs.TryTakeOrderedJob(chase));
+        });
+        Until("moved target: blocked crossing holds", () => ABWormholePather.IsCrossing(walker), 900);
+        Do(() =>
+        {
+            c.Check("moved target: one attempt before the move", _attempts == 1 && VanillaBlocks());
+            target.Position = movedGoal;
+            movedAt = c.Tick;
+        });
+        Until("moved target: past two vanilla path checks", () => c.Tick >= movedAt + 90, 900);
+        Do(() =>
+        {
+            c.Check("moved target: the blocked pawn replanned once and kept its order",
+                _attempts == 2 && walker.CurJob == chase && walker.Position == entry && !_firstFar.IsValid,
+                new { attempts = _attempts, position = walker.Position.ToString() });
+            MoveBlocker(clear);
+        });
+        Until("moved target: order finishes", () => walker.CurJob != chase, 1500);
+        Do(() =>
+        {
+            c.Check("moved target: reached where the target went", walker.Position == movedGoal && _attempts == 2,
+                new { position = walker.Position.ToString(), attempts = _attempts });
+            _combatStates.Clear();
+            walker.mindState.anyCloseHostilesRecently = false;
+            blocker.mindState.anyCloseHostilesRecently = false;
+        });
     }
 
     public override void Teardown(Context c)

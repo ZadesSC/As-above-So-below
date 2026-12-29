@@ -460,6 +460,11 @@ namespace AsAboveSoBelow
                 // A target moving on its own floor doesn't cancel the crossing. Vanilla also finishes
                 // the step it is on, then NeedNewPath decides from the landing.
                 || !ABBands.SameBand(pawn.Map, pather.lastPathedTargetPosition, destination.Cell)
+                // Vanilla keeps checking every 30 ticks while a pawn blocks the next cell.
+                || (now >= crossing.fireAtTick && pawn.IsHashIntervalTick(30)
+                    && pather.lastPathedTargetPosition != destination.Cell && LandingBlocked(pawn, link)
+                    && !ReachabilityImmediate.CanReachImmediate(pather.curPath.LastNode, destination,
+                        pawn.Map, crossing.realPeMode, pawn))
                 || !ABNativePortals.CanCommit(pawn, link))
             {
                 Replan(crossing);
