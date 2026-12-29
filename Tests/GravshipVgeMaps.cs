@@ -619,6 +619,194 @@ public sealed class VgeFlight : VgeShip
     }
 }
 
+// VGE asks for the destination before the ritual. On a ship that has flown before, with something above it.
+public sealed class VgeRelaunch : VgeShip
+{
+    public override string Id => "floors.gravship.vge.relaunch";
+    public override KnownGameError[] KnownGameErrors => Issue273.Rules;
+    private IEnumerator<bool> work;
+    private Pawn pilot;
+    private static string press;
+
+    private static void Press(string label, bool active, ref bool __result)
+    {
+        if (press == null || !active || label != press || Event.current.type != EventType.Repaint) return;
+        press = null;
+        __result = true;
+    }
+
+    public override void Setup(Context c)
+    {
+        base.Setup(c);
+        press = null;
+        ABMod.Settings.askFloors = false;
+        Prefs.GravshipCutscenes = false;
+        if (c.Parameter("anchor", "true") != "true")
+            foreach (var anchor in home.listerThings.ThingsOfDef(ThingDefOf.GravAnchor).ToList()) anchor.Destroy();
+        patches.Patch(AccessTools.Method(typeof(Widgets), "ButtonText", new[] { typeof(Rect), typeof(string),
+            typeof(bool), typeof(bool), typeof(bool), typeof(TextAnchor?) }), postfix: new HarmonyMethod(typeof(VgeRelaunch), nameof(Press)));
+        work = Fly(c).GetEnumerator();
+    }
+
+    public override bool AdvanceNative(Context c) => !work.MoveNext();
+
+    private static Dialog_MessageBox Box => Find.WindowStack.Windows.OfType<Dialog_MessageBox>().LastOrDefault();
+    private static bool Ritual => Find.WindowStack.Windows.OfType<Dialog_BeginGravshipLaunch>().Any();
+    private static object Look() => new { picker = Find.TilePicker.Active, ritual = Ritual, box = Box?.text.ToString() };
+    private static IEnumerable<bool> Frames(int count) { for (int i = 0; i < count; i++) yield return true; }
+
+    private void UseConsole() => ((Precept_Ritual)pilot.Ideo.GetPrecept(PreceptDefOf.GravshipLaunch)).ShowRitualBeginWindow(console.parent, null, pilot);
+
+    private IEnumerable<bool> Fly(Context c)
+    {
+        bool anchored = c.Parameter("anchor", "true") == "true";
+        c.ReleaseForNativeTransition();
+        pilot = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+            forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+        GenSpawn.Spawn(pilot, engine.Position + IntVec3.South * 3, home);
+        var old = engine.launchInfo = new LaunchInfo { pilot = pilot, quality = 1 };
+
+        // A wall on the roof over one corner of the ground deck, clear of the upper deck.
+        var corner = engine.Position + new IntVec3(-6, 0, 6);
+        home.roofGrid.SetRoof(corner, RoofDefOf.RoofConstructed);
+        foreach (bool f in Frames(10)) yield return f;
+        var wall = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), ABBands.CompOf(home).Translate(corner, 1), home);
+        foreach (bool f in Frames(5)) yield return f;
+        c.Check("wall stands above the ship", wall.Spawned && engine.ValidSubstructure.Contains(corner));
+
+        for (int attempt = 1; attempt <= 2; attempt++)
+        {
+            UseConsole();
+            foreach (bool f in Frames(10)) yield return f;
+            ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(c.Output, "attempt" + attempt + ".png"));
+            foreach (bool f in Frames(3)) yield return f;
+            c.Check("attempt " + attempt + " opens the world map first", Find.TilePicker.Active && !Ritual && Box == null, Look());
+            if (attempt == 2) break;
+            press = (Box?.buttonBText ?? "Cancel".Translate()).ToString();
+            foreach (bool f in Frames(15)) yield return f;
+            c.Check("cancelled", press == null && !Find.TilePicker.Active && !Ritual, Look());
+        }
+        if (!Find.TilePicker.Active)
+        {
+            // The first failure already decides the case.
+            foreach (var window in Find.WindowStack.Windows.Where(w => w is Dialog_MessageBox || w is Dialog_BeginGravshipLaunch).ToList()) window.Close(false);
+            foreach (bool f in Finish(c)) yield return f;
+            yield break;
+        }
+
+        var center = Find.WorldGrid.GetTileCenter(home.Tile);
+        var target = Enumerable.Range(0, Find.WorldGrid.TilesCount).Select(i => new PlanetTile(i))
+            .Where(t => t.tileId != 0 && t != home.Tile && TileFinder.IsValidTileForNewSettlement(t, forGravship: true))
+            .OrderBy(t => (Find.WorldGrid.GetTileCenter(t) - center).sqrMagnitude).Skip(5).First();
+        Find.WorldInterface.SelectedTile = target;
+        press = "Next".Translate();
+        while (!Ritual)
+        {
+            yield return true;
+            if (press == null && Box is { } box) press = box.buttonAText;
+        }
+        press = "Begin".Translate();
+        while (engine.launchInfo == old)
+        {
+            Find.TickManager.CurTimeSpeed = TimeSpeed.Ultrafast;
+            yield return true;
+        }
+        foreach (bool f in Frames(5)) yield return f;
+        string warning = "AB_GravshipObstructed".Translate(1).RawText;
+        c.Check("confirmation warns about the obstruction", Box?.text.RawText.Contains(warning) == true, Look());
+        ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(c.Output, "confirmation.png"));
+        foreach (bool f in Frames(3)) yield return f;
+        if (!anchored)
+        {
+            press = Box.buttonBText;
+            foreach (bool f in Frames(10)) yield return f;
+            UseConsole();
+            foreach (bool f in Frames(10)) yield return f;
+            c.Check("refusing the confirmation lets the player choose again", Find.TilePicker.Active && !Ritual, Look());
+            Find.TilePicker.StopTargeting();
+            foreach (bool f in Finish(c)) yield return f;
+            yield break;
+        }
+        int deck = engine.ValidSubstructure.Count;
+        press = Box.buttonAText;
+        while (Current.Game.Gravship == null) yield return true;
+        var ship = Current.Game.Gravship;
+        c.Check("ship flies to the chosen tile", ship.destinationTile == target, new { target = target.ToString(), went = ship.destinationTile.ToString() });
+        c.Check("only the blocked corner stays", ship.Foundations.Count == deck - 1 && home.terrainGrid.FoundationAt(corner)?.IsSubstructure == true,
+            new { deck, flew = ship.Foundations.Count });
+        foreach (bool f in Finish(c)) yield return f;
+    }
+
+    private IEnumerable<bool> Finish(Context c)
+    {
+        if (pilot.Spawned) pilot.Destroy();
+        // Vanilla draws the ritual's area for a moment longer, and warns when saving a lord that has gone.
+        home.lordManager.stencilDrawers.Clear();
+        CameraJumper.TryHideWorld();
+        Current.Game.CurrentMap = home;
+        yield return true;
+        c.AcquireNativeMap();
+        Configure(c);
+    }
+
+    public override void Assert(Context c) { }
+}
+
+// Grav fields of the extender, the amplifier and the dilutor on both floors.
+public sealed class VgeFields : VgeShip
+{
+    public override string Id => "floors.gravship.vge.fields";
+
+    public override void Setup(Context c)
+    {
+        base.Setup(c);
+        var bands = ABBands.CompOf(home);
+        IntVec3 At(int level, int x, int z = 0) => bands.Translate(engine.Position, level) + new IntVec3(x, 0, z);
+        // A deck on both floors that runs past the engine's own field.
+        for (int level = 0; level < 2; level++)
+            foreach (var cell in CellRect.FromLimits(At(level, 7, -2), At(level, 19, 2)).Cells)
+                if (home.terrainGrid.FoundationAt(cell) == null) home.terrainGrid.SetFoundation(cell, TerrainDefOf.Substructure);
+        int Reach(int level) => Enumerable.Range(0, 45).TakeWhile(x => At(level, x).InBounds(home) && GravshipUtility.InsideFootprint(At(level, x), home)).Count() - 1;
+        int own = Reach(0);
+        c.Check("engine field on both floors", Reach(1) == own, new { own, upper = Reach(1) });
+
+        // The dilutor lowers the ship's size limit. Extenders make up for that.
+        void Field(string def, int level, bool deck, int extenders = 0)
+        {
+            var extra = Enumerable.Range(0, extenders).Select(i => GenSpawn.Spawn(c.Def<ThingDef>("GravFieldExtender"), At(0, -5, 2 + i), home)).ToList();
+            foreach (var thing in extra) thing.SetFaction(Faction.OfPlayer);
+            var maker = GenSpawn.Spawn(ThingMaker.MakeThing(c.Def<ThingDef>(def)), At(level, 7), home);
+            maker.SetFaction(Faction.OfPlayer);
+            engine.ForceSubstructureDirty();
+            int expected = 7 + (int)maker.TryGetComp<CompSubstructureFootprint>().Props.radius;
+            c.Check(def + " on level " + level + " covers both floors", Reach(0) == expected && Reach(1) == expected,
+                new { expected, ground = Reach(0), upper = Reach(1) });
+            if (deck) c.Check(def + " on level " + level + " keeps the long upper deck", engine.ValidSubstructure.Contains(At(1, 19)), new { engine.ValidSubstructure.Count });
+            maker.Destroy();
+            foreach (var thing in extra) thing.Destroy();
+            engine.ForceSubstructureDirty();
+        }
+        Field("GravFieldExtender", 0, true);
+        Field("GravFieldExtender", 1, true);
+        Field("VGE_GravFieldAmplifier", 0, true);
+        Field("VGE_GravFieldAmplifier", 1, true);
+        Field("VGE_GravFieldDilutor", 0, true, 4);
+
+        var extender = c.Def<ThingDef>("GravFieldExtender");
+        bool Allows(int level, int x) => extender.PlaceWorkers.All(w => w.AllowsPlacing(extender, At(level, x, 3), Rot4.North, home).Accepted);
+        foreach (int x in new[] { 3, 14 })
+            c.Check("extender placement at " + x + " is the same on both floors", Allows(0, x) == (x == 3) && Allows(1, x) == Allows(0, x),
+                new { x, ground = Allows(0, x), upper = Allows(1, x) });
+        var amplifier = GenSpawn.Spawn(ThingMaker.MakeThing(c.Def<ThingDef>("VGE_GravFieldAmplifier")), At(0, 7), home);
+        c.Check("an amplifier below lets an extender stand farther out", Allows(0, 14) && Allows(1, 14));
+        amplifier.Destroy();
+        engine.ForceSubstructureDirty();
+    }
+
+    public override bool AdvanceNative(Context c) => true;
+    public override void Assert(Context c) { }
+}
+
 // Known vanilla Odyssey bug, not patched here (#273). #377 tracks why AASB triggers it much more often than vanilla.
 internal static class Issue273
 {

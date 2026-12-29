@@ -8,10 +8,16 @@ The ship has a 13x13 ground deck and a 9x9 upper deck that hangs one cell over i
 | --- | --- |
 | `floors.gravship.vge.sweep` | `LIST`: map names joined by `+`. `~n` picks another tile, and for `VGE_DerelictGravship` one of its four threats. Optional: `below=1` for maps with a basement. |
 | `floors.gravship.vge.flight` | `TO`: one map name. Optional: `sample`, `decks=1` for the ground deck alone, `tiled=true` for floors on that deck, `floors=false` with `decks=1` for a map without floors. |
+| `floors.gravship.vge.relaunch` | Optional: `anchor=false` to refuse the launch at the confirmation instead. |
+| `floors.gravship.vge.fields` | None. |
 
 The sweep generates each map for the ship twice, without floors and then with them. With floors, the map must have a floor for each deck, keep its buildings and creatures on the ground floor, have room for the whole ship, keep the wreck's shuttle pad two cells inside the ground floor's edges, and log no kind of error that the run without floors did not. Errors go to the `vge-errors` events instead of the log. The `vge-map` events record how many cells the suggested spot refuses and how much of the map is free.
 
 The flight goes through the pilot console, the destination picker and the landing marker. It checks both decks and both people after landing, then both decks after 120 ticks and after a reload. If the suggested spot is refused it moves the marker to the nearest one that fits.
+
+The relaunch starts at the pilot console of a ship that has flown before, with a wall on its roof. Vanilla Gravship Expanded asks for the destination before the ritual. The world map must open every time, the last confirmation must warn about the wall, and the ship must fly to the chosen tile without the blocked cell.
+
+The fields case checks how far the extender, amplifier and dilutor reach on each floor, and where an extender may be placed.
 
 Vanilla Gravship Expanded makes its attack maps when the attack starts, before any ship goes there: `VGE_ActiveWarplatform`, `VGE_ActiveSalvagerStation`, `VGE_ActiveEnemyGravjumper`, `VGE_ActiveOrbitalCluster` and `VGE_ActiveEnemyGravship`. This mod gives them the floors of the player's tallest gravship and no more. The flight starts those attacks through the mod's own code. It waits for the enemy's ship to land, where the attack has one. The sweep generates the same maps for the ship instead, which does not happen in play.
 

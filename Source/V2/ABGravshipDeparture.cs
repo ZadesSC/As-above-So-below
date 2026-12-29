@@ -97,6 +97,19 @@ internal sealed class ABGravshipDeparture
         public void Dispose() => current = previous;
     }
 
+    internal static bool Active => current != null;
+
+    /// <summary>Applies the obstruction limits to a takeoff that did not go through the picker.
+    /// Dispose once it has started.</summary>
+    internal static IDisposable Takeoff(Building_GravEngine engine)
+    {
+        if (!Banded(engine)) return null;
+        var departure = current ?? new ABGravshipDeparture(engine);
+        InCapture.Remove(engine);
+        if (departure.obstacles.Count != 0) InCapture.Add(engine, departure.remaining);
+        return new Scope(departure);
+    }
+
     private Action Wrap(Action action) => () =>
     {
         using var scope = new Scope(this);
@@ -168,7 +181,7 @@ internal sealed class ABGravshipDeparture
     {
         private static bool Prefix(CompPilotConsole __instance, bool launching)
         {
-            if (!launching || !Banded(__instance.engine)) return true;
+            if (!launching || VGEGravship.ChoosingBeforeRitual || !Banded(__instance.engine)) return true;
             if (current != null)
             {
                 current.console = __instance;
