@@ -32,10 +32,10 @@ internal static class VGEGravship
     internal static bool ExtendsField(ThingDef def) => PlaceWorker != null && fieldMakers.Contains(def.defName);
 }
 
-// VGE replaces the launch action, for the destination chosen before the ritual. It has to do so
-// before our confirmation wraps that action, and leave the wrapped one alone.
+// VGE replaces the launch action with a takeoff to the destination chosen before the ritual.
+// It has to do so before our confirmation wraps the action.
 [HarmonyPatch(typeof(GravshipUtility), nameof(GravshipUtility.PreLaunchConfirmation))]
-internal static class Patch_VGE_LaunchAction
+internal static class Patch_VGE_LaunchConfirmation
 {
     private delegate void Replace(Building_GravEngine engine, ref Action launchAction);
     private static Replace replace;
@@ -48,28 +48,40 @@ internal static class Patch_VGE_LaunchAction
     }
 
     [HarmonyPriority(Priority.First)]
-    private static void Prefix(Building_GravEngine engine, ref Action launchAction)
-    {
-        if (!ABGravshipDeparture.Active) replace(engine, ref launchAction);
-    }
+    private static void Prefix(Building_GravEngine engine, ref Action launchAction) => replace(engine, ref launchAction);
 }
 
+// VGE's replacement itself. It can run a second time after the call above, with the same result.
 [HarmonyPatch]
-internal static class Patch_VGE_KeepLaunchAction
+internal static class Patch_VGE_LaunchAction
 {
-    private static bool Prepare() => VGEGravship.LaunchConfirmation != null;
-    private static MethodBase TargetMethod() => AccessTools.Method(VGEGravship.LaunchConfirmation, "Prefix");
-    private static bool Prefix() => !ABGravshipDeparture.Active;
-}
+    private static Func<Map, Building_GravEngine, LordJob_Ritual> findRitual;
+    private static AccessTools.FieldRef<Dictionary<LordJob_Ritual, PlanetTile>> destinations;
 
-// VGE starts takeoffs without the destination picker, where decks under an obstruction are
-// otherwise left out of the ship.
-[HarmonyPatch(typeof(WorldComponent_GravshipController), nameof(WorldComponent_GravshipController.InitiateTakeoff))]
-internal static class Patch_VGE_Takeoff
-{
-    private static bool Prepare() => VGEGravship.LaunchConfirmation != null;
-    private static void Prefix(Building_GravEngine engine, out IDisposable __state) => __state = ABGravshipDeparture.Takeoff(engine);
-    private static void Finalizer(IDisposable __state) => __state?.Dispose();
+    private static bool Prepare()
+    {
+        if (VGEGravship.LaunchConfirmation == null) return false;
+        findRitual ??= AccessTools.MethodDelegate<Func<Map, Building_GravEngine, LordJob_Ritual>>(
+            AccessTools.Method("VanillaGravshipExpanded.GravshipHelper:FindLaunchRitualJob"));
+        destinations ??= AccessTools.StaticFieldRefAccess<Dictionary<LordJob_Ritual, PlanetTile>>(
+            AccessTools.Field("VanillaGravshipExpanded.LordJob_Ritual_ExposeData_Patch:targetTile"));
+        return true;
+    }
+
+    private static MethodBase TargetMethod() => AccessTools.Method(VGEGravship.LaunchConfirmation, "Prefix");
+
+    // Our confirmation passes on an action that VGE has already replaced.
+    private static bool Prefix() => !ABGravshipDeparture.Active;
+
+    private static void Postfix(Building_GravEngine engine, ref Action launchAction, bool __runOriginal)
+    {
+        if (!__runOriginal) return;
+        var ritual = findRitual(engine.Map, engine);
+        if (ritual == null || !destinations().TryGetValue(ritual, out var tile)) return;
+        var console = ritual.selectedTarget.Thing.TryGetComp<CompPilotConsole>();
+        var launch = launchAction;
+        launchAction = () => ABGravshipDeparture.Launch(console, tile, launch);
+    }
 }
 
 // The extender's own range check in VGE, which also accepts a nearby amplifier.

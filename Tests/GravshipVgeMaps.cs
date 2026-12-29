@@ -626,7 +626,8 @@ public sealed class VgeRelaunch : VgeShip
     public override KnownGameError[] KnownGameErrors => Issue273.Rules;
     private IEnumerator<bool> work;
     private Pawn pilot;
-    private static string press;
+    private static string press, heard;
+    private static void Heard(string text) => heard = text;
 
     private static void Press(string label, bool active, ref bool __result)
     {
@@ -645,6 +646,8 @@ public sealed class VgeRelaunch : VgeShip
             foreach (var anchor in home.listerThings.ThingsOfDef(ThingDefOf.GravAnchor).ToList()) anchor.Destroy();
         patches.Patch(AccessTools.Method(typeof(Widgets), "ButtonText", new[] { typeof(Rect), typeof(string),
             typeof(bool), typeof(bool), typeof(bool), typeof(TextAnchor?) }), postfix: new HarmonyMethod(typeof(VgeRelaunch), nameof(Press)));
+        patches.Patch(AccessTools.Method(typeof(Messages), nameof(Messages.Message), new[] { typeof(string), typeof(MessageTypeDef), typeof(bool) }),
+            prefix: new HarmonyMethod(typeof(VgeRelaunch), nameof(Heard)));
         work = Fly(c).GetEnumerator();
     }
 
@@ -666,8 +669,9 @@ public sealed class VgeRelaunch : VgeShip
         GenSpawn.Spawn(pilot, engine.Position + IntVec3.South * 3, home);
         var old = engine.launchInfo = new LaunchInfo { pilot = pilot, quality = 1 };
 
-        // A wall on the roof over one corner of the ground deck, clear of the upper deck.
-        var corner = engine.Position + new IntVec3(-6, 0, 6);
+        // A wall on the roof over one cell. By default a corner of the ground deck, clear of the upper deck.
+        string block = c.Parameter("block", "corner");
+        var corner = engine.Position + (block == "engine" ? IntVec3.Zero : block == "tank" ? new IntVec3(4, 0, 0) : new IntVec3(-6, 0, 6));
         home.roofGrid.SetRoof(corner, RoofDefOf.RoofConstructed);
         foreach (bool f in Frames(10)) yield return f;
         var wall = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), ABBands.CompOf(home).Translate(corner, 1), home);
@@ -695,19 +699,30 @@ public sealed class VgeRelaunch : VgeShip
         }
 
         var center = Find.WorldGrid.GetTileCenter(home.Tile);
-        var target = Enumerable.Range(0, Find.WorldGrid.TilesCount).Select(i => new PlanetTile(i))
+        var near = Enumerable.Range(0, Find.WorldGrid.TilesCount).Select(i => new PlanetTile(i))
             .Where(t => t.tileId != 0 && t != home.Tile && TileFinder.IsValidTileForNewSettlement(t, forGravship: true))
-            .OrderBy(t => (Find.WorldGrid.GetTileCenter(t) - center).sqrMagnitude).Skip(5).First();
+            .OrderBy(t => (Find.WorldGrid.GetTileCenter(t) - center).sqrMagnitude).Take(4000).ToList();
+        // Without its full tank the ship cannot pay for the farthest trip the whole ship can make.
+        if (block == "tank")
+            Traverse.Create(((ThingWithComps)(engine.Position + new IntVec3(-4, 0, 0)).GetFirstBuilding(home)).AllComps
+                .Single(x => x.GetType().Name == "CompResourceStorage")).Method("DrawResource", 700f).GetValue();
+        int reach = Traverse.Create(console).Method("GetMaxLaunchDistance", home.Tile.Layer).GetValue<int>();
+        var target = block != "tank" ? near[5] : near.OrderByDescending(t => GravshipUtility.TryGetPathFuelCost(home.Tile, t, out float cost, out int distance,
+            10f, engine.FuelUseageFactor) && cost <= engine.TotalFuel && distance <= reach ? cost : -1).First();
         Find.WorldInterface.SelectedTile = target;
+        heard = null;
         press = "Next".Translate();
-        while (!Ritual)
+        for (int i = 0; i < 600 && !Ritual; i++)
         {
             yield return true;
             if (press == null && Box is { } box) press = box.buttonAText;
         }
+        if (!Ritual) throw new InvalidOperationException("No launch window for tile " + target + ": " + heard + " " + Look());
         press = "Begin".Translate();
+        int limit = Find.TickManager.TicksGame + 4000;
         while (engine.launchInfo == old)
         {
+            if (Find.TickManager.TicksGame > limit) throw new InvalidOperationException("The ritual did not finish: " + heard);
             Find.TickManager.CurTimeSpeed = TimeSpeed.Ultrafast;
             yield return true;
         }
@@ -724,6 +739,20 @@ public sealed class VgeRelaunch : VgeShip
             foreach (bool f in Frames(10)) yield return f;
             c.Check("refusing the confirmation lets the player choose again", Find.TilePicker.Active && !Ritual, Look());
             Find.TilePicker.StopTargeting();
+            foreach (bool f in Finish(c)) yield return f;
+            yield break;
+        }
+        if (block != "corner")
+        {
+            float fuel = engine.TotalFuel;
+            string expected = block == "engine" ? "CannotLaunchNoEngine".Translate() : "CannotLaunchNotEnoughFuel".Translate().CapitalizeFirst();
+            press = Box.buttonAText;
+            foreach (bool f in Frames(30)) yield return f;
+            c.Check("launch refused with vanilla's reason", heard == expected, new { heard, expected });
+            c.Check("ship and fuel stay", Current.Game.Gravship == null && !WorldComponent_GravshipController.CutsceneInProgress
+                && engine.Spawned && engine.TotalFuel == fuel, new { fuel, now = engine.TotalFuel });
+            wall.Destroy();
+            home.roofGrid.SetRoof(corner, null);
             foreach (bool f in Finish(c)) yield return f;
             yield break;
         }

@@ -99,15 +99,39 @@ internal sealed class ABGravshipDeparture
 
     internal static bool Active => current != null;
 
-    /// <summary>Applies the obstruction limits to a takeoff that did not go through the picker.
-    /// Dispose once it has started.</summary>
-    internal static IDisposable Takeoff(Building_GravEngine engine)
+    /// <summary>Launches to a destination that was chosen before the ritual, so for the whole ship.
+    /// The decks that remain need the console, the fuel and the range to get there.</summary>
+    internal static void Launch(CompPilotConsole console, PlanetTile tile, Action launch)
     {
-        if (!Banded(engine)) return null;
-        var departure = current ?? new ABGravshipDeparture(engine);
-        InCapture.Remove(engine);
-        if (departure.obstacles.Count != 0) InCapture.Add(engine, departure.remaining);
-        return new Scope(departure);
+        if (current is not { } departure)
+        {
+            launch();
+            return;
+        }
+        departure.console = console;
+        if (departure.Viable() && departure.CanReach(tile)) departure.Commit(launch);
+    }
+
+    private static readonly Func<CompPilotConsole, PlanetLayer, int> maxDistance =
+        AccessTools.MethodDelegate<Func<CompPilotConsole, PlanetLayer, int>>(AccessTools.Method(typeof(CompPilotConsole), "GetMaxLaunchDistance"));
+
+    // The same limits and messages as the native destination picker.
+    private bool CanReach(PlanetTile tile)
+    {
+        if (obstacles.Count == 0) return true;
+        string reason = null;
+        if (!GravshipUtility.TryGetPathFuelCost(engine.Map.Tile, tile, out float cost, out int distance, 10f, engine.FuelUseageFactor)
+            && !DebugSettings.ignoreGravshipRange)
+            reason = "CannotLaunchDestination".Translate();
+        else if (!engine.HasSignalJammer && Find.WorldObjects.TryGetWorldObjectAt<MapParent>(tile, out var target) && target.RequiresSignalJammerToReach)
+            reason = "TransportPodDestinationRequiresSignalJammer".Translate();
+        else if (cost > engine.TotalFuel && !DebugSettings.ignoreGravshipRange)
+            reason = "CannotLaunchNotEnoughFuel".Translate().CapitalizeFirst();
+        else if (distance > maxDistance(console, tile.Layer) && !DebugSettings.ignoreGravshipRange)
+            reason = "TransportPodDestinationBeyondMaximumRange".Translate();
+        if (reason == null) return true;
+        Messages.Message(reason, MessageTypeDefOf.RejectInput, false);
+        return false;
     }
 
     private Action Wrap(Action action) => () =>
