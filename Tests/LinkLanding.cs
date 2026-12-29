@@ -4070,6 +4070,7 @@ public sealed class LandingRetainedInvalidation : LandingCase
         ArrangeBlockedStep(c, 49, diagonal: false);
         ArrangeBlockedStep(c, 69, diagonal: true);
         ArrangeMovingTarget(c, respawn, entryMouth, goal);
+        ArrangeWalkingTarget(c, respawn, entryMouth, exitMouth, goal);
         Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
     }
 
@@ -4150,6 +4151,45 @@ public sealed class LandingRetainedInvalidation : LandingCase
             requests.Count > 0 && requests[0] == (entry, entry) && landings.Count == 0
             && jobEnds.SequenceEqual(new[] { JobCondition.Succeeded }) && pawn.Position == movedGoal,
             new { requests = requests.Select(r => r.start.ToString()), position = pawn.Position.ToString() }));
+    }
+
+    // The target changes cell on its own floor several times during one hold.
+    private void ArrangeWalkingTarget(Context c, IntVec3 start, IntVec3 entry, IntVec3 exit, IntVec3 goal)
+    {
+        Pawn pawn = c.SpawnPawn("walking-target-walker", "Colonist", start + IntVec3.East, Faction.OfPlayer);
+        pawn.drafter.Drafted = true;
+        Thing destination = null;
+        int nextMove = 0, moves = 0;
+        Do(() =>
+        {
+            destination = GenSpawn.Spawn(ThingDefOf.Steel, goal, Map);
+            Order(c, pawn, destination, "walking target");
+        });
+        Until("walking target order holds at the stair", () => ABWormholePather.IsCrossing(pawn), 900);
+        Do(() =>
+        {
+            requests.Clear();
+            nextMove = c.Tick;
+        });
+        Until("walking target order lands while the target keeps moving", () =>
+        {
+            if (landings.Count > 0)
+                return true;
+            if (c.Tick >= nextMove)
+            {
+                nextMove = c.Tick + 20;
+                destination.Position = goal + IntVec3.East * (++moves % 2 + 1);
+            }
+            return false;
+        }, 300);
+        Do(() => c.Check("one hold carried the pawn without replanning from the entry",
+            moves > 1 && landings.SequenceEqual(new[] { exit }) && !requests.Any(r => r.position == entry),
+            new { moves, landings = landings.Select(p => p.ToString()), requests = requests.Select(r => r.position.ToString()) }));
+        Until("walking target order finishes", () => pawn.CurJob?.loadID != jobId, 1300);
+        Do(() => c.Check("same order reaches the target where it stopped",
+            landings.Count == 1 && jobEnds.SequenceEqual(new[] { JobCondition.Succeeded })
+            && pawn.Position == destination.Position,
+            new { position = pawn.Position.ToString(), target = destination.Position.ToString() }));
     }
 
     public override void Teardown(Context c)

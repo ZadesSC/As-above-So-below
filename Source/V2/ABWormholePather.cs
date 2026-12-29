@@ -457,9 +457,9 @@ namespace AsAboveSoBelow
             Pawn_PathFollower pather = pawn.pather;
             LocalTargetInfo destination = crossing.realDest;
             if (!ABNativePortals.ValidDestination(pawn, destination)
-                || (pather.lastPathedTargetPosition != destination.Cell
-                    && !ReachabilityImmediate.CanReachImmediate(pather.curPath.LastNode, destination,
-                        pawn.Map, crossing.realPeMode, pawn))
+                // A target moving on its own floor doesn't cancel the crossing. Vanilla also finishes
+                // the step it is on, then NeedNewPath decides from the landing.
+                || !ABBands.SameBand(pawn.Map, pather.lastPathedTargetPosition, destination.Cell)
                 || !ABNativePortals.CanCommit(pawn, link))
             {
                 Replan(crossing);
