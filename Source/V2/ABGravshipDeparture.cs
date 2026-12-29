@@ -112,9 +112,6 @@ internal sealed class ABGravshipDeparture
         if (departure.Viable() && departure.CanReach(tile)) departure.Commit(launch);
     }
 
-    private static readonly Func<CompPilotConsole, PlanetLayer, int> maxDistance =
-        AccessTools.MethodDelegate<Func<CompPilotConsole, PlanetLayer, int>>(AccessTools.Method(typeof(CompPilotConsole), "GetMaxLaunchDistance"));
-
     // The same limits and messages as the native destination picker.
     private bool CanReach(PlanetTile tile)
     {
@@ -127,7 +124,7 @@ internal sealed class ABGravshipDeparture
             reason = "TransportPodDestinationRequiresSignalJammer".Translate();
         else if (cost > engine.TotalFuel && !DebugSettings.ignoreGravshipRange)
             reason = "CannotLaunchNotEnoughFuel".Translate().CapitalizeFirst();
-        else if (distance > maxDistance(console, tile.Layer) && !DebugSettings.ignoreGravshipRange)
+        else if (distance > Traverse.Create(console).Method("GetMaxLaunchDistance", tile.Layer).GetValue<int>() && !DebugSettings.ignoreGravshipRange)
             reason = "TransportPodDestinationBeyondMaximumRange".Translate();
         if (reason == null) return true;
         Messages.Message(reason, MessageTypeDefOf.RejectInput, false);
