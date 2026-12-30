@@ -466,6 +466,9 @@ namespace AsAboveSoBelow
                 // A target moving on its own floor doesn't cancel the crossing. Vanilla also finishes
                 // the step it is on, then NeedNewPath decides from the landing.
                 || !ABBands.SameBand(pawn.Map, pather.lastPathedTargetPosition, destination.Cell)
+                // Vanilla stops as soon as the target is in reach, but not while a charging stance is busy.
+                || (pather.lastPathedTargetPosition != destination.Cell
+                    && pawn.CanReachImmediate(destination, crossing.realPeMode))
                 // Vanilla keeps checking every 30 ticks while a pawn blocks the next cell.
                 // Replanning would cancel the step aside that lets two opposed pawns pass.
                 || (now >= crossing.fireAtTick && pawn.IsHashIntervalTick(30)
