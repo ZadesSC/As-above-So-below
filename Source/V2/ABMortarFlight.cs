@@ -170,6 +170,26 @@ internal static class ABMortarFlight
             || cell.GetEdifice(map)?.def.Fillage == FillCategory.Full;
     }
 
+    /// <summary>True when an upper floor would stop a shell coming down on the cell.</summary>
+    internal static bool StoppedAbove(Map map, IntVec3 cell)
+    {
+        ABBandMap bands = ABBands.CompOf(map);
+        if (!ABCombatV2.Enabled || bands?.Banded != true || bands.InGutter(cell))
+        {
+            return false;
+        }
+
+        for (int band = bands.BandOf(cell) + 1; band < bands.bandCount; band++)
+        {
+            IntVec3 above = bands.Translate(cell, band);
+            if (StopsOnFloor(map, bands, above, band) || above.GetRoof(map)?.isThickRoof == true)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     [HarmonyPatch(typeof(Projectile), "ImpactSomething")]
     private static class Descend
     {

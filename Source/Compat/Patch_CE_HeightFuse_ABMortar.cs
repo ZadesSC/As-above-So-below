@@ -63,7 +63,7 @@ internal static class Patch_CE_HeightFuse_ABMortar
     private static float LocalHeight(float height, Thing shell)
     {
         if (ABCEFlight.IsPhysicalMortar(shell) && ABBands.CompOf(shell.Map) is { } bands
-            && ABCEFlight.TryGetMortarAimBand(shell, bands, out int aimBand))
+            && ABCEFlight.TryGetMortarAimBand(shell, out int aimBand))
         {
             return height + (aimBand - bands.BandOf(shell.Position)) * ABShaft.StoreyHeight;
         }

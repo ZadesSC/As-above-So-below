@@ -23,7 +23,7 @@ internal static class ABCEPointDefense
         offset = default;
         if (observer == null || shell == null || !shell.Spawned || observer.Map != shell.Map
             || !ABCEFlight.IsPhysicalMortar(shell) || ABBands.CompOf(shell.Map) is not { } bands
-            || !ABCEFlight.TryGetMortarAimBand(shell, bands, out int aimBand)
+            || !ABCEFlight.TryGetMortarAimBand(shell, out int aimBand)
             || bands.BandOf(observer.Position) != aimBand)
             return false;
 

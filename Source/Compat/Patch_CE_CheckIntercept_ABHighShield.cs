@@ -94,7 +94,7 @@ internal static class Patch_CE_CheckIntercept_ABHighShield
         {
             // CE flies the legacy arc in the aimed band and passes no map to IntersectionPoint.
             ABBandMap bands = ABBands.CompOf(shell.Map);
-            return ABCEFlight.TryGetMortarAimBand(shell, bands, out int aimBand)
+            return ABCEFlight.TryGetMortarAimBand(shell, out int aimBand)
                 && bands.BandOf(shield.Position) == aimBand
                 ? nativeIntersection(start, end, center, radius, outgoing, spherical, map)
                 : null;

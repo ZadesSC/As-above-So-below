@@ -104,18 +104,11 @@ namespace AsAboveSoBelow
         internal static void MarkMortar(Thing shell, int aimBand) =>
             mortarRounds.GetOrCreateValue(shell).AimBand = aimBand;
 
-        internal static bool TryGetMortarAimBand(Thing shell, ABBandMap bands, out int aimBand)
+        internal static bool TryGetMortarAimBand(Thing shell, out int aimBand)
         {
             aimBand = -1;
             if (!IsPhysicalMortar(shell) || !mortarRounds.TryGetValue(shell, out MortarRound mortar))
                 return false;
-            // Recover the aimed band for rounds saved before it was recorded at launch.
-            if (mortar.AimBand < 0)
-            {
-                LocalTargetInfo target = (LocalTargetInfo)ABCECompat.fIntendedTarget.GetValue(shell);
-                mortar.AimBand = target.IsValid && target.Cell.InBounds(shell.Map) && !bands.InGutter(target.Cell)
-                    ? bands.BandOf(target.Cell) : bands.BandOf(shell.Position);
-            }
             aimBand = mortar.AimBand;
             return true;
         }
