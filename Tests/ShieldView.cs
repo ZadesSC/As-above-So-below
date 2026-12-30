@@ -12,6 +12,7 @@ public sealed class ShieldViewScenario : Rwtf.Scenario
     private const int Home = 1;
     private static readonly IntVec3 Center = new(100, 0, 31);
     private static float drawnRadius;
+    private static Vector3 drawnCenter;
     private Harmony probe;
     private CompProjectileInterceptor shield;
     private int step, wait;
@@ -42,7 +43,11 @@ public sealed class ShieldViewScenario : Rwtf.Scenario
         probe = new Harmony("aasb.test.shield-view");
         probe.Patch(AccessTools.Method("AsAboveSoBelow.ABHighShieldDraw:DrawRadius"),
             postfix: new HarmonyMethod(typeof(ShieldViewScenario), nameof(Record)));
+        probe.Patch(AccessTools.Method("AsAboveSoBelow.ABHighShieldDraw:DrawPosition"),
+            postfix: new HarmonyMethod(typeof(ShieldViewScenario), nameof(RecordCenter)));
     }
+
+    private static void RecordCenter(Vector3 __result) => drawnCenter = __result;
 
     private static void Record(float __result) => drawnRadius = __result;
 
@@ -64,8 +69,9 @@ public sealed class ShieldViewScenario : Rwtf.Scenario
         float expected = Mathf.Sqrt(shield.Props.radius * shield.Props.radius - height * height);
         CrossLevelFireShow.Capture(c, "gravship-shield-from-floor-" + step, "shield",
             (Center + IntVec3.North * (step * Slot)).ToVector3Shifted());
-        c.Check("shield shows on floor " + step, shield.Active && Mathf.Abs(drawnRadius - expected) < 0.01f,
-            new { drawnRadius, expected });
+        c.Check("shield shows on floor " + step, shield.Active && Mathf.Abs(drawnRadius - expected) < 0.01f
+            && (drawnCenter - shield.parent.DrawPos - Vector3.forward * ((step - Home) * Slot)).Yto0().magnitude < 0.01f,
+            new { drawnRadius, expected, drawnCenter = drawnCenter.ToString("F2") });
         wait = 0;
         step++;
         return false;

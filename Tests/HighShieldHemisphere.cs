@@ -160,6 +160,13 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
         c.Check("gravship shield stops bullets on its own floor only", shield.CheckIntercept(bullet, edge + nudge, edge - nudge)
             && !shield.CheckIntercept(bullet, edge + nudge + floor, edge - nudge + floor)
             && !shield.CheckIntercept(bullet, edge + nudge - floor, edge - nudge - floor));
+        // The circle reaches into the next floors' rows on the map.
+        foreach (Vector3 way in new[] { Vector3.forward, Vector3.back })
+        {
+            Vector3 rim = At(Center, 1).ToVector3Shifted() + way * shield.Props.radius;
+            c.Check("gravship shield ignores a bullet beside it on the map but on floor " + rim.ToIntVec3().z / Slot,
+                rim.ToIntVec3().z / Slot != 1 && !shield.CheckIntercept(bullet, rim + way * 0.05f, rim - way * 0.05f));
+        }
         bullet.Destroy();
         shield.parent.Destroy();
     }

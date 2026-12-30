@@ -34,8 +34,6 @@ internal static class ABHighShield
     private static Geometry CheckGeometry(CompProjectileInterceptor shield, Projectile shell,
         ref Vector3 from, ref Vector3 to)
     {
-        if (!shell.def.projectile.flyOverhead || !shield.Props.interceptAirProjectiles)
-            return Geometry.Native;
         if (shell == descendingShell && shield == descendingShield)
             return Geometry.Hit;
 
@@ -44,6 +42,12 @@ internal static class ABHighShield
             return Geometry.Native;
 
         int shieldBand = bands.BandOf(shield.parent.Position);
+        // Floors lie close enough on the map for a shield's circle to reach the next one's rows.
+        if (!shell.def.projectile.flyOverhead)
+            return bands.BandOf(from.ToIntVec3()) == shieldBand ? Geometry.Native : Geometry.Miss;
+        if (!shield.Props.interceptAirProjectiles)
+            return Geometry.Native;
+
         IntVec3 start = from.ToIntVec3();
         IntVec3 end = to.ToIntVec3();
         int flightBand = bands.BandOf(start);

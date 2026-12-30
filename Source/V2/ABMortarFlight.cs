@@ -11,7 +11,6 @@ internal static class ABMortarFlight
     private sealed class Flight
     {
         internal int sourceBand = -1;
-        internal bool ascending;
         internal bool relayed;
     }
 
@@ -93,7 +92,6 @@ internal static class ABMortarFlight
         Translate(shell, (sourceBand - targetBand) * bands.Slot);
         Flight flight = flights.GetOrCreateValue(shell);
         flight.sourceBand = sourceBand;
-        flight.ascending = sourceBand < bands.bandCount - 1;
         Register(shell, flight, sourceBand);
     }
 
@@ -124,12 +122,11 @@ internal static class ABMortarFlight
 
             ABBandMap bands = ABBands.CompOf(__instance.Map);
             int band = bands.BandOf(__instance.Position);
-            if (flight.ascending)
+            int skyBand = bands.bandCount - 1;
+            if (band != skyBand)
             {
-                int skyBand = bands.bandCount - 1;
                 Translate(__instance, (skyBand - band) * bands.Slot);
                 band = skyBand;
-                flight.ascending = false;
             }
 
             if (!flight.relayed)
@@ -184,7 +181,7 @@ internal static class ABMortarFlight
     {
         private static bool Prefix(Projectile __instance)
         {
-            if (!TryGetFlight(__instance, out _))
+            if (Patch_VEF_ShieldField_ABAbsorb.Absorbing || !TryGetFlight(__instance, out _))
             {
                 return true;
             }
@@ -239,13 +236,11 @@ internal static class ABMortarFlight
                 {
                     Flight loaded = flights.GetOrCreateValue(__instance);
                     loaded.sourceBand = sourceBand;
-                    Scribe_Values.Look(ref loaded.ascending, "abMortarAscending", false);
                 }
             }
             else if (Scribe.mode == LoadSaveMode.Saving && TryGetFlight(__instance, out Flight flight))
             {
                 Scribe_Values.Look(ref flight.sourceBand, "abMortarSourceBand", -1);
-                Scribe_Values.Look(ref flight.ascending, "abMortarAscending", false);
             }
         }
     }

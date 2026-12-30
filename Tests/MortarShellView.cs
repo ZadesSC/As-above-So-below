@@ -73,7 +73,7 @@ public sealed class MortarShellViewScenario : Rwtf.Scenario
             if (fogged)
                 c.Map.fogGrid.Refog(Strip);
             CrossLevelFireShow.ViewLevel(c.Map, 0);
-            Find.CameraDriver.SetRootPosAndSize(new Vector3(60f, 0f, 14f), 14f);
+            Find.CameraDriver.SetRootPosAndSize(new Vector3(60f, 0f, AccessTools.TypeByName("CombatExtended.ProjectileCE") == null ? 26f : 38f), 26f);
         }
         if (wait++ < 20)
             return false;
@@ -118,6 +118,10 @@ public sealed class MortarShellViewScenario : Rwtf.Scenario
                 CrossLevelFireShow.Capture(c, "shell-over-" + name, "shell's ground cell", under.ToVector3Shifted());
                 c.Check(name + " column is as arranged", shell.Position.z / Slot == 3
                     && (under + IntVec3.North * Slot).GetTerrain(c.Map).defName == above && under.GetRoof(c.Map) == roof);
+                Vector3 seen = shell.DrawPos - Vector3.forward * (3 * Slot);
+                Vector3 onScreen = Find.Camera.WorldToViewportPoint(seen);
+                c.Check(name + " shell is in the camera's view", Rect.MinMaxRect(0f, 0f, 1f, 1f).Contains(onScreen),
+                    new { seen = seen.ToString("F1"), onScreen = onScreen.ToString("F2") });
                 CheckHum(c, name, heard);
             }
             return false;

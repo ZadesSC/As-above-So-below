@@ -220,6 +220,7 @@ public sealed class CeMortarFlightScenario : Rwtf.Scenario
                 SetLayer(c, 2, "AB_OpenAir", null);
                 return false;
             case 7:
+                CheckBullets(c);
                 CheckRoofedWallFuse(c);
                 return false;
             default:
@@ -343,6 +344,38 @@ public sealed class CeMortarFlightScenario : Rwtf.Scenario
             && Mathf.Abs(distance - shield.Props.radius) < 0.02f,
             new { contact = contact.ToString("F4"), distance, radius = shield.Props.radius, apex, visited });
         generator.Destroy();
+    }
+
+    private void CheckBullets(Context c)
+    {
+        ThingDef def = c.Def<ThingDef>("GravshipShieldGenerator");
+        IntVec3 center = At(GroundAim, 1);
+        foreach (IntVec3 cell in CellRect.CenteredOn(center, 2))
+            c.Map.terrainGrid.SetTerrain(cell, c.Def<TerrainDef>("Concrete"));
+        Thing generator = GenSpawn.Spawn(ThingMaker.MakeThing(def, def.MadeFromStuff ? GenStuff.DefaultStuffFor(def) : null), center, c.Map);
+        generator.SetFaction(Faction.OfMechanoids);
+        var shield = generator.TryGetComp<CompProjectileInterceptor>();
+        shield.currentHitPoints = shield.HitPointsMax;
+        shield.Activate();
+        // The shield's circle reaches into the next floors' rows on the map.
+        foreach (Vector3 way in new[] { Vector3.right, Vector3.forward, Vector3.back })
+        {
+            Vector3 rim = center.ToVector3ShiftedWithAltitude(1f) + way * shield.Props.radius;
+            int band = rim.ToIntVec3().z / Slot;
+            Thing bullet = GenSpawn.Spawn(c.Def<ThingDef>("Bullet_556x45mmNATO_FMJ"), (rim + way * 0.3f).ToIntVec3(), c.Map);
+            AccessTools.Field(Projectile, "launcher").SetValue(bullet, mortars[0]);
+            AccessTools.Field(Projectile, "LastPos").SetValue(bullet, rim + way * 0.3f);
+            Exact.SetValue(bullet, rim - way * 0.3f);
+            bool hit = (bool)AccessTools.Method(Projectile, "CheckIntercept", new[] { typeof(Thing), typeof(CompProjectileInterceptor), typeof(bool) })
+                .Invoke(bullet, new object[] { generator, shield, false });
+            c.Check($"gravship shield on floor 1 {(band == 1 ? "stops" : "ignores")} a CE bullet on floor {band}",
+                hit == (way == Vector3.right) && (band == 1) == (way == Vector3.right), new { rim = rim.ToString("F2"), hit });
+            if (bullet.Spawned)
+                bullet.Destroy();
+        }
+        generator.Destroy();
+        foreach (IntVec3 cell in CellRect.CenteredOn(center, 2))
+            c.Map.terrainGrid.SetTerrain(cell, c.Def<TerrainDef>("AB_OpenAir"));
     }
 
     private int CountRoofs(Context c, int band) => landing.Count(cell => At(cell, band).Roofed(c.Map));

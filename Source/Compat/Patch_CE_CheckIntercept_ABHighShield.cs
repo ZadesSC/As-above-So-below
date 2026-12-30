@@ -45,12 +45,15 @@ internal static class Patch_CE_CheckIntercept_ABHighShield
 
     /// <summary>The shield's center in the coordinates of the shell's floor. CE already treats a
     /// shield that stops shells as a sphere.</summary>
-    private static Vector3 OnShellFloor(Vector3 center, Thing shell, Thing shield)
+    internal static Vector3 OnShellFloor(Vector3 center, Thing shell, Thing shield)
     {
-        if (!ABCEFlight.IsPhysicalMortar(shell))
+        bool overhead = shell.def.projectile.flyOverhead;
+        if (overhead && !ABCEFlight.IsPhysicalMortar(shell) || ABBands.CompOf(shell.Map) is not { Banded: true } bands)
             return center;
-        ABBandMap bands = ABBands.CompOf(shell.Map);
         int floors = bands.BandOf(shield.Position) - bands.BandOf(shell.Position);
+        // A bullet meets shields on its own floor only. Off the map, the shield is out of its reach.
+        if (!overhead)
+            return floors == 0 ? center : new Vector3(-10000f, center.y, -10000f);
         return center + new Vector3(0f, floors * ABShaft.StoreyHeight, -floors * bands.Slot);
     }
 }
