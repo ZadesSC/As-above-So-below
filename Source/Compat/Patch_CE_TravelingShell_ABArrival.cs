@@ -36,7 +36,7 @@ internal static class Patch_CE_TravelingShell_ABArrival
     private static void Finalizer() => arrivingSlot = 0;
 
     /// <summary>CE measures the shell's start against the bounds of the map. This gives it the bounds
-    /// of the target's floor.</summary>
+    /// of the target's floor. Instant shots keep the map's bounds.</summary>
     [HarmonyPatch]
     private static class StartBounds
     {
@@ -48,30 +48,33 @@ internal static class Patch_CE_TravelingShell_ABArrival
 
         private static bool Prepare() => TargetMethod() != null;
 
-        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, MethodBase original)
         {
+            MethodInfo instant = AccessTools.PropertyGetter(original.DeclaringType, "IsInstant");
             MethodInfo intersect = AccessTools.Method(typeof(Bounds), nameof(Bounds.IntersectRay),
                 new[] { typeof(Ray), typeof(float).MakeByRefType() });
             bool found = false;
             foreach (CodeInstruction code in instructions)
             {
-                if (!code.Calls(intersect))
+                if (instant == null || !code.Calls(intersect))
                 {
                     yield return code;
                     continue;
                 }
                 found = true;
                 yield return new CodeInstruction(OpCodes.Ldarg_1).MoveLabelsFrom(code).MoveBlocksFrom(code);
+                yield return new CodeInstruction(OpCodes.Ldarg_0);
+                yield return new CodeInstruction(OpCodes.Call, instant);
                 yield return CodeInstruction.Call(typeof(StartBounds), nameof(IntersectFloor));
             }
             if (!found)
                 Log.Warning(ABLog.Tag + " CE arriving shell could not locate the map bounds.");
         }
 
-        private static bool IntersectFloor(ref Bounds bounds, Ray ray, out float distance, WorldObject target)
+        private static bool IntersectFloor(ref Bounds bounds, Ray ray, out float distance, WorldObject target, bool instant)
         {
             IntVec3 cell = ray.origin.ToIntVec3();
-            if (ABCombatV2.Enabled && ABBands.CompOf(((MapParent)target).Map) is { Banded: true } bands && !bands.InGutter(cell))
+            if (!instant && ABCombatV2.Enabled && ABBands.CompOf(((MapParent)target).Map) is { Banded: true } bands && !bands.InGutter(cell))
             {
                 float width = bounds.size.x;
                 bounds = new Bounds(new Vector3(width / 2f, 0f, bands.BandOf(cell) * bands.Slot + bands.bandHeight / 2f),

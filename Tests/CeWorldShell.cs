@@ -72,6 +72,8 @@ public sealed class CeWorldShellScenario : Rwtf.Scenario
             foreach (string side in Sides)
             {
                 Lands(c, side, band, pawn, band);
+                // These rows are past the end of the launcher's smaller map.
+                Lands(c, side, band, launcher, band);
                 Lands(c, side, Ground, pawn, band);
             }
             SetFloor(c, band, "AB_OpenAir");
@@ -117,14 +119,13 @@ public sealed class CeWorldShellScenario : Rwtf.Scenario
         _ => new Vector3(0.1f, 5f, 1f)
     }).normalized;
 
-    /// <summary>Where CE starts the shell on a map the size of one floor.</summary>
+    /// <summary>CE's own calculation, on a map the size of one floor.</summary>
     private static IntVec3 Start(IntVec3 target, string side)
     {
-        Vector3 way = Way(side);
-        float reach = Mathf.Min(way.x > 0f ? (128 - target.x) / way.x : way.x < 0f ? -target.x / way.x : float.MaxValue,
-            way.y > 0f ? 64f / way.y : float.MaxValue,
-            way.z > 0f ? (Slot - 2 - target.z % Slot) / way.z : way.z < 0f ? -(target.z % Slot) / way.z : float.MaxValue);
-        return (target.ToVector3() + way * (reach * 0.75f)).ToIntVec3();
+        var size = new Vector3(128f, 128f, Slot - 2);
+        var ray = new Ray(new Vector3(target.x, 0f, target.z % Slot), -1f * (-Way(side) * 100f).normalized);
+        new Bounds((size / 2f).Yto0(), size).IntersectRay(ray, out float distance);
+        return ray.GetPoint(distance * 0.75f).ToIntVec3();
     }
 
     private static bool TileCenter(PlanetTile __0, ref Vector3 __result)
@@ -188,7 +189,7 @@ public sealed class CeWorldShellScenario : Rwtf.Scenario
         Fly(shell, 2000);
         var blast = c.Map.listerThings.AllThings.Except(blasts).FirstOrDefault(t => t is Explosion && t.Position.DistanceTo(shell.Position) < 3f);
         c.Check($"a shell from the {side} aimed at floor {aimBand} row {target.z % Slot} starts where it would without floors",
-            Mathf.Abs(start.x - expected.x) <= 1 && Mathf.Abs(start.z % Slot - expected.z % Slot) <= 1, new { start = start.ToString(), expected = expected.ToString() });
+            start.x == expected.x && start.z % Slot == expected.z, new { start = start.ToString(), expected = expected.ToString() });
         c.Check($"a shell from the {side} by {(launcher is Pawn ? "a world pawn" : "a mortar")} aimed at floor {aimBand} row {target.z % Slot} explodes on floor {landBand}",
             !shell.Spawned && blast != null && shell.Position.z / Slot == landBand && shell.Position.DistanceTo(landing) < 4f,
             new { start = start.ToString(), last = shell.Position.ToString(), blast = blast?.Position.ToString() });
