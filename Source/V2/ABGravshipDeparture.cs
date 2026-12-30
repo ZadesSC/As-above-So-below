@@ -97,6 +97,92 @@ internal sealed class ABGravshipDeparture
         public void Dispose() => current = previous;
     }
 
+    internal static bool Active => current != null;
+
+    /// <summary>Launches to a destination that was chosen before the ritual, so for the whole ship.
+    /// The decks that remain need the console, the fuel and the range to get there.</summary>
+    internal static void Launch(CompPilotConsole console, PlanetTile tile, Action launch)
+    {
+        if (current is not { } departure)
+        {
+            launch();
+            return;
+        }
+        departure.console = console;
+        if (departure.obstacles.Count == 0)
+        {
+            if (departure.Viable()) departure.Commit(launch);
+            return;
+        }
+        // Odyssey keeps the last trip's cost, here the whole ship's, and charges that. The decks that
+        // remain can have fewer fuel optimizers.
+        costOrigin() = PlanetTile.Invalid;
+        try
+        {
+            if (departure.Viable() && departure.CanReach(tile)) departure.Commit(launch);
+        }
+        finally { costOrigin() = PlanetTile.Invalid; }
+    }
+
+    /// <summary>Limits a launch that has no confirmation to the decks that can leave.
+    /// Null when nothing is in the way.</summary>
+    internal static IDisposable Unconfirmed(CompPilotConsole console, bool leaving)
+    {
+        var engine = console?.engine;
+        if (engine == null || ABBands.CompOf(engine.Map)?.Banded != true) return null;
+        var departure = new ABGravshipDeparture(engine) { console = console };
+        return departure.obstacles.Count == 0 ? null : new Direct(departure, leaving);
+    }
+
+    private sealed class Direct : IDisposable
+    {
+        private readonly Building_GravEngine engine;
+        private readonly bool leaving;
+        private readonly Scope scope;
+
+        public Direct(ABGravshipDeparture departure, bool leaving)
+        {
+            engine = departure.engine;
+            this.leaving = leaving;
+            scope = new Scope(departure);
+            costOrigin() = PlanetTile.Invalid;
+            if (!leaving) return;
+            InCapture.Remove(engine);
+            InCapture.Add(engine, departure.remaining);
+        }
+
+        public void Dispose()
+        {
+            scope.Dispose();
+            costOrigin() = PlanetTile.Invalid;
+            // Nothing took off.
+            if (leaving && !WorldComponent_GravshipController.CutsceneInProgress) InCapture.Remove(engine);
+        }
+    }
+
+    private static readonly AccessTools.FieldRef<PlanetTile> costOrigin =
+        AccessTools.StaticFieldRefAccess<PlanetTile>(AccessTools.Field(typeof(GravshipUtility), "cachedOrigin"));
+
+    // The same limits and messages as the native destination picker.
+    private bool CanReach(PlanetTile tile)
+    {
+        // A gravlift takes any ship that can use its console to orbit, at a fixed price.
+        if (VGEGravship.UsesGravlift(trip)) return true;
+        string reason = null;
+        if (!GravshipUtility.TryGetPathFuelCost(engine.Map.Tile, tile, out float cost, out int distance, 10f, engine.FuelUseageFactor)
+            && !DebugSettings.ignoreGravshipRange)
+            reason = "CannotLaunchDestination".Translate();
+        else if (!engine.HasSignalJammer && Find.WorldObjects.TryGetWorldObjectAt<MapParent>(tile, out var target) && target.RequiresSignalJammerToReach)
+            reason = "TransportPodDestinationRequiresSignalJammer".Translate();
+        else if (cost > engine.TotalFuel && !DebugSettings.ignoreGravshipRange)
+            reason = "CannotLaunchNotEnoughFuel".Translate().CapitalizeFirst();
+        else if (distance > Traverse.Create(console).Method("GetMaxLaunchDistance", tile.Layer).GetValue<int>() && !DebugSettings.ignoreGravshipRange)
+            reason = "TransportPodDestinationBeyondMaximumRange".Translate();
+        if (reason == null) return true;
+        Messages.Message(reason, MessageTypeDefOf.RejectInput, false);
+        return false;
+    }
+
     private Action Wrap(Action action) => () =>
     {
         using var scope = new Scope(this);
@@ -122,7 +208,9 @@ internal sealed class ABGravshipDeparture
     {
         private static void Postfix(Building_GravEngine __instance, ref AcceptanceReport __result)
         {
-            if (__result.Accepted && !OnSurface(__instance))
+            if (current?.engine == __instance && current.obstacles.Count != 0 && !__instance.OnValidSubstructure(__instance))
+                __result = "CannotLaunchNoEngine".Translate().CapitalizeFirst();
+            else if (__result.Accepted && !OnSurface(__instance))
                 __result = "AB_GravshipEngineLevel".Translate();
         }
     }
@@ -168,7 +256,7 @@ internal sealed class ABGravshipDeparture
     {
         private static bool Prefix(CompPilotConsole __instance, bool launching)
         {
-            if (!launching || !Banded(__instance.engine)) return true;
+            if (!launching || VGEGravship.ChoosingBeforeRitual || !Banded(__instance.engine)) return true;
             if (current != null)
             {
                 current.console = __instance;

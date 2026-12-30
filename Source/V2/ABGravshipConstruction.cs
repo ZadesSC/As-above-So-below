@@ -45,7 +45,8 @@ internal static class ABGravshipFootprint
         int source = bands.LevelOf(center);
         if (target < 0 || source < 0 || Math.Abs(target - source) > 2) return false;
         if (source == target) return true;
-        if (maker is Building_GravEngine ? source != 0 : maker.def != ThingDefOf.GravFieldExtender) return false;
+        if (maker is Building_GravEngine ? source != 0 : maker.def != ThingDefOf.GravFieldExtender
+            && !VGEGravship.ExtendsField(maker.def)) return false;
         center = bands.Translate(center, band);
         return true;
     }
