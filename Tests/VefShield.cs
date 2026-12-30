@@ -175,6 +175,8 @@ public sealed class VefShieldScenario : Rwtf.Scenario
     private static void Bullets(Context c)
     {
         Thing gun = MortarFlightScenario.SpawnStructure(c, "Column", new IntVec3(96, 0, 14));
+        // The shield switches itself off when it sees no hostile fire.
+        gun.SetFaction(Faction.OfPlayer);
         foreach (Vector3 way in new[] { Vector3.right, Vector3.forward, Vector3.back })
         {
             // From these rows the circle just reaches the next floor's rows on the map.
