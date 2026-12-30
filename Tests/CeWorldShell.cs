@@ -49,8 +49,7 @@ public sealed class CeWorldShellScenario : Rwtf.Scenario
 
         int tile = Enumerable.Range(0, Find.WorldGrid.TilesCount).First(i => Find.WorldGrid[i].PrimaryBiome == c.Map.Biome
             && !Find.WorldObjects.AnyMapParentAt(i));
-        // CE looks up the shell's cell on the launcher's map, and throws when that map is smaller.
-        Map from = GetOrGenerateMapUtility.GetOrGenerateMap(tile, new IntVec3(128, 1, 128), WorldObjectDefOf.Camp);
+        Map from = GetOrGenerateMapUtility.GetOrGenerateMap(tile, new IntVec3(75, 1, 75), WorldObjectDefOf.Camp);
         ThingDef def = c.Def<ThingDef>("Turret_Mortar");
         var launcher = ThingMaker.MakeThing(def, GenStuff.DefaultStuffFor(def));
         launcher.SetFaction(Enemy);
@@ -117,8 +116,22 @@ public sealed class CeWorldShellScenario : Rwtf.Scenario
         AccessTools.Field(type, "shellDef").SetValue(traveller, c.Def<ThingDef>("Bullet_81mmMortarShell_HE"));
         AccessTools.Field(type, "launcher").SetValue(traveller, launcher);
         var before = CrossLevelFireShow.Projectiles(c.Map);
-        AccessTools.Method(type, "LaunchProjectile").Invoke(traveller, new object[] { source, new LocalTargetInfo(target), c.Map });
-        return CrossLevelFireShow.Projectiles(c.Map).Except(before).Single();
+        try
+        {
+            AccessTools.Method(type, "LaunchProjectile").Invoke(traveller, new object[] { source, new LocalTargetInfo(target), c.Map });
+        }
+        catch (System.Reflection.TargetInvocationException e)
+        {
+            // CE looks up the shell's cell on the launcher's map, which is smaller here.
+            c.Check("CE launches the shell arriving from the " + side, false, new { error = e.InnerException.GetType().Name });
+            foreach (Thing failed in CrossLevelFireShow.Projectiles(c.Map).Except(before).ToArray())
+                failed.Destroy();
+            return null;
+        }
+        Thing shell = CrossLevelFireShow.Projectiles(c.Map).Except(before).Single();
+        // CE throws fragments over later frames and can fail there. They aren't tested here.
+        ((ThingWithComps)shell).AllComps.RemoveAll(comp => comp.GetType().FullName == "CombatExtended.CompFragments");
+        return shell;
     }
 
     private static void Fly(Thing shell, int ticks)
@@ -134,6 +147,8 @@ public sealed class CeWorldShellScenario : Rwtf.Scenario
         IntVec3 landing = At(landBand) + IntVec3.North * north;
         var blasts = c.Map.listerThings.AllThings.Where(t => t is Explosion).ToArray();
         Thing shell = Arrive(c, side, target, launcher);
+        if (shell == null)
+            return;
         IntVec3 start = shell.Position;
         Fly(shell, 2000);
         var blast = c.Map.listerThings.AllThings.Except(blasts).FirstOrDefault(t => t is Explosion && t.Position.DistanceTo(shell.Position) < 3f);
@@ -197,8 +212,10 @@ public sealed class CeWorldShellScenario : Rwtf.Scenario
         c.Check("the shell in flight is reloaded", loaded != null && loaded != airborne);
         if (loaded == null)
             return;
+        var blasts = c.Map.listerThings.AllThings.Where(t => t is Explosion).ToArray();
         Fly(loaded, 2000);
-        c.Check("the reloaded shell from the north lands on its target", !loaded.Spawned
+        c.Check("the reloaded shell from the north explodes on its target", !loaded.Spawned
+            && c.Map.listerThings.AllThings.Except(blasts).Any(t => t is Explosion && t.Position.DistanceTo(loaded.Position) < 3f)
             && loaded.Position.DistanceTo(At(Ground)) < 4f, new { last = loaded.Position.ToString() });
     }
 }
