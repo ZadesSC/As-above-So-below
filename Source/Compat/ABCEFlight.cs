@@ -424,6 +424,26 @@ namespace AsAboveSoBelow
                 && mCheckForCollisionBetween != null;
         }
 
+        /// <summary>Moves a shell that has just arrived on its target's floor up to the top floor, to
+        /// fly from there as a local mortar shell does. One that arrives too low to clear the top
+        /// floor keeps CE's own flight.</summary>
+        internal static void BeginArrival(Thing shell)
+        {
+            if (!Armed || !MortarSweepPatched || !MortarRoofPatched || !shell.Spawned || !shell.def.projectile.flyOverhead)
+                return;
+
+            Map map = shell.Map;
+            ABBandMap bands = ABBands.CompOf(map);
+            int aimBand = bands.BandOf(shell.Position);
+            int above = bands.bandCount - 1 - aimBand;
+            if (ReadExact(shell).y <= above * ABShaft.StoreyHeight)
+                return;
+
+            MarkMortar(shell, aimBand);
+            for (int i = 0; i < above; i++)
+                Shift(shell, map, bands, 1, shell.Position, ReadExact(shell), sweepRemainder: false);
+        }
+
         // Called at CE's normal sweep seam, after movement and before it commits the tick endpoint.
         // Sweep to each plane first, then hand the remaining segment back to CE in the next band.
         internal static bool CrossMortarPlanes(Thing shell, ref Vector3 end)
