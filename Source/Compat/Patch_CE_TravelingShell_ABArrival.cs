@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
+using RimWorld.Planet;
 using UnityEngine;
 using Verse;
 
@@ -25,23 +27,59 @@ internal static class Patch_CE_TravelingShell_ABArrival
 
     private static bool Prepare() => TargetMethod() != null;
 
-    private static void Prefix(ref IntVec3 __0, LocalTargetInfo __1, Map __2)
+    private static void Prefix(LocalTargetInfo __1, Map __2)
     {
-        IntVec3 target = __1.Cell;
-        if (!ABCombatV2.Enabled || ABBands.CompOf(__2) is not { Banded: true } bands || bands.InGutter(target))
-            return;
-
-        arrivingSlot = bands.Slot;
-        int south = bands.BandOf(target) * bands.Slot;
-        float mapEdge = __0.z + (__0.z - target.z) / 3f;
-        float floorEdge = Mathf.Clamp(mapEdge, south, south + bands.bandHeight);
-        if (floorEdge == mapEdge)
-            return;
-        float scale = (floorEdge - target.z) / (mapEdge - target.z);
-        __0 = (target.ToVector3() + (__0 - target).ToVector3() * scale).ToIntVec3();
+        if (ABCombatV2.Enabled && ABBands.CompOf(__2) is { Banded: true } bands && !bands.InGutter(__1.Cell))
+            arrivingSlot = bands.Slot;
     }
 
     private static void Finalizer() => arrivingSlot = 0;
+
+    /// <summary>CE measures the shell's start against the bounds of the map. This gives it the bounds
+    /// of the target's floor.</summary>
+    [HarmonyPatch]
+    private static class StartBounds
+    {
+        private static MethodBase TargetMethod()
+        {
+            Type shell = AccessTools.TypeByName("CombatExtended.TravelingShell");
+            return shell == null ? null : AccessTools.DeclaredMethod(shell, "TryShell", new[] { typeof(WorldObject) });
+        }
+
+        private static bool Prepare() => TargetMethod() != null;
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            MethodInfo intersect = AccessTools.Method(typeof(Bounds), nameof(Bounds.IntersectRay),
+                new[] { typeof(Ray), typeof(float).MakeByRefType() });
+            bool found = false;
+            foreach (CodeInstruction code in instructions)
+            {
+                if (!code.Calls(intersect))
+                {
+                    yield return code;
+                    continue;
+                }
+                found = true;
+                yield return new CodeInstruction(OpCodes.Ldarg_1).MoveLabelsFrom(code).MoveBlocksFrom(code);
+                yield return CodeInstruction.Call(typeof(StartBounds), nameof(IntersectFloor));
+            }
+            if (!found)
+                Log.Warning(ABLog.Tag + " CE arriving shell could not locate the map bounds.");
+        }
+
+        private static bool IntersectFloor(ref Bounds bounds, Ray ray, out float distance, WorldObject target)
+        {
+            IntVec3 cell = ray.origin.ToIntVec3();
+            if (ABCombatV2.Enabled && ABBands.CompOf(((MapParent)target).Map) is { Banded: true } bands && !bands.InGutter(cell))
+            {
+                float width = bounds.size.x;
+                bounds = new Bounds(new Vector3(width / 2f, 0f, bands.BandOf(cell) * bands.Slot + bands.bandHeight / 2f),
+                    new Vector3(width, Mathf.Max(width, bands.bandHeight), bands.bandHeight));
+            }
+            return bounds.IntersectRay(ray, out distance);
+        }
+    }
 
     [HarmonyPatch]
     private static class Launched

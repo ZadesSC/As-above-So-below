@@ -13,7 +13,10 @@ public sealed class CeWorldShellScenario : Rwtf.Scenario
     private const int Ground = 1;
     private const int Top = 3;
     private static readonly IntVec3 Aim = new(64, 0, 14);
-    private static readonly string[] Sides = { "north", "east", "south", "west" };
+    private static readonly string[] Sides = { "north", "east", "south", "west", "northeast", "shallow west-southwest", "steep north" };
+    // CE reads the direction from the centers of the two world tiles.
+    private static Vector3 arrivalSide;
+    private static PlanetTile sourceTile;
     private bool fired;
     private Thing airborne;
     private string airborneId;
@@ -103,22 +106,52 @@ public sealed class CeWorldShellScenario : Rwtf.Scenario
             c.Map.terrainGrid.SetTerrain(cell, c.Def<TerrainDef>(terrain));
     }
 
-    /// <summary>Launches a shell as CE does on arrival: three quarters of the way to the map's edge.</summary>
+    private static Vector3 Way(string side) => (side switch
+    {
+        "north" => Vector3.forward,
+        "east" => Vector3.right,
+        "south" => Vector3.back,
+        "west" => Vector3.left,
+        "northeast" => new Vector3(1f, 0f, 1f),
+        "shallow west-southwest" => new Vector3(-1f, 0f, -0.06f),
+        _ => new Vector3(0.1f, 5f, 1f)
+    }).normalized;
+
+    /// <summary>Where CE starts the shell on a map the size of one floor.</summary>
+    private static IntVec3 Start(IntVec3 target, string side)
+    {
+        Vector3 way = Way(side);
+        float reach = Mathf.Min(way.x > 0f ? (128 - target.x) / way.x : way.x < 0f ? -target.x / way.x : float.MaxValue,
+            way.y > 0f ? 64f / way.y : float.MaxValue,
+            way.z > 0f ? (Slot - 2 - target.z % Slot) / way.z : way.z < 0f ? -(target.z % Slot) / way.z : float.MaxValue);
+        return (target.ToVector3() + way * (reach * 0.75f)).ToIntVec3();
+    }
+
+    private static bool TileCenter(PlanetTile __0, ref Vector3 __result)
+    {
+        __result = __0 == sourceTile ? arrivalSide * 100f : Vector3.zero;
+        return false;
+    }
+
+    /// <summary>Lets a traveling shell arrive at the map from the given side.</summary>
     private static Thing Arrive(Context c, string side, IntVec3 target, Thing launcher)
     {
-        IntVec3 source = target;
-        if (side == "north") source.z += (c.Map.Size.z - target.z) * 3 / 4;
-        if (side == "south") source.z -= target.z * 3 / 4;
-        if (side == "east") source.x += (c.Map.Size.x - target.x) * 3 / 4;
-        if (side == "west") source.x -= target.x * 3 / 4;
         WorldObject traveller = WorldObjectMaker.MakeWorldObject(c.Def<WorldObjectDef>("TravelingShell"));
         var type = traveller.GetType();
         AccessTools.Field(type, "shellDef").SetValue(traveller, c.Def<ThingDef>("Bullet_81mmMortarShell_HE"));
         AccessTools.Field(type, "launcher").SetValue(traveller, launcher);
+        sourceTile = Enumerable.Range(0, Find.WorldGrid.TilesCount).First(i => i != c.Map.Tile.tileId);
+        AccessTools.Field(type, "globalSource").SetValue(traveller, new GlobalTargetInfo(sourceTile));
+        AccessTools.Field(type, "globalTarget").SetValue(traveller, new GlobalTargetInfo(target, c.Map));
+        // CE starts the shell on the side facing away from its source tile.
+        arrivalSide = -Way(side);
+        var centers = new Harmony("aasb.test.ce-world-shell");
+        centers.Patch(AccessTools.Method(typeof(WorldGrid), nameof(WorldGrid.GetTileCenter), new[] { typeof(PlanetTile) }),
+            prefix: new HarmonyMethod(typeof(CeWorldShellScenario), nameof(TileCenter)));
         var before = CrossLevelFireShow.Projectiles(c.Map);
         try
         {
-            AccessTools.Method(type, "LaunchProjectile").Invoke(traveller, new object[] { source, new LocalTargetInfo(target), c.Map });
+            AccessTools.Method(type, "TryShell").Invoke(traveller, new object[] { c.Map.Parent });
         }
         catch (System.Reflection.TargetInvocationException e)
         {
@@ -128,6 +161,7 @@ public sealed class CeWorldShellScenario : Rwtf.Scenario
                 failed.Destroy();
             return null;
         }
+        finally { centers.UnpatchAll(centers.Id); }
         Thing shell = CrossLevelFireShow.Projectiles(c.Map).Except(before).Single();
         // CE throws fragments over later frames and can fail there. They aren't tested here.
         ((ThingWithComps)shell).AllComps.RemoveAll(comp => comp.GetType().FullName == "CombatExtended.CompFragments");
@@ -150,8 +184,11 @@ public sealed class CeWorldShellScenario : Rwtf.Scenario
         if (shell == null)
             return;
         IntVec3 start = shell.Position;
+        IntVec3 expected = Start(target, side);
         Fly(shell, 2000);
         var blast = c.Map.listerThings.AllThings.Except(blasts).FirstOrDefault(t => t is Explosion && t.Position.DistanceTo(shell.Position) < 3f);
+        c.Check($"a shell from the {side} aimed at floor {aimBand} row {target.z % Slot} starts where it would without floors",
+            Mathf.Abs(start.x - expected.x) <= 1 && Mathf.Abs(start.z % Slot - expected.z % Slot) <= 1, new { start = start.ToString(), expected = expected.ToString() });
         c.Check($"a shell from the {side} by {(launcher is Pawn ? "a world pawn" : "a mortar")} aimed at floor {aimBand} row {target.z % Slot} explodes on floor {landBand}",
             !shell.Spawned && blast != null && shell.Position.z / Slot == landBand && shell.Position.DistanceTo(landing) < 4f,
             new { start = start.ToString(), last = shell.Position.ToString(), blast = blast?.Position.ToString() });
