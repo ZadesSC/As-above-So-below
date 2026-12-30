@@ -9,6 +9,7 @@ using Verse;
 
 namespace AsAboveSoBelow;
 
+/// <summary>Shields that stop mortar shells are spheres, reaching the floors above and below.</summary>
 internal static class ABHighShield
 {
     private enum Geometry { Native, Miss, Hit }
@@ -30,42 +31,23 @@ internal static class ABHighShield
     internal static float SectionRadius(float radius, int floors) =>
         Mathf.Sqrt(Mathf.Max(0f, SectionRadiusSquared(radius, floors)));
 
-    internal static bool IsHigh(Thing thing) => thing.def == ThingDefOf.ShieldGeneratorMortar;
-
     private static Geometry CheckGeometry(CompProjectileInterceptor shield, Projectile shell,
         ref Vector3 from, ref Vector3 to)
     {
-        if (!shell.def.projectile.flyOverhead)
+        if (!shell.def.projectile.flyOverhead || !shield.Props.interceptAirProjectiles)
             return Geometry.Native;
         if (shell == descendingShell && shield == descendingShield)
             return Geometry.Hit;
 
-        bool high = IsHigh(shield.parent);
-        int target = -1;
-        if (!high && !ABMortarFlight.TryGetTargetBand(shell, out target))
-            return Geometry.Native;
-
-        Map map = shell.Map;
-        ABBandMap bands = ABBands.CompOf(map);
+        ABBandMap bands = ABBands.CompOf(shell.Map);
         if (bands?.Banded != true)
             return Geometry.Native;
 
         int shieldBand = bands.BandOf(shield.parent.Position);
-        if (!high)
-        {
-            if (shieldBand != target)
-                return Geometry.Miss;
-            float offset = (shieldBand - (bands.bandCount - 1)) * bands.Slot;
-            from.z += offset;
-            to.z += offset;
-            return Geometry.Native;
-        }
-
         IntVec3 start = from.ToIntVec3();
         IntVec3 end = to.ToIntVec3();
         int flightBand = bands.BandOf(start);
-        if (flightBand != bands.BandOf(end) || bands.InGutter(start) || bands.InGutter(end)
-            || flightBand < shieldBand)
+        if (flightBand != bands.BandOf(end) || bands.InGutter(start) || bands.InGutter(end))
             return Geometry.Miss;
         if (flightBand == shieldBand)
             return Geometry.Native;
@@ -109,12 +91,13 @@ internal static class ABHighShield
         for (int i = 0; i < interceptors.Count; i++)
         {
             Thing thing = interceptors[i];
-            if (!IsHigh(thing))
-                continue;
+            // A shell dropping to a floor below the shield has already met its upper half.
             int floors = band - bands.BandOf(thing.Position);
             if (floors <= 0)
                 continue;
             var shield = thing.TryGetComp<CompProjectileInterceptor>();
+            if (!shield.Props.interceptAirProjectiles)
+                continue;
             float lowerRadiusSquared = SectionRadiusSquared(shield.Props.radius, floors - 1);
             if (lowerRadiusSquared < 0f)
                 continue;
@@ -153,22 +136,6 @@ internal static class ABHighShield
     [HarmonyPatch(typeof(CompProjectileInterceptor), nameof(CompProjectileInterceptor.CheckIntercept))]
     private static class UseNativeIntercept
     {
-        // Vanilla impacts an intercepted shell in the cell it held before this step.
-        // Other air shields stop it in that cell on their own floor.
-        private static void Postfix(CompProjectileInterceptor __instance, Projectile projectile, bool __result)
-        {
-            if (!__result || IsHigh(__instance.parent) || !ABMortarFlight.IsInFlight(projectile))
-                return;
-            ABBandMap bands = ABBands.CompOf(projectile.Map);
-            int floors = bands.BandOf(__instance.parent.Position) - bands.BandOf(projectile.Position);
-            if (floors != 0)
-            {
-                IntVec3 cell = projectile.Position;
-                ABMortarFlight.Translate(projectile, floors * bands.Slot);
-                projectile.Position = cell + IntVec3.North * (floors * bands.Slot);
-            }
-        }
-
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, ILGenerator il)
         {
             var code = instructions.ToList();

@@ -11,7 +11,6 @@ internal static class ABMortarFlight
     private sealed class Flight
     {
         internal int sourceBand = -1;
-        internal int targetBand = -1;
         internal bool ascending;
         internal bool relayed;
     }
@@ -94,7 +93,6 @@ internal static class ABMortarFlight
         Translate(shell, (sourceBand - targetBand) * bands.Slot);
         Flight flight = flights.GetOrCreateValue(shell);
         flight.sourceBand = sourceBand;
-        flight.targetBand = targetBand;
         flight.ascending = sourceBand < bands.bandCount - 1;
         Register(shell, flight, sourceBand);
     }
@@ -151,15 +149,6 @@ internal static class ABMortarFlight
             }
             return true;
         }
-    }
-
-    internal static bool TryGetTargetBand(Projectile shell, out int target)
-    {
-        target = -1;
-        if (!TryGetFlight(shell, out Flight flight))
-            return false;
-        target = flight.targetBand;
-        return true;
     }
 
     internal static bool StopsOnFloor(Map map, ABBandMap bands, IntVec3 cell, int band)
@@ -250,14 +239,12 @@ internal static class ABMortarFlight
                 {
                     Flight loaded = flights.GetOrCreateValue(__instance);
                     loaded.sourceBand = sourceBand;
-                    Scribe_Values.Look(ref loaded.targetBand, "abMortarTargetBand", -1);
                     Scribe_Values.Look(ref loaded.ascending, "abMortarAscending", false);
                 }
             }
             else if (Scribe.mode == LoadSaveMode.Saving && TryGetFlight(__instance, out Flight flight))
             {
                 Scribe_Values.Look(ref flight.sourceBand, "abMortarSourceBand", -1);
-                Scribe_Values.Look(ref flight.targetBand, "abMortarTargetBand", -1);
                 Scribe_Values.Look(ref flight.ascending, "abMortarAscending", false);
             }
         }

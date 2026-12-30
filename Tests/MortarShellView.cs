@@ -7,7 +7,7 @@ using UnityEngine;
 using Verse;
 using Verse.Sound;
 
-// Build with MortarFlight.cs and CrossLevelFireShow.cs. Run with --rendered.
+// Build with MortarFlight.cs, MortarTargeting.cs and CrossLevelFireShow.cs. Run with --rendered, with and without Combat Extended.
 public sealed class MortarShellViewScenario : Rwtf.Scenario
 {
     private const int Slot = 32;
@@ -16,7 +16,6 @@ public sealed class MortarShellViewScenario : Rwtf.Scenario
     private static readonly CellRect Strip = new(40, 3, 40, 18);
     private static readonly System.Reflection.FieldInfo Draws =
         AccessTools.Field(AccessTools.TypeByName("AsAboveSoBelow.ABCombatRelay"), "relayDraws");
-    private static readonly System.Reflection.FieldInfo Hum = AccessTools.Field(typeof(Projectile), "ambientSustainer");
     private static readonly System.Reflection.FieldInfo HumRoot = AccessTools.Field(typeof(Sustainer), "worldRootObject");
 
     private static readonly (string name, string above, RoofDef roof, bool fogged, bool shown, bool heard)[] Covers =
@@ -28,8 +27,8 @@ public sealed class MortarShellViewScenario : Rwtf.Scenario
         ("built-floor", "Concrete", RoofDefOf.RoofConstructed, false, false, false),
     };
 
-    private Building_TurretGun mortar;
-    private Projectile shell;
+    private Building_Turret mortar;
+    private Thing shell;
     private int cover, wait, drawsBefore, frames;
     private bool captured;
 
@@ -53,10 +52,6 @@ public sealed class MortarShellViewScenario : Rwtf.Scenario
                 c.Map.fogGrid.Unfog(here);
             }
         }
-        var def = c.Def<ThingDef>("Turret_Mortar");
-        mortar = (Building_TurretGun)GenSpawn.Spawn(
-            ThingMaker.MakeThing(def, def.MadeFromStuff ? GenStuff.DefaultStuffFor(def) : null), Source, c.Map, Rot4.North);
-        mortar.SetFaction(Faction.OfPlayer);
         CrossLevelFireShow.Daylight(true);
     }
 
@@ -84,14 +79,24 @@ public sealed class MortarShellViewScenario : Rwtf.Scenario
             return false;
         if (shell == null)
         {
-            mortar.gun.TryGetComp<CompChangeableProjectile>().LoadShell(c.Def<ThingDef>("Shell_HighExplosive"), 1);
+            // A CE mortar that has fired has an empty magazine.
+            mortar?.Destroy();
+            var def = c.Def<ThingDef>("Turret_Mortar");
+            mortar = (Building_Turret)GenSpawn.Spawn(
+                ThingMaker.MakeThing(def, def.MadeFromStuff ? GenStuff.DefaultStuffFor(def) : null), Source, c.Map, Rot4.North);
+            mortar.SetFaction(Faction.OfPlayer);
+            MortarTargetingScenario.Load(c, mortar);
             var before = CrossLevelFireShow.Projectiles(c.Map);
             bool fired;
             Rand.PushState(412);
             try { fired = CrossLevelFireShow.CastShot(mortar.AttackVerb, Aim); }
             finally { Rand.PopState(); }
-            shell = CrossLevelFireShow.Projectiles(c.Map).Except(before).OfType<Projectile>().Single();
+            shell = CrossLevelFireShow.Projectiles(c.Map).Except(before).Single();
             c.Check(name + " fires one shell", fired);
+            // Skip the climb. CE's shells take longer than the run allows to watch in full.
+            var step = AccessTools.Method(shell.GetType(), shell is Projectile ? "TickInterval" : "Tick");
+            while (shell.Spawned && shell.Position.x > 74)
+                step.Invoke(shell, shell is Projectile ? new object[] { 1 } : null);
             frames = 0;
             captured = false;
             return false;
@@ -103,7 +108,7 @@ public sealed class MortarShellViewScenario : Rwtf.Scenario
             drawsBefore = (int)Draws.GetValue(null);
             return false;
         }
-        if (shell.Spawned && shell.Position.x > 50)
+        if (shell.Spawned && shell.Position.x > 58)
         {
             frames++;
             if (!captured && shell.Position.x <= 62)
@@ -131,14 +136,14 @@ public sealed class MortarShellViewScenario : Rwtf.Scenario
 
     private void CheckHum(Context c, string name, bool heard)
     {
-        var hum = (Sustainer)Hum.GetValue(shell);
+        var hum = (Sustainer)AccessTools.Field(shell.GetType(), "ambientSustainer").GetValue(shell);
         var root = hum == null ? null : (GameObject)HumRoot.GetValue(hum);
         c.Check(name + " shell has a hum", root != null, new { ambient = shell.def.projectile.soundAmbient?.defName });
         if (root == null)
             return;
         Vector3 at = root.transform.position;
         c.Check(name + (heard ? " brings" : " keeps") + " the hum " + (heard ? "to the viewed floor" : "on the shell's floor"),
-            (int)at.z / Slot == (heard ? 0 : 3) && Mathf.Abs(at.x - shell.DrawPos.x) < 3f,
+            Mathf.Abs(at.z - shell.DrawPos.z + (heard ? 3 * Slot : 0)) < 3f && Mathf.Abs(at.x - shell.DrawPos.x) < 3f,
             new { hum = at.ToString("F2"), shell = shell.DrawPos.ToString("F2") });
     }
 

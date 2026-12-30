@@ -34,8 +34,8 @@ public sealed class CeMortarFlightScenario : Rwtf.Scenario
     public override string EvidenceLevel => "direct-api";
     public override string ProgressionMode => "native-frames-v1";
     public override string[] SupportedGameVersions => new[] { "1.7" };
-    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2", "CETeam.CombatExtended", "ludeon.rimworld.royalty" };
-    public override string[] RequiredDefs => new[] { "Turret_Mortar", "ShieldGeneratorMortar" };
+    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2", "CETeam.CombatExtended", "ludeon.rimworld.royalty", "ludeon.rimworld.odyssey" };
+    public override string[] RequiredDefs => new[] { "Turret_Mortar", "ShieldGeneratorMortar", "GravshipShieldGenerator" };
     public override FixtureProvider Fixture => new MortarFlightFixture();
 
     private static IntVec3 At(IntVec3 cell, int band) => cell + IntVec3.North * (band * Slot);
@@ -210,6 +210,9 @@ public sealed class CeMortarFlightScenario : Rwtf.Scenario
                 SetLayer(c, 1, "AB_OpenAir", null);
                 SetLayer(c, 2, "AB_OpenAir", null);
                 CheckShield(c, shooter: 1, targetBand: 0);
+                CheckShield(c, shooter: 1, targetBand: 0, "GravshipShieldGenerator");
+                CheckShield(c, shooter: 0, targetBand: 0, "GravshipShieldGenerator", shieldBand: 2);
+                SetLayer(c, 2, "AB_OpenAir", null);
                 return false;
             case 6:
                 SetLayer(c, 2, "Concrete", null);
@@ -308,22 +311,33 @@ public sealed class CeMortarFlightScenario : Rwtf.Scenario
             fuseImpacts++;
     }
 
-    private void CheckShield(Context c, int shooter, int targetBand)
+    private void CheckShield(Context c, int shooter, int targetBand, string shieldDef = "ShieldGeneratorMortar", int shieldBand = 0)
     {
-        Thing generator = GenSpawn.Spawn(c.Def<ThingDef>("ShieldGeneratorMortar"), GroundAim, c.Map);
+        ThingDef def = c.Def<ThingDef>(shieldDef);
+        IntVec3 center = At(GroundAim, shieldBand);
+        if (shieldBand > 0)
+            foreach (IntVec3 cell in CellRect.CenteredOn(center, 2))
+                c.Map.terrainGrid.SetTerrain(cell, c.Def<TerrainDef>("Concrete"));
+        Thing generator = GenSpawn.Spawn(ThingMaker.MakeThing(def, def.MadeFromStuff ? GenStuff.DefaultStuffFor(def) : null), center, c.Map);
         generator.SetFaction(Faction.OfMechanoids);
         generator.TryGetComp<CompCanBeDormant>()?.WakeUp();
         var shield = generator.TryGetComp<CompProjectileInterceptor>();
-        c.Check("hostile high shield is active", shield.Active && shield.Props.interceptAirProjectiles);
+        if (shield.HitPointsMax > 0)
+        {
+            shield.currentHitPoints = shield.HitPointsMax;
+            shield.Activate();
+        }
+        c.Check($"hostile {shieldDef} on floor {shieldBand} is active", shield.Active && shield.Props.interceptAirProjectiles
+            && generator.Position == center);
         var hitTick = AccessTools.Field(typeof(CompProjectileInterceptor), "lastInterceptTicks");
         object before = hitTick.GetValue(shield);
         Thing intercepted = Cast(c, shooter, At(GroundAim, targetBand));
         Fly(intercepted, 850);
         Vector3 contact = Position(intercepted);
         int bandAtContact = intercepted.Position.z / Slot;
-        contact += new Vector3(0f, bandAtContact * 2f, -bandAtContact * Slot);
-        float distance = (contact - GroundAim.ToVector3ShiftedWithAltitude(0f)).magnitude;
-        c.Check("native high shield intercepts above target band " + targetBand,
+        contact += new Vector3(0f, (bandAtContact - shieldBand) * 2f, (shieldBand - bandAtContact) * Slot);
+        float distance = (contact - center.ToVector3ShiftedWithAltitude(0.5f)).magnitude;
+        c.Check($"{shieldDef} on floor {shieldBand} intercepts above target band {targetBand}",
             !intercepted.Spawned && !Equals(before, hitTick.GetValue(shield))
             && bandAtContact > targetBand && contact.y > 2f && apex > shield.Props.radius
             && Mathf.Abs(distance - shield.Props.radius) < 0.02f,

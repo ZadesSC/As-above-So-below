@@ -30,20 +30,17 @@ internal static class ABHighShieldDraw
                 return;
 
             int viewBand = ABBandView.RenderBand(___map);
-            if (viewBand == 0)
-                return;
-
             CellRect view = Find.CameraDriver.CurrentViewRect;
             for (int i = 0; i < interceptors.Count; i++)
             {
                 Thing thing = interceptors[i];
-                if (!ABHighShield.IsHigh(thing))
-                    continue;
                 int floors = viewBand - bands.BandOf(thing.Position);
-                if (floors <= 0)
+                if (floors == 0)
                     continue;
 
                 var shield = thing.TryGetComp<CompProjectileInterceptor>();
+                if (!shield.Props.interceptAirProjectiles)
+                    continue;
                 float slice = ABHighShield.SectionRadius(shield.Props.radius, floors);
                 if (slice <= 0f || !view.ExpandedBy(Mathf.CeilToInt(slice * 1.17f + 1f))
                         .Contains(bands.Translate(thing.Position, viewBand)) || thing.Position.Fogged(___map))
@@ -83,13 +80,13 @@ internal static class ABHighShieldDraw
         private static bool Prefix(CompProjectileInterceptor __instance)
         {
             Thing thing = __instance.parent;
-            if (!ABStacked.InBandPass || !ABHighShield.IsHigh(thing))
+            if (!ABStacked.InBandPass || !__instance.Props.interceptAirProjectiles)
                 return true;
 
             Map map = thing.Map;
             ABBandMap bands = ABBands.CompOf(map);
             int floors = ABBandView.RenderBand(map) - bands.BandOf(thing.Position);
-            return floors <= 0 || ABHighShield.SectionRadius(__instance.Props.radius, floors) <= 0f;
+            return floors == 0 || ABHighShield.SectionRadius(__instance.Props.radius, floors) <= 0f;
         }
 
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)

@@ -16,7 +16,7 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
     private static readonly System.Reflection.FieldInfo LastHit = AccessTools.Field(typeof(CompProjectileInterceptor), "lastInterceptTicks");
 
     public override string Id => "aasb.high-shield-hemisphere";
-    public override string Intent => "Exercise native high-shield eligibility and banded mortar flight against the upward dome";
+    public override string Intent => "Exercise native high-shield eligibility and banded mortar flight against the shield sphere";
     public override string EvidenceLevel => "direct-api";
     public override string ProgressionMode => "native-frames-v1";
     public override string[] SupportedGameVersions => new[] { "1.7" };
@@ -35,14 +35,17 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
         // Off camera, projectiles advance up to 15 ticks per step.
         foreach (int step in new[] { 1, 15 })
         {
-            RunGroundShield(c, ground, ThingDefOf.ShieldGeneratorMortar, impactBand: 3, step);
-            RunGroundShield(c, ground, c.Def<ThingDef>("GravshipShieldGenerator"), impactBand: 0, step);
+            RunGroundShield(c, ground, ThingDefOf.ShieldGeneratorMortar, step);
+            RunGroundShield(c, ground, c.Def<ThingDef>("GravshipShieldGenerator"), step);
         }
         foreach (int shieldBand in new[] { 2, 3 })
         {
             RunUpperShield(c, ground, shieldBand, targetBand: 0);
+            RunUpperShield(c, ground, shieldBand, targetBand: 1);
             RunUpperShield(c, ground, shieldBand, targetBand: shieldBand);
         }
+
+        TestGravshipBullets(c, mortar);
 
         RunDescent(c, mortar, "intermediate shield intercepts descent in the scattered column",
             ThingDefOf.ShieldGeneratorMortar, 0, blocked: true);
@@ -100,8 +103,12 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
             c.Check("upper section intercepts incoming fire", high.CheckIntercept(shell, outer, inner));
             c.Check("upper section leaves shots starting inside and going out alone", !high.CheckIntercept(shell, inner, outer));
             c.Check("upper section leaves shots travelling wholly inside alone", !high.CheckIntercept(shell, inner, upper));
-            c.Check("hemisphere leaves shots below the generator alone",
-                !high.CheckIntercept(shell, baseOuter - Vector3.forward * Slot, baseInner - Vector3.forward * Slot));
+            Vector3 lower = center - Vector3.forward * Slot;
+            float lowerSection = Mathf.Sqrt(radius * radius - 4f);
+            c.Check("lower section excludes points inside the base circle",
+                !high.CheckIntercept(shell, lower + Vector3.right * (radius + 0.05f), lower + Vector3.right * (lowerSection + 0.01f)));
+            c.Check("lower section intercepts incoming fire", high.CheckIntercept(shell,
+                lower + Vector3.right * (lowerSection + 0.05f), lower + Vector3.right * (lowerSection - 0.05f)));
             c.Check("raw seam crossing leaves the high shield alone",
                 !high.CheckIntercept(shell, center + new Vector3(20f, 0f, 16f), center + Vector3.forward * 15f));
             high.parent.SetFaction(Faction.OfPlayer);
@@ -143,6 +150,20 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
         }
     }
 
+    private static void TestGravshipBullets(Context c, Building_TurretGun mortar)
+    {
+        var shield = MakeAirShield(c, c.Def<ThingDef>("GravshipShieldGenerator"), 1);
+        var bullet = (Projectile)GenSpawn.Spawn(c.Def<ThingDef>("Bullet_Autopistol"), mortar.Position, c.Map);
+        bullet.Launch(mortar, mortar.DrawPos, mortar.Position, mortar.Position, ProjectileHitFlags.All);
+        Vector3 edge = At(Center, 1).ToVector3Shifted() + Vector3.right * shield.Props.radius;
+        Vector3 nudge = Vector3.right * 0.05f, floor = Vector3.forward * Slot;
+        c.Check("gravship shield stops bullets on its own floor only", shield.CheckIntercept(bullet, edge + nudge, edge - nudge)
+            && !shield.CheckIntercept(bullet, edge + nudge + floor, edge - nudge + floor)
+            && !shield.CheckIntercept(bullet, edge + nudge - floor, edge - nudge - floor));
+        bullet.Destroy();
+        shield.parent.Destroy();
+    }
+
     private static void RunSameFloor(Context c, Building_TurretGun mortar)
     {
         var shield = MakeShield(c, ThingDefOf.ShieldGeneratorMortar, 3);
@@ -163,10 +184,10 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
         shield.parent.Destroy();
     }
 
-    /// <summary>A ground shot at a ground shield with floors above. The high shield's dome stops the
-    /// shell at its flight height; any other air shield stops it on the shield's own floor.</summary>
-    private static void RunGroundShield(Context c, Building_TurretGun mortar, ThingDef def, int impactBand, int step)
+    /// <summary>A ground shot at a ground shield with floors above is stopped at its flight height.</summary>
+    private static void RunGroundShield(Context c, Building_TurretGun mortar, ThingDef def, int step)
     {
+        const int impactBand = 3;
         var shield = MakeAirShield(c, def, 0);
 
         IntVec3 target = Center + IntVec3.East * 3;
@@ -196,7 +217,7 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
         shield.parent.Destroy();
     }
 
-    /// <summary>A gravship shield on an upper floor stops shells aimed at that floor and no other.</summary>
+    /// <summary>A gravship shield on an upper floor stops shells aimed at its own floor and those below.</summary>
     private static void RunUpperShield(Context c, Building_TurretGun mortar, int shieldBand, int targetBand)
     {
         var shield = MakeAirShield(c, c.Def<ThingDef>("GravshipShieldGenerator"), shieldBand);
@@ -208,8 +229,8 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
         for (int elapsed = 0; shell.Spawned && elapsed < 250; elapsed++)
             Step.Invoke(shell, new object[] { 1 });
         bool stopped = (int)LastHit.GetValue(shield) != previous;
-        c.Check($"gravship shield on floor {shieldBand} {(shieldBand == targetBand ? "stops" : "ignores")} a shell aimed at floor {targetBand}",
-            !shell.Spawned && stopped == (shieldBand == targetBand) && shell.Position.z / Slot == targetBand,
+        c.Check($"gravship shield on floor {shieldBand} stops a shell aimed at floor {targetBand}",
+            !shell.Spawned && stopped && shell.Position.z / Slot == 3,
             new { stopped, cell = shell.Position.ToString() });
         if (shell.Spawned)
             shell.Destroy();

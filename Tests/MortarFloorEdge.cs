@@ -10,6 +10,8 @@ public sealed class MortarFloorEdgeScenario : Rwtf.Scenario
 {
     private const int Slot = 32;
     private static readonly System.Reflection.MethodInfo Step = AccessTools.Method(typeof(Projectile), "TickInterval");
+    private static readonly System.Reflection.FieldInfo Countdown = AccessTools.Field(typeof(Projectile), "ticksToImpact");
+    private string strayId, hitId;
 
     public override string Id => "aasb.mortar-floor-edge";
     public override string Intent => "Vanilla mortar shells that scatter past a floor's edge vanish, as at vanilla's map edge";
@@ -55,7 +57,22 @@ public sealed class MortarFloorEdgeScenario : Rwtf.Scenario
         }
         c.Check("no shell is reported as flying between floors",
             !Log.Messages.Any(message => message.text.Contains("SPANNING PROJECTILE")));
+        var edge = new IntVec3(Column(0), 0, height - 1);
+        strayId = Airborne(edge, 4);
+        hitId = Airborne(edge + IntVec3.South * 8, 0);
         return true;
+
+        // Left in flight for the save and reload that end the run.
+        string Airborne(IntVec3 aim, int past)
+        {
+            var shell = (Projectile)GenSpawn.Spawn(c.Def<ThingDef>("Shell_HighExplosive").projectileWhenLoaded,
+                mortar.DrawPos.ToIntVec3(), c.Map);
+            shell.Launch(mortar, mortar.DrawPos, aim + IntVec3.North * past, aim, ProjectileHitFlags.IntendedTarget, equipment: mortar.gun);
+            while (shell.Spawned && (int)Countdown.GetValue(shell) > 40)
+                Step.Invoke(shell, new object[] { 1 });
+            c.Check((past > 0 ? "stray" : "good") + " shell is in flight before the save", shell.Spawned);
+            return shell.GetUniqueLoadID();
+        }
 
         // Apart, so the upper floor doesn't cover the ground target.
         static int Column(int band) => band == 0 ? 50 : 76;
@@ -145,4 +162,20 @@ public sealed class MortarFloorEdgeScenario : Rwtf.Scenario
     }
 
     public override void Assert(Context c) { }
+
+    public override void AfterReload(Context c)
+    {
+        Check(strayId, "stray shell still vanishes past the floor's edge after a reload", 0);
+        Check(hitId, "good shell still explodes after a reload", 1);
+
+        void Check(string id, string label, int expected)
+        {
+            var shell = CrossLevelFireShow.Projectiles(c.Map).OfType<Projectile>().SingleOrDefault(p => p.GetUniqueLoadID() == id);
+            var before = c.Map.listerThings.AllThings.OfType<Explosion>().ToArray();
+            for (int i = 0; shell?.Spawned == true && i < 100; i++)
+                Step.Invoke(shell, new object[] { 1 });
+            int blasts = c.Map.listerThings.AllThings.OfType<Explosion>().Except(before).Count();
+            c.Check(label, shell != null && !shell.Spawned && blasts == expected, new { found = shell != null, blasts });
+        }
+    }
 }
