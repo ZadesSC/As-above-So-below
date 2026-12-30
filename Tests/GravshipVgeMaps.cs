@@ -71,10 +71,13 @@ public abstract class VgeShip : Rwtf.Scenario
 
         public override void Validate(Context c, string stage)
         {
-            var bands = c.Map.GetComponent<ABBandMap>();
-            bool pass = c.Map.Size.x == 100 && bands.bandCount == 2 && bands.surfaceBand == 0
-                && c.Map.mapPawns.AllPawnsSpawned.Count == 0 && Math.Abs(c.Map.mapTemperature.OutdoorTemp - 21) < .01;
-            c.Check("colony " + stage, pass);
+            // The game can reload on the map the ship went to. The runner then sets the weather there only.
+            var home = Find.Maps.MinBy(m => m.uniqueID);
+            var bands = home.GetComponent<ABBandMap>();
+            bool pass = home.Size.x == 100 && bands.bandCount == 2 && bands.surfaceBand == 0
+                && home.mapPawns.AllPawnsSpawned.Count == 0 && (c.Map != home || Math.Abs(home.mapTemperature.OutdoorTemp - 21) < .01);
+            c.Check("colony " + stage, pass, new { size = home.Size.ToString(), floors = bands?.bandCount, parent = home.Parent.def.defName,
+                pawns = home.mapPawns.AllPawnsSpawned.Count, outdoors = home.mapTemperature.OutdoorTemp, maps = Find.Maps.Count });
             c.Event("fixture-validation", new { stage, supported = true, passed = pass, invariants = Contract.Invariants });
         }
     }
@@ -665,12 +668,15 @@ public sealed class VgeRelaunch : VgeShip
         bool anchored = c.Parameter("anchor", "true") == "true";
         c.ReleaseForNativeTransition();
         pilot = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
-            forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+            forceGenerateNewPawn: true, canGeneratePawnRelations: false,
+            validatorPostGear: p => !p.WorkTagIsDisabled(WorkTags.Intellectual)));
         GenSpawn.Spawn(pilot, engine.Position + IntVec3.South * 3, home);
         var old = engine.launchInfo = new LaunchInfo { pilot = pilot, quality = 1 };
 
         // A wall on the roof over one cell. By default a corner of the ground deck, clear of the upper deck.
         string block = c.Parameter("block", "corner");
+        bool lift = c.Parameter("gravlift", "false") == "true", full = c.Parameter("full", "false") == "true";
+        if (block == "optimizer") GenSpawn.Spawn(c.Def<ThingDef>("FuelOptimizer"), engine.Position + new IntVec3(-6, 0, 5), home).SetFaction(Faction.OfPlayer);
         var corner = engine.Position + (block == "engine" ? IntVec3.Zero : block == "tank" ? new IntVec3(4, 0, 0) : new IntVec3(-6, 0, 6));
         home.roofGrid.SetRoof(corner, RoofDefOf.RoofConstructed);
         foreach (bool f in Frames(10)) yield return f;
@@ -678,7 +684,7 @@ public sealed class VgeRelaunch : VgeShip
         foreach (bool f in Frames(5)) yield return f;
         c.Check("wall stands above the ship", wall.Spawned && engine.ValidSubstructure.Contains(corner));
 
-        for (int attempt = 1; attempt <= 2; attempt++)
+        for (int attempt = 1; attempt <= 2 && !lift; attempt++)
         {
             UseConsole();
             foreach (bool f in Frames(10)) yield return f;
@@ -690,7 +696,7 @@ public sealed class VgeRelaunch : VgeShip
             foreach (bool f in Frames(15)) yield return f;
             c.Check("cancelled", press == null && !Find.TilePicker.Active && !Ritual, Look());
         }
-        if (!Find.TilePicker.Active)
+        if (!lift && !Find.TilePicker.Active)
         {
             // The first failure already decides the case.
             foreach (var window in Find.WindowStack.Windows.Where(w => w is Dialog_MessageBox || w is Dialog_BeginGravshipLaunch).ToList()) window.Close(false);
@@ -709,20 +715,46 @@ public sealed class VgeRelaunch : VgeShip
         int reach = Traverse.Create(console).Method("GetMaxLaunchDistance", home.Tile.Layer).GetValue<int>();
         var target = block != "tank" ? near[5] : near.OrderByDescending(t => GravshipUtility.TryGetPathFuelCost(home.Tile, t, out float cost, out int distance,
             10f, engine.FuelUseageFactor) && cost <= engine.TotalFuel && distance <= reach ? cost : -1).First();
-        Find.WorldInterface.SelectedTile = target;
+        if (block == "optimizer")
+        {
+            // Ten tiles cost 85 with the optimizer and 100 without it.
+            target = near.First(t => GravshipUtility.TryGetPathFuelCost(home.Tile, t, out _, out int distance, 10f, engine.FuelUseageFactor) && distance == 10);
+            GravshipUtility.TryGetPathFuelCost(home.Tile, target, out float whole, out _, 10f, engine.FuelUseageFactor);
+            c.Check("the optimizer saves fuel", Mathf.Approximately(whole, 85), new { whole, engine.FuelUseageFactor });
+            if (!full) Drain(92);
+        }
+        if (lift)
+        {
+            Drain(30);
+            target = Find.WorldGrid.Orbit.GetClosestTile_NewTemp(home.Tile);
+            var gravlift = (Building)GenSpawn.Spawn(c.Def<ThingDef>("VGE_Gravlift"), engine.Position + new IntVec3(4, 0, 4), home);
+            gravlift.SetFaction(Faction.OfPlayer);
+            foreach (bool f in Frames(5)) yield return f;
+            var launch = gravlift.GetGizmos().OfType<Command_Action>().Single(g => g.defaultLabel == "VGE_LaunchToOrbit".Translate());
+            c.Check("gravlift is ready", !launch.Disabled, new { launch.disabledReason, engine.TotalFuel });
+            launch.action();
+        }
+        else Find.WorldInterface.SelectedTile = target;
         heard = null;
-        press = "Next".Translate();
+        press = lift ? null : "Next".Translate().ToString();
         for (int i = 0; i < 600 && !Ritual; i++)
         {
             yield return true;
             if (press == null && Box is { } box) press = box.buttonAText;
         }
         if (!Ritual) throw new InvalidOperationException("No launch window for tile " + target + ": " + heard + " " + Look());
+        // The window can make the only colonist an engineer, which leaves no pilot.
+        var roles = Traverse.Create(Find.WindowStack.Windows.OfType<Dialog_BeginGravshipLaunch>().Single()).Field("assignments").GetValue<RitualRoleAssignments>();
+        var role = roles.GetRole("pilot");
+        if (!roles.AssignedPawns(role).Contains(pilot) && !roles.TryAssign(pilot, role, out _))
+            throw new InvalidOperationException("No pilot: " + roles.PawnNotAssignableReason(pilot, role));
         press = "Begin".Translate();
         int limit = Find.TickManager.TicksGame + 4000;
-        while (engine.launchInfo == old)
+        for (int i = 0; engine.launchInfo == old; i++)
         {
-            if (Find.TickManager.TicksGame > limit) throw new InvalidOperationException("The ritual did not finish: " + heard);
+            if (i == 2990) ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(c.Output, "stalled.png"));
+            if (i > 3000 || Find.TickManager.TicksGame > limit)
+                throw new InvalidOperationException("The ritual did not finish: " + heard + " " + press + " " + string.Join(", ", Find.WindowStack.Windows.Where(w => w.forcePause)));
             Find.TickManager.CurTimeSpeed = TimeSpeed.Ultrafast;
             yield return true;
         }
@@ -742,7 +774,7 @@ public sealed class VgeRelaunch : VgeShip
             foreach (bool f in Finish(c)) yield return f;
             yield break;
         }
-        if (block != "corner")
+        if (block != "corner" && !full)
         {
             float fuel = engine.TotalFuel;
             string expected = block == "engine" ? "CannotLaunchNoEngine".Translate() : "CannotLaunchNotEnoughFuel".Translate().CapitalizeFirst();
@@ -758,12 +790,30 @@ public sealed class VgeRelaunch : VgeShip
         }
         int deck = engine.ValidSubstructure.Count;
         press = Box.buttonAText;
-        while (Current.Game.Gravship == null) yield return true;
-        var ship = Current.Game.Gravship;
+        heard = null;
+        for (int i = 0; i < 3000 && Current.Game.Gravship == null; i++) yield return true;
+        var ship = Current.Game.Gravship ?? throw new InvalidOperationException("The ship did not leave: " + heard);
+        if (lift || full)
+        {
+            float paid = Traverse.Create(AccessTools.Method("VanillaGravshipExpanded.LaunchInfo_ExposeData_Patch:ExtendedInfo")
+                .Invoke(null, new object[] { engine.launchInfo, false })).Field("lastCost").GetValue<float>();
+            c.Check("the trip costs what the remaining decks need", Mathf.Approximately(paid, lift ? 20 : 100), new { paid });
+        }
         c.Check("ship flies to the chosen tile", ship.destinationTile == target, new { target = target.ToString(), went = ship.destinationTile.ToString() });
         c.Check("only the blocked corner stays", ship.Foundations.Count == deck - 1 && home.terrainGrid.FoundationAt(corner)?.IsSubstructure == true,
             new { deck, flew = ship.Foundations.Count });
         foreach (bool f in Finish(c)) yield return f;
+    }
+
+    private void Drain(float left)
+    {
+        foreach (int x in new[] { -4, 4 })
+        {
+            var tank = Traverse.Create(((ThingWithComps)(engine.Position + new IntVec3(x, 0, 0)).GetFirstBuilding(home)).AllComps
+                .Single(t => t.GetType().Name == "CompResourceStorage"));
+            for (int i = 0; i < 750 && engine.TotalFuel > left + 1; i++) tank.Method("DrawResource", 1f).GetValue();
+        }
+        if (engine.TotalFuel > left + 1 || engine.TotalFuel < left - 5) throw new InvalidOperationException("Fuel is " + engine.TotalFuel);
     }
 
     private IEnumerable<bool> Finish(Context c)

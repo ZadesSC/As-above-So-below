@@ -28,6 +28,11 @@ internal static class VGEGravship
     /// still that of its last flight.</summary>
     internal static bool ChoosingBeforeRitual => launchState?.GetValue(null) != null;
 
+    /// <summary>VGE marks the launch once the ritual ends, before the player can confirm it.</summary>
+    internal static bool UsesGravlift(LaunchInfo trip) =>
+        LaunchConfirmation != null && Traverse.Create(AccessTools.Method(Root + "LaunchInfo_ExposeData_Patch:ExtendedInfo")
+            .Invoke(null, new object[] { trip, false })).Field("isGravliftLaunch").GetValue<bool>();
+
     /// <summary>VGE's larger versions of the grav field extender.</summary>
     internal static bool ExtendsField(ThingDef def) => PlaceWorker != null && fieldMakers.Contains(def.defName);
 }

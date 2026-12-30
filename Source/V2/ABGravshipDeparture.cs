@@ -109,13 +109,29 @@ internal sealed class ABGravshipDeparture
             return;
         }
         departure.console = console;
-        if (departure.Viable() && departure.CanReach(tile)) departure.Commit(launch);
+        if (departure.obstacles.Count == 0)
+        {
+            if (departure.Viable()) departure.Commit(launch);
+            return;
+        }
+        // Odyssey keeps the last trip's cost, here the whole ship's, and charges that. The decks that
+        // remain can have fewer fuel optimizers.
+        costOrigin() = PlanetTile.Invalid;
+        try
+        {
+            if (departure.Viable() && departure.CanReach(tile)) departure.Commit(launch);
+        }
+        finally { costOrigin() = PlanetTile.Invalid; }
     }
+
+    private static readonly AccessTools.FieldRef<PlanetTile> costOrigin =
+        AccessTools.StaticFieldRefAccess<PlanetTile>(AccessTools.Field(typeof(GravshipUtility), "cachedOrigin"));
 
     // The same limits and messages as the native destination picker.
     private bool CanReach(PlanetTile tile)
     {
-        if (obstacles.Count == 0) return true;
+        // A gravlift takes any ship that can use its console to orbit, at a fixed price.
+        if (VGEGravship.UsesGravlift(trip)) return true;
         string reason = null;
         if (!GravshipUtility.TryGetPathFuelCost(engine.Map.Tile, tile, out float cost, out int distance, 10f, engine.FuelUseageFactor)
             && !DebugSettings.ignoreGravshipRange)
