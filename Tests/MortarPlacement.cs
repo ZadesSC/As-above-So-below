@@ -22,6 +22,7 @@ public sealed class MortarPlacementScenario : Rwtf.Scenario
     public override bool AdvanceNative(Context c)
     {
         CrossLevelFireShow.CloseDialogs(always: true);
+        c.Map.fogGrid.ClearAllFog();
         var mortar = c.Def<ThingDef>("Turret_Mortar");
         var area = CellRect.CenteredOn(Site, 10).ClipInsideRect(new CellRect(2, 2, 124, 26));
         foreach (IntVec3 cell in area)

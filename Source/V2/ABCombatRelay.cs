@@ -9,48 +9,13 @@ using Verse;
 namespace AsAboveSoBelow
 {
     /// <summary>
-    /// CROSS-LEVEL COMBAT, RENDER SIDE. The disclosed beta gap
-    /// (<c>asb2-combat-experimental</c>: "shots fired UPWARD are not rendered") lives here.
+    /// Draws rounds in flight on floors above the viewed one, and marks openings that fire
+    /// passes through. Vanilla draws rounds on the viewed floor, and each lower floor's
+    /// stacked pass draws its own.
     ///
-    /// ⚠ FIRST, THE FOUR CASES, BECAUSE THREE OF THEM ALREADY WORKED AND ONLY ONE IS THE
-    /// BUG. The projectile's ORIGIN is remapped into the target's band (see
-    /// Patch_Projectile_ABCrossBandOrigin), so a cross-band bullet lives ENTIRELY in the
-    /// TARGET's band for its whole flight. Therefore:
-    ///
-    ///   A. viewing UPPER, shooting DOWN  - bullet is in the lower band, the see-below
-    ///      realtime pass draws it. Worked, but ONE band only.
-    ///   B. viewing UPPER, being shot at from BELOW - bullet is in the upper band, which is
-    ///      the viewed band. Vanilla draws it natively. Always worked.
-    ///   C. viewing LOWER, shooting UP - bullet is in the band ABOVE the view. Nothing draws
-    ///      it, and nothing ever will, because the mod does not render upward. THIS WAS THE
-    ///      DISCLOSED BUG.
-    ///   D. viewing LOWER, being shot at from ABOVE - bullet is in the lower band, the
-    ///      viewed band. Vanilla draws it. Always worked.
-    ///
-    /// So "upward combat does not render" was never a missing upward VIEW. It is one case:
-    /// a round in flight on a band above the one being watched.
-    ///
-    /// ⚠⚠ CASE C'S RULE: YOU SEE IT THROUGH THE HOLES IN YOUR CEILING. A round on a band
-    /// above the view is drawn, translated down, exactly while the COLUMN under its current
-    /// cell is open air the whole way to the viewed band - ABShaft.ColumnOpen, the same
-    /// predicate the ballistics use, one copy (§14). Over a wide gap that is the full flight
-    /// in real time; where the ceiling is solid the round is hidden, which is true. Roofs
-    /// come free: a roof on a lower level writes a rooftop terrain into the band above it, so
-    /// the open-air test already refuses to see through them.
-    ///
-    /// (The first version drew case C only within the opening's mouth, on the argument that
-    /// relaying the whole flight lies about where the round is. The column rule replaced it
-    /// at the user's request for real-time visibility - and it is BETTER geometry, not a
-    /// compromise: it lies exactly nowhere, it just looks through every hole instead of the
-    /// one the shot was solved through. The mouth blip survives as its degenerate case.)
-    ///
-    /// The OPENING MARKER stays the readable half: any opening that fire is passing through
-    /// is flagged for a moment, tinted by whether it is your fire going out or someone
-    /// else's coming in. From below that is "you are taking fire through that hole", which a
-    /// tracer alone would not say.
-    ///
-    /// A round on a level below the view (case A) is drawn by that floor's stacked pass, so
-    /// this file draws only rounds above the view.
+    /// A round above the view shows while every floor between its cell and the view is open
+    /// (<see cref="ABShaft.ColumnOpen"/>). Mortar shells also show over roofs and mountains
+    /// (<see cref="ABMortarFlight.PerceivedBelow"/>); only built floors hide them.
     /// </summary>
     [StaticConstructorOnStartup]
     public static class ABCombatRelay
@@ -455,22 +420,15 @@ namespace AsAboveSoBelow
                 drawnThisPass.Add(e.proj);
                 if (e.band == viewBand)
                 {
-                    continue; // it is in the viewed band; vanilla draws it natively (cases B, D)
+                    continue; // it is in the viewed band; vanilla draws it
                 }
                 try
                 {
                     if (e.band > viewBand)
                     {
-                        // CASE C: the round is on a level ABOVE the one being watched. Drawn
-                        // through the holes in the ceiling - visible exactly while the column
-                        // under its CURRENT cell is open air all the way down to the view.
-                        // Works for overhead fire too (a mortar shell arcing up through the
-                        // gap), which the old mouth-only rule skipped for want of an opening.
                         TryDrawFromAbove(map, bands, e.proj, e.band, viewBand);
                     }
-
-                    // CASE A: the round is on a level below the one being watched. Its own
-                    // floor's stacked pass draws it.
+                    // A round below the view is drawn by its own floor's stacked pass.
                 }
                 catch (Exception ex)
                 {
