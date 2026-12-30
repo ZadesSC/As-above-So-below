@@ -89,6 +89,26 @@ internal static class Patch_VGE_LaunchAction
     }
 }
 
+// The emergency launch takes off without the confirmation where we look for obstructions.
+[HarmonyPatch]
+internal static class Patch_VGE_EmergencyLaunch
+{
+    private static readonly Type ability = AccessTools.TypeByName("VanillaGravshipExpanded.CompAbilityEmergencyLaunch");
+
+    private static bool Prepare() => ability != null;
+
+    private static IEnumerable<MethodBase> TargetMethods()
+    {
+        yield return AccessTools.Method(ability, "Valid", new[] { typeof(LocalTargetInfo), typeof(bool) });
+        yield return AccessTools.Method(ability, "Apply", new[] { typeof(LocalTargetInfo), typeof(LocalTargetInfo) });
+    }
+
+    private static void Prefix(LocalTargetInfo target, MethodBase __originalMethod, out IDisposable __state) =>
+        __state = ABGravshipDeparture.Unconfirmed(target.Thing?.TryGetComp<CompPilotConsole>(), __originalMethod.Name == "Apply");
+
+    private static void Finalizer(IDisposable __state) => __state?.Dispose();
+}
+
 // The extender's own range check in VGE, which also accepts a nearby amplifier.
 [HarmonyPatch]
 internal static class Patch_VGE_ExtenderRange

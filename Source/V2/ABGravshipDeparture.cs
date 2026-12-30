@@ -124,6 +124,42 @@ internal sealed class ABGravshipDeparture
         finally { costOrigin() = PlanetTile.Invalid; }
     }
 
+    /// <summary>Limits a launch that has no confirmation to the decks that can leave.
+    /// Null when nothing is in the way.</summary>
+    internal static IDisposable Unconfirmed(CompPilotConsole console, bool leaving)
+    {
+        var engine = console?.engine;
+        if (engine == null || ABBands.CompOf(engine.Map)?.Banded != true) return null;
+        var departure = new ABGravshipDeparture(engine) { console = console };
+        return departure.obstacles.Count == 0 ? null : new Direct(departure, leaving);
+    }
+
+    private sealed class Direct : IDisposable
+    {
+        private readonly Building_GravEngine engine;
+        private readonly bool leaving;
+        private readonly Scope scope;
+
+        public Direct(ABGravshipDeparture departure, bool leaving)
+        {
+            engine = departure.engine;
+            this.leaving = leaving;
+            scope = new Scope(departure);
+            costOrigin() = PlanetTile.Invalid;
+            if (!leaving) return;
+            InCapture.Remove(engine);
+            InCapture.Add(engine, departure.remaining);
+        }
+
+        public void Dispose()
+        {
+            scope.Dispose();
+            costOrigin() = PlanetTile.Invalid;
+            // Nothing took off.
+            if (leaving && !WorldComponent_GravshipController.CutsceneInProgress) InCapture.Remove(engine);
+        }
+    }
+
     private static readonly AccessTools.FieldRef<PlanetTile> costOrigin =
         AccessTools.StaticFieldRefAccess<PlanetTile>(AccessTools.Field(typeof(GravshipUtility), "cachedOrigin"));
 
@@ -172,7 +208,9 @@ internal sealed class ABGravshipDeparture
     {
         private static void Postfix(Building_GravEngine __instance, ref AcceptanceReport __result)
         {
-            if (__result.Accepted && !OnSurface(__instance))
+            if (current?.engine == __instance && current.obstacles.Count != 0 && !__instance.OnValidSubstructure(__instance))
+                __result = "CannotLaunchNoEngine".Translate().CapitalizeFirst();
+            else if (__result.Accepted && !OnSurface(__instance))
                 __result = "AB_GravshipEngineLevel".Translate();
         }
     }

@@ -831,6 +831,81 @@ public sealed class VgeRelaunch : VgeShip
     public override void Assert(Context c) { }
 }
 
+// VGE's pilot ability takes off at once, without a ritual or a confirmation.
+public sealed class VgeEmergency : VgeShip
+{
+    public override string Id => "floors.gravship.vge.emergency";
+    public override KnownGameError[] KnownGameErrors => Issue273.Rules;
+    private IEnumerator<bool> work;
+
+    public override void Setup(Context c)
+    {
+        base.Setup(c);
+        ABMod.Settings.askFloors = false;
+        Prefs.GravshipCutscenes = c.Parameter("cutscene", "false") == "true";
+        work = Fly(c).GetEnumerator();
+    }
+
+    public override bool AdvanceNative(Context c) => !work.MoveNext();
+
+    private IEnumerable<bool> Fly(Context c)
+    {
+        c.ReleaseForNativeTransition();
+        string block = c.Parameter("block", "corner");
+        var pilot = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
+            forceGenerateNewPawn: true, canGeneratePawnRelations: false));
+        GenSpawn.Spawn(pilot, engine.Position + IntVec3.South * 3, home);
+        if (block == "optimizer") GenSpawn.Spawn(c.Def<ThingDef>("FuelOptimizer"), engine.Position + new IntVec3(-6, 0, 5), home).SetFaction(Faction.OfPlayer);
+        var cell = engine.Position + (block == "engine" ? new IntVec3(1, 0, 1) : new IntVec3(-6, 0, 6));
+        Thing wall = null;
+        if (block != "none")
+        {
+            home.roofGrid.SetRoof(cell, RoofDefOf.RoofConstructed);
+            for (int i = 0; i < 10; i++) yield return true;
+            wall = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Wall, ThingDefOf.Steel), ABBands.CompOf(home).Translate(cell, 1), home);
+        }
+        for (int i = 0; i < 10; i++) yield return true;
+
+        int deck = engine.ValidSubstructure.Count;
+        float fuel = engine.TotalFuel, factor = engine.FuelUseageFactor;
+        var def = c.Def<AbilityDef>("VGE_EmergencyLaunch");
+        pilot.abilities.GainAbility(def);
+        var effect = pilot.abilities.GetAbility(def).comps.OfType<CompAbilityEffect>().Single(x => x.GetType().Name == "CompAbilityEmergencyLaunch");
+        bool valid = effect.Valid((LocalTargetInfo)console.parent, true);
+        c.Check("the ability needs the engine to leave", valid == (block != "engine"), new { block, valid });
+        c.Check("checking the target changes nothing", engine.ValidSubstructure.Count == deck && engine.TotalFuel == fuel);
+        effect.Apply(console.parent, LocalTargetInfo.Invalid);
+        if (block == "engine")
+        {
+            for (int i = 0; i < 60; i++) yield return true;
+            c.Check("ship and fuel stay", Current.Game.Gravship == null && !WorldComponent_GravshipController.CutsceneInProgress
+                && engine.Spawned && engine.TotalFuel == fuel && engine.ValidSubstructure.Count == deck, new { fuel, now = engine.TotalFuel });
+            wall.Destroy();
+            home.roofGrid.SetRoof(cell, null);
+        }
+        else
+        {
+            for (int i = 0; i < 3000 && Current.Game.Gravship == null; i++) yield return true;
+            var ship = Current.Game.Gravship ?? throw new InvalidOperationException("The ship did not leave");
+            int left = block == "none" ? 0 : 1;
+            c.Check("only the blocked cell stays", ship.Foundations.Count == deck - left && (left == 0
+                || wall.Spawned && home.terrainGrid.FoundationAt(cell)?.IsSubstructure == true), new { deck, flew = ship.Foundations.Count });
+            float paid = Traverse.Create(AccessTools.Method("VanillaGravshipExpanded.LaunchInfo_ExposeData_Patch:ExtendedInfo")
+                .Invoke(null, new object[] { engine.launchInfo, false })).Field("lastCost").GetValue<float>();
+            GravshipUtility.TryGetPathFuelCost(home.Tile, ship.destinationTile, out float whole, out int distance, 10f, factor);
+            c.Check("the trip costs what the remaining decks need", Mathf.Approximately(paid, distance * 10), new { paid, distance, whole });
+        }
+        if (pilot.Spawned) pilot.Destroy();
+        CameraJumper.TryHideWorld();
+        Current.Game.CurrentMap = home;
+        yield return true;
+        c.AcquireNativeMap();
+        Configure(c);
+    }
+
+    public override void Assert(Context c) { }
+}
+
 // Grav fields of the extender, the amplifier and the dilutor on both floors.
 public sealed class VgeFields : VgeShip
 {
