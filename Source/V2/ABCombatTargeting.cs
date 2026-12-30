@@ -182,15 +182,18 @@ namespace AsAboveSoBelow
                 if (!ABCombatV2.TrySolve(verb, __instance.Position, targ,
                         out ABShotSolution sol))
                 {
+                    // Which of the two limits failed, so the message is the true one. The
+                    // solver has already refused, so this only has to attribute the refusal.
                     ABBandMap bands = ABBands.CompOf(__instance.Map);
                     float horizontal = (bands.Translate(targ.Cell,
                         bands.BandOf(__instance.Position)) - __instance.Position)
                         .LengthHorizontal;
                     bool tooClose = horizontal
                         < verb.verbProps.EffectiveMinRange(targ, __instance);
-                    string message = tooClose ? "MessageTargetBelowMinimumRange".Translate()
-                        : "MessageTargetBeyondMaximumRange".Translate();
-                    Messages.Message(message, __instance, MessageTypeDefOf.RejectInput, historical: false);
+                    Messages.Message(
+                        (tooClose ? "MessageTargetBelowMinimumRange" : "MessageTargetBeyondMaximumRange")
+                            .Translate(),
+                        __instance, MessageTypeDefOf.RejectInput, historical: false);
                     return false;
                 }
 

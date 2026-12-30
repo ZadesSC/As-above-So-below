@@ -27,6 +27,7 @@ internal static class Patch_CE_HeightFuse_ABMortar
     {
         MethodInfo height = AccessTools.DeclaredPropertyGetter(fuse, "detonationHeight");
         MethodInfo tick = AccessTools.DeclaredMethod(ABCECompat.ProjectileCE, "Tick", Type.EmptyTypes);
+        bool found = false;
         foreach (CodeInstruction instruction in instructions)
         {
             if (original.Name == "HeightFuseAirBurst" && instruction.opcode == OpCodes.Div)
@@ -39,6 +40,7 @@ internal static class Patch_CE_HeightFuse_ABMortar
             yield return instruction;
             if (instruction.Calls(height))
             {
+                found = true;
                 yield return new CodeInstruction(OpCodes.Ldarg_0);
                 yield return CodeInstruction.Call(typeof(Patch_CE_HeightFuse_ABMortar), nameof(LocalHeight));
             }
@@ -51,6 +53,10 @@ internal static class Patch_CE_HeightFuse_ABMortar
                 yield return new CodeInstruction(OpCodes.Ret);
                 yield return new CodeInstruction(OpCodes.Nop).WithLabels(checkFuse);
             }
+        }
+        if (!found)
+        {
+            Log.Warning(ABLog.Tag + " CE height fuse could not locate the detonation height in " + original.Name);
         }
     }
 

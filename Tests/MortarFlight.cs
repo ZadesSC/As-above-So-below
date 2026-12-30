@@ -11,13 +11,15 @@ public class MortarFlightFixture : FixtureProvider
 {
     private readonly int size;
     private readonly int bandCount;
+    private readonly int surface;
 
     public MortarFlightFixture() : this(128) { }
 
-    internal MortarFlightFixture(int size, int bandCount = 4)
+    internal MortarFlightFixture(int size, int bandCount = 4, int surface = 0)
     {
         this.size = size;
         this.bandCount = bandCount;
+        this.surface = surface;
     }
 
     public override FixtureContract Contract => new FixtureContract
@@ -62,6 +64,8 @@ public class MortarFlightFixture : FixtureProvider
         AccessTools.Method(BandType, "Setup").Invoke(Bands(c.Map), new object[] { bandCount, size / bandCount - 2, 0 });
         AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABBandedGeneration"), "Carve")
             .Invoke(null, new object[] { c.Map, Bands(c.Map) });
+        // Vanilla's cave generator logs an error on floors this small, so basements are set afterwards.
+        AccessTools.Field(BandType, "surfaceBand").SetValue(Bands(c.Map), surface);
         Bands(c.Map).FinalizeInit();
         c.RemoveRejectedPawnRelations();
     }

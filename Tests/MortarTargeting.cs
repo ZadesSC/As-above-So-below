@@ -29,7 +29,7 @@ public sealed class MortarTargetingScenario : Rwtf.Scenario
         c.Map.fogGrid.ClearAllFog();
 
         var mortar = Spawn("Turret_Mortar", new IntVec3(90, 0, 14));
-        Load(mortar);
+        Load(c, mortar);
         var enemy = PawnGenerator.GeneratePawn(PawnKindDefOf.Pirate,
             Find.FactionManager.AllFactions.First(f => f.HostileTo(Faction.OfPlayer) && f.def.humanlikeFaction));
         GenSpawn.Spawn(enemy, Site, c.Map);
@@ -91,19 +91,19 @@ public sealed class MortarTargetingScenario : Rwtf.Scenario
             turret.SetFaction(Faction.OfPlayer);
             return turret;
         }
+    }
 
-        void Load(Building_Turret turret)
+    internal static void Load(Context c, Building_Turret turret)
+    {
+        var comps = turret.AttackVerb.EquipmentSource.AllComps;
+        if (comps.OfType<CompChangeableProjectile>().SingleOrDefault() is { } native)
         {
-            var comps = turret.AttackVerb.EquipmentSource.AllComps;
-            if (comps.OfType<CompChangeableProjectile>().SingleOrDefault() is { } native)
-            {
-                native.LoadShell(c.Def<ThingDef>("Shell_HighExplosive"), 1);
-                return;
-            }
-            var ammo = comps.Single(comp => comp.GetType().FullName == "CombatExtended.CompAmmoUser");
-            AccessTools.Method(ammo.GetType(), "ResetAmmoCount").Invoke(ammo,
-                new object[] { c.Def<ThingDef>("Shell_HighExplosive") });
+            native.LoadShell(c.Def<ThingDef>("Shell_HighExplosive"), 1);
+            return;
         }
+        var ammo = comps.Single(comp => comp.GetType().FullName == "CombatExtended.CompAmmoUser");
+        AccessTools.Method(ammo.GetType(), "ResetAmmoCount").Invoke(ammo,
+            new object[] { c.Def<ThingDef>("Shell_HighExplosive") });
     }
 
     public override void Assert(Context c) { }

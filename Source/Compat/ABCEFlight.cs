@@ -98,7 +98,7 @@ namespace AsAboveSoBelow
 
         internal static bool IsLocalMortar(Verb verb, ThingDef shell) =>
             MortarSweepPatched && MortarRoofPatched && mImpactSomething != null && shell?.projectile?.flyOverhead == true
-            && mortarVerb?.IsInstanceOfType(verb) == true
+            && mortarVerb?.IsInstanceOfType(verb) == true && verb.caster?.def.building?.IsMortar == true
             && mortarWorldTarget?.GetValue(verb) is RimWorld.Planet.GlobalTargetInfo target && !target.IsValid;
 
         internal static void MarkMortar(Thing shell, int aimBand) =>
@@ -124,7 +124,6 @@ namespace AsAboveSoBelow
         internal static bool HasWorldTarget(Thing shell) =>
             ((RimWorld.Planet.GlobalTargetInfo)fGlobalTarget.GetValue(shell)).IsValid;
         private static AccessTools.FieldRef<Thing, Vector3> refExact;
-        private static Type tLerped;
 
         /// <summary>True when every field and method the crossing touches was found with the
         /// expected type. If CE renames one, rounds fall back to impacting at the floor.</summary>
@@ -413,7 +412,6 @@ namespace AsAboveSoBelow
             {
                 refExact = null;
             }
-            tLerped = lerpedWorker;
             mImpactSomething = AccessTools.DeclaredMethod(p, "ImpactSomething", Type.EmptyTypes);
             Armed = fExact != null && fLastPos != null && fOrigin != null && fOriginIV3 != null
                 && fDestination != null && fShotHeight != null && fShotSpeed != null
@@ -422,7 +420,7 @@ namespace AsAboveSoBelow
                 && fFlightTicks != null && fPredicted != null && fVelocity != null
                 && fLanded != null && fGlobalTarget != null && pExactPosition != null
                 && pExactPosition.PropertyType == typeof(Vector3) && pExactPosition.CanWrite
-                && pTrajectoryWorker != null && mImpact != null && tLerped != null
+                && pTrajectoryWorker != null && mImpact != null && lerpedWorker != null
                 && mCheckForCollisionBetween != null;
         }
 
@@ -924,7 +922,7 @@ namespace AsAboveSoBelow
             // trajectory to the aimed floor when the cast asks for samples beyond that plane.
             object worker = pTrajectoryWorker.GetValue(shell);
             if (count >= requestedTicks || offset.y <= 0f || lerpedPositionAtTick == null
-                || worker.GetType() != tLerped
+                || worker.GetType() != lerpedWorker
                 || !TryLerpedFlight(shell, (Vector2)fOrigin.GetValue(shell),
                     (float)fShotHeight.GetValue(shell) + offset.y, out float seconds, out _))
                 yield break;
@@ -1026,7 +1024,7 @@ namespace AsAboveSoBelow
             fLastPos.SetValue(proj, entered);
             int flightTicks = (int)fFlightTicks.GetValue(proj);
             object worker = pTrajectoryWorker.GetValue(proj);
-            if (tLerped.IsInstanceOfType(worker))
+            if (lerpedWorker.IsInstanceOfType(worker))
             {
                 // CE's own flight formulas (BaseTrajectoryWorker.GetFlightTime and
                 // CE_Utility.MaxProjectileRange), from the new launch height. Written out

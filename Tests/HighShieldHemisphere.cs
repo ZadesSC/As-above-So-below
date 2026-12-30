@@ -38,6 +38,11 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
             RunGroundShield(c, ground, ThingDefOf.ShieldGeneratorMortar, impactBand: 3, step);
             RunGroundShield(c, ground, c.Def<ThingDef>("GravshipShieldGenerator"), impactBand: 0, step);
         }
+        foreach (int shieldBand in new[] { 2, 3 })
+        {
+            RunUpperShield(c, ground, shieldBand, targetBand: 0);
+            RunUpperShield(c, ground, shieldBand, targetBand: shieldBand);
+        }
 
         RunDescent(c, mortar, "intermediate shield intercepts descent in the scattered column",
             ThingDefOf.ShieldGeneratorMortar, 0, blocked: true);
@@ -162,18 +167,7 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
     /// shell at its flight height; any other air shield stops it on the shield's own floor.</summary>
     private static void RunGroundShield(Context c, Building_TurretGun mortar, ThingDef def, int impactBand, int step)
     {
-        MortarFlightScenario.Clear(c, Center, c.Def<TerrainDef>("Concrete"));
-        var generator = GenSpawn.Spawn(ThingMaker.MakeThing(def, def.MadeFromStuff ? GenStuff.DefaultStuffFor(def) : null),
-            Center, c.Map);
-        generator.SetFaction(Faction.OfMechanoids);
-        generator.TryGetComp<CompCanBeDormant>()?.WakeUp();
-        var shield = generator.TryGetComp<CompProjectileInterceptor>();
-        if (shield.HitPointsMax > 0)
-        {
-            shield.currentHitPoints = shield.HitPointsMax;
-            shield.Activate();
-        }
-        c.Check(def.defName + " on the ground is active", shield.Active && shield.Props.interceptAirProjectiles);
+        var shield = MakeAirShield(c, def, 0);
 
         IntVec3 target = Center + IntVec3.East * 3;
         var shell = Launch(c, mortar, target, target);
@@ -199,7 +193,46 @@ public sealed class HighShieldHemisphereScenario : Rwtf.Scenario
             new { cell = shell.Position.ToString(), before = before.ToString() });
         if (shell.Spawned)
             shell.Destroy();
-        generator.Destroy();
+        shield.parent.Destroy();
+    }
+
+    /// <summary>A gravship shield on an upper floor stops shells aimed at that floor and no other.</summary>
+    private static void RunUpperShield(Context c, Building_TurretGun mortar, int shieldBand, int targetBand)
+    {
+        var shield = MakeAirShield(c, c.Def<ThingDef>("GravshipShieldGenerator"), shieldBand);
+        IntVec3 target = At(Center + IntVec3.East * 3, targetBand);
+        for (int band = targetBand; band < 4; band++)
+            MortarFlightScenario.Clear(c, At(target, band - targetBand), c.Def<TerrainDef>(band == targetBand ? "Concrete" : "AB_OpenAir"));
+        var shell = Launch(c, mortar, target, target);
+        int previous = (int)LastHit.GetValue(shield);
+        for (int elapsed = 0; shell.Spawned && elapsed < 250; elapsed++)
+            Step.Invoke(shell, new object[] { 1 });
+        bool stopped = (int)LastHit.GetValue(shield) != previous;
+        c.Check($"gravship shield on floor {shieldBand} {(shieldBand == targetBand ? "stops" : "ignores")} a shell aimed at floor {targetBand}",
+            !shell.Spawned && stopped == (shieldBand == targetBand) && shell.Position.z / Slot == targetBand,
+            new { stopped, cell = shell.Position.ToString() });
+        if (shell.Spawned)
+            shell.Destroy();
+        shield.parent.Destroy();
+    }
+
+    private static CompProjectileInterceptor MakeAirShield(Context c, ThingDef def, int band)
+    {
+        foreach (IntVec3 cell in CellRect.CenteredOn(At(Center, band), 2))
+            MortarFlightScenario.Clear(c, cell, c.Def<TerrainDef>("Concrete"));
+        var generator = GenSpawn.Spawn(ThingMaker.MakeThing(def, def.MadeFromStuff ? GenStuff.DefaultStuffFor(def) : null),
+            At(Center, band), c.Map);
+        generator.SetFaction(Faction.OfMechanoids);
+        generator.TryGetComp<CompCanBeDormant>()?.WakeUp();
+        var shield = generator.TryGetComp<CompProjectileInterceptor>();
+        if (shield.HitPointsMax > 0)
+        {
+            shield.currentHitPoints = shield.HitPointsMax;
+            shield.Activate();
+        }
+        c.Check($"{def.defName} on floor {band} is active", shield.Active && shield.Props.interceptAirProjectiles
+            && generator.Position == At(Center, band));
+        return shield;
     }
 
     private static void RunDescent(Context c, Building_TurretGun mortar, string name,

@@ -432,7 +432,6 @@ namespace AsAboveSoBelow
         private static void DrawRegistered(Map map, ABBandMap bands, int viewBand,
             List<Live> list, HashSet<Thing> drawnThisPass)
         {
-            int slot = bands.Slot;
             for (int i = list.Count - 1; i >= 0; i--)
             {
                 Live e = list[i];
@@ -460,9 +459,6 @@ namespace AsAboveSoBelow
                 }
                 try
                 {
-                    Vector3 loc = e.proj.DrawPos;
-                    int dz = (viewBand - e.band) * slot;
-
                     if (e.band > viewBand)
                     {
                         // CASE C: the round is on a level ABOVE the one being watched. Drawn
@@ -470,18 +466,7 @@ namespace AsAboveSoBelow
                         // under its CURRENT cell is open air all the way down to the view.
                         // Works for overhead fire too (a mortar shell arcing up through the
                         // gap), which the old mouth-only rule skipped for want of an opening.
-                        IntVec3 cell = e.proj.Position; // true cell, see TryDrawFromAbove
-                        if (!cell.InBounds(map) || bands.BandOf(cell) != e.band
-                            || bands.InGutter(cell))
-                        {
-                            continue; // over the seam or off its own band: nothing to see
-                        }
-                        if (!ShowsBelow(map, bands, e.proj, cell, e.band, viewBand))
-                        {
-                            continue; // ceiling is solid here
-                        }
-                        DrawAt(e.proj, new Vector3(loc.x, loc.y, loc.z + dz));
-                        continue;
+                        TryDrawFromAbove(map, bands, e.proj, e.band, viewBand);
                     }
 
                     // CASE A: the round is on a level below the one being watched. Its own

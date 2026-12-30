@@ -53,8 +53,6 @@ internal static class ABHighShield
         int shieldBand = bands.BandOf(shield.parent.Position);
         if (!high)
         {
-            if (shieldBand == bands.bandCount - 1)
-                return Geometry.Native;
             if (shieldBand != target)
                 return Geometry.Miss;
             float offset = (shieldBand - (bands.bandCount - 1)) * bands.Slot;

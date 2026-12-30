@@ -1395,6 +1395,11 @@ namespace AsAboveSoBelow
 
                 ABCEFlight.MarkReturnRound(__instance, false);
                 Map map = __0.Map;
+                // CE relaunches a shell arriving from another map with its original launcher.
+                if (__instance.Spawned && __instance.Map != map)
+                {
+                    return;
+                }
                 ABBandMap bands = ABBands.CompOf(map);
                 if (bands == null || !bands.Banded)
                 {
