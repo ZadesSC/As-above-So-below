@@ -3467,6 +3467,52 @@ public sealed class LandingPawnBlocker : LandingCase
                 blocker.mindState.anyCloseHostilesRecently = false;
             });
         }
+
+        // A moved target makes the blocked pawn look for another way, once per move.
+        IntVec3 movedGoal = goal + IntVec3.East * 2;
+        Thing target = null;
+        Job chase = null;
+        int movedAt = 0;
+        Do(() =>
+        {
+            target = GenSpawn.Spawn(ThingDefOf.Steel, goal, Map);
+            walker.Position = entry;
+            walker.Notify_Teleported();
+            MoveBlocker(exit);
+            _combatStates.Add(walker.mindState);
+            _combatStates.Add(blocker.mindState);
+            MaintainCombatState(walker.mindState);
+            MaintainCombatState(blocker.mindState);
+            _firstFar = IntVec3.Invalid;
+            _attempts = 0;
+            chase = JobMaker.MakeJob(JobDefOf.Goto, target);
+            chase.collideWithPawns = true;
+            c.Check("moved target: order accepted at the entry", walker.jobs.TryTakeOrderedJob(chase));
+        });
+        Until("moved target: blocked crossing holds", () => ABWormholePather.IsCrossing(walker), 900);
+        Do(() =>
+        {
+            c.Check("moved target: one attempt before the move", _attempts == 1 && VanillaBlocks());
+            target.Position = movedGoal;
+            movedAt = c.Tick;
+        });
+        Until("moved target: past two vanilla path checks", () => c.Tick >= movedAt + 90, 900);
+        Do(() =>
+        {
+            c.Check("moved target: the blocked pawn replanned once and kept its order",
+                _attempts == 2 && walker.CurJob == chase && walker.Position == entry && !_firstFar.IsValid,
+                new { attempts = _attempts, position = walker.Position.ToString() });
+            MoveBlocker(clear);
+        });
+        Until("moved target: order finishes", () => walker.CurJob != chase, 1500);
+        Do(() =>
+        {
+            c.Check("moved target: reached where the target went", walker.Position == movedGoal && _attempts == 2,
+                new { position = walker.Position.ToString(), attempts = _attempts });
+            _combatStates.Clear();
+            walker.mindState.anyCloseHostilesRecently = false;
+            blocker.mindState.anyCloseHostilesRecently = false;
+        });
     }
 
     public override void Teardown(Context c)
@@ -3486,6 +3532,7 @@ public class LandingOpposedCollision : LandingCase
 
     protected virtual bool ExerciseHandoff => false;
     protected virtual bool ExerciseTouch => false;
+    protected virtual bool ExerciseMovingTargets => false;
 
     private sealed class Traveler
     {
@@ -3631,6 +3678,12 @@ public class LandingOpposedCollision : LandingCase
             return;
         }
 
+        if (ExerciseMovingTargets)
+        {
+            ExerciseMoving(c);
+            return;
+        }
+
         Do(() => View(_preferred.Mouth, 7f));
         foreach (bool animated in new[] { true, false })
         {
@@ -3685,6 +3738,44 @@ public class LandingOpposedCollision : LandingCase
         });
         Until("the same blocked orders resume when a bay reopens", Finished, 600);
         Do(() => ConfirmFinished(c, "reopened bay", _other));
+    }
+
+    private void ExerciseMoving(Context c)
+    {
+        var targets = new Thing[2];
+        int nextMove = 0, moves = 0;
+        Do(() =>
+        {
+            for (int i = 0; i < 2; i++)
+                targets[i] = GenSpawn.Spawn(ThingDefOf.Steel, _pair[i].Goal, Map);
+            Speed(TimeSpeed.Normal);
+        });
+        // Put the waiting pawn's 30-tick path check just after both 90-tick holds end, during the step aside.
+        Until("path check lines up with the step aside", () => (c.Tick + 96 + _other.Pawn.HashOffset()) % 30 == 0, 300);
+        Do(() => StartOrders(c, animated: true, targets: targets));
+        Until("opposed orders with moving targets finish", () =>
+        {
+            if (c.Tick >= nextMove && _pair.All(t => t.Carries == 0))
+            {
+                nextMove = c.Tick + 20;
+                moves++;
+                for (int i = 0; i < 2; i++)
+                    targets[i].Position = _pair[i].Goal + IntVec3.East * (moves % 2 + 1);
+            }
+            else if (_pair.Any(t => t.Carries > 0))
+            {
+                for (int i = 0; i < 2; i++)
+                    if (targets[i].Spawned && targets[i].Position != _pair[i].Goal)
+                        targets[i].Position = _pair[i].Goal;
+            }
+            return Finished();
+        }, 900);
+        Do(() =>
+        {
+            c.Check("the waiting pawn kept its first hold while the other stepped aside", _other.Holds == 1 && moves > 3,
+                new { moves, waiting = _other.Holds, yielding = _preferred.Holds });
+            ConfirmFinished(c, "moving targets", _preferred);
+        });
     }
 
     private void ExerciseTouchArrival(Context c, IntVec3 benchCell)
@@ -3745,7 +3836,7 @@ public class LandingOpposedCollision : LandingCase
         return changed;
     }
 
-    private void StartOrders(Context c, bool animated, Thing touchTarget = null)
+    private void StartOrders(Context c, bool animated, Thing touchTarget = null, Thing[] targets = null)
     {
         _collision = _blockedLanding = false;
         ABMod.Settings.transitAnim = animated;
@@ -3763,7 +3854,8 @@ public class LandingOpposedCollision : LandingCase
         foreach (Traveler t in _pair)
         {
             bool touch = touchTarget != null && t == _pair[0];
-            LocalTargetInfo goal = touch ? new LocalTargetInfo(touchTarget) : new LocalTargetInfo(t.Goal);
+            LocalTargetInfo goal = touch ? new LocalTargetInfo(touchTarget)
+                : targets != null ? new LocalTargetInfo(targets[Array.IndexOf(_pair, t)]) : new LocalTargetInfo(t.Goal);
             var endMode = touch ? PathEndMode.Touch : PathEndMode.OnCell;
             Job job = JobMaker.MakeJob(touch ? JobDefOf.Deconstruct : JobDefOf.Goto, goal);
             job.collideWithPawns = true;
@@ -3848,6 +3940,13 @@ public sealed class LandingOpposedCollisionTouch : LandingOpposedCollision
     public override string Id => "landing.opposed-collision-touch";
     public override string Intent => "An opposed traveler yields into the only bay while the worker starts a Touch toil from the mouth.";
     protected override bool ExerciseTouch => true;
+}
+
+public sealed class LandingOpposedCollisionMovingTargets : LandingOpposedCollision
+{
+    public override string Id => "landing.opposed-collision-moving";
+    public override string Intent => "Opposed travelers pass each other while both of their targets keep moving.";
+    protected override bool ExerciseMovingTargets => true;
 }
 
 public sealed class LandingOpposedCollisionHandoff : LandingOpposedCollision
@@ -4070,6 +4169,7 @@ public sealed class LandingRetainedInvalidation : LandingCase
         ArrangeBlockedStep(c, 49, diagonal: false);
         ArrangeBlockedStep(c, 69, diagonal: true);
         ArrangeMovingTarget(c, respawn, entryMouth, goal);
+        ArrangeWalkingTarget(c, respawn, entryMouth, exitMouth, goal);
         Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
     }
 
@@ -4150,6 +4250,45 @@ public sealed class LandingRetainedInvalidation : LandingCase
             requests.Count > 0 && requests[0] == (entry, entry) && landings.Count == 0
             && jobEnds.SequenceEqual(new[] { JobCondition.Succeeded }) && pawn.Position == movedGoal,
             new { requests = requests.Select(r => r.start.ToString()), position = pawn.Position.ToString() }));
+    }
+
+    // The target changes cell on its own floor several times during one hold.
+    private void ArrangeWalkingTarget(Context c, IntVec3 start, IntVec3 entry, IntVec3 exit, IntVec3 goal)
+    {
+        Pawn pawn = c.SpawnPawn("walking-target-walker", "Colonist", start + IntVec3.East, Faction.OfPlayer);
+        pawn.drafter.Drafted = true;
+        Thing destination = null;
+        int nextMove = 0, moves = 0;
+        Do(() =>
+        {
+            destination = GenSpawn.Spawn(ThingDefOf.Steel, goal, Map);
+            Order(c, pawn, destination, "walking target");
+        });
+        Until("walking target order holds at the stair", () => ABWormholePather.IsCrossing(pawn), 900);
+        Do(() =>
+        {
+            requests.Clear();
+            nextMove = c.Tick;
+        });
+        Until("walking target order lands while the target keeps moving", () =>
+        {
+            if (landings.Count > 0)
+                return true;
+            if (c.Tick >= nextMove)
+            {
+                nextMove = c.Tick + 20;
+                destination.Position = goal + IntVec3.East * (++moves % 2 + 1);
+            }
+            return false;
+        }, 300);
+        Do(() => c.Check("one hold carried the pawn without replanning from the entry",
+            moves > 1 && landings.SequenceEqual(new[] { exit }) && !requests.Any(r => r.position == entry),
+            new { moves, landings = landings.Select(p => p.ToString()), requests = requests.Select(r => r.position.ToString()) }));
+        Until("walking target order finishes", () => pawn.CurJob?.loadID != jobId, 1300);
+        Do(() => c.Check("same order reaches the target where it stopped",
+            landings.Count == 1 && jobEnds.SequenceEqual(new[] { JobCondition.Succeeded })
+            && pawn.Position == destination.Position,
+            new { position = pawn.Position.ToString(), target = destination.Position.ToString() }));
     }
 
     public override void Teardown(Context c)
