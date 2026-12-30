@@ -1,52 +1,57 @@
 {
   "entries": [
     {
+      "symptom": "Release prep for 3.1.0: test falling and older asteroid saves in game, then changelog, version and Workshop text. Not pushing or publishing.",
+      "cause": "3.1.0 prepared, not pushed or published: falling, older saves and seven other mods tested in game without errors from this mod; changelog, version and Workshop text updated. Small finds on #1320."
+    },
+    {
+      "symptom": "Blocking floors below on orbital platforms and in open orbit again; asteroid maps keep theirs.",
+      "cause": "New maps on orbital platforms and in open orbit get no floors below; asteroids keep theirs, and item stash asteroids now get rock there. Build 0176, visual check passed, not pushed."
+    },
+    {
+      "symptom": "Showing the PR #11 drawings and dialogs in game, staged so all 27 fit into one visual check.",
+      "cause": "Visual check passed for all 28 drawings (build 0173). Weapon range outlines no longer leave a gap beside orbital platforms; floor dialogs and settings tabs lined up. Not pushed."
+    },
+    {
+      "symptom": "Code provenance check, part two: comparing Depth against As Above So Below V1 (the pocket map version) to see whether it reuses that code.",
+      "cause": "Depth checked against every V1 commit (442 commits, 1313 C# file versions, all V1 defs, keys and textures): no copied code, defs, keys or art. Its pocket map per level design is shared with V1, its code is not."
+    },
+    {
+      "symptom": "Code provenance check: comparing the third-party mod Depth against As above, So below II to see whether it reuses our code.",
+      "cause": "Depth (nmajestic.depth 0.8.1, Workshop 3855342372) checked against our current code and four older snapshots: no copied code, strings, textures or design found. It uses one pocket map per level."
+    },
+    {
+      "symptom": "Taking PR #11 into main as it is and restoring the error catch around upper floor ore that it dropped.",
+      "cause": "PR #11 merged on GitHub and locally. An ore error on an upper floor no longer stops the rest of a new map's floors. Forced the error in game: map finished. Build 0165, not pushed."
+    },
+    {
+      "symptom": "Reviewing pull request #11 on our GitHub repo in full: what it changes, whether it fits our D35/D37 work, and what is wrong with it.",
+      "cause": "Reviewed PR #11: builds green merged with local main, no blocker found, five things to fix alongside it (new card). Not run in game, nothing posted on GitHub."
+    },
+    {
+      "symptom": "Writing About/Changelog.txt entries for Zades 3.0.1/3.0.2, PR #9 (dig-out, shot distance), #355/#356 (roof edge cut, overhangs) and our orbit rooftops.",
+      "cause": "Changelog has a 3.0.3 entry (roof walls, overhangs, orbit rooftops, SkipTech, dig-out, shot distance); 2.0.3 relabelled 3.0.0, 1.5.6 dated; modVersion 3.0.3. Committed locally, not pushed.",
+      "version": "3.0.3"
+    },
+    {
+      "symptom": "Pushing main (PR #9, Zades #355/#356 merges, build 0163) to origin and closing out the matching pull requests.",
+      "cause": "Pushed main to origin (fc7fb9f..2a56d02, fast-forward): PR #9, Zades #355 and #356 merges, build 0163. #355/#356 stay open on ZadesSC's repo; only he can merge them there.",
+      "version": "3.0.3"
+    },
+    {
+      "symptom": "Merging ZadesSC PRs #355 (roof edges show real walls) and #356 (overhanging trees and buildings) into main, porting our D35 Space roof edge changes onto his rewrites.",
+      "cause": "Merged Zades PRs #355 (roof edges cut to show real walls) and #356 (overhangs) into main, D35 Space edges kept; build 0163 green. In game: Half/Full edges, crowns over edges, orbit rooftop edges facing Space all right. No mod errors.",
+      "version": "3.0.3"
+    },
+    {
       "symptom": "Merging PR #9 (ZadesSC sync: dig-out across floors, cross-floor shot distance) as a merge commit, bringing it into main, then build and in-game test.",
-      "cause": "PR #9 merged on GitHub (fc7fb9f) and into main (ade3d14, build 0160). In game: cross-floor shot distance matches 3D; a sealed basement raider mined to a stair, climbed and left from the surface. No mod errors."
+      "cause": "PR #9 merged on GitHub (fc7fb9f) and into main (ade3d14, build 0160). In game: cross-floor shot distance matches 3D; a sealed basement raider mined to a stair, climbed and left from the surface. No mod errors.",
+      "version": "3.0.3"
     },
     {
       "symptom": "In-game test of the current build and a review of PR #9 (ZadesSC fork sync: combat, rendering, SkipTech, vehicle ramps) against main.",
-      "cause": "Build 0159 ran an hour in game with no mod errors (376 of 543 patches, as expected without SkipTech/VF). PR #9: only new code is Zades' dig-out and shot distance; trial merge builds, keep ours in 6 roof files."
-    },
-    {
-      "symptom": "In-game test of build 0159 in orbit: stairs landing, rooftops on new roofs, and a gravship launch carrying only the rooftops over its substructure.",
-      "cause": "Build 0159 passed in orbit: two ship launches carried only the ship's rooftops, the platform room kept its own. A conduit on a rooftop got the left-behind warning. A rooftop held by a colonist cleared on reload. No mod errors."
-    },
-    {
-      "symptom": "In game test of build 0155: walkable rooftops over built roofs in orbit (D38), roof removal back to Space, gravship carry rule.",
-      "cause": "Build 0159: built roofs in orbit raise walkable rooftops (D38). Tested: stairs up to a platform room's rooftop, roof removal back to Space, ship roofs get rooftops. Gravship launch not tested. Not pushed."
-    },
-    {
-      "symptom": "In game test of build 0149 (Zades 3.0.2 merge): SkipTech skipdoor travel across floors, then Space roof edges on an orbital map (D35).",
-      "cause": "Build 0149 tested in game: skipdoors route on one floor and into a lower floor, unpowered doors wait 120 ticks. In orbit, walls under Space show the tall face; no extra outline on the surface deck. No errors from this mod."
-    },
-    {
-      "symptom": "Reviewing ZadesSC fork v3.0.2 changes against our 3.0.x tree and merging them in",
-      "cause": "ZadesSC v3.0.2 merged into main (build 0149): SkipTech routing, ramps and roof edges checked in game. Roof edges now face Space. Upstream notes on card #1272. Not pushed or published."
-    },
-    {
-      "symptom": "In game test of build 0145: Half wall as the default roof edge view on a fresh settings load, upward tall face unchanged.",
-      "cause": "Build 0145 launched clean (run #3): only the known ramp mipmap and generation profile warnings, 377 of 535 patches as before. Saved settings carry no roof edge entry, so Half wall loads as the default."
-    },
-    {
-      "symptom": "Make Half wall the default roof edge view before shipping (operator request, replaces D17's Full default).",
-      "cause": "Build 0145: Half wall is the default roof edge view and listed first in settings (D33). Review waits on the operator's call; nothing pushed."
-    },
-    {
-      "symptom": "In game test of build 0144: two-storey wall face rising inside the wall's cell (D32), no clipping of floor 1 things, dimmed upper wall faces, Half and Full.",
-      "cause": "Build 0144 launched clean (run #2): only the known ramp mipmap warning, 377 of 535 patches as on earlier runs. Run is operator owned, so the upward wall face check waits on the operator's screenshots."
-    },
-    {
-      "symptom": "Two-storey wall face grows upward inside the wall's own cell instead of hanging into the cell south, so nothing on the floor below is clipped (operator reversal of D21/D31).",
-      "cause": "Build 0144: two-storey wall face rises inside the wall's own cell (D32), nothing drawn over floor 1's ground; upper wall faces dimmed to match the run. Reviewed, not yet seen in game."
-    },
-    {
-      "symptom": "In game test of build 0141: lower wall dimmed like the floor below (D28) and open walls hanging the tall face (D31), Half and Full.",
-      "cause": "Build 0141 checked in game, Full and Half: the lower wall face runs on one bottom line from roof edge into open walls, same colour; free-standing walls hang with single end slants. Only the known warnings logged."
-    },
-    {
-      "symptom": "Lower wall on roof edges: dim it like the floor below (D28) so it matches walls seen through openings; mockup for how it lines up with open walls (D29).",
-      "cause": "Build 0141: floor-below walls on roof edges are dimmed like the floor below (D28), and walls seen through openings hang the same tall face (D31), so the south wall keeps one bottom line. Reviewed, not yet seen in game."
+      "cause": "Build 0159 ran an hour in game with no mod errors (376 of 543 patches, as expected without SkipTech/VF). PR #9: only new code is Zades' dig-out and shot distance; trial merge builds, keep ours in 6 roof files.",
+      "version": "3.0.3"
     }
   ]
 }

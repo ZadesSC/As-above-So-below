@@ -1,3 +1,4 @@
+using System.Linq;
 using RimWorld;
 using RimWorld.Planet;
 using Verse;
@@ -39,22 +40,38 @@ internal static class ABOrbitRules
         }
     }
 
+    /// <summary>Whether a new map on this tile may have floors below. In space only an asteroid has rock to dig into.</summary>
+    internal static bool AllowsFloorsBelow(PlanetTile tile) =>
+        !IsSpaceTile(tile) || Find.WorldObjects.MapParentAt(tile) is { } parent && IsAsteroid(parent);
+
+    internal static bool IsAsteroid(MapParent parent) =>
+        parent.MapGeneratorDef.genSteps.Concat(parent.ExtraGenStepDefs.Select(step => step.def))
+            .Any(step => step.genStep is GenStep_Asteroid);
+
     internal static bool SupportsStart()
     {
+        var (space, generator) = Start();
+        return !space || generator == MapGeneratorDefOf.OrbitalRelay;
+    }
+
+    internal static bool StartsInSpace() => Start().space;
+
+    private static (bool space, MapGeneratorDef generator) Start()
+    {
         if (!ModsConfig.OdysseyActive)
-            return true;
+            return (false, null);
 
         GameInitData init = Find.GameInitData;
         if (init != null && init.startingTile.Valid)
-            return !IsSpaceTile(init.startingTile) || init.mapGeneratorDef == MapGeneratorDefOf.OrbitalRelay;
+            return (IsSpaceTile(init.startingTile), init.mapGeneratorDef);
 
         // Advanced settings can open before the forced map has picked its tile.
         if (Find.Scenario != null)
         {
             foreach (ScenPart part in Find.Scenario.AllParts)
                 if (part is ScenPart_ForcedMap forced && forced.layerDef?.isSpace == true)
-                    return forced.mapGenerator == MapGeneratorDefOf.OrbitalRelay;
+                    return (true, forced.mapGenerator);
         }
-        return true;
+        return (false, null);
     }
 }

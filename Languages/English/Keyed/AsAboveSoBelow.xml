@@ -80,6 +80,7 @@
   <AB_GameFloorsNote>Default floors for new maps in this save. Existing maps don't change.</AB_GameFloorsNote>
   <AB_LevelsAbove>Above surface</AB_LevelsAbove>
   <AB_LevelsBelow>Below surface</AB_LevelsBelow>
+  <AB_LevelsBelowOrbit>In orbit, only asteroids can have floors below the surface.</AB_LevelsBelowOrbit>
   <AB_NaturalPeaks>Naturalistic mountain peaks on new sky levels</AB_NaturalPeaks>
   <AB_NaturalPeaksTip>Mountain tops on newly generated sky levels come out as walkable highland plateaus: natural terrain with patches of soil and vegetation, rocky outcrops, and a cliff rim of solid rock whose depth wanders naturally. Off restores the classic fully solid peak. Existing sky levels are unchanged either way.</AB_NaturalPeaksTip>
   <AB_PeakMeadowCutoff>Meadow threshold: {0}</AB_PeakMeadowCutoff>

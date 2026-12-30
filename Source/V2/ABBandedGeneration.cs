@@ -208,6 +208,10 @@ namespace AsAboveSoBelow
             {
                 return ABGravshipFloors.LayoutFor(ship, parent.Tile, size);
             }
+            if (VanillaGravshipCompat.IsAttackMap(parent))
+            {
+                return ABGravshipFloors.LayoutForAttack(size);
+            }
             bool colony = parent is Settlement && parent.Faction?.IsPlayer == true;
             if (ABOrbitRules.IsSpaceTile(parent.Tile))
             {
@@ -221,6 +225,10 @@ namespace AsAboveSoBelow
             return ABCaravanFloors.TakeLayout(parent, size)
                 ?? PlanLayout(parent.Tile, size.x, size.z);
         }
+
+        /// <summary>Whether this map's own steps run with the ground floor as the whole map.</summary>
+        internal static bool GroundIsMap(Map map) =>
+            map.wasSpawnedViaGravShipLanding || VanillaGravshipCompat.IsAttackMap(map.Parent);
 
         [HarmonyPatch(typeof(MapGenerator), "GenerateMap")]
         public static class Patch_MapGenerator_GenerateMap
@@ -372,7 +380,7 @@ namespace AsAboveSoBelow
                 if (pending == null)
                     return;
 
-                if (map.wasSpawnedViaGravShipLanding)
+                if (GroundIsMap(map))
                     ABGenerationBounds.ConfineToGround(map);
 
                 if (!ABOrbitRules.IsSpaceTile(map.Tile))
@@ -483,7 +491,7 @@ namespace AsAboveSoBelow
                 try
                 {
                     // For a gravship this step does nothing: the ship's own step has already picked its spot.
-                    if (map.wasSpawnedViaGravShipLanding
+                    if (GroundIsMap(map)
                         || !TryPendingSurfaceRect(map, out CellRect surface, out int slot))
                     {
                         return; // not a banded generation

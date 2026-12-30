@@ -8,7 +8,7 @@ internal static class ABAsteroidLayers
 {
     internal static void Generate(Map map, ABBandMap bands)
     {
-        if (map.generatorDef.defName is not ("Asteroid" or "AsteroidBasic"))
+        if (!ABOrbitRules.IsAsteroid(map.Parent))
             return;
 
         // Odyssey lays natural terrain under caves, ore and ruins. The walls

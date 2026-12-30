@@ -14,7 +14,7 @@ public static class Patch_Translate_ABSurfaceCentre
         try
         {
             Map mapBeingGenerated = MapGenerator.mapBeingGenerated;
-            if (mapBeingGenerated == null || !ABGuard.On(ABGuard.LevelGen) || ABBandScope.Active && !mapBeingGenerated.wasSpawnedViaGravShipLanding || ABBandedGeneration.CarveInProgress || !ABBandLocal.TryBandGeometry(mapBeingGenerated, out var bandHeight, out var _, out var offset))
+            if (mapBeingGenerated == null || !ABGuard.On(ABGuard.LevelGen) || ABBandScope.Active && !ABBandedGeneration.GroundIsMap(mapBeingGenerated) || ABBandedGeneration.CarveInProgress || !ABBandLocal.TryBandGeometry(mapBeingGenerated, out var bandHeight, out var _, out var offset))
             {
                 return;
             }

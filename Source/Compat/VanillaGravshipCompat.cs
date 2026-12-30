@@ -19,6 +19,12 @@ public static class VanillaGravshipCompat
     internal static FieldInfo projectileTargetTile;
     internal static MethodInfo spawnWorldProjectile;
     private static bool artilleryResolved;
+    private static readonly Type attackMap = AccessTools.TypeByName("VanillaGravshipExpanded2.MapParent_WarPlatform");
+
+    /// <summary>Whether this is the map of an attack on the player's gravship. It is made when the attack
+    /// starts, before any ship goes there.</summary>
+    internal static bool IsAttackMap(MapParent parent) => attackMap?.IsInstanceOfType(parent) == true;
+
     internal static int artilleryClamped;
     private static Type LandingType
     {
