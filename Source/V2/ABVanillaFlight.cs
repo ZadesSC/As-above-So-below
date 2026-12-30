@@ -367,7 +367,7 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// A relayed round on screen ticks every tick: its starting or final band is the viewed one
+    /// A relayed round on screen ticks every tick: the relay can show it on the viewed floor
     /// and its position, seen in that band, is in the camera's view (ABCombatRelay.WatchedFrom).
     /// Vanilla steps a projectile the camera does not see up to 15 ticks at a time and tests
     /// only its map cell, so a round on the other floor would otherwise jump along its leg

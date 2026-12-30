@@ -9,48 +9,13 @@ using Verse;
 namespace AsAboveSoBelow
 {
     /// <summary>
-    /// CROSS-LEVEL COMBAT, RENDER SIDE. The disclosed beta gap
-    /// (<c>asb2-combat-experimental</c>: "shots fired UPWARD are not rendered") lives here.
+    /// Draws rounds in flight on floors above the viewed one, and marks openings that fire
+    /// passes through. Vanilla draws rounds on the viewed floor, and each lower floor's
+    /// stacked pass draws its own.
     ///
-    /// ⚠ FIRST, THE FOUR CASES, BECAUSE THREE OF THEM ALREADY WORKED AND ONLY ONE IS THE
-    /// BUG. The projectile's ORIGIN is remapped into the target's band (see
-    /// Patch_Projectile_ABCrossBandOrigin), so a cross-band bullet lives ENTIRELY in the
-    /// TARGET's band for its whole flight. Therefore:
-    ///
-    ///   A. viewing UPPER, shooting DOWN  - bullet is in the lower band, the see-below
-    ///      realtime pass draws it. Worked, but ONE band only.
-    ///   B. viewing UPPER, being shot at from BELOW - bullet is in the upper band, which is
-    ///      the viewed band. Vanilla draws it natively. Always worked.
-    ///   C. viewing LOWER, shooting UP - bullet is in the band ABOVE the view. Nothing draws
-    ///      it, and nothing ever will, because the mod does not render upward. THIS WAS THE
-    ///      DISCLOSED BUG.
-    ///   D. viewing LOWER, being shot at from ABOVE - bullet is in the lower band, the
-    ///      viewed band. Vanilla draws it. Always worked.
-    ///
-    /// So "upward combat does not render" was never a missing upward VIEW. It is one case:
-    /// a round in flight on a band above the one being watched.
-    ///
-    /// ⚠⚠ CASE C'S RULE: YOU SEE IT THROUGH THE HOLES IN YOUR CEILING. A round on a band
-    /// above the view is drawn, translated down, exactly while the COLUMN under its current
-    /// cell is open air the whole way to the viewed band - ABShaft.ColumnOpen, the same
-    /// predicate the ballistics use, one copy (§14). Over a wide gap that is the full flight
-    /// in real time; where the ceiling is solid the round is hidden, which is true. Roofs
-    /// come free: a roof on a lower level writes a rooftop terrain into the band above it, so
-    /// the open-air test already refuses to see through them.
-    ///
-    /// (The first version drew case C only within the opening's mouth, on the argument that
-    /// relaying the whole flight lies about where the round is. The column rule replaced it
-    /// at the user's request for real-time visibility - and it is BETTER geometry, not a
-    /// compromise: it lies exactly nowhere, it just looks through every hole instead of the
-    /// one the shot was solved through. The mouth blip survives as its degenerate case.)
-    ///
-    /// The OPENING MARKER stays the readable half: any opening that fire is passing through
-    /// is flagged for a moment, tinted by whether it is your fire going out or someone
-    /// else's coming in. From below that is "you are taking fire through that hole", which a
-    /// tracer alone would not say.
-    ///
-    /// A round on a level below the view (case A) is drawn by that floor's stacked pass, so
-    /// this file draws only rounds above the view.
+    /// A round above the view shows while every floor between its cell and the view is open
+    /// (<see cref="ABShaft.ColumnOpen"/>). Mortar shells also show over roofs and mountains
+    /// (<see cref="ABMortarFlight.PerceivedBelow"/>); only built floors hide them.
     /// </summary>
     [StaticConstructorOnStartup]
     public static class ABCombatRelay
@@ -160,16 +125,8 @@ namespace AsAboveSoBelow
             return false;
         }
 
-        /// <summary>Called from the projectile origin patch, which is the producer - the one
-        /// place that knows a shot crossed bands.</summary>
-        /// <summary>The launcher is passed in rather than read off the projectile:
-        /// <c>Projectile.launcher</c> is protected, and the Launch prefix has it to hand
-        /// anyway.</summary>
-        /// <summary>Is a registered cross-band round on screen? It is when its starting or final
-        /// band is the one being viewed (it is drawn there for its whole flight, natively, then
-        /// by the relay) and where it is, seen in that band, is inside the camera's view. Such a
-        /// round must tick every tick rather than in vanilla's off-camera steps, which only test
-        /// its map cell against the view.</summary>
+        /// <summary>Use single-tick updates when the camera is watching a cross-band shot.
+        /// Project the projectile into the viewed band for the camera bounds check.</summary>
         public static bool WatchedFrom(Thing t)
         {
             Map map = t?.Map;
@@ -177,36 +134,45 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            if (!live.TryGetValue(map, out List<Live> list) || list.Count == 0)
+            bool registered = live.TryGetValue(map, out List<Live> list) && list.Count > 0;
+            if (!registered && (t is not Projectile shell || !shell.def.projectile.flyOverhead))
             {
                 return false;
             }
+
             int view = ABBandView.CurrentBand(map);
-            for (int i = 0; i < list.Count; i++)
+            // An open column can show a mortar from any floor along its path.
+            if (ABMortarFlight.IsInFlight(t))
             {
-                if (list[i].proj == t)
+                return InProjectedView(t, map, view);
+            }
+            if (registered)
+            {
+                for (int i = 0; i < list.Count; i++)
                 {
-                    if (list[i].fromBand != view && list[i].band != view)
+                    Live e = list[i];
+                    if (e.proj == t)
                     {
-                        return false;
+                        return (e.fromBand == view || e.band == view) && InProjectedView(t, map, view);
                     }
-                    // On screen: where it is, seen in the viewed band, is inside the camera's
-                    // view (vanilla's own test, made band-aware).
-                    ABBandMap bands = ABBands.CompOf(map);
-                    if (bands == null || !bands.Banded)
-                    {
-                        return false;
-                    }
-                    IntVec3 cell = t.Position;
-                    if (!cell.InBounds(map) || bands.InGutter(cell))
-                    {
-                        return true;
-                    }
-                    IntVec3 seen = bands.Translate(cell, view);
-                    return Find.CameraDriver.CurrentViewRect.ExpandedBy(3).Contains(seen);
                 }
             }
             return false;
+        }
+
+        private static bool InProjectedView(Thing t, Map map, int view)
+        {
+            ABBandMap bands = ABBands.CompOf(map);
+            if (bands == null || !bands.Banded)
+            {
+                return false;
+            }
+            IntVec3 cell = t.Position;
+            if (!cell.InBounds(map) || bands.InGutter(cell))
+            {
+                return true;
+            }
+            return Find.CameraDriver.CurrentViewRect.ExpandedBy(3).Contains(bands.Translate(cell, view));
         }
 
         public static void Register(Thing proj, Thing launcher, int fromBand, int toBand,
@@ -379,6 +345,12 @@ namespace AsAboveSoBelow
             }
         }
 
+        private static bool ShowsBelow(Map map, ABBandMap bands, Thing proj, IntVec3 cell, int band, int viewBand) =>
+            ABMortarFlight.IsShell(proj)
+                ? !map.fogGrid.IsFogged(bands.Translate(cell, viewBand))
+                    && ABMortarFlight.PerceivedBelow(map, bands, cell, band, viewBand)
+                : ABShaft.ColumnOpen(map, bands, cell, band, viewBand);
+
         private static void TryDrawFromAbove(Map map, ABBandMap bands, Thing proj, int band, int viewBand)
         {
             // ⚠ The column is tested at the round's true cell (Position): a lerped CE round's
@@ -390,7 +362,7 @@ namespace AsAboveSoBelow
             {
                 return;
             }
-            if (!ABShaft.ColumnOpen(map, bands, cell, band, viewBand))
+            if (!ShowsBelow(map, bands, proj, cell, band, viewBand))
             {
                 return;
             }
@@ -425,7 +397,6 @@ namespace AsAboveSoBelow
         private static void DrawRegistered(Map map, ABBandMap bands, int viewBand,
             List<Live> list, HashSet<Thing> drawnThisPass)
         {
-            int slot = bands.Slot;
             for (int i = list.Count - 1; i >= 0; i--)
             {
                 Live e = list[i];
@@ -449,36 +420,15 @@ namespace AsAboveSoBelow
                 drawnThisPass.Add(e.proj);
                 if (e.band == viewBand)
                 {
-                    continue; // it is in the viewed band; vanilla draws it natively (cases B, D)
+                    continue; // it is in the viewed band; vanilla draws it
                 }
                 try
                 {
-                    Vector3 loc = e.proj.DrawPos;
-                    int dz = (viewBand - e.band) * slot;
-
                     if (e.band > viewBand)
                     {
-                        // CASE C: the round is on a level ABOVE the one being watched. Drawn
-                        // through the holes in the ceiling - visible exactly while the column
-                        // under its CURRENT cell is open air all the way down to the view.
-                        // Works for overhead fire too (a mortar shell arcing up through the
-                        // gap), which the old mouth-only rule skipped for want of an opening.
-                        IntVec3 cell = e.proj.Position; // true cell, see TryDrawFromAbove
-                        if (!cell.InBounds(map) || bands.BandOf(cell) != e.band
-                            || bands.InGutter(cell))
-                        {
-                            continue; // over the seam or off its own band: nothing to see
-                        }
-                        if (!ABShaft.ColumnOpen(map, bands, cell, e.band, viewBand))
-                        {
-                            continue; // ceiling is solid here
-                        }
-                        DrawAt(e.proj, new Vector3(loc.x, loc.y, loc.z + dz));
-                        continue;
+                        TryDrawFromAbove(map, bands, e.proj, e.band, viewBand);
                     }
-
-                    // CASE A: the round is on a level below the one being watched. Its own
-                    // floor's stacked pass draws it.
+                    // A round below the view is drawn by its own floor's stacked pass.
                 }
                 catch (Exception ex)
                 {

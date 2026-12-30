@@ -913,15 +913,9 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// The vanilla launch seam for cross-band rounds.
-    ///   * OVERHEAD FIRE (mortars and verbs that need no line of sight) keeps the map-coordinate
-    ///     rule: the origin moves to the shell's own column on the target's level.
-    ///   * EVERYTHING ELSE flies for real (cross-floor ballistics phase 3): the round keeps
-    ///     its real muzzle, and the postfix plans its flight - the destination brought into
-    ///     the shooter's band, and the crossings where its line meets each floor - which
-    ///     ABVanillaFlight then flies. Phases 1 and 2 launched these rounds at the solved
-    ///     crossing on the target's level instead.
-    /// The crossing is still solved here for THIS round (issue #11).
+    /// Vanilla mortars launch at the muzzle, fly across the highest band and
+    /// descend in their scattered landing column. Other overhead verbs launch in the
+    /// muzzle's column on the target band. Direct fire follows the solved floor crossings.
     /// </summary>
     [HarmonyPatch(typeof(Projectile), nameof(Projectile.Launch), new Type[]
     {
@@ -944,6 +938,7 @@ namespace AsAboveSoBelow
         {
             public string text = "vanilla";
             public bool flight;
+            internal bool mortar;
             public int bandFrom;
             public int bandTo;
             public bool solved;
@@ -966,6 +961,7 @@ namespace AsAboveSoBelow
                 // A second Launch of the same round (a mod re-launching it) starts a new
                 // flight: the old plan's crossings must not apply to it.
                 ABVanillaFlight.ClearPlan(__instance);
+                ABMortarFlight.Clear(__instance);
                 if (launcher == null || !launcher.Spawned || !usedTarget.IsValid)
                 {
                     return;
@@ -987,6 +983,23 @@ namespace AsAboveSoBelow
                 }
                 int bandFrom = bands.BandOf(root);
                 int bandTo = bands.BandOf(usedTarget.Cell);
+                if (__instance.def.projectile.flyOverhead
+                    && ABMortarFlight.IsVanillaMortar(ABCombatV2.LaunchVerb(launcher, equipment)))
+                {
+                    // Give Launch same-band endpoints so it computes the native flight time.
+                    // Restore the muzzle's band before the projectile can draw or tick.
+                    // The aim gives the band: the scattered cell can lie past the floor's edge.
+                    if (intendedTarget.IsValid)
+                    {
+                        bandTo = bands.BandOf(intendedTarget.Cell);
+                    }
+                    origin.z += (bandTo - bandFrom) * bands.Slot;
+                    __state.mortar = true;
+                    __state.bandFrom = bandFrom;
+                    __state.bandTo = bandTo;
+                    __state.text = "overhead mortar flight";
+                    return;
+                }
                 if (bandFrom == bandTo)
                 {
                     __state.text = "same-band";
@@ -1101,6 +1114,10 @@ namespace AsAboveSoBelow
                         beamSegments = null;
                     }
                 }
+                if (__runOriginal && __state?.mortar == true)
+                {
+                    ABMortarFlight.Begin(__instance, __state.bandFrom, __state.bandTo);
+                }
                 if (__state != null && __state.flight)
                 {
                     try
@@ -1150,7 +1167,8 @@ namespace AsAboveSoBelow
                         + __instance.def.projectile.SpeedTilesPerTick.ToString("0.000")
                         + " | " + __state.text);
                 }
-                if (bandO == bandD)
+                // A mortar shell can be aimed past its floor's edge. It vanishes there.
+                if (bandO == bandD || __state?.mortar == true)
                 {
                     return;
                 }
@@ -1171,7 +1189,7 @@ namespace AsAboveSoBelow
     }
 
     /// <summary>
-    /// A MISS MUST STAY ON ITS OWN LEVEL.
+    /// A MISS MUST STAY ON ITS OWN LEVEL. A mortar's can leave it: the shell vanishes at the edge.
     ///
     /// <c>Verb_LaunchProjectile.TryCastShot</c> resolves a failed accuracy roll by calling
     /// <c>ShootLine.ChangeDestToMissWild</c>, which scatters the destination around the
@@ -1342,7 +1360,7 @@ namespace AsAboveSoBelow
         {
             try
             {
-                if (__state.band < 0)
+                if (__state.band < 0 || ABMortarFlight.IsVanillaMortar(ABCombatV2.LaunchVerb(null, null)))
                 {
                     return;
                 }
@@ -1365,7 +1383,8 @@ namespace AsAboveSoBelow
         }
     }
 
-    /// <summary>Clip a forced miss around the aimed cell to the same floor as a wild miss.</summary>
+    /// <summary>Clip a forced miss around the aimed cell to the same floor as a wild miss.
+    /// Mortar shells aren't clipped: they fly off the floor's edge, as off the map's edge in vanilla.</summary>
     [HarmonyPatch(typeof(Verb_LaunchProjectile), "GetForcedMissTarget")]
     public static class Patch_VerbLaunchProjectile_ABForcedMissStaysInBand
     {
@@ -1386,7 +1405,8 @@ namespace AsAboveSoBelow
                 }
                 Map map = caster.Map;
                 ABBandMap bands = ABBands.CompOf(map);
-                if (bands == null || !bands.Banded || !ABCombatV2.Enabled)
+                if (bands == null || !bands.Banded || !ABCombatV2.Enabled
+                    || ABMortarFlight.IsVanillaMortar(__instance))
                 {
                     return;
                 }
