@@ -42,17 +42,19 @@ public sealed class VefShieldScenario : Rwtf.Scenario
         if (done)
             return !c.Map.listerThings.AllThings.Any(thing => thing is Explosion);
         done = true;
-        // Off camera, projectiles advance up to 15 ticks per step.
-        foreach (int step in CeProjectile == null ? new[] { 1, 15 } : new[] { 1 })
+        // Off camera, projectiles advance up to 15 ticks per step. On its own floor the framework
+        // scans only a narrow rim, which such a step can jump.
+        foreach (string def in CeProjectile == null ? new[] { "VFES_LargeRepulsor", "VFES_SmallRepulsor" } : new[] { "VFES_LargeRepulsor" })
         {
             for (int band = 0; band < 4; band++)
-                Incoming(c, "VFES_LargeRepulsor", band, step, stopped: true);
+                Incoming(c, def, band, 1);
+            for (int band = 0; CeProjectile == null && band < 3; band++)
+                Incoming(c, def, band, 15);
         }
         if (CeProjectile == null)
         {
-            Incoming(c, "VFES_SmallRepulsor", 1, 1, stopped: true);
-            Incoming(c, "VFES_SmallRepulsor", 0, 1, stopped: false);
             Outgoing(c);
+            CrewInside(c);
         }
         Bullets(c);
         return false;
@@ -120,7 +122,7 @@ public sealed class VefShieldScenario : Rwtf.Scenario
         return hit;
     }
 
-    private static void Incoming(Context c, string def, int band, int step, bool stopped)
+    private static void Incoming(Context c, string def, int band, int step)
     {
         ThingComp shield = MakeShield(c, def, band);
         Thing shell = Fire(c, new IntVec3(96, 0, 14), Center + IntVec3.East * 2, out var mortar);
@@ -128,10 +130,10 @@ public sealed class VefShieldScenario : Rwtf.Scenario
         int at = shell.Position.z / Slot;
         float radius = (float)AccessTools.Property(Shield, "ShieldRadius").GetValue(shield);
         var gap = last - At(Center, at).ToVector3Shifted();
-        gap.y = CeProjectile == null ? (at - band) * 2f : last.y - 0.5f + (at - band) * 2f;
-        c.Check($"{def} on floor {band} {(stopped ? "stops" : "is too low for")} a shell aimed at the ground, step {step}",
-            hit == stopped && at == (stopped ? CeProjectile == null ? 3 : at : 0)
-            && (!stopped || Mathf.Abs(gap.magnitude - radius) < (CeProjectile == null ? 1f + step * 0.6f : 0.05f)),
+        // Combat Extended treats the shield as a sphere. The framework itself ignores height.
+        gap.y = CeProjectile == null ? 0f : last.y - 0.5f + (at - band) * 2f;
+        c.Check($"{def} on floor {band} stops a shell aimed at the ground, step {step}",
+            hit && (CeProjectile != null || at == 3) && Mathf.Abs(gap.magnitude - radius) < (CeProjectile == null ? 1f + step * 0.6f : 0.05f),
             new { hit, cell = shell.Position.ToString(), last = last.ToString("F2"), distance = gap.magnitude, radius });
         mortar.Destroy();
         Remove(c, shield);
@@ -146,6 +148,28 @@ public sealed class VefShieldScenario : Rwtf.Scenario
             new { cell = shell.Position.ToString() });
         mortar.Destroy();
         Remove(c, shield);
+    }
+
+    /// <summary>The muzzle is outside the shield and its operator inside. VEF lets that shell out.</summary>
+    private static void CrewInside(Context c)
+    {
+        var mortar = MortarFlightScenario.PlaceMortar(c, 96, 0);
+        foreach (int band in new[] { 0, 3 })
+        {
+            ThingComp shield = MakeShield(c, "VFES_LargeRepulsor", band);
+            IntVec3 stand = At(Center + IntVec3.East * 16, band);
+            c.Map.terrainGrid.SetTerrain(stand, c.Def<TerrainDef>("Concrete"));
+            Thing crew = MortarFlightScenario.SpawnStructure(c, "Column", stand);
+            var shell = (Projectile)GenSpawn.Spawn(c.Def<ThingDef>("Shell_HighExplosive").projectileWhenLoaded, crew.Position, c.Map);
+            IntVec3 aim = Center + IntVec3.West * 14;
+            shell.Launch(crew, (crew.Position + IntVec3.East * 2).ToVector3Shifted(), aim, aim, ProjectileHitFlags.IntendedTarget,
+                equipment: mortar.gun);
+            c.Check("a shell whose operator is inside the shield on floor " + band + " passes through it",
+                crew.Spawned && !Fly(shell, shield, 1, out _) && shell.Position.z < Slot, new { cell = shell.Position.ToString() });
+            crew.Destroy();
+            Remove(c, shield);
+        }
+        mortar.Destroy();
     }
 
     private static void Bullets(Context c)

@@ -11,7 +11,8 @@ using Verse;
 namespace AsAboveSoBelow;
 
 /// <summary>Vanilla Expanded Framework's shield generators don't use vanilla's shield code. They scan
-/// the map cells around them, so shells over other floors need adding.</summary>
+/// the map cells around them, so shells over other floors need adding. As without floors, a shell's
+/// height doesn't matter.</summary>
 [HarmonyPatch]
 internal static class Patch_VEF_ShieldField_ABOtherFloors
 {
@@ -49,13 +50,18 @@ internal static class Patch_VEF_ShieldField_ABOtherFloors
                 continue;
             }
 
+            var shell = (Projectile)p;
             var offset = new Vector3(0f, 0f, floors * bands.Slot);
-            if (((GenThing.TrueCenter(p) - offset).Yto0() - center).magnitude <= ABHighShield.SectionRadius(reach, floors)
-                && !cells.Contains((ABVanillaFlight.OriginRef((Projectile)p) - offset).ToIntVec3()))
+            if (((GenThing.TrueCenter(p) - offset).Yto0() - center).magnitude <= reach
+                && !Inside(ABVanillaFlight.OriginRef(shell).ToIntVec3())
+                // VEF fills its own list of things inside only when it found a projectile itself.
+                && !(shell.Launcher is { Spawned: true } launcher && launcher.OccupiedRect().Cells.Any(Inside)))
             {
                 __result.projectiles.Add(p);
             }
         }
+
+        bool Inside(IntVec3 cell) => cells.Contains(bands.Translate(cell, shieldBand));
     }
 }
 
