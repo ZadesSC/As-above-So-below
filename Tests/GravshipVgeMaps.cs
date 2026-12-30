@@ -855,8 +855,7 @@ public sealed class VgeEmergency : VgeShip
         var pilot = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
             forceGenerateNewPawn: true, canGeneratePawnRelations: false));
         GenSpawn.Spawn(pilot, engine.Position + IntVec3.South * 3, home);
-        if (block == "optimizer") GenSpawn.Spawn(c.Def<ThingDef>("FuelOptimizer"), engine.Position + new IntVec3(-6, 0, 5), home).SetFaction(Faction.OfPlayer);
-        var cell = engine.Position + (block == "engine" ? new IntVec3(1, 0, 1) : new IntVec3(-6, 0, 6));
+        var cell = engine.Position + (block == "engine" ? new IntVec3(1, 0, 1) : block == "tank" ? new IntVec3(4, 0, 0) : new IntVec3(-6, 0, 6));
         Thing wall = null;
         if (block != "none")
         {
@@ -867,7 +866,11 @@ public sealed class VgeEmergency : VgeShip
         for (int i = 0; i < 10; i++) yield return true;
 
         int deck = engine.ValidSubstructure.Count;
-        float fuel = engine.TotalFuel, factor = engine.FuelUseageFactor;
+        float fuel = engine.TotalFuel;
+        var tanks = new[] { -4, 4 }.Select(x => ((ThingWithComps)(engine.Position + new IntVec3(x, 0, 0)).GetFirstBuilding(home)).AllComps
+            .Single(t => t.GetType().Name == "CompResourceStorage")).ToArray();
+        float[] Stored() => tanks.Select(t => Traverse.Create(t).Property("AmountStored").GetValue<float>()).ToArray();
+        var before = Stored();
         var def = c.Def<AbilityDef>("VGE_EmergencyLaunch");
         pilot.abilities.GainAbility(def);
         var effect = pilot.abilities.GetAbility(def).comps.OfType<CompAbilityEffect>().Single(x => x.GetType().Name == "CompAbilityEmergencyLaunch");
@@ -892,9 +895,11 @@ public sealed class VgeEmergency : VgeShip
                 || wall.Spawned && home.terrainGrid.FoundationAt(cell)?.IsSubstructure == true), new { deck, flew = ship.Foundations.Count });
             float paid = Traverse.Create(AccessTools.Method("VanillaGravshipExpanded.LaunchInfo_ExposeData_Patch:ExtendedInfo")
                 .Invoke(null, new object[] { engine.launchInfo, false })).Field("lastCost").GetValue<float>();
-            GravshipUtility.TryGetPathFuelCost(home.Tile, ship.destinationTile, out float whole, out int distance, 10f, factor);
-            c.Check("the trip costs what the remaining decks need", Mathf.Approximately(paid, distance * 10), new { paid, distance, whole });
+            var after = Stored();
+            c.Check("only tanks that leave pay", paid >= 50 && after[0] < before[0]
+                && (after[1] == before[1]) == (block == "tank"), new { paid, before, after });
         }
+        for (int i = 0; i < 6000 && WorldComponent_GravshipController.CutsceneInProgress; i++) yield return true;
         if (pilot.Spawned) pilot.Destroy();
         CameraJumper.TryHideWorld();
         Current.Game.CurrentMap = home;
