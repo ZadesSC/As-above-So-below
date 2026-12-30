@@ -252,9 +252,7 @@ namespace AsAboveSoBelow
             if (blocker == null || pawn.HostileTo(blocker) || blocker.HostileTo(pawn)
                 || !holding.TryGetValue(blocker.thingIDNumber, out Crossing opposite)
                 || opposite.jobId == null || !opposite.HasCurrentJob
-                || (crossing.link.Registered != null
-                    ? opposite.link.Exit != crossing.link.Entry || opposite.link.Entry != crossing.link.Exit
-                    : opposite.link.Near != crossing.link.Far || opposite.link.Far != crossing.link.Near)
+                || !AreOpposed(crossing, opposite)
                 || now < opposite.fireAtTick || blocker.Downed
                 || (!opposite.yieldCell.IsValid && !RetainsRoute(opposite))
                 || !ABNativePortals.CanCommit(blocker, opposite.link)
@@ -274,6 +272,14 @@ namespace AsAboveSoBelow
                 first.retryYieldAtTick = second.retryYieldAtTick = now + YieldRetryTicks;
             return true;
         }
+
+        private static bool AreOpposed(Crossing a, Crossing b) => a.link.Registered != null
+            ? b.link.Exit == a.link.Entry && b.link.Entry == a.link.Exit
+            : b.link.Near == a.link.Far && b.link.Far == a.link.Near;
+
+        private static bool WaitsForOpposedPawn(Crossing crossing) =>
+            BlockingPawnAt(crossing.pawn, crossing.link.Exit) is Pawn blocker && !crossing.pawn.HostileTo(blocker)
+            && holding.TryGetValue(blocker.thingIDNumber, out Crossing opposite) && AreOpposed(crossing, opposite);
 
         private static void CancelDetour(Crossing crossing)
         {
@@ -457,7 +463,17 @@ namespace AsAboveSoBelow
             Pawn_PathFollower pather = pawn.pather;
             LocalTargetInfo destination = crossing.realDest;
             if (!ABNativePortals.ValidDestination(pawn, destination)
+                // A target moving on its own floor doesn't cancel the crossing. Vanilla also finishes
+                // the step it is on, then NeedNewPath decides from the landing.
+                || !ABBands.SameBand(pawn.Map, pather.lastPathedTargetPosition, destination.Cell)
+                // Vanilla stops as soon as the target is in reach, but not while a charging stance is busy.
                 || (pather.lastPathedTargetPosition != destination.Cell
+                    && pawn.CanReachImmediate(destination, crossing.realPeMode))
+                // Vanilla keeps checking every 30 ticks while a pawn blocks the next cell.
+                // Replanning would cancel the step aside that lets two opposed pawns pass.
+                || (now >= crossing.fireAtTick && pawn.IsHashIntervalTick(30)
+                    && pather.lastPathedTargetPosition != destination.Cell && LandingBlocked(pawn, link)
+                    && !WaitsForOpposedPawn(crossing)
                     && !ReachabilityImmediate.CanReachImmediate(pather.curPath.LastNode, destination,
                         pawn.Map, crossing.realPeMode, pawn))
                 || !ABNativePortals.CanCommit(pawn, link))

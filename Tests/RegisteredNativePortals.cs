@@ -423,3 +423,61 @@ public sealed class OpposedRegisteredPortals : NativePortalRoutingScenario
         base.Teardown(c);
     }
 }
+
+public sealed class ChargingPortalTargetArrives : NativePortalRoutingScenario
+{
+    public override string Id => "aasb.registered-target-arrives";
+    public override string Intent => "A pawn charging a portal stops there when its moving target comes within reach.";
+    public override FixtureProvider Fixture => new WorkshopParityFixture(null);
+    private static readonly IntVec3 Entry = new IntVec3(54, 0, 25);
+    private static readonly IntVec3 Exit = new IntVec3(72, 0, 25);
+    private const int ChargeTicks = 60;
+    private IDisposable portal;
+    private Thing target;
+    private int jobId, landings, orderedAt, chargingFrom = -1, movedAt = -1;
+    private bool chargingWhenMoved;
+
+    public override bool AdvanceNative(Context c)
+    {
+        if (portal == null)
+        {
+            Type registry = AccessTools.TypeByName("AsAboveSoBelow.ABRegisteredPortals");
+            portal = (IDisposable)AccessTools.Method(registry, "Register").Invoke(null,
+                new object[] { c.Map, Entry, Exit, new Func<Pawn, int>(_ => 0), new Action<Pawn>(_ => landings++) });
+            // Skipdoors charge through these callbacks, which Register doesn't expose.
+            AccessTools.Field(portal.GetType(), "Arrived").SetValue(portal,
+                new Action<Pawn>(_ => chargingFrom = Find.TickManager.TicksGame));
+            AccessTools.Field(portal.GetType(), "WaitTicks").SetValue(portal,
+                new Func<Pawn, int>(_ => Math.Max(0, chargingFrom + ChargeTicks - Find.TickManager.TicksGame)));
+
+            target = GenSpawn.Spawn(ThingDefOf.Steel, Exit + IntVec3.East, c.Map);
+            Job job = JobMaker.MakeJob(JobDefOf.Goto, target);
+            job.playerForced = true;
+            Walker.jobs.StartJob(job, JobCondition.InterruptForced);
+            jobId = job.loadID;
+            orderedAt = c.Tick;
+        }
+        if (movedAt < 0 && chargingFrom >= 0 && c.Tick >= chargingFrom + 10)
+        {
+            movedAt = c.Tick;
+            chargingWhenMoved = HasHold(Walker) && Walker.stances.FullBodyBusy && Walker.Position == Entry;
+            target.Position = Entry;
+        }
+        // Run past the end of the charge to catch a late jump.
+        return movedAt >= 0 && c.Tick > movedAt + ChargeTicks * 2 || c.Tick - orderedAt > 900;
+    }
+
+    public override void Assert(Context c) =>
+        c.Check("the order finishes at the entrance without a jump",
+            chargingWhenMoved && landings == 0 && !HasHold(Walker) && Walker.CurJob?.loadID != jobId && Walker.Position == Entry,
+            new { chargingWhenMoved, landings, position = Walker.Position.ToString() });
+
+    public override void AfterReload(Context c) =>
+        c.Check("the pawn remained at the entrance", c.Subject<Pawn>("portal-walker").Position == Entry);
+
+    public override void Teardown(Context c)
+    {
+        portal?.Dispose();
+        base.Teardown(c);
+    }
+}
