@@ -36,7 +36,7 @@ public abstract class CePointDefenseCases : Rwtf.Scenario
         // How high the shell is when the turret is switched on. At 20 every shot is steep.
         public float ReadyAt = 20f;
         public Action<Context, IntVec3> Block;
-        public bool Miss;
+        public bool Miss, HitCheck;
         // Shot spread can miss with every round, so a case that needs a hit may launch more shells.
         public int Shells = 1;
         public Action<Context, Result> Check;
@@ -227,6 +227,30 @@ public abstract class CePointDefenseCases : Rwtf.Scenario
             { turret, new Vector2(from.x, from.z), -0.1f, 90f, 1f, 165f, ciws.EquipmentSource, 20f });
     }
 
+    // Puts a round and the shell just either side of a storey line, then asks CE whether they meet.
+    private void CheckHits(Context c)
+    {
+        IntVec3 column = new(60, 0, 10);
+        MethodInfo collide = AccessTools.DeclaredMethod(Interceptor, "CanCollideWith");
+        var shellAt = (Vector3)Exact.GetValue(shell);
+        LaunchMiss(c);
+        // CE draws a round at its real height only after its first few ticks.
+        AccessTools.Field(Projectile, "FlightTicks").SetValue(stray, 60);
+        foreach (bool roundAbove in new[] { true, false })
+        foreach (bool floor in new[] { false, true })
+        {
+            c.Map.terrainGrid.SetTerrain(On(column, 2), c.Def<TerrainDef>(floor ? "Concrete" : "AB_OpenAir"));
+            Vector3 above = On(column, 2).ToVector3Shifted() + Vector3.up * 0.2f;
+            Vector3 below = On(column, 1).ToVector3Shifted() + Vector3.up * 1.8f;
+            Exact.SetValue(stray, roundAbove ? above : below);
+            Exact.SetValue(shell, roundAbove ? below : above);
+            bool hit = (bool)collide.Invoke(stray, new object[] { shell, 0f });
+            c.Check($"round {(roundAbove ? "above" : "below")} the shell, {(floor ? "floor" : "open air")} between", hit != floor, new { hit });
+        }
+        Exact.SetValue(shell, shellAt);
+        stray.Destroy();
+    }
+
     public override bool AdvanceNative(Context c)
     {
         CrossLevelFireShow.CloseDialogs(always: true);
@@ -255,6 +279,8 @@ public abstract class CePointDefenseCases : Rwtf.Scenario
                 armed = true;
                 if (Cases[index].Miss)
                     LaunchMiss(c);
+                else if (Cases[index].HitCheck)
+                    CheckHits(c);
                 else
                     enableCiws.SetValue(settings, true);
             }
@@ -353,6 +379,7 @@ public sealed class CePointDefenseBlocked : CePointDefenseCases
             Check = (c, r) => c.Check("an open turret takes low shots", r.Aims.Any(Low), r.Report) },
         new() { Name = "low shell, walled in", ReadyAt = 0f, Block = (c, post) => WallIn(c, post),
             Check = (c, r) => c.Check("walls allow only steep shots", r.Aims.Count > 0 && !r.Aims.Any(Low), r.Report) },
+        new() { Name = "hit check", HitCheck = true, Check = (c, r) => c.Check("the shell flew on", r.Landed, r.Report) },
         new() { Name = "short range", Range = ShortRange,
             Check = (c, r) => c.Check("range counts height", r.Aims.Count > 0 && r.Aims.All(a => a.magnitude <= ShortRange + 1f), r.Report) },
     };
