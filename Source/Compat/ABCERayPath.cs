@@ -111,7 +111,7 @@ namespace AsAboveSoBelow
                 // CE samples one unit apart, so the cells next to the opening between the last
                 // sample before the plane and the first one after can be stepped over.
                 int next = Mathf.CeilToInt(crossing);
-                if (next >= 2 && next < range && !WalkOpening(ray, Mathf.Max(next - 1, 0), crossing, count - 1, floors, at))
+                if (next >= 2 && next <= range && !WalkOpening(ray, Mathf.Max(next - 1, 0), crossing, count - 1, floors, at))
                     WalkOpening(ray, crossing, next, count, floors + step, at + step);
                 floors += step;
                 at += step;

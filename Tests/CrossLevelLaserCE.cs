@@ -38,6 +38,8 @@ public sealed class CrossLevelLaserCEScenario : Rwtf.Scenario
     private static Type ProjectileCE => AccessTools.TypeByName("CombatExtended.ProjectileCE");
     private static Type LaserBeamCE => AccessTools.TypeByName("CombatExtended.Lasers.LaserBeamCE");
     private static Type RayPatch => AccessTools.TypeByName("AsAboveSoBelow.Patch_CE_ProjectileRayCast_ABCrossBand");
+    private static MethodInfo RayCast => AccessTools.GetDeclaredMethods(ProjectileCE).Single(m => m.Name == "RayCast");
+    private static bool HasEffectiveRange => RayCast.GetParameters().Any(p => p.Name == "effectiveRange");
     private static Type BeamGraphic => AccessTools.TypeByName("CombatExtended.Lasers.LaserBeamGraphicCE");
 
     /// <summary>One spawned beam graphic. Native ones come from CE's SpawnBeam.</summary>
@@ -69,6 +71,7 @@ public sealed class CrossLevelLaserCEScenario : Rwtf.Scenario
         public Vector3 aim;
         public LocalTargetInfo target;
         public float range, spread;
+        public float? effective;
         public float? angle;
 
         public object Describe() => new
@@ -84,6 +87,9 @@ public sealed class CrossLevelLaserCEScenario : Rwtf.Scenario
         };
     }
 
+    // The ranges the last RayCast was given, before any patch, and the ones CE's own code used.
+    private static float givenBase, givenEffective, usedBase, usedEffective;
+    private static int rays;
     private static Shot recording;
     private static int inSpawnBeam;
     private static readonly List<Graphic> allGraphics = new List<Graphic>();
@@ -144,7 +150,19 @@ public sealed class CrossLevelLaserCEScenario : Rwtf.Scenario
         things["shallow-wall"] = Build(c, ThingDefOf.Wall, new IntVec3(40, 0, Slot + 59));
         Spawn(c, "shallow-band1", new IntVec3(41, 0, Slot + 60), others, bystander: true);
 
+        Spawn(c, "far-target", new IntVec3(25, 0, 8));
+        Spawn(c, "unowned-target", new IntVec3(143, 0, 8));
+        Spawn(c, "fallback-far-target", new IntVec3(165, 0, 8));
+        Spawn(c, "fallback-near-target", new IntVec3(155, 0, 8));
+        Spawn(c, "fog-target", new IntVec3(10, 0, 8));
+
         observer = new Harmony("aasb.test.cross-level-laser-ce");
+        rays = 0;
+        observer.Patch(RayCast,
+            prefix: new HarmonyMethod(typeof(CrossLevelLaserCEScenario), nameof(RayGiven)) { priority = 10000 },
+            postfix: new HarmonyMethod(typeof(CrossLevelLaserCEScenario), nameof(RayUsed)));
+        if (HasEffectiveRange)
+            observer.Patch(RayCast, postfix: new HarmonyMethod(typeof(CrossLevelLaserCEScenario), nameof(EffectiveUsed)));
         observer.Patch(AccessTools.DeclaredMethod(LaserBeamCE, "SpawnBeam", new[] { typeof(Vector3), typeof(Vector3) }),
             prefix: new HarmonyMethod(typeof(CrossLevelLaserCEScenario), nameof(SpawnBeam)),
             finalizer: new HarmonyMethod(typeof(CrossLevelLaserCEScenario), nameof(SpawnBeamDone)));
@@ -156,6 +174,13 @@ public sealed class CrossLevelLaserCEScenario : Rwtf.Scenario
             prefix: new HarmonyMethod(typeof(CrossLevelLaserCEScenario), nameof(Impact)));
         observer.Patch(AccessTools.DeclaredMethod(ProjectileCE, "ApplySuppression", new[] { typeof(Pawn), typeof(float) }),
             prefix: new HarmonyMethod(typeof(CrossLevelLaserCEScenario), nameof(Suppressed)) { priority = Priority.Last });
+        // The layout leaves the generated map on each floor's outer rows, where rock would stop
+        // the shallow misses early.
+        foreach (int x in new[] { 35, 40, 45 })
+            for (int z = 2 * Slot; z < 2 * Slot + 22; z++)
+                foreach (Thing t in new IntVec3(x, 0, z).GetThingList(c.Map).ToArray())
+                    if (t.def.category == ThingCategory.Item || t.def.category == ThingCategory.Building)
+                        t.Destroy();
         CrossLevelFireShow.Daylight(true);
         BuildSteps();
     }
@@ -185,6 +210,18 @@ public sealed class CrossLevelLaserCEScenario : Rwtf.Scenario
                 t.Destroy();
         return GenSpawn.Spawn(ThingMaker.MakeThing(def, def.MadeFromStuff ? ThingDefOf.Steel : null), cell, c.Map);
     }
+
+    private static void RayGiven(object[] __args)
+    {
+        rays++;
+        givenBase = (__args[1] as VerbProperties)?.range ?? -1f;
+        givenEffective = __args.Length > 11 ? (float)__args[11] : 0f;
+    }
+
+    // By index: a postfix's __args still holds the values from before the prefixes.
+    private static void RayUsed(VerbProperties __1) => usedBase = __1?.range ?? -1f;
+
+    private static void EffectiveUsed(float __11) => usedEffective = __11;
 
     private static void SpawnBeam(Thing __instance, Vector3 a, Vector3 b)
     {
@@ -237,8 +274,10 @@ public sealed class CrossLevelLaserCEScenario : Rwtf.Scenario
     /// coordinates, y = height above its floor) at <paramref name="aim"/> on band
     /// <paramref name="aimBand"/>. The ray is the straight 3D line between them with floors
     /// stacked <see cref="Storey"/> apart.</summary>
+    /// <paramref name="effective"/> is the range CE's guns pass beside verbProps (17.8 and later);
+    /// it defaults to <paramref name="range"/>.
     private Shot Fire(Context c, string name, Pawn launcher, Vector3 from, Vector3 aim, LocalTargetInfo target,
-        float range = 40f, float spread = 0f, float? shotAngle = null)
+        float range = 40f, float spread = 0f, float? shotAngle = null, float? effective = null)
     {
         int fromBand = Mathf.FloorToInt(from.z) / Slot, aimBand = Mathf.FloorToInt(aim.z) / Slot;
         var global = new Vector3(aim.x, aim.y + (aimBand - fromBand) * Storey, aim.z - (aimBand - fromBand) * Slot);
@@ -252,7 +291,7 @@ public sealed class CrossLevelLaserCEScenario : Rwtf.Scenario
             d = new Vector3(flat.x * Mathf.Cos(angle), Mathf.Sin(angle), flat.y * Mathf.Cos(angle));
         }
         var shot = new Shot { name = name, from = from, dir = d.normalized, launcher = launcher, aim = aim, target = target,
-            range = range, spread = spread, angle = shotAngle };
+            range = range, spread = spread, angle = shotAngle, effective = effective };
         var beam = ThingMaker.MakeThing(c.Def<ThingDef>("Bullet_Laser_BeamRepeater"));
         GenSpawn.Spawn(beam, launcher.Position, c.Map);
         AccessTools.Field(ProjectileCE, "intendedTarget").SetValue(beam, target);
@@ -263,9 +302,13 @@ public sealed class CrossLevelLaserCEScenario : Rwtf.Scenario
         recording = shot;
         try
         {
-            AccessTools.GetDeclaredMethods(ProjectileCE).Single(m => m.Name == "RayCast" && m.GetParameters().Length == 11)
-                .Invoke(beam, new object[] { launcher, props, new Vector2(from.x, from.z), angle, rotation, from.y, -1f,
-                    spread, 0.03f, launcher.equipment?.Primary, false });
+            var args = new List<object> { launcher, props, new Vector2(from.x, from.z), angle, rotation, from.y, -1f,
+                spread, 0.03f, launcher.equipment?.Primary, false };
+            if (HasEffectiveRange)
+                args.Add(effective ?? range);
+            else if (effective.HasValue)
+                throw new InvalidOperationException("this Combat Extended has no effectiveRange");
+            RayCast.Invoke(beam, args.ToArray());
         }
         finally
         {
@@ -285,6 +328,7 @@ public sealed class CrossLevelLaserCEScenario : Rwtf.Scenario
     // A diagonal down shot from band 2 at x 180 whose path into band 0, between the band 1
     // floor plane and CE's next sample, passes through a cell neither reads: a wall there.
     private Vector3 skipFrom, skipAim;
+    private int skipNext;
     private IntVec3 skipWall = IntVec3.Invalid, skipOpening, skipSample;
 
     private void PlanSkippedWall(Context c)
@@ -312,6 +356,7 @@ public sealed class CrossLevelLaserCEScenario : Rwtf.Scenario
                         skipOpening = opening;
                         skipSample = sample;
                         skipAim = aim;
+                        skipNext = next;
                         break;
                     }
                 }
@@ -559,6 +604,23 @@ public sealed class CrossLevelLaserCEScenario : Rwtf.Scenario
             c.Check("rising miss: a ray climbing away from band 1 stops at the top floor's edge",
                 StaysOnTop(rising), rising.Describe());
 
+            // CE's ability and API launches: null verbProps with a 1000 range since 17.8.
+            before = Hurt("unowned-target");
+            Vector3 start = top(143), toward = At(new IntVec3(143, 0, 8), Chest);
+            float drop = toward.y - 2 * Storey - start.y, along = start.z - 2 * Slot - toward.z;
+            AccessTools.GetDeclaredMethods(AccessTools.TypeByName("CombatExtended.CE_Utility"))
+                .Single(m => m.Name == "LaunchProjectileCE" && m.GetParameters().Length == 10)
+                .Invoke(null, new object[] { c.Def<ThingDef>("Bullet_Laser_BeamRepeater"), null, null,
+                    new Vector2(start.x, start.z), new LocalTargetInfo(pawns["unowned-target"]), gunner,
+                    Mathf.Atan2(drop, along), 180f, start.y, -1f });
+            c.Check("CE's launch API: a laser fired without a verb crosses the floors and hits its target",
+                Hurt("unowned-target") > before && (!HasEffectiveRange || givenBase < 0f),
+                new { givenBase, givenEffective, usedBase, usedEffective });
+
+            c.Event("ce-effective-range", new { HasEffectiveRange });
+            if (HasEffectiveRange)
+                EffectiveRangeChecks(c, top);
+
             // A delayed explosion stays on CE's own (last) graphic.
             var projectile = down.beam.def.projectile;
             int delay = projectile.explosionDelay;
@@ -600,13 +662,52 @@ public sealed class CrossLevelLaserCEScenario : Rwtf.Scenario
             return true;
         });
 
+        // Odyssey's blind fog caps range at 22.9, below the beam repeater's 40.
+        int raysBefore = 0, fogWait = 0;
+        steps.Add(c =>
+        {
+            if (!HasEffectiveRange)
+                return true;
+            WeatherManager weather = c.Map.weatherManager;
+            Verb verb = gunner.equipment.PrimaryEq.PrimaryVerb;
+            if (fogWait == 0)
+                c.ReleaseEnvironment();
+            weather.lastWeather = weather.curWeather = c.Def<WeatherDef>("BlindFog");
+            if (fogWait == 0)
+            {
+                // Along the top floor's strip: the ray meets that floor 30 cells out.
+                float cap = verb.EffectiveRange, angle = -Mathf.Asin(Muzzle / 30f);
+                var from = new Vector3(20.5f, Muzzle, 2 * Slot + 23.5f);
+                var target = new LocalTargetInfo(new IntVec3(50, 0, Slot + 23));
+                Shot clear = Fire(c, "strip-clear", gunner, from, At(target.Cell, Chest), target, shotAngle: angle);
+                Shot fog = Fire(c, "strip-blind-fog", gunner, from, At(target.Cell, Chest), target, shotAngle: angle, effective: cap);
+                c.Check("blind fog: a floor 30 cells out, hit in clear weather, is past the beam repeater's range",
+                    Mathf.Abs(cap - 22.9f) < 0.01f && clear.impacts.Count == 1 && clear.impacts[0].hit == null
+                    && fog.impacts.Count == 0 && fog.destroyed && Mathf.Abs(fog.visuals[0].b.x - (from.x + fog.dir.x * cap)) < 0.01f,
+                    new { cap, clear = clear.Describe(), fog = fog.Describe() });
+                raysBefore = rays;
+                bool started = verb.TryStartCastOn(pawns["fog-target"]);
+                c.Event("fog-cast", new { started, verb = verb.GetType().Name });
+            }
+            if (rays == raysBefore && ++fogWait < 2400)
+                return false;
+            c.Check("blind fog: the gunner's own shot at the ground passes the capped range, and CE's code uses it",
+                rays > raysBefore && Mathf.Abs(givenBase - 40f) < 0.01f && Mathf.Abs(givenEffective - 22.9f) < 0.01f
+                && Mathf.Abs(usedBase - 22.9f) < 0.01f && usedEffective == 0f,
+                new { rays, raysBefore, fogWait, givenBase, givenEffective, usedBase, usedEffective });
+            weather.lastWeather = weather.curWeather = WeatherDefOf.Clear;
+            gunner.stances.CancelBusyStanceHard();
+            return true;
+        });
+
         // Photographs (--rendered): each collision case, viewed on its terminal floor with the
         // path's segments shifted onto that floor.
         foreach (var (name, get) in new (string, Func<Shot>)[]
         {
             ("down-two-floors", () => down), ("blocker-on-middle-floor", () => pass), ("wall-cover", () => cover),
             ("wall-under-opening", () => opening), ("wall-beside-opening", () => skip), ("closed-middle-floor", () => floor), ("closed-ceiling", () => ceiling),
-            ("up-two-floors", () => up), ("suppression", () => suppression)
+            ("up-two-floors", () => up), ("suppression", () => suppression),
+            ("effective-range-longer", () => far), ("effective-range-shorter", () => near)
         })
             Photograph(name, get);
         // The joined segments seen from every floor: the top floor shows the floors below
@@ -620,6 +721,56 @@ public sealed class CrossLevelLaserCEScenario : Rwtf.Scenario
         Photograph("shallow-miss", () => shallow, 2, new Vector3(40.5f, 0f, 2 * Slot + 3f));
         Photograph("shallow-miss", () => shallow, 1, new Vector3(40.5f, 0f, Slot + 59f));
         steps.Add(c => done = true);
+    }
+
+    private Shot far, near;
+
+    /// <summary>CE 17.8 and later: the range beside verbProps is the ray's length.</summary>
+    private void EffectiveRangeChecks(Context c, Func<int, Vector3> top)
+    {
+        int before = Hurt("far-target");
+        far = Fire(c, "effective-range-longer", gunner, top(25), At(new IntVec3(25, 0, 8), Chest), pawns["far-target"],
+            range: 8f, effective: 40f);
+        c.Check("effective range above the base range: the ray goes through the opening past its base range and hits",
+            far.impacts.Count == 1 && far.impacts[0].hit == pawns["far-target"] && Hurt("far-target") > before
+            && Bands(far, 2, 1, 0) && Joined(far) && OneLocalVisual(far), far.Describe());
+
+        near = Fire(c, "effective-range-shorter", gunner, top(105), At(new IntVec3(105, 0, 8), Chest), pawns["floor-target"],
+            range: 40f, effective: 8f);
+        c.Check("effective range below the base range: the ray is spent above the middle floor and does not impact it",
+            near.impacts.Count == 0 && near.destroyed && Bands(near, 2, 1) && OneLocalVisual(near)
+            && Mathf.Abs(near.visuals[0].b.z - (near.from.z + near.dir.z * 8f - Slot)) < 0.01f, near.Describe());
+
+        if (skipWall.IsValid)
+        {
+            Shot last = Fire(c, "wall-at-range-end", gunner, skipFrom, skipAim, pawns["skip-target"], range: skipNext);
+            c.Check("range end: a wall passed just before the sample at exactly the range stops the ray",
+                last.impacts.Count == 1 && last.impacts[0].hit == things["skipped-wall"], new { skipNext, shot = last.Describe() });
+        }
+
+        // The single-floor clip, used when CE's loop does not fit the hooks. Its closed-floor
+        // hooks are not installed here, so only the traced range and the clip are checked.
+        FieldInfo integrated = AccessTools.Field(RayPatch, "integrated");
+        integrated.SetValue(null, false);
+        try
+        {
+            before = Hurt("fallback-far-target");
+            Shot clipped = Fire(c, "fallback-longer", gunner, top(165), At(new IntVec3(165, 0, 8), Chest),
+                pawns["fallback-far-target"], range: 8f, effective: 40f);
+            c.Check("fallback: the longer effective range reaches the target's floor, and CE's code gets the shortened length",
+                clipped.impacts.Count == 1 && clipped.impacts[0].hit == pawns["fallback-far-target"]
+                && Hurt("fallback-far-target") > before && usedEffective == 0f && usedBase > 0f && usedBase < 7.1f,
+                new { usedBase, usedEffective, shot = clipped.Describe() });
+            before = Hurt("fallback-near-target");
+            Shot stopped = Fire(c, "fallback-shorter", gunner, top(155), At(new IntVec3(155, 0, 8), Chest),
+                pawns["fallback-near-target"], range: 40f, effective: 8f);
+            c.Check("fallback: a ray whose effective range ends before the target's floor does not reach it",
+                stopped.impacts.Count == 0 && stopped.destroyed && Hurt("fallback-near-target") == before, stopped.Describe());
+        }
+        finally
+        {
+            integrated.SetValue(null, true);
+        }
     }
 
     private void Photograph(string name, Func<Shot> get, int viewBand = -1, Vector3? focus = null)
@@ -652,7 +803,10 @@ public sealed class CrossLevelLaserCEScenario : Rwtf.Scenario
             }
             // Fire the same ray again once the view has settled, so CE's beam is on screen.
             if (wait == 2)
-                Fire(c, s.name + "-photo", s.launcher, s.from, s.aim, s.target, s.range, s.spread, s.angle);
+            {
+                CrossLevelFireShow.CloseDialogs(always: true);
+                Fire(c, s.name + "-photo", s.launcher, s.from, s.aim, s.target, s.range, s.spread, s.angle, s.effective);
+            }
             if (--wait > 0)
                 return false;
             var marks = new List<object>();
