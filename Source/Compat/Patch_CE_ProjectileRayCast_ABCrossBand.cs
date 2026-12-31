@@ -8,10 +8,40 @@ using Verse;
 
 namespace AsAboveSoBelow;
 
+/// <summary>
+/// Newer CE passes the ray's length as effectiveRange, which replaces verbProps.range when
+/// above 0; verbProps may then be null. Moves that length into a copy of verbProps before the
+/// cross-floor patch below, so it and CE read the ray's length from one place. Older CE has no
+/// such argument, and this patch is not applied.
+/// </summary>
+[HarmonyPatch]
+public static class Patch_CE_ProjectileRayCast_EffectiveRange
+{
+    private static bool Prepare()
+    {
+        ParameterInfo[] args = Patch_CE_ProjectileRayCast_ABCrossBand.TargetMethod()?.GetParameters();
+        return args != null && args.Length > 11 && args[11].Name == "effectiveRange"
+            && args[11].ParameterType == typeof(float);
+    }
+
+    private static MethodBase TargetMethod() => Patch_CE_ProjectileRayCast_ABCrossBand.TargetMethod();
+
+    [HarmonyPriority(Priority.First)]
+    private static void Prefix(Thing __0, ref VerbProperties __1, ref float __11)
+    {
+        if (!(__11 > 0f) || __0?.Map == null || ABBands.CompOf(__0.Map)?.Banded != true)
+            return;
+        __1 = __1 == null ? new VerbProperties()
+            : (VerbProperties)Patch_CE_ProjectileRayCast_ABCrossBand.CloneProperties.Invoke(__1, null);
+        __1.range = __11;
+        __11 = 0f;
+    }
+}
+
 [HarmonyPatch]
 public static class Patch_CE_ProjectileRayCast_ABCrossBand
 {
-    private static MethodBase TargetMethod()
+    internal static MethodBase TargetMethod()
     {
         Type projectile = ABCECompat.ProjectileCE;
         if (projectile == null)
@@ -30,7 +60,7 @@ public static class Patch_CE_ProjectileRayCast_ABCrossBand
         return null;
     }
 
-    private static readonly MethodInfo CloneProperties = AccessTools.Method(typeof(object), "MemberwiseClone");
+    internal static readonly MethodInfo CloneProperties = AccessTools.Method(typeof(object), "MemberwiseClone");
     private static MethodInfo spawnBeam, impact, suppression, pawnsNearSegment, pawnsInRange, applySuppression;
     private static FieldInfo destination, lastPosition, landed, suppressionFactor, airborneSuppressionFactor;
     private static PropertyInfo exactPosition;
