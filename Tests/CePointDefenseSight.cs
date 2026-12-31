@@ -17,7 +17,7 @@ public sealed class PointDefenseFixture : MortarFlightFixture
         Id = "aasb-point-defense",
         Version = "1",
         Intent = "Four aligned bands with room for several mortar flights in a row",
-        HorizonTicks = 5400,
+        HorizonTicks = 12600,
         Capabilities = new[] { "generated-map", "environment", "save-reload" },
         Interventions = new[] { "manual-four-band-layout", "controlled-flight-columns", "storyteller-disabled",
             "fixed-weather-temperature", "ambient-wildlife-disabled" },
@@ -115,6 +115,9 @@ public abstract class CePointDefenseCases : Rwtf.Scenario
 
     private static void Clear(Context c)
     {
+        // The turret's ordinary gun would take a pawn as its target and ignore shells.
+        foreach (Pawn pawn in c.Map.mapPawns.AllPawnsSpawned.ToArray())
+            pawn.Destroy();
         TerrainDef sand = c.Def<TerrainDef>("Sand");
         TerrainDef air = c.Def<TerrainDef>("AB_OpenAir");
         for (int band = 0; band < 4; band++)
@@ -124,8 +127,6 @@ public abstract class CePointDefenseCases : Rwtf.Scenario
             c.Map.roofGrid.SetRoof(cell, null);
             foreach (Thing thing in cell.GetThingList(c.Map).ToArray())
             {
-                if (thing is Pawn)
-                    continue;
                 if (thing.def.destroyable)
                     thing.Destroy();
                 else
