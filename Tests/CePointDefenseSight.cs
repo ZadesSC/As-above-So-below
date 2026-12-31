@@ -33,6 +33,8 @@ public abstract class CePointDefenseCases : Rwtf.Scenario
         public string Name;
         public int TurretBand, AimBand;
         public float Range = 112f;
+        // How high the shell is when the turret is switched on. At 20 every shot is steep.
+        public float ReadyAt = 20f;
         public Action<Context, IntVec3> Block;
         public bool Miss;
         // Shot spread can miss with every round, so a case that needs a hit may launch more shells.
@@ -61,7 +63,7 @@ public abstract class CePointDefenseCases : Rwtf.Scenario
     private Harmony probe;
     private object settings;
     private FieldInfo enableCiws;
-    private bool originalSetting, armed;
+    private bool originalSetting, armed, risen;
     private int index, ended, shells;
     private Building mortar, turret;
     private Verb ciws;
@@ -163,7 +165,7 @@ public abstract class CePointDefenseCases : Rwtf.Scenario
         now.Block?.Invoke(c, post);
 
         enableCiws.SetValue(settings, false);
-        armed = false;
+        armed = risen = false;
         shell = stray = null;
         seen.Clear();
         shells = 0;
@@ -248,7 +250,7 @@ public abstract class CePointDefenseCases : Rwtf.Scenario
         if (shell.Spawned)
         {
             float height = ((Vector3)Exact.GetValue(shell)).y + shell.Position.z / Slot * 2f;
-            if (!armed && height >= 20f)
+            if (!armed && height >= Cases[index].ReadyAt)
             {
                 armed = true;
                 if (Cases[index].Miss)
@@ -259,8 +261,9 @@ public abstract class CePointDefenseCases : Rwtf.Scenario
             foreach (Thing round in CrossLevelFireShow.Projectiles(c.Map).Where(Interceptor.IsInstanceOfType))
                 if (seen.Add(round.thingIDNumber))
                     result.Rounds++;
+            risen |= height >= 20f;
             // Under the end of a roof or floor the turret may rightly see the shell land.
-            if (!armed || height >= 10f)
+            if (!risen || height >= 10f)
                 return false;
             result.Landed = true;
         }
@@ -268,7 +271,7 @@ public abstract class CePointDefenseCases : Rwtf.Scenario
         if (result.Hits == 0 && ++shells < Cases[index].Shells)
         {
             enableCiws.SetValue(settings, false);
-            armed = result.Landed = false;
+            armed = risen = result.Landed = false;
             foreach (Thing thing in CrossLevelFireShow.Projectiles(c.Map).ToArray())
                 thing.Destroy();
             shell = null;
@@ -325,6 +328,9 @@ public sealed class CePointDefenseBlocked : CePointDefenseCases
 {
     private const float ShortRange = 40f;
 
+    // The walls start one cell from the muzzle, which is about one cell up: a line this low meets them.
+    private static bool Low(Vector2 aim) => aim.y < aim.x * 0.9f;
+
     public override string Id => "aasb.ce-point-defense-blocked";
 
     protected override Case[] Cases { get; } =
@@ -343,9 +349,10 @@ public sealed class CePointDefenseBlocked : CePointDefenseCases
                 foreach (IntVec3 cell in CellRect.CenteredOn(post, 6))
                     c.Map.roofGrid.SetRoof(cell, RoofDefOf.RoofConstructed);
             }, Check = (c, r) => NotFiredAt(c, r, "a roof blocks the shot on the top floor") },
-        // The near face of the wall is at least one cell from the muzzle, so a line under 45 degrees meets it.
-        new() { Name = "walled in", Block = (c, post) => WallIn(c, post),
-            Check = (c, r) => c.Check("walls allow only steep shots", r.Aims.Count > 0 && r.Aims.All(a => a.y > a.x), r.Report) },
+        new() { Name = "low shell, no walls", ReadyAt = 0f,
+            Check = (c, r) => c.Check("an open turret takes low shots", r.Aims.Any(Low), r.Report) },
+        new() { Name = "low shell, walled in", ReadyAt = 0f, Block = (c, post) => WallIn(c, post),
+            Check = (c, r) => c.Check("walls allow only steep shots", r.Aims.Count > 0 && !r.Aims.Any(Low), r.Report) },
         new() { Name = "short range", Range = ShortRange,
             Check = (c, r) => c.Check("range counts height", r.Aims.Count > 0 && r.Aims.All(a => a.magnitude <= ShortRange + 1f), r.Report) },
     };
