@@ -1420,7 +1420,7 @@ namespace AsAboveSoBelow
                 }
                 int bandFrom = bands.BandOf(root);
                 int bandTo = bands.BandOf(intended.Cell);
-                if (ABCEPointDefense.KeepNativeFlight(__instance, __0, intended.Thing))
+                if (ABCEPointDefense.TargetsMortar(__instance, __0, intended.Thing))
                 {
                     ABCEFlight.MarkMapCoordinates(__instance);
                     return;

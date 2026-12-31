@@ -562,7 +562,7 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>exactPosition without boxing where the runtime allows a field ref.</summary>
-        private static Vector3 ReadExact(Thing proj)
+        internal static Vector3 ReadExact(Thing proj)
         {
             return refExact != null ? refExact(proj) : (Vector3)fExact.GetValue(proj);
         }
@@ -573,7 +573,7 @@ namespace AsAboveSoBelow
             return f != null && f.FieldType == expected ? f : null;
         }
 
-        private static bool Eligible(Thing proj, out Map map, out ABBandMap bands)
+        private static bool Eligible(Thing proj, out Map map, out ABBandMap bands, bool falling = false)
         {
             map = null;
             bands = null;
@@ -591,11 +591,13 @@ namespace AsAboveSoBelow
             }
             if ((bool)fLanded.GetValue(proj)
                 || ((RimWorld.Planet.GlobalTargetInfo)fGlobalTarget.GetValue(proj)).IsValid
-                || mapCoordinateRounds.TryGetValue(proj, out _)
+                || (mapCoordinateRounds.TryGetValue(proj, out _)
+                    && !(falling && ABCEPointDefense.IsInterceptor(proj)))
                 || IsGuided(proj))
             {
                 // A guided round steers at map coordinates (the phase 1 remap): it never
-                // crosses a floor, whether it was remapped or not.
+                // crosses a floor, whether it was remapped or not. A point-defense round keeps its
+                // turret's coordinates on the way up, but falls through open air like any other.
                 return false;
             }
             return true;
@@ -605,7 +607,7 @@ namespace AsAboveSoBelow
         /// impacting. Only over open air with a band below.</summary>
         internal static bool TryCrossDown(Thing proj)
         {
-            if (!Eligible(proj, out Map map, out ABBandMap bands))
+            if (!Eligible(proj, out Map map, out ABBandMap bands, falling: true))
             {
                 return false;
             }
@@ -761,7 +763,7 @@ namespace AsAboveSoBelow
                 && bands.BandOf(end) == band && below.InBounds(map) && !bands.InGutter(below);
         }
 
-        private static Vector3 MeetPlane(Vector3 upper, Vector3 lower, float height)
+        internal static Vector3 MeetPlane(Vector3 upper, Vector3 lower, float height)
         {
             double fraction = ((double)upper.y - height) / ((double)upper.y - lower.y);
             Vector2 point = ABShaft.AlongRay(new Vector2(upper.x, upper.z),
@@ -928,29 +930,60 @@ namespace AsAboveSoBelow
             });
         }
 
-        internal static IEnumerable<Vector3> ProjectMortarPredictions(Thing shell, IEnumerable<Vector3> samples,
-            int requestedTicks, Vector3 offset)
+        /// <summary>A mortar shell's coming positions, one per tick, in its current floor's map
+        /// coordinates. They end where a floor or roof stops the shell.</summary>
+        internal static IEnumerable<Vector3> MortarPath(Thing shell, IEnumerable<Vector3> samples, int requestedTicks)
+        {
+            Map map = shell.Map;
+            ABBandMap bands = ABBands.CompOf(map);
+            int shellBand = bands.BandOf(shell.Position);
+            int band = shellBand;
+            Vector3 last = ReadExact(shell);
+            foreach (Vector3 sample in FullPath(shell, samples, requestedTicks, shellBand * ABShaft.StoreyHeight))
+            {
+                if (band == bands.bandCount - 1 && last.y > ABShaft.StoreyHeight && sample.y <= ABShaft.StoreyHeight
+                    && StopsUnderRoof(map, MeetPlane(last, sample, ABShaft.StoreyHeight).ToIntVec3()))
+                    yield break;
+                for (; band > 0; band--)
+                {
+                    float floor = (band - shellBand) * ABShaft.StoreyHeight;
+                    if (sample.y > floor || sample.y >= last.y)
+                        break;
+                    IntVec3 cell = MeetPlane(last, sample, floor).ToIntVec3() + new IntVec3(0, 0, (band - shellBand) * bands.Slot);
+                    if (!cell.InBounds(map) || ABMortarFlight.StopsOnFloor(map, bands, cell, band)
+                        || StopsUnderRoof(map, bands.Translate(cell, band - 1)))
+                        yield break;
+                }
+                yield return sample;
+                last = sample;
+            }
+        }
+
+        private static bool StopsUnderRoof(Map map, IntVec3 cell) =>
+            cell.InBounds(map) && (cell.GetRoof(map)?.isThickRoof == true
+                || cell.GetEdifice(map)?.def.Fillage == FillCategory.Full);
+
+        private static IEnumerable<Vector3> FullPath(Thing shell, IEnumerable<Vector3> samples, int requestedTicks, float drop)
         {
             int count = 0;
             foreach (Vector3 sample in samples)
             {
                 count++;
-                yield return sample + offset;
+                yield return sample;
             }
 
-            // CE caps lerped samples at the countdown for the current floor. Extend the same
-            // trajectory to the aimed floor when the cast asks for samples beyond that plane.
+            // CE ends lerped samples at the current floor. Carry the same path on to the lowest one.
             object worker = pTrajectoryWorker.GetValue(shell);
-            if (count >= requestedTicks || offset.y <= 0f || lerpedPositionAtTick == null
+            if (count >= requestedTicks || drop <= 0f || lerpedPositionAtTick == null
                 || worker.GetType() != lerpedWorker
                 || !TryLerpedFlight(shell, (Vector2)fOrigin.GetValue(shell),
-                    (float)fShotHeight.GetValue(shell) + offset.y, out float seconds, out _))
+                    (float)fShotHeight.GetValue(shell) + drop, out float seconds, out _))
                 yield break;
 
             int flightTicks = (int)fFlightTicks.GetValue(shell);
             int remaining = Mathf.Min(requestedTicks, Mathf.CeilToInt(seconds * 60f) - flightTicks);
             for (int i = count; i < remaining; i++)
-                yield return (Vector3)lerpedPositionAtTick.Invoke(worker, new object[] { shell, flightTicks + i }) + offset;
+                yield return (Vector3)lerpedPositionAtTick.Invoke(worker, new object[] { shell, flightTicks + i });
         }
 
         /// <summary>CE's lerped flight from the round's current launch fields: seconds until it
