@@ -495,13 +495,6 @@ namespace AsAboveSoBelow
             return clips.ContainsKey(pawn.thingIDNumber);
         }
 
-        /// <summary>Always false: a pawn's sprite and body are on the same floor for the
-        /// whole clip. Nothing in this mod calls it.</summary>
-        public static bool IsGhosting(Pawn pawn)
-        {
-            return false;
-        }
-
         /// <summary>
         /// Advance clip state. Runs every tick from the transit sweep, main thread. The
         /// dictionary is empty almost always.
@@ -645,8 +638,8 @@ namespace AsAboveSoBelow
             float num2 = (flag ? 16f : 12f);
             float num3 = (flag ? 0.08f : 0.05f);
             float num4 = Mathf.Abs(Mathf.Sin((float)ageTicks * Mathf.PI / num2)) * num3;
-            float num5 = (c.up ? 0.3f : (-0.35f)) * num;
-            float sz = 1f - 0.28f * num;
+            float num5 = (c.up ? ClimbRise : ClimbSink) * num;
+            float sz = 1f - ClimbRecede * num;
             result.offX = c.travelX * num;
             result.offZ = c.travelZ * num + num4 + num5;
             result.sx = (result.sz = sz);
