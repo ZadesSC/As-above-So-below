@@ -70,9 +70,10 @@ namespace AsAboveSoBelow
 
             private readonly HashSet<IntVec3> placed = new HashSet<IntVec3>();
 
-            // The wall cells are still empty when the ore goes in.
+            // Vanilla's check, but the wall cells are still empty when the ore goes in.
             protected override bool CanScatterAt(IntVec3 c, Map map) =>
-                ABBandScope.LumpCells != null && ABBandScope.LumpCells.Contains(c) && c.GetEdifice(map) == null
+                ABBandScope.LumpCells != null && ABBandScope.LumpCells.Contains(c)
+                && c.GetEdifice(map)?.def.building.isNaturalRock != false
                 && !NearUsedSpot(c, CalculateFinalMinSpacing(map));
 
             protected override bool TryFindScatterCell(Map map, out IntVec3 result)

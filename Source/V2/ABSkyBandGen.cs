@@ -181,7 +181,6 @@ namespace AsAboveSoBelow
                             // A wall cell's top is the wall's own rock.
                             ThingDef def = rocks[ABRockGen.PickIndex(noises, intVec3)];
                             terrainGrid.SetTerrain(intVec3, ABRockTops.MountainTopOf(def));
-                            roofGrid.SetRoof(intVec3, RoofDefOf.RoofRockThick);
                             walls.Add(intVec3);
                             wallRocks.Add(def);
                             continue;
@@ -251,6 +250,8 @@ namespace AsAboveSoBelow
                 {
                     GenSpawn.Spawn(wallRocks[w], walls[w], map);
                 }
+                // After the rock: replacing an ore lump under a roof with nothing else to hold it marks a collapse.
+                roofGrid.SetRoof(walls[w], RoofDefOf.RoofRockThick);
             }
 
             // Vanilla reveals the first wall beside open space, including diagonals.
