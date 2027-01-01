@@ -21,6 +21,7 @@ using Verse.AI.Group;
 //       fail           setting on, our transpiler throws: one error, same behaviour as off
 //       removed        setting on, another mod removes our patch during startup: the same
 //       removed-late   setting on, our patch is removed after our own startup check: the same once a game starts
+//       removed-rope   setting on, another mod removes only one of the handler patches during startup: the same
 //     Parameter "media" = "1" on a rendered run saves frames of a colonist climbing past a refused animal.
 //   aasb.animal-ladders.vfe-architect   Parameter "ladders" = "on", with Vanilla Expanded Framework and VFE Architect:
 //       both Region.Allows transpilers, patched in both orders.
@@ -61,7 +62,7 @@ public sealed class LadderStartup : Mod
                 prefix: new HarmonyMethod(typeof(LadderStartup), nameof(Throw)));
         // The rule queues its own check when it installs. Queued from here, a removal runs before that check;
         // queued once more, after it.
-        else if (Mode == "removed")
+        else if (Mode is "removed" or "removed-rope")
             LongEventHandler.ExecuteWhenFinished(Remove);
         else if (Mode == "removed-late")
             LongEventHandler.ExecuteWhenFinished(() => LongEventHandler.ExecuteWhenFinished(Remove));
@@ -71,9 +72,10 @@ public sealed class LadderStartup : Mod
 
     private static void Remove()
     {
-        WasInstalled = Ours(Allows);
+        MethodInfo target = Mode == "removed-rope" ? AccessTools.Method(typeof(AnimalPenUtility), "CheckUseAndReach") : Allows;
+        WasInstalled = Ours(target);
         ErrorsAtRemoval = Errors.Count > 0;
-        new Harmony(OtherId).Unpatch(Allows, HarmonyPatchType.Transpiler, OurId);
+        new Harmony(OtherId).Unpatch(target, HarmonyPatchType.Transpiler, OurId);
     }
 
     internal static bool Ours(MethodBase method) =>

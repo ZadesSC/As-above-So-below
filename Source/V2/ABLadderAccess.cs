@@ -17,7 +17,8 @@ namespace AsAboveSoBelow;
 /// leading animals on ropes is denied too, just as vanilla makes a handler avoid the fences their animals can't pass
 /// (Pawn.ShouldAvoidFences).
 ///
-/// It is all or nothing: if any patch fails, or another mod removes the Region.Allows one, the whole rule is off.
+/// It is all or nothing: if any patch fails, or another mod has removed one by the time a game starts, the whole rule
+/// is off.
 /// </summary>
 internal static class ABLadderAccess
 {
@@ -26,6 +27,8 @@ internal static class ABLadderAccess
     private static readonly MethodInfo Allows = AccessTools.Method(typeof(Region), nameof(Region.Allows));
     private static readonly MethodInfo CanReach = AccessTools.Method(typeof(Reachability), nameof(Reachability.CanReach),
         new[] { typeof(IntVec3), typeof(LocalTargetInfo), typeof(PathEndMode), typeof(TraverseParms) });
+
+    private static readonly List<MethodBase> Patched = new();
 
     private static bool active;
 
@@ -44,14 +47,15 @@ internal static class ABLadderAccess
         var harmony = new Harmony(HarmonyId);
         try
         {
-            harmony.Patch(Allows ?? throw new MissingMethodException(nameof(Region), nameof(Region.Allows)),
-                transpiler: new HarmonyMethod(typeof(ABLadderAccess), nameof(CheckLadderFirst)));
-            var checkRoute = new HarmonyMethod(typeof(ABLadderAccess), nameof(CheckRouteForAnimal));
-            harmony.Patch(AccessTools.Method(typeof(AnimalPenUtility), "CheckUseAndReach"), transpiler: checkRoute);
-            harmony.Patch(AccessTools.Method(typeof(AnimalPenUtility),
-                nameof(AnimalPenUtility.GetHitchingPostAnimalShouldBeTakenTo)), transpiler: checkRoute);
-            harmony.Patch(AccessTools.Method(typeof(GatherAnimalsAndSlavesForCaravanUtility),
-                nameof(GatherAnimalsAndSlavesForCaravanUtility.CanRoperTakeAnimalToDest)), transpiler: checkRoute);
+            Patch(Allows, nameof(Region.Allows), nameof(CheckLadderFirst));
+            foreach ((Type type, string name) in new[]
+            {
+                (typeof(AnimalPenUtility), "CheckUseAndReach"),
+                (typeof(AnimalPenUtility), nameof(AnimalPenUtility.GetHitchingPostAnimalShouldBeTakenTo)),
+                (typeof(GatherAnimalsAndSlavesForCaravanUtility),
+                    nameof(GatherAnimalsAndSlavesForCaravanUtility.CanRoperTakeAnimalToDest)),
+            })
+                Patch(AccessTools.Method(type, name), name, nameof(CheckRouteForAnimal));
             active = true;
         }
         catch (Exception exception)
@@ -60,13 +64,24 @@ internal static class ABLadderAccess
             return;
         }
         LongEventHandler.ExecuteWhenFinished(Verify);
+
+        void Patch(MethodBase method, string name, string transpiler)
+        {
+            harmony.Patch(method ?? throw new MissingMethodException(name),
+                transpiler: new HarmonyMethod(typeof(ABLadderAccess), transpiler));
+            Patched.Add(method);
+        }
     }
 
     /// <summary>Called once startup is done and again for each game, as other mods may patch late.</summary>
     internal static void Verify()
     {
-        if (active && Harmony.GetPatchInfo(Allows)?.Transpilers.Any(patch => patch.owner == HarmonyId) != true)
-            TurnOff("was removed by another mod", null);
+        if (!active)
+            return;
+        MethodBase missing = Patched.Find(method =>
+            Harmony.GetPatchInfo(method)?.Transpilers.Any(patch => patch.owner == HarmonyId) != true);
+        if (missing != null)
+            TurnOff("was removed from " + missing.Name + " by another mod", null);
     }
 
     private static void TurnOff(string what, Exception exception)
@@ -144,9 +159,10 @@ internal static class ABLadderAccess
             return reachability.CanReach(start, dest, peMode, parms);
         }
 
-        // Reachability answers are cached per TraverseParms. Vanilla never reads this flag, so setting it keeps
-        // these answers apart from the handler's own, who may climb when not leading an animal.
+        // Reachability answers are cached per TraverseParms. Vanilla only compares and hashes this flag, so setting it
+        // keeps these answers apart from the handler's own, who may climb when not leading an animal.
         parms.alwaysUseAvoidGrid = true;
+        Pawn outer = aboutToLead;
         aboutToLead = parms.pawn;
         try
         {
@@ -154,7 +170,7 @@ internal static class ABLadderAccess
         }
         finally
         {
-            aboutToLead = null;
+            aboutToLead = outer;
         }
     }
 }
