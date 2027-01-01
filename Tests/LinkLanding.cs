@@ -3509,6 +3509,40 @@ public sealed class LandingPawnBlocker : LandingCase
         {
             c.Check("moved target: reached where the target went", walker.Position == movedGoal && _attempts == 2,
                 new { position = walker.Position.ToString(), attempts = _attempts });
+        });
+
+        // With a second stair close by, vanilla's path search goes around the blocker.
+        Job order = null;
+        IntVec3 secondExit = IntVec3.Invalid;
+        Do(() =>
+        {
+            var second = Link("AB2_StairsDown", At(38, Surface));
+            ABLinkApproach.TryGet(second.Counterparts.Single(), out ABApproach landing);
+            secondExit = landing.mouth;
+            Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+            walker.Position = entry;
+            walker.Notify_Teleported();
+            MoveBlocker(clear);
+            ABMod.Settings.transitAnim = true;
+            _firstFar = IntVec3.Invalid;
+            _attempts = 0;
+            order = JobMaker.MakeJob(JobDefOf.Goto, goal);
+            order.collideWithPawns = true;
+            c.Check("second stair: order accepted at the entry", walker.jobs.TryTakeOrderedJob(order));
+        });
+        Until("second stair: crossing attempt started", () => _attempts == 1, 900);
+        Do(() =>
+        {
+            MoveBlocker(exit);
+            c.Check("second stair: the pawn planned the first stair and its exit is blocked",
+                walker.Position == entry && VanillaBlocks());
+        });
+        Until("second stair: order finishes", () => walker.CurJob != order, 1500);
+        Do(() =>
+        {
+            c.Check("second stair: the pawn went around by it", walker.Position == goal && _firstFar == secondExit
+                && _attempts == 2 && blocker.Position == exit,
+                new { position = walker.Position.ToString(), firstFar = _firstFar.ToString(), secondExit = secondExit.ToString(), attempts = _attempts });
             _combatStates.Clear();
             walker.mindState.anyCloseHostilesRecently = false;
             blocker.mindState.anyCloseHostilesRecently = false;

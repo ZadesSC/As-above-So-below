@@ -232,7 +232,8 @@ namespace AsAboveSoBelow
                         if (crossing.yieldCell.IsValid)
                             TickYield(crossing, now);
                         else if (!TryFinishCrossing(crossing, now) && now >= crossing.fireAtTick
-                            && !TryResolveOpposedCrossings(crossing, now) && crossing.link.Registered?.WaitTicks != null)
+                            && !TryResolveOpposedCrossings(crossing, now)
+                            && crossing.link.Registered is null or { WaitTicks: not null })
                             TryDetour(crossing);
                     }
                 }
@@ -308,32 +309,40 @@ namespace AsAboveSoBelow
                 return;
 
             Pawn_PathFollower pather = pawn.pather;
+            ABRegisteredPortals.Portal registered = crossing.link.Registered;
             if (crossing.detourRequest is { } request)
             {
                 if (!request.ResultIsReady)
                     return;
                 crossing.detourRequest = null;
-                // A walking path can still choose the occupied cell at vanilla's pawn cost.
-                if (request.TryGetPath(out var path) && path != null && !path.NodesReversed.Contains(crossing.link.Exit))
+                request.TryGetPath(out var path);
+                // A path can still choose the occupied cell at vanilla's pawn cost. On stairs, ladders and elevators
+                // keep the finished hold then. As in vanilla, finding no path at all fails the order.
+                if (registered == null
+                    ? path == null || path.NodesLeftCount < 2 || path.Peek(1) != crossing.link.Exit
+                    : path != null && !path.NodesReversed.Contains(crossing.link.Exit))
                 {
                     Discard(crossing);
                     pather.curPathRequest = request;
                     return;
                 }
                 request.Dispose();
-                crossing.detourPathRejected = true;
+                crossing.detourPathRejected = registered != null;
             }
 
             // Recheck reachability on vanilla's periodic lookahead after a probe finds no route.
-            // A rejected path stays rejected for this blocker.
+            // A rejected path stays rejected for this blocker. Stairs, ladders and elevators keep asking like
+            // vanilla does, since another lane can clear while the same pawn is still in the way.
             int nodesFromExit = crossing.nodesLeft - 1;
             if (crossing.detourPathRejected || pather.BestPathHadPawnsInTheWayRecently()
-                || ((crossing.detourBlocker == blocker || nodesFromExit >= 15) && !pawn.IsHashIntervalTick(30)))
+                || (((registered != null && crossing.detourBlocker == blocker) || nodesFromExit >= 15)
+                    && !pawn.IsHashIntervalTick(30)))
                 return;
 
             crossing.detourBlocker = blocker;
-            crossing.detourRequest = ABRegisteredPortals.RequestDetour(pawn, crossing.link.Registered,
-                pather.curPath, crossing.realDest, crossing.realPeMode);
+            crossing.detourRequest = registered == null
+                ? ABNativePortals.RequestAroundPawn(pawn, crossing.realDest, crossing.realPeMode)
+                : ABRegisteredPortals.RequestDetour(pawn, registered, pather.curPath, crossing.realDest, crossing.realPeMode);
         }
 
         private static bool TryStepAside(Crossing crossing, Crossing opposite)

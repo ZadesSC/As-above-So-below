@@ -16,7 +16,7 @@ using Verse.AI;
 //   aasb.elevator-rides  One shaft on seven floors. A ride holds the pawn 45 ticks to get on, 20 per floor and 45 to get
 //                        off, and the path search and the trip estimate price it the same. Who may ride, forbidding,
 //                        stairs or elevator, both in one trip, a chair three floors up, a roped animal, a blocked floor,
-//                        a replan mid-ride, a pawn following a rider, a crowd both ways, hauling, the animation setting,
+//                        a pawn standing where the rider gets off, a replan mid-ride, a pawn following a rider, a crowd both ways, hauling, the animation setting,
 //                        a car destroyed mid-ride, and a save halfway up.
 public sealed class ElevatorRidesFixture : Issue101Fixture
 {
@@ -88,12 +88,15 @@ public sealed class ElevatorRides : Rwtf.Scenario
 
     // What the watched pawn did since its last order.
     private Pawn watched, follower;
-    private int began, holdStart, held, jobs, compared;
+    private int began, holdStart, held, jobs, compared, holds, requests;
+    // Pawns that vanilla keeps in the state where pawns block each other.
+    private readonly HashSet<Pawn_MindState> fighting = new HashSet<Pawn_MindState>();
     private readonly List<int> floors = new List<int>();
     // Ticks from the first hold to each landing.
     private readonly List<int> landings = new List<int>();
     private readonly List<string> jumps = new List<string>();
     private readonly List<string> stuck = new List<string>();
+    private Action onHold;
     private bool together;
     private readonly List<string> pair = new List<string>();
     // Offsets, scale and facing at the end of the last floor's clip, and +1 going up, -1 going down.
@@ -103,6 +106,10 @@ public sealed class ElevatorRides : Rwtf.Scenario
     {
         if (active == null || pawn != active.watched) return;
         active.holdStart = Find.TickManager.TicksGame;
+        active.holds++;
+        var then = active.onHold;
+        active.onHold = null;
+        then?.Invoke();
         if (active.began < 0) active.began = active.holdStart;
     }
 
@@ -134,6 +141,16 @@ public sealed class ElevatorRides : Rwtf.Scenario
     }
 
     private static void OnStuck(Pawn p) => active?.stuck.Add(p.LabelShort + " at " + p.Position);
+
+    private static void OnRequest(PathRequest request)
+    {
+        if (active != null && request.pawn == active.watched) active.requests++;
+    }
+
+    private static void KeepFighting(Pawn_MindState __instance)
+    {
+        if (active != null && active.fighting.Contains(__instance)) __instance.anyCloseHostilesRecently = true;
+    }
 
     private static void OnJob(Pawn ___pawn)
     {
@@ -184,7 +201,7 @@ public sealed class ElevatorRides : Rwtf.Scenario
         from = p.Position;
         follower = null;
         began = -1;
-        held = jobs = compared = 0;
+        held = jobs = compared = holds = requests = 0;
         lastPose = null;
         floors.Clear();
         landings.Clear();
@@ -200,6 +217,7 @@ public sealed class ElevatorRides : Rwtf.Scenario
         Watch(p);
         lastGoal = goal;
         var job = JobMaker.MakeJob(JobDefOf.Goto, goal);
+        job.collideWithPawns = fighting.Contains(p.mindState);
         if (p.drafter != null && p.IsColonist) return p.jobs.TryTakeOrderedJob(job);
         job.playerForced = true;
         p.jobs.StartJob(job, JobCondition.InterruptForced);
@@ -285,6 +303,8 @@ public sealed class ElevatorRides : Rwtf.Scenario
         Hooks.Patch(AccessTools.Method(typeof(ABStairAnim), "NotifyCarried"), Hook(nameof(OnLanding)));
         Hooks.Patch(AccessTools.Method(typeof(ABStuckWatchdog), "Report"), Hook(nameof(OnStuck)));
         Hooks.Patch(AccessTools.Method(typeof(Pawn_JobTracker), "StartJob"), Hook(nameof(OnJob)));
+        Hooks.Patch(AccessTools.Method(typeof(PathFinder), "PushRequest"), Hook(nameof(OnRequest)));
+        Hooks.Patch(AccessTools.Method(typeof(Pawn_MindState), "MindStateTickInterval"), postfix: Hook(nameof(KeepFighting)));
         c.RemoveRejectedPawnRelations();
     }
 
@@ -304,8 +324,10 @@ public sealed class ElevatorRides : Rwtf.Scenario
         ChairAbove();
         foreach (var x in Rides()) yield return x;
         foreach (var x in OthersRide()) yield return x;
-        foreach (var x in Roped()) yield return x;
+        foreach (var x in Roped(false)) yield return x;
+        foreach (var x in Roped(true)) yield return x;
         foreach (var x in BlockedFloor()) yield return x;
+        foreach (var x in BlockedExit()) yield return x;
         foreach (var x in Replanned()) yield return x;
         foreach (var x in StairsThenElevator()) yield return x;
         foreach (var x in Chase()) yield return x;
@@ -313,12 +335,16 @@ public sealed class ElevatorRides : Rwtf.Scenario
         foreach (var x in Haul()) yield return x;
         foreach (var x in NoAnimation()) yield return x;
         foreach (var x in Destroyed()) yield return x;
-        // The final save catches the rider partway up.
+        // The final save catches the rider partway up, asking for a way past blocked exits.
         Place(rider, At(0, -16, 5));
         rider.drafter.Drafted = true;
         Order(rider, At(top, -16, 5));
         foreach (var x in Until(() => floors.Count == 2, 900)) yield return x;
-        c.Check("the save catches the rider between floors", ABWormholePather.IsCrossing(rider)
+        rider.CurJob.collideWithPawns = true;
+        BlockAll(bands.Translate(rider.Position, 3));
+        requests = 0;
+        foreach (var x in Until(() => requests > 0, 100)) yield return x;
+        c.Check("the save catches the rider between floors", requests > 0 && ABWormholePather.IsCrossing(rider)
             && ABBands.BandOf(map, rider.Position) == 2, new { floors, at = rider.Position.ToString() });
     }
 
@@ -470,7 +496,7 @@ public sealed class ElevatorRides : Rwtf.Scenario
         }
     }
 
-    private IEnumerable Roped()
+    private IEnumerable Roped(bool blocked)
     {
         var spot = (Building)GenSpawn.Spawn(c.Def<ThingDef>("CaravanPackingSpot"), At(ground + 3, -14, 4), map);
         spot.SetFaction(Faction.OfPlayer);
@@ -480,22 +506,27 @@ public sealed class ElevatorRides : Rwtf.Scenario
         Order(rider, rider.Position);
         var job = JobMaker.MakeJob(c.Def<JobDef>("RopeRoamerToHitchingPost"), sheep, spot);
         job.playerForced = true;
+        job.collideWithPawns = blocked;
         rider.jobs.StartJob(job, JobCondition.InterruptForced);
         follower = sheep;
         together = true;
         pair.Clear();
         // Keep the animal on the far side of the car's entry cell until the first floor.
         foreach (var x in Until(() => ABWormholePather.IsCrossing(rider), 900)) yield return x;
-        IntVec3 entry = rider.Position, behind = entry + new IntVec3(3, 0, 2);
+        IntVec3 entry = rider.Position, behind = entry + (blocked ? new IntVec3(2, 0, 2) : new IntVec3(3, 0, 2));
         sheep.Position = behind;
         sheep.Notify_Teleported();
         sheep.jobs.StartJob(JobMaker.MakeJob(JobDefOf.Wait, 80), JobCondition.InterruptForced);
         c.Check("the animal is near the entry cell but not near the car's own position", behind.InHorDistOf(entry, 4f)
-            && !behind.InHorDistOf(cars[ground].Position, 4f) && sheep.roping.RopedByPawn == rider, new { entry = entry.ToString(), behind = behind.ToString() });
+            && (blocked || !behind.InHorDistOf(cars[ground].Position, 4f)) && sheep.roping.RopedByPawn == rider, new { entry = entry.ToString(), behind = behind.ToString() });
+        IntVec3 exit = bands.Translate(entry, ground + 1);
+        if (blocked) Block(0, exit);
         foreach (var x in Until(() => sheep.roping.RopedToHitchingSpot == spot, 2500)) yield return x;
-        c.Check("a roped animal and its handler ride three floors together", together && sheep.roping.RopedToHitchingSpot == spot
+        c.Check("a roped animal and its handler ride three floors together" + (blocked ? " past a blocked exit" : ""), together
+            && (!blocked || (crowd[0].Position == exit && holds == 4)) && sheep.roping.RopedToHitchingSpot == spot
             && floors.SequenceEqual(new[] { ground + 1, ground + 2, ground + 3 }),
             new { pair, floors, sheep = sheep.Position.ToString(), handler = rider.Position.ToString() });
+        Unblock();
         sheep.roping.BreakAllRopes();
         sheep.DeSpawn();
         spot.Destroy();
@@ -526,6 +557,98 @@ public sealed class ElevatorRides : Rwtf.Scenario
         Order(rider, goal);
         foreach (var x in Until(() => rider.Position == goal, 900)) yield return x;
         c.Check("after unblocking the rider gets there", rider.Position == goal);
+    }
+
+    // Vanilla's collision rule needs close hostiles and jobs that collide. Keep both for the rider and a standing pawn.
+    private void Block(int i, IntVec3 at)
+    {
+        var p = crowd[i];
+        Place(p, at);
+        p.drafter.Drafted = true;
+        var wait = JobMaker.MakeJob(JobDefOf.Wait);
+        wait.collideWithPawns = true;
+        p.jobs.StartJob(wait, JobCondition.InterruptForced);
+        foreach (var x in new[] { p, rider })
+        {
+            fighting.Add(x.mindState);
+            x.mindState.anyCloseHostilesRecently = true;
+        }
+    }
+
+    private void BlockAll(IntVec3 exit)
+    {
+        var exits = exit.GetEdifice(map).OccupiedRect().Cells.OrderBy(x => x == exit ? 0 : 1).ToList();
+        for (int i = 0; i < 4; i++) Block(i, exits[i]);
+    }
+
+    private void Unblock()
+    {
+        foreach (var x in fighting) x.anyCloseHostilesRecently = false;
+        fighting.Clear();
+        foreach (var x in crowd.Where(x => x.Spawned).ToList()) x.DeSpawn();
+    }
+
+    private bool Blocked(IntVec3 exit) => PawnUtility.PawnBlockingPathAt(exit, rider) != null;
+
+    // A pawn stands on the cell the rider is about to get off on.
+    private IEnumerable BlockedExit()
+    {
+        IntVec3 exit = IntVec3.Invalid, goal = At(ground + 3, -16, 5);
+        IEnumerable Begin(IntVec3 to, int landed)
+        {
+            Place(rider, At(ground, -16, 5));
+            fighting.Add(rider.mindState);
+            Order(rider, to);
+            foreach (var x in Until(() => floors.Count == landed && ABWormholePather.IsCrossing(rider), 900)) yield return x;
+        }
+
+        foreach (bool animated in new[] { true, false })
+        {
+            ABMod.Settings.transitAnim = animated;
+            bool blocked = false;
+            // Without the animation there is no hold to wait for, so block the exit as the crossing starts.
+            onHold = () =>
+            {
+                Block(0, exit = bands.Translate(rider.Position, ground + 1));
+                blocked = Blocked(exit);
+            };
+            foreach (var x in Begin(At(ground + 1, -16, 5), 0)) yield return x;
+            foreach (var x in Until(() => rider.Position == lastGoal, 900)) yield return x;
+            c.Check("one exit blocked, animation " + (animated ? "on" : "off") + ": the rider gets off by another cell of the car",
+                blocked && crowd[0].Position == exit && rider.Position == lastGoal && holds == 2 && jobs <= 2 && requests <= 4
+                && (!animated || landings[0] < 110 + 110 + 30), new { blocked, holds, jobs, requests, landings, at = rider.Position.ToString() });
+            Unblock();
+        }
+        ABMod.Settings.transitAnim = true;
+
+        foreach (bool planned in new[] { true, false })
+        {
+            foreach (var x in Begin(At(ground + 1, -16, 5), 0)) yield return x;
+            IntVec3 entry = rider.Position;
+            exit = bands.Translate(entry, ground + 1);
+            BlockAll(exit);
+            foreach (var x in Until(() => false, 410)) yield return x;
+            c.Check("every exit blocked: the rider waits with its hold done, asking for a way at vanilla's pace", rider.Position == entry
+                && ABWormholePather.IsCrossing(rider) && Blocked(exit) && holds == 1 && jobs == 1 && requests >= 10 && requests <= 22,
+                new { holds, jobs, requests, at = rider.Position.ToString() });
+            int opened = Find.TickManager.TicksGame - began;
+            crowd[planned ? 0 : 1].DeSpawn();
+            foreach (var x in Until(() => rider.Position == lastGoal, 600)) yield return x;
+            c.Check(planned ? "its own exit clears: the rider gets off at once" : "another exit clears: the rider gets off there",
+                rider.Position == lastGoal && jobs <= 2 && (planned ? holds == 1 && landings[0] <= opened + 1 : holds == 2 && crowd[0].Position == exit),
+                new { opened, landings, holds, jobs, at = rider.Position.ToString() });
+            Unblock();
+        }
+
+        // The blocker is a whole floor away from both the rider and its goal.
+        foreach (var x in Begin(goal, 1)) yield return x;
+        exit = bands.Translate(rider.Position, ground + 2);
+        Block(0, exit);
+        foreach (var x in Until(() => rider.Position == goal, 900)) yield return x;
+        c.Check("an exit blocked halfway up a longer ride: the rider goes on by another cell of the car", rider.Position == goal
+            && crowd[0].Position == exit && floors.SequenceEqual(new[] { ground + 1, ground + 2, ground + 3 }) && holds == 4 && jobs <= 2,
+            new { floors, landings, holds, jobs, requests, at = rider.Position.ToString() });
+        Unblock();
     }
 
     // The cell the rider is about to step out on is blocked, so it takes another cell of the same car.
@@ -601,7 +724,8 @@ public sealed class ElevatorRides : Rwtf.Scenario
         c.Check("a crowd riding both ways all arrive", crowd.Select((p, i) => p.Position == Goal(i)).All(x => x),
             new { ticks = Find.TickManager.TicksGame - start, stuck });
         c.Event("crowd", new { ticks = Find.TickManager.TicksGame - start, stuck });
-        foreach (var p in crowd) p.Destroy();
+        foreach (var p in crowd.Skip(4)) p.Destroy();
+        foreach (var p in crowd.Take(4)) p.DeSpawn();
     }
 
     private IEnumerable Haul()
@@ -663,6 +787,7 @@ public sealed class ElevatorRides : Rwtf.Scenario
         var loaded = ctx.Subject<Pawn>("rider");
         int band = ABBands.BandOf(ctx.Map, loaded.Position);
         active = this;
+        foreach (var p in ctx.Map.mapPawns.AllPawnsSpawned) p.mindState.anyCloseHostilesRecently = false;
         Watch(loaded);
         ctx.Check("the reloaded rider still has its order and the shaft its links", loaded.CurJobDef == JobDefOf.Goto
             && loaded.CurJob.targetA.Cell == lastGoal && ABWormhole.PairCount(ctx.Map) == 6,
