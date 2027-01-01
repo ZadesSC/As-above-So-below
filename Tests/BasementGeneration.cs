@@ -473,7 +473,7 @@ public sealed class BasementGenerationScenario : Rwtf.Scenario
             ExceptionType = "System.InvalidOperationException",
             MessagePrefix = "[As above, So below] Error in basement GenStep: System.InvalidOperationException: test: terrain step throws",
         },
-    };
+    }.Concat(Issue101.GorgeErrors).ToArray();
 
     private const int MinCaveSize = 2000;      // TileMutatorWorker_UndergroundCave.MinCaveSize
     private const float PocketsPer10k = 10f;   // Underground_RocksFromGrid.overrideBlotchesPer10kCells

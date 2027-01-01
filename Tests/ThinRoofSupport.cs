@@ -196,6 +196,8 @@ public sealed class RoofCase : Rwtf.Scenario
         grid.SetTerrain(Upper, finish);
 
         var builder = c.SpawnPawn("builder", "Colonist", Thin + IntVec3.South, Faction.OfPlayer);
+        MakeAbleToBuild(builder);
+        c.Check("the builder can do construction", !builder.WorkTypeIsDisabled(WorkTypeDefOf.Construction));
         var work = new WorkGiver_RemoveRoof();
         map.areaManager.NoRoof[Thin] = true;
         map.roofGrid.SetRoof(Upper, RoofDefOf.RoofConstructed);
@@ -257,6 +259,22 @@ public sealed class RoofCase : Rwtf.Scenario
             CheckLandings(c, builder);
             c.Map.areaManager.NoRoof[Thin] = false;
         }
+    }
+
+    // The builder is a random colonist, and one who can't do construction logs an error on the roof job.
+    private static void MakeAbleToBuild(Pawn pawn)
+    {
+        var story = pawn.story;
+        BackstoryDef Clean(BackstorySlot slot) => DefDatabase<BackstoryDef>.AllDefsListForReading
+            .First(b => b.slot == slot && b.workDisables == WorkTags.None && b.requiredWorkTags == WorkTags.None);
+        if (story.Childhood != null && story.Childhood.workDisables != WorkTags.None)
+            story.Childhood = Clean(BackstorySlot.Childhood);
+        if (story.Adulthood != null && story.Adulthood.workDisables != WorkTags.None)
+            story.Adulthood = Clean(BackstorySlot.Adulthood);
+        foreach (var trait in story.traits.allTraits.Where(t => t.def.disabledWorkTags != WorkTags.None
+            || t.def.disabledWorkTypes.Contains(WorkTypeDefOf.Construction)).ToList())
+            story.traits.RemoveTrait(trait);
+        pawn.Notify_DisabledWorkTypesChanged();
     }
 
     private static void CheckOtherSupports(Context c, Pawn builder)

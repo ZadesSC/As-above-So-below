@@ -393,6 +393,19 @@ public class ForeignGeysers : GenStep_ScatterGeysers
 
 public static class Issue101
 {
+    /// <summary>Geological Landforms' Gorge can leave vanilla's start spot search nothing to pick, which it logs as an
+    /// error. It does so without this mod too (#428).</summary>
+    internal static KnownGameError[] GorgeErrors => Environment.GetEnvironmentVariable("RWTF_PARAMETER_landform") != "Gorge"
+        ? new KnownGameError[0]
+        : new[]
+        {
+            new KnownGameError("gorge-no-central-spot", "https://github.com/ZadesSC/As-above-So-below/issues/428", "Error",
+                "Verse.Log.Error", "Verse.CellFinderLoose.TryFindCentralCell")
+            {
+                MessagePrefix = "Found no good central spot. Choosing randomly.",
+            },
+        };
+
     internal static readonly Dictionary<string, object> generation = new Dictionary<string, object>();
 
     internal static List<Dictionary<string, object>> GeyserReports()
@@ -500,6 +513,7 @@ public sealed class SharedGeysersScenario : Rwtf.Scenario
 {
     public override string Id => "aasb.shared-geysers";
     public override string Intent => "A stacked colony rolls one steam geyser count and shares it across floors";
+    public override KnownGameError[] KnownGameErrors => Issue101.GorgeErrors;
     public override string[] SupportedGameVersions => new[] { "1.7" };
     public override FixtureProvider Fixture => new Issue101Fixture();
     public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2" };

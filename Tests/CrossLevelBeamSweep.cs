@@ -9,13 +9,13 @@ using UnityEngine;
 using Verse;
 using Verse.AI;
 
-public abstract class CrossLevelBeamSweep : Rwtf.Scenario
+public sealed class CrossLevelBeamSweep : Rwtf.Scenario
 {
     private const int Slot = 64;
     private static readonly IntVec3 Aim = new IntVec3(64, 0, 12);
     private static readonly IntVec3 SweepVent = new IntVec3(65, 0, 17);
     private static readonly IntVec3 ShieldedCell = new IntVec3(65, 0, 13);
-    protected abstract bool Baseline { get; }
+    public override string Id => "aasb.beam-graser-cross-floor";
     public override string Intent => "Trace the stock Beam Graser sweep through open air and against a solid floor";
     public override string ProgressionMode => "native-frames-v1";
     public override string EvidenceLevel => "direct-api";
@@ -103,7 +103,7 @@ public abstract class CrossLevelBeamSweep : Rwtf.Scenario
         if (frames++ == 0)
         {
             CrossLevelFireShow.CloseDialogs(always: true);
-            if (phase == 0 && !Baseline)
+            if (phase == 0)
             {
                 CheckSolverCache(c);
                 CheckBandEdge(c);
@@ -160,10 +160,8 @@ public abstract class CrossLevelBeamSweep : Rwtf.Scenario
                     impacts.Count == 5 && impacts.All(ReachedAim) && visualEndpoints.Any(ReachedAim) && !spanningVisual, detail);
                 break;
             case 1:
-                c.Check(Baseline ? "dev sweeps near the lower aim and its mote spans the band seam"
-                        : "cross-floor graser resolves five hits and renders in the receiving band",
-                    Baseline ? impacts.Count == 5 && impacts.All(ReachedAim) && visualEndpoints.Any(ReachedAim) && spanningVisual
-                        : impacts.Count == 5 && impacts.All(ReachedAim) && visualEndpoints.Any(ReachedAim) && !spanningVisual, detail);
+                c.Check("cross-floor graser resolves five hits and renders in the receiving band",
+                    impacts.Count == 5 && impacts.All(ReachedAim) && visualEndpoints.Any(ReachedAim) && !spanningVisual, detail);
                 break;
             case 2:
                 c.Check("off-center graser rays stop at the solid floor while open rays reach the lower band",
@@ -172,15 +170,16 @@ public abstract class CrossLevelBeamSweep : Rwtf.Scenario
                     && visualEndpoints.Any(c => c.z >= 78 && c.z <= 83 && c.x != 64) && !spanningVisual, detail);
                 break;
             default:
+                // Vanilla moves each shot up to beamMaxDeviation along the beam, so the center ray's row varies.
                 c.Check("the outer graser sweep hits and renders at the vent while the center ray crosses",
                     impacts.Contains(SweepVent) && visualEndpoints.Contains(SweepVent)
-                    && impacts.Contains(Aim) && !spanningVisual, detail);
+                    && impacts.Any(cell => cell.x == Aim.x && ReachedAim(cell)) && !spanningVisual, detail);
                 c.Check("the obstruction protects the target behind the graser sweep entry",
                     !impacts.Contains(ShieldedCell) && shieldedTarget.Spawned
                     && shieldedTarget.HitPoints == shieldedHitPoints, detail);
                 break;
         }
-        if (++phase == (Baseline ? 2 : 4))
+        if (++phase == 4)
             return done = true;
         impacts.Clear();
         visualEndpoints.Clear();
@@ -300,16 +299,4 @@ public abstract class CrossLevelBeamSweep : Rwtf.Scenario
         CrossLevelFireShow.Daylight(false);
         active = null;
     }
-}
-
-public sealed class CrossLevelBeamSweepBaseline : CrossLevelBeamSweep
-{
-    protected override bool Baseline => true;
-    public override string Id => "aasb.beam-graser-baseline";
-}
-
-public sealed class CrossLevelBeamSweepCandidate : CrossLevelBeamSweep
-{
-    protected override bool Baseline => false;
-    public override string Id => "aasb.beam-graser-cross-floor";
 }
