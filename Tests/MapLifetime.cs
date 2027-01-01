@@ -169,6 +169,7 @@ public sealed class MapLifetime : Rwtf.Scenario
             (typeof(ABStackedReach), "map"), (typeof(ABStackedCull), "extentMap"),
             (typeof(ABBands), "memo"),
             (typeof(Patch_MixedBiome_ABBandBiomeAt), "memo"), (typeof(ABRangeOverlay), "cachedMap"),
+            (typeof(Patch_CameraDriver_ABClipViewToBand), "cachedMap"),
             (typeof(ABDesignatorClamp), "cachedMap"), (typeof(ABDesignatorClamp), "cachedBands"),
             (typeof(ProgressRendererCompat), "pinnedMap"), (typeof(ProgressRendererCompat), "pinnedMarkers")
         })
@@ -237,8 +238,11 @@ public sealed class MapLifetime : Rwtf.Scenario
         outgoingImage = null;
         outgoing = new System.WeakReference<Map>(c.Map);
         var observer = MapLifetimeFixture.Observer;
+        // Disposing the old game is the last main-thread step before the load's long event,
+        // during which ABStacked.Maintain lets go of the map.
+        observer.Patch(AccessTools.Method(typeof(Game), nameof(Game.Dispose)),
+            prefix: new HarmonyMethod(typeof(MapLifetime), nameof(BeforeClear)));
         observer.Patch(AccessTools.Method(typeof(Verse.Profile.MemoryUtility), "ClearAllMapsAndWorld"),
-            prefix: new HarmonyMethod(typeof(MapLifetime), nameof(BeforeClear)) { priority = Priority.First, before = new[] { "astryl.asabovesobelow" } },
             postfix: new HarmonyMethod(typeof(MapLifetime), nameof(AfterClear)));
         if (c.Parameter("uninstalled") != "1")
         {
@@ -374,7 +378,7 @@ public sealed class MapLifetime : Rwtf.Scenario
             && c.Map.BiomeAt(bands.RectOfBand(1).CenterCell) == c.Map.Biome);
         if (c.Parameter("singleMap") == "1") return;
         if (c.Parameter("uninstalled") == "1")
-            c.Check("shadow memo held until clear without installation",
+            c.Check("shadow memo held until the load without installation",
                 beforeClear?.Contains("lastMap") == true && !ABStackedWaylith.Installed);
         else
         {

@@ -417,17 +417,56 @@ namespace AsAboveSoBelow
 
         private static int cachedHi;
 
+        private static Map cachedMap;
+
         /// <summary>Called when the viewed band changes, so the clip cannot lag a frame
         /// behind a level switch.</summary>
         public static void Invalidate()
         {
             cachedFrame = -1;
+            cachedMap = null;
+        }
+
+        /// <summary>First row of the floor being drawn, or -1 when nothing of this map is clipped
+        /// (a map without floors, a gravship capture, an export across several floors, or a map
+        /// other than the current one, such as a vehicle's interior drawn on top of it).</summary>
+        internal static int FirstRowDrawn(Map map)
+        {
+            Refresh();
+            return cachedActive && map == cachedMap && !ProgressRendererCompat.PhysicalExportRows ? cachedLo : -1;
+        }
+
+        /// <summary>Whether this cell of the map belongs to a floor other than the one drawn.</summary>
+        internal static bool OnOtherFloor(Map map, IntVec3 cell)
+        {
+            Refresh();
+            return cachedActive && (cell.z < cachedLo || cell.z > cachedHi) && map == cachedMap
+                && !ProgressRendererCompat.PhysicalExportRows;
+        }
+
+        private static void Refresh()
+        {
+            if (cachedFrame == Time.frameCount)
+            {
+                return;
+            }
+            cachedFrame = Time.frameCount;
+            cachedActive = false;
+            Map currentMap = Find.CurrentMap;
+            cachedMap = currentMap;
+            if (currentMap != null && !WorldComponent_GravshipController.GravshipRenderInProgess && ABBandView.TryRenderBandBounds(currentMap, out var minZ, out var maxZ))
+            {
+                cachedActive = true;
+                cachedLo = Mathf.RoundToInt(minZ);
+                cachedHi = Mathf.RoundToInt(maxZ) - 1;
+            }
         }
 
         internal static void PinExport(CellRect band)
         {
             cachedFrame = Time.frameCount;
             cachedActive = true;
+            cachedMap = Find.CurrentMap;
             cachedLo = band.minZ;
             cachedHi = band.maxZ;
         }
@@ -442,19 +481,7 @@ namespace AsAboveSoBelow
             }
             try
             {
-                if (cachedFrame != Time.frameCount)
-                {
-                    cachedFrame = Time.frameCount;
-                    cachedActive = false;
-                    Map currentMap = Find.CurrentMap;
-                    if (currentMap != null && !WorldComponent_GravshipController.GravshipRenderInProgess && ABBandView.TryRenderBandBounds(currentMap, out var minZ, out var maxZ))
-                    {
-                        cachedActive = true;
-                        cachedLo = Mathf.RoundToInt(minZ);
-                        cachedHi = Mathf.RoundToInt(maxZ) - 1;
-                    }
-                }
-
+                Refresh();
                 if (!cachedActive)
                 {
                     return;
@@ -522,19 +549,17 @@ namespace AsAboveSoBelow
         {
             try
             {
-                // The camera updates every frame, also while a save is read or written,
-                // when the band component may be only partly loaded.
+                // Vanilla's Update does not move the camera while it waits for a long event. A
+                // load replaces the map list on another thread then, so CurrentMap can throw.
                 if (Current.ProgramState != ProgramState.Playing
-                    || Scribe.mode != LoadSaveMode.Inactive
+                    || LongEventHandler.ShouldWaitForEvent
                     || !ABGuard.On(ABGuard.Camera))
                 {
                     return;
                 }
                 Map map = Find.CurrentMap;
-                // Loading a save from a running game disposes the old maps at once, then
-                // MemoryUtility.ClearAllMapsAndWorld nulls their fields (map.info among them,
-                // which Map.Size reads) on the loading thread before it drops them from the
-                // list. Until then the old map is still the current one.
+                // Loading a save disposes the old maps as soon as the load is queued, before
+                // the long event starts. Until then the old map is still the current one.
                 if (map == null || map.Disposed || !ABBandView.TryBandBounds(map, out float minZ, out float maxZ))
                 {
                     return;
