@@ -511,6 +511,7 @@
       <li Class="AsAboveSoBelow.ABBandStairsExt">
         <levelDelta>-1</levelDelta>
         <counterpartDef>AB2_LadderUp</counterpartDef>
+        <isLadder>true</isLadder>
         <approachCells>
           <li>(0,-1)</li>   <!-- north -->
           <li>(-1,0)</li>   <!-- east -->
@@ -573,6 +574,7 @@
       <li Class="AsAboveSoBelow.ABBandStairsExt">
         <levelDelta>1</levelDelta>
         <counterpartDef>AB2_LadderDown</counterpartDef>
+        <isLadder>true</isLadder>
         <approachCells>
           <!-- §85.22: rotation side, like every up-link. Consistent with this def's own
                drawOffsets, which push the sprite toward the wall it leans on - the exposed,

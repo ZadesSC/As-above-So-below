@@ -61,6 +61,7 @@ namespace AsAboveSoBelow
                     Log.Warning(ABLog.Tag + " Skipped patch class " + type.Name + ": " + e.Message);
                 }
             }
+            ABLadderAccess.Install();
             LongEventHandler.ExecuteWhenFinished(ProgressRendererCompat.InstallStackedExport);
             if (HolstersCompat.Active)
                 LongEventHandler.ExecuteWhenFinished(HolstersCompat.Install);
