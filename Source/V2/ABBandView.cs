@@ -522,8 +522,8 @@ namespace AsAboveSoBelow
         {
             try
             {
-                // Vanilla's Update leaves the camera alone during a long event too. A load
-                // replaces the map list on another thread then, so CurrentMap can throw.
+                // Vanilla's Update does not move the camera while it waits for a long event. A
+                // load replaces the map list on another thread then, so CurrentMap can throw.
                 if (Current.ProgramState != ProgramState.Playing
                     || LongEventHandler.ShouldWaitForEvent
                     || !ABGuard.On(ABGuard.Camera))

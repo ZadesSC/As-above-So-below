@@ -226,6 +226,16 @@ public sealed class MapLifetime : Rwtf.Scenario
         Stage(typeof(ABStairAnim), "clips", "pendingWrites");
     }
 
+    // Look through an opening, so the outgoing map has a lower floor's image to release.
+    public override void Checkpoint(Context c)
+    {
+        var bands = ABBands.CompOf(c.Map);
+        if (ABBandView.CurrentBand(c.Map) == 2) return;
+        ABBandView.SetBand(c.Map, 2, false);
+        Find.CameraDriver.SetRootPosAndSize(bands.RectOfBand(2).ContractedBy(16).Cells
+            .First(x => x.GetTerrain(c.Map) == ABDefOf.AB_OpenAir).ToVector3Shifted(), 14f);
+    }
+
     public override void Assert(Context c)
     {
         if (c.Parameter("singleMap") == "1")
@@ -377,7 +387,7 @@ public sealed class MapLifetime : Rwtf.Scenario
             && c.Map.BiomeAt(bands.RectOfBand(1).CenterCell) == c.Map.Biome);
         if (c.Parameter("singleMap") == "1") return;
         if (c.Parameter("uninstalled") == "1")
-            c.Check("shadow memo held until clear without installation",
+            c.Check("shadow memo held until the load without installation",
                 beforeClear?.Contains("lastMap") == true && !ABStackedWaylith.Installed);
         else
         {

@@ -5,7 +5,7 @@
 // thread, while the main thread keeps running frames. Find.CurrentMap throws in between. The
 // real gap is a few instructions long, so this test holds the loading thread there until the
 // main thread has run "frames" (default 30) camera updates and captures. Nothing else about
-// the load changes. Use media=1 on a rendered run to also show the log window.
+// the load changes. Rendered runs also take screenshots.
 public sealed class LoadGap : Rwtf.Scenario
 {
     public override string Id => "aasb.load-gap";
@@ -20,10 +20,10 @@ public sealed class LoadGap : Rwtf.Scenario
     static readonly AccessTools.FieldRef<CameraDriver, Vector3> rootPos = AccessTools.FieldRefAccess<CameraDriver, Vector3>("rootPos");
     static readonly AccessTools.FieldRef<CameraDriver, float> rootSize = AccessTools.FieldRefAccess<CameraDriver, float>("rootSize");
     static string output, firstErrors = "";
-    static bool media, watching, heldStale, switchesOn, timedOut;
+    static bool watching, heldStale, switchesOn, timedOut;
     static volatile bool open;
     static int wanted, cameraFrames, captures, logged, mainThread;
-    static int checkpoints, after, lowerPasses;
+    static int checkpoints, after, lowerPasses, composites;
     static float north, south, half, minZ, maxZ;
     static Game outgoing;
 
@@ -37,8 +37,8 @@ public sealed class LoadGap : Rwtf.Scenario
     public override void Assert(Context c)
     {
         output = c.Output;
-        media = c.Parameter("media") == "1";
         wanted = int.Parse(c.Parameter("frames", "30"));
+        if (wanted < 10) throw new Unsupported("frames must be at least 10");
         outgoing = Current.Game;
         mainThread = Environment.CurrentManagedThreadId;
         hooks.Patch(AccessTools.Method(typeof(Verse.Profile.MemoryUtility), "ClearAllMapsAndWorld"),
@@ -128,8 +128,9 @@ public sealed class LoadGap : Rwtf.Scenario
         switch (++after)
         {
             case 1: ViewOpening(map); break;
-            case 12: Shot(output, "after-load"); break;
+            case 6: composites = -ABStackedWaylith.SlotComposites.Sum(); break;
             case 18:
+                composites += ABStackedWaylith.SlotComposites.Sum();
                 ABBandView.SetBand(map, ABBands.CompOf(map).surfaceBand, false);
                 ABBandView.TryBandBounds(map, out minZ, out maxZ);
                 __instance.SetRootPosAndSize(new Vector3(63f, 0f, maxZ + 30f), 14f);
@@ -142,11 +143,9 @@ public sealed class LoadGap : Rwtf.Scenario
             case 30: __instance.SetRootPosAndSize(new Vector3(63f, 0f, minZ - 30f), 14f); break;
             case 36:
                 south = rootPos(__instance).z;
-                if (!media) break;
                 ViewOpening(map);
-                if (!Find.WindowStack.IsOpen<LudeonTK.EditWindow_Log>()) Find.WindowStack.Add(new LudeonTK.EditWindow_Log());
                 break;
-            case 44: if (media) Shot(output, "after-load-log"); break;
+            case 44: Shot(output, "after-load"); break; // the load's fade has ended
         }
     }
 
@@ -171,13 +170,13 @@ public sealed class LoadGap : Rwtf.Scenario
     public override void AfterReload(Context c)
     {
         watching = false;
-        c.Event("load-gap", new { heldStale, timedOut, cameraFrames, captures, logged, switchesOn, thrown, after, lowerPasses,
+        c.Event("load-gap", new { heldStale, timedOut, cameraFrames, captures, logged, switchesOn, thrown, after, lowerPasses, composites,
             minZ, maxZ, half, north, south });
         c.Check("frames ran while the map list was empty and the index stale",
             heldStale && !timedOut && cameraFrames >= wanted && captures >= wanted, new { heldStale, timedOut, cameraFrames, captures });
         c.Check("the mod threw nothing on the main thread during the load", thrown.Count == 0, thrown);
         c.Check("the camera and rendering switches stayed on", switchesOn);
-        c.Check("lower floors draw after the load", after >= 18 && lowerPasses >= 10, new { after, lowerPasses });
+        c.Check("lower floors draw after the load", after >= 18 && lowerPasses >= 5 && composites > 0, new { after, lowerPasses, composites });
         c.Check("the camera stops at the floor's edges after the load", after >= 36 && half > 0
             && north <= maxZ + half * 0.5f + 0.01f && south >= minZ - half * 0.5f - 0.01f && north > south, new { minZ, maxZ, half, north, south });
     }

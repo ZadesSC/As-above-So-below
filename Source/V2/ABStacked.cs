@@ -291,8 +291,8 @@ namespace AsAboveSoBelow
         /// releases retired ones once no frame in flight uses them.</summary>
         internal static void Maintain()
         {
-            // A load replaces the map list on another thread, so CurrentMap can throw. No map is
-            // drawn during a long event, so let go of the old one.
+            // A load replaces the map list on another thread, so CurrentMap can throw. Vanilla
+            // draws no map while it waits for a long event, so let go of the old one.
             Map map = LongEventHandler.ShouldWaitForEvent ? null : Find.CurrentMap;
             bool drop = !On || map != lastMap;
             ABStackedWaylith.ObserveSkips(!drop && map != null && !map.Disposed && WorldRendererUtility.DrawingMap);
