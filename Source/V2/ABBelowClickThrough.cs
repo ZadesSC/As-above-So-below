@@ -620,7 +620,7 @@ namespace AsAboveSoBelow
     ///
     /// It also explains the odd/even split exactly. The fractions are j/(count-1), so an ODD
     /// count samples precisely 0.5 - the midpoint - while 2 and 4 pawns never do. For a
-    /// one-Slot drag that midpoint is the impassable, permanently fogged gutter, which is why
+    /// one-Slot drag that midpoint is the impassable gutter, which is why
     /// 3 and 5 pawns misbehaved and 2 and 4 looked fine.
     ///
     /// Normalising the two endpoints into the commanded pawns' band fixes the cause and
