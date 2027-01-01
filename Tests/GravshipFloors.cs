@@ -219,6 +219,8 @@ public class GravshipFloors : Rwtf.Scenario
             foreach (var thing in cell.GetThingList(home).ToList())
                 if (thing.def.destroyable)
                     thing.Destroy();
+                else
+                    thing.DeSpawn(); // a geyser
             home.roofGrid.SetRoof(cell, null);
             home.terrainGrid.SetTerrain(cell, TerrainDefOf.Sand);
             home.fogGrid.Unfog(cell);
@@ -2720,6 +2722,7 @@ public class GravshipFloors : Rwtf.Scenario
         {
             foreach (var thing in cell.GetThingList(map).ToList())
                 if (thing.def.destroyable) thing.Destroy();
+                else thing.DeSpawn(); // a geyser blocks the landing
             map.roofGrid.SetRoof(cell, null);
             map.terrainGrid.SetTerrain(cell, terrain);
             map.fogGrid.Unfog(cell);
