@@ -237,8 +237,11 @@ public sealed class MapLifetime : Rwtf.Scenario
         outgoingImage = null;
         outgoing = new System.WeakReference<Map>(c.Map);
         var observer = MapLifetimeFixture.Observer;
+        // Disposing the old game is the last main-thread step before the load's long event,
+        // during which ABStacked.Maintain lets go of the map.
+        observer.Patch(AccessTools.Method(typeof(Game), nameof(Game.Dispose)),
+            prefix: new HarmonyMethod(typeof(MapLifetime), nameof(BeforeClear)));
         observer.Patch(AccessTools.Method(typeof(Verse.Profile.MemoryUtility), "ClearAllMapsAndWorld"),
-            prefix: new HarmonyMethod(typeof(MapLifetime), nameof(BeforeClear)) { priority = Priority.First, before = new[] { "astryl.asabovesobelow" } },
             postfix: new HarmonyMethod(typeof(MapLifetime), nameof(AfterClear)));
         if (c.Parameter("uninstalled") != "1")
         {
