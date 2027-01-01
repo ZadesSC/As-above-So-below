@@ -152,6 +152,9 @@ namespace AsAboveSoBelow
 
         internal static CellRect CameraRect(int band) => camera[band].view;
 
+        /// <summary>The camera's view of the floor and one cell more, as vanilla picks sections by.</summary>
+        internal static CellRect PaddedCameraRect(int band) => camera[band].padded;
+
         /// <summary>After the floors: lets go of this frame's things.</summary>
         internal static void EndFrame()
         {
@@ -241,12 +244,12 @@ namespace AsAboveSoBelow
             }
             // Sun shadows fall up to the light's reach from what casts them; edge shadows a
             // cell past the section.
-            CellRect cells = section.CellRect.ExpandedBy(1);
+            CellRect cells = printed.ExpandedBy(1);
             CellRect shadows = CellRect.FromLimits(cells.minX + shadowMinX, cells.minZ + shadowMinZ, cells.maxX + shadowMaxX, cells.maxZ + shadowMaxZ);
             if (ABStackedReach.AnyReached(band, shadows))
             {
                 ShadowOnlySections++;
-                return SectionDraw.Dynamic;
+                return SectionDraw.Shadows;
             }
             CulledSections++;
             return SectionDraw.None;
@@ -255,7 +258,7 @@ namespace AsAboveSoBelow
         internal enum SectionDraw
         {
             None,
-            Dynamic,
+            Shadows,
             Whole,
         }
 

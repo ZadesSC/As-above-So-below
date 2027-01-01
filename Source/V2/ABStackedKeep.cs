@@ -124,21 +124,18 @@ namespace AsAboveSoBelow
         /// layer, not of a dynamic one. Vanilla draws that layer only for sections on camera.</summary>
         private static void DrawPrintedShadows(Section section, int band)
         {
-            if (!DebugViewSettings.drawThingsPrinted || !ABStackedCull.CameraRect(band).ExpandedBy(1).Overlaps(section.Bounds))
+            if (!DebugViewSettings.drawThingsPrinted || !ABStackedCull.PaddedCameraRect(band).Overlaps(section.Bounds))
             {
                 return;
             }
-            List<SectionLayer> layers = SectionFields.Layers(section);
-            for (int i = 0; i < layers.Count; i++)
+            foreach (SectionLayer layer in SectionFields.Layers(section))
             {
-                if (!(layers[i] is SectionLayer_Things things) || !things.Visible)
+                if (!(layer is SectionLayer_ThingsGeneral))
                 {
                     continue;
                 }
-                List<LayerSubMesh> subs = things.subMeshes;
-                for (int k = 0; k < subs.Count; k++)
+                foreach (LayerSubMesh sub in layer.subMeshes)
                 {
-                    LayerSubMesh sub = subs[k];
                     if (sub.finalized && !sub.disabled && sub.material == MatBases.SunShadowFade)
                     {
                         UnityEngine.Graphics.DrawMesh(sub.mesh, UnityEngine.Matrix4x4.identity, sub.material, sub.renderLayer);
@@ -340,7 +337,6 @@ namespace AsAboveSoBelow
             private static readonly Dictionary<Material, Probe> probes = new Dictionary<Material, Probe>();
             private static readonly Dictionary<Type, bool> plainTypes = new Dictionary<Type, bool>();
 
-            private static AccessTools.FieldRef<Section, List<SectionLayer>> layersRef;
             private static AccessTools.FieldRef<Section, bool> anyDirtyRef;
             private static Action<Section> regenerateDirty;
             private static bool reflectionTried, reflectionOk;
@@ -363,10 +359,9 @@ namespace AsAboveSoBelow
                     reflectionTried = true;
                     try
                     {
-                        layersRef = AccessTools.FieldRefAccess<Section, List<SectionLayer>>("layers");
                         anyDirtyRef = AccessTools.FieldRefAccess<Section, bool>("anyLayerDirty");
                         regenerateDirty = AccessTools.MethodDelegate<Action<Section>>(AccessTools.Method(typeof(Section), "RegenerateDirtyLayers"));
-                        reflectionOk = layersRef != null && anyDirtyRef != null && regenerateDirty != null;
+                        reflectionOk = SectionFields.Layers != null && anyDirtyRef != null && regenerateDirty != null;
                     }
                     catch (Exception e)
                     {
@@ -757,7 +752,7 @@ namespace AsAboveSoBelow
                 e.lastFrame = UnityEngine.Time.frameCount;
                 double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
                 Refresh(e, now);
-                List<SectionLayer> layers = layersRef(section);
+                List<SectionLayer> layers = SectionFields.Layers(section);
                 if (e.liveOnly && !e.dirty && !anyDirtyRef(section))
                 {
                     Mark(band, MarkKind.Live, null, 0, baseOrder, stride);

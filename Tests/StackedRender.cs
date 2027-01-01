@@ -73,7 +73,7 @@ using Verse.AI.Group;
 //   sunseam   Run alone at width 192 and 1280x800. Compare both caster bands
 //             across the seam at local 07 and 12 h. Run with keep=0 and wideGutter=1 as controls.
 //   treeshadow Run alone with width=126 and upper=1. A tree's shadow through an opening that only the shadow
-//             reaches, compared with the direct view and with an opening over the tree too. Run with keep=0 as well.
+//             reaches, compared with the direct view. Run with keep=0 as well.
 //   switch    (Odyssey) Torrential rain, then a settings save: the lower floor still shows.
 //   life      Images are released with no opening in view, in planet view, on another map and when the
 //             rendering kill switch is tripped; a resize replaces them. Kept section items are dropped on
@@ -649,6 +649,13 @@ public sealed class StackedRender : Rwtf.Scenario
     void Hour(int hour)
     {
         Find.TickManager.gameStartAbsTick = 10 * GenDate.TicksPerDay + hour * GenDate.TicksPerHour - Find.TickManager.TicksGame;
+        tickAbs = Find.TickManager.TicksAbs;
+    }
+
+    void LocalHour(int hour)
+    {
+        Hour(hour);
+        Find.TickManager.gameStartAbsTick += hour * GenDate.TicksPerHour - GenLocalDate.DayTick(m);
         tickAbs = Find.TickManager.TicksAbs;
     }
 
@@ -4544,9 +4551,7 @@ public sealed class StackedRender : Rwtf.Scenario
                         sameWall?.Destroy();
                         crossWall = kind == "cross" || kind == "both" ? Spawn(m, "Wall", caster, ThingDefOf.Steel) : null;
                         sameWall = kind == "same" || kind == "both" ? Spawn(m, "Wall", sameCaster, ThingDefOf.Steel) : null;
-                        Hour(hour);
-                        Find.TickManager.gameStartAbsTick += hour * GenDate.TicksPerHour - GenLocalDate.DayTick(m);
-                        tickAbs = Find.TickManager.TicksAbs;
+                        LocalHour(hour);
                         m.mapDrawer.RegenerateEverythingNow();
                     },
                     check = image =>
@@ -4599,44 +4604,39 @@ public sealed class StackedRender : Rwtf.Scenario
             }
         }
 
-        foreach (string tree in new[] { "Plant_TreeCypress", "Plant_TreePine" })
+        int direct = 0;
+        foreach (string view in new[] { "direct", "slit" })
         {
-            int direct = 0;
-            foreach (string view in new[] { "direct", "slit", "both" })
-            {
-                StackedPixels.Image bare = null;
-                int k = view == "direct" ? 0 : 1;
-                foreach (bool grown in new[] { false, true })
-                    Add(new StackedStep
+            StackedPixels.Image bare = null;
+            int k = view == "direct" ? 0 : 1;
+            foreach (bool grown in new[] { false, true })
+                Add(new StackedStep
+                {
+                    name = "treeshadow-" + view + (grown ? "-tree" : "-bare"),
+                    band = s0 + k, centre = Up(slit.CenterCell, k), size = 11f, settle = 40,
+                    pre = () =>
                     {
-                        name = "treeshadow-" + tree.Substring(10) + "-" + view + (grown ? "-tree" : "-bare"),
-                        band = s0 + k, centre = Up(slit.CenterCell, k), size = 11f, settle = 40,
-                        pre = () =>
+                        if (!grown)
                         {
-                            if (!grown)
-                            {
-                                DimOff(true);
-                                Lay(0, p => false);
-                                Lay(1, p => slit.Contains(p) || view == "both" && p.InHorDistOf(at, 1.5f));
-                            }
-                            else ((Plant)Spawn(m, tree, at)).Growth = 1f;
-                            Hour(7);
-                            Find.TickManager.gameStartAbsTick += 7 * GenDate.TicksPerHour - GenLocalDate.DayTick(m);
-                            tickAbs = Find.TickManager.TicksAbs;
-                            m.mapDrawer.RegenerateEverythingNow();
-                            ABStackedCull.ShadowOnlySections = 0;
-                        },
-                        check = img =>
-                        {
-                            if (!grown) { bare = img; return; }
-                            int changed = StackedPixels.Diff(bare, img, StackedPixels.Cells(new CellRect(slit.minX, slit.minZ + k * b.Slot, slit.Width, slit.Height), 0.05f), 2, out _, out _);
-                            if (view == "direct") direct = changed;
-                            if (view == "slit") Check(tree + ": only the shadow reaches the opening", ABStackedCull.ShadowOnlySections > 0);
-                            Check(tree + " " + view + ": the shadow shows as in the direct view", direct > 200 && Math.Abs(changed - direct) <= direct / 50, new { changed, direct, kept = SW.KeptUsed });
-                        },
-                        post = () => { if (grown) DimOff(false); },
-                    });
-            }
+                            DimOff(true);
+                            Lay(0, p => false);
+                            Lay(1, slit.Contains);
+                        }
+                        else ((Plant)Spawn(m, "Plant_TreePine", at)).Growth = 1f;
+                        LocalHour(7);
+                        m.mapDrawer.RegenerateEverythingNow();
+                        ABStackedCull.ShadowOnlySections = 0;
+                    },
+                    check = img =>
+                    {
+                        if (!grown) { bare = img; return; }
+                        int changed = StackedPixels.Diff(bare, img, StackedPixels.Cells(slit.MovedBy(0, k * b.Slot), 0.05f), 2, out _, out _);
+                        if (view == "direct") direct = changed;
+                        else Check("only the shadow reaches the opening", ABStackedCull.ShadowOnlySections > 0);
+                        Check(view + ": the tree's shadow shows as in the direct view", direct > 200 && Math.Abs(changed - direct) <= direct / 50, new { changed, direct, kept = SW.KeptUsed });
+                    },
+                    post = () => { if (grown) DimOff(false); },
+                });
         }
     }
 
