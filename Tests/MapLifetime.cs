@@ -169,6 +169,7 @@ public sealed class MapLifetime : Rwtf.Scenario
             (typeof(ABStackedReach), "map"), (typeof(ABStackedCull), "extentMap"),
             (typeof(ABBands), "memo"),
             (typeof(Patch_MixedBiome_ABBandBiomeAt), "memo"), (typeof(ABRangeOverlay), "cachedMap"),
+            (typeof(Patch_CameraDriver_ABClipViewToBand), "cachedMap"),
             (typeof(ABDesignatorClamp), "cachedMap"), (typeof(ABDesignatorClamp), "cachedBands"),
             (typeof(ProgressRendererCompat), "pinnedMap"), (typeof(ProgressRendererCompat), "pinnedMarkers")
         })
