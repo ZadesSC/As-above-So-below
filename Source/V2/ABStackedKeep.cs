@@ -86,7 +86,7 @@ namespace AsAboveSoBelow
         {
             if (!installed)
             {
-                DrawLive(section, whole, view);
+                DrawLive(section, band, whole, view);
                 return;
             }
             State.DrawSection(section, band, index, count, whole, view);
@@ -101,7 +101,7 @@ namespace AsAboveSoBelow
             }
         }
 
-        internal static void DrawLive(Section section, bool whole, CellRect view)
+        internal static void DrawLive(Section section, int band, bool whole, CellRect view)
         {
             if (whole)
             {
@@ -110,7 +110,7 @@ namespace AsAboveSoBelow
             else
             {
                 section.DrawDynamicSections(view);
-                DrawPrintedShadows(section);
+                DrawPrintedShadows(section, band);
             }
         }
 
@@ -122,9 +122,9 @@ namespace AsAboveSoBelow
 
         /// <summary>The sun shadows of printed things, such as trees. They are part of the things'
         /// layer, not of a dynamic one. Vanilla draws that layer only for sections on camera.</summary>
-        private static void DrawPrintedShadows(Section section)
+        private static void DrawPrintedShadows(Section section, int band)
         {
-            if (!DebugViewSettings.drawThingsPrinted || !ABStacked.PassRect.ExpandedBy(1).Overlaps(section.Bounds))
+            if (!DebugViewSettings.drawThingsPrinted || !ABStackedCull.CameraRect(band).ExpandedBy(1).Overlaps(section.Bounds))
             {
                 return;
             }
@@ -739,7 +739,7 @@ namespace AsAboveSoBelow
                 if (!KeepNow || !whole)
                 {
                     Mark(band, MarkKind.Live, null, 0, baseOrder, stride);
-                    DrawLive(section, whole, view);
+                    DrawLive(section, band, whole, view);
                     return;
                 }
                 if (!entries.TryGetValue(section, out Entry[] arr))
