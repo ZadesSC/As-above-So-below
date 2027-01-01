@@ -85,6 +85,77 @@ namespace AsAboveSoBelow
         }
     }
 
+    // Vanilla refills a set with the whole body of rock on every call, six times for each branch it weighs: on a
+    // 500x500 floor that was most of a basement's time. The set is kept while the list is unchanged.
+    [HarmonyPatch]
+    internal static class Patch_CaveDistToNonRock_ABKeepGroupSet
+    {
+        private static readonly AccessTools.FieldRef<List<IntVec3>, int> ListVersion =
+            AccessTools.Field(typeof(List<IntVec3>), "_version") is FieldInfo field
+                ? AccessTools.FieldRefAccess<List<IntVec3>, int>(field) : null;
+
+        private static readonly HashSet<IntVec3> groupSet = new HashSet<IntVec3>();
+
+        private static List<IntVec3> setGroup;
+
+        private static int setVersion;
+
+        private static IEnumerable<MethodBase> TargetMethods() =>
+            AccessTools.GetDeclaredMethods(typeof(MapGenCavesUtility)).Where(m => m.Name == "GetDistToNonRock");
+
+        private static bool Prefix(object[] __args, ref int __result)
+        {
+            if (!ABBandScope.Active || !ABBandScope.FloorIsMap || ListVersion == null
+                || __args[1] is not List<IntVec3> group)
+            {
+                return true;
+            }
+            int version = ListVersion(group);
+            if (!ReferenceEquals(group, setGroup) || version != setVersion)
+            {
+                groupSet.Clear();
+                groupSet.UnionWith(group);
+                setGroup = group;
+                setVersion = version;
+            }
+            var from = (IntVec3)__args[0];
+            int maxDist = (int)__args[3];
+            __result = maxDist;
+            if (__args[2] is IntVec3 offset)
+            {
+                for (int i = 0; i <= maxDist; i++)
+                {
+                    if (!groupSet.Contains(from + offset * i))
+                    {
+                        __result = i;
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                UnityEngine.Vector3 step = Vector3Utility.FromAngleFlat((float)__args[2]);
+                UnityEngine.Vector3 start = from.ToVector3Shifted();
+                for (int i = 0; i <= maxDist; i++)
+                {
+                    if (!groupSet.Contains((start + step * i).ToIntVec3()))
+                    {
+                        __result = i;
+                        break;
+                    }
+                }
+            }
+            return false;
+        }
+
+        internal static void Release()
+        {
+            groupSet.Clear();
+            groupSet.TrimExcess();
+            setGroup = null;
+        }
+    }
+
     // Vanilla counts these by the map's size. The anima tree incident asks for the same count in play.
     [HarmonyPatch]
     internal static class Patch_MapSizeCounts_ABOneFloor

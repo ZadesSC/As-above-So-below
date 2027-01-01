@@ -158,6 +158,7 @@ namespace AsAboveSoBelow
             TerrainDef terrainDef = ArableTerrainFor(biomeDef ?? map.Biome);
             TerrainDef terrainDef2 = ABBandRocks.GravelFor(map, biomeDef);
             List<IntVec3> walls = new List<IntVec3>();
+            List<ThingDef> wallRocks = new List<ThingDef>();
             for (int num11 = 0; num11 < height; num11++)
             {
                 for (int num12 = 0; num12 < width; num12++)
@@ -180,9 +181,9 @@ namespace AsAboveSoBelow
                             // A wall cell's top is the wall's own rock.
                             ThingDef def = rocks[ABRockGen.PickIndex(noises, intVec3)];
                             terrainGrid.SetTerrain(intVec3, ABRockTops.MountainTopOf(def));
-                            GenSpawn.Spawn(def, intVec3, map);
                             roofGrid.SetRoof(intVec3, RoofDefOf.RoofRockThick);
                             walls.Add(intVec3);
+                            wallRocks.Add(def);
                             continue;
                         }
 
@@ -239,9 +240,17 @@ namespace AsAboveSoBelow
                 }
             }
 
+            // Ore goes into the empty wall cells first: replacing a spawned rock searches every thing list of the map.
             if (walls.Count > 0)
             {
                 ABUpperOre.Scatter(map, bands, cellRect, walls);
+            }
+            for (int w = 0; w < walls.Count; w++)
+            {
+                if (map.edificeGrid[walls[w]] == null)
+                {
+                    GenSpawn.Spawn(wallRocks[w], walls[w], map);
+                }
             }
 
             // Vanilla reveals the first wall beside open space, including diagonals.

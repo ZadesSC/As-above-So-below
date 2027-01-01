@@ -1084,6 +1084,8 @@ namespace AsAboveSoBelow
         }
     }
 
+    // Concurrent Maps skips TryUpdate for sections without marks and counts on this doing nothing when __result is false.
+    // It recognises this class by name: keep the name.
     [HarmonyPatch(typeof(Section), nameof(Section.TryUpdate))]
     public static class Patch_Section_ABStackedKeepUpdate
     {

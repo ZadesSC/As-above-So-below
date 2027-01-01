@@ -138,7 +138,9 @@ namespace AsAboveSoBelow
     ///     any earlier reads nulls.
     ///   * `DefDatabase&lt;ThingDef&gt;.ResolveAllReferences()` has NOT yet run, so our clones
     ///     get resolved with everything else. A def injected post-resolve is half-built.
-    ///   * `ShortHashGiver.GiveAllShortHashes()` runs at the very end, so hashes come free.
+    ///   * In practice this postfix is installed too late for the first load (HarmonyBoot is a
+    ///     static constructor), so ABColumnNetworksBoot builds the carriers after
+    ///     `GiveAllShortHashes`, and `GiveCarrierShortHash` registers each hash in vanilla's set.
     ///
     /// ⚠ AND `AddImpliedDef` MUST BE PINNED TO `ThingDef`. It infers its type parameter from
     /// the argument's COMPILE-TIME type and calls `DefDatabase&lt;T&gt;.Add`. Rimatomics
@@ -900,6 +902,19 @@ namespace AsAboveSoBelow
                 takenShortHashes = new HashSet<ushort>();
             foreach (ThingDef existing in DefDatabase<ThingDef>.AllDefsListForReading)
                 takenShortHashes.Add(existing.shortHash);
+            // Replace Stuff and other late def generators pick hashes from vanilla's own set,
+            // so a carrier missing from it gets its hash handed out again.
+            var perType = AccessTools.Field(typeof(ShortHashGiver), "takenHashesPerDeftype")?.GetValue(null)
+                as Dictionary<Type, HashSet<ushort>>;
+            HashSet<ushort> vanillaTaken = null;
+            if (perType != null && !perType.TryGetValue(typeof(ThingDef), out vanillaTaken))
+            {
+                // Hashing has not run yet: GiveAllShortHashes gives this def its hash and registers it.
+                c.shortHash = 0;
+                return;
+            }
+            if (vanillaTaken != null)
+                takenShortHashes.UnionWith(vanillaTaken);
 
             ushort hash = unchecked((ushort)(GenText.StableStringHash(c.defName) % ushort.MaxValue));
             for (int attempts = 0; attempts <= ushort.MaxValue; attempts++)
@@ -907,6 +922,7 @@ namespace AsAboveSoBelow
                 if (hash != 0 && takenShortHashes.Add(hash))
                 {
                     c.shortHash = hash;
+                    vanillaTaken?.Add(hash);
                     return;
                 }
                 hash = unchecked((ushort)(hash + 1));

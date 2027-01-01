@@ -26,7 +26,15 @@ namespace AsAboveSoBelow
                 using (new ABFloorGenScope(map, floor))
                 {
                     ABBandScope.LumpCells = rock;
-                    new Lumps { count = target, oreCells = target }.Generate(map, default);
+                    try
+                    {
+                        new Lumps { count = target, oreCells = target }.Generate(map, default);
+                    }
+                    finally
+                    {
+                        // Pop does not clear it when this scope was refused as a nested one.
+                        ABBandScope.LumpCells = null;
+                    }
                 }
             }
             catch (Exception e)
@@ -61,6 +69,11 @@ namespace AsAboveSoBelow
             internal int oreCells;
 
             private readonly HashSet<IntVec3> placed = new HashSet<IntVec3>();
+
+            // The wall cells are still empty when the ore goes in.
+            protected override bool CanScatterAt(IntVec3 c, Map map) =>
+                ABBandScope.LumpCells != null && ABBandScope.LumpCells.Contains(c) && c.GetEdifice(map) == null
+                && !NearUsedSpot(c, CalculateFinalMinSpacing(map));
 
             protected override bool TryFindScatterCell(Map map, out IntVec3 result)
             {
