@@ -28,6 +28,10 @@ using Verse;
 //                     cropped to the top floor at rows 1414–1613.
 //   tall-stack-100, tall-stack-800, tall-regular-800
 //                    The same previews at both ends of Map Preview's window size slider.
+//   floor-swap-game-config, floor-swap-settings
+//                    2 up + 1 down becomes 1 up + 2 down in one GUI pass, through the real step buttons of the
+//                    advanced game config and of the mod settings. The stack stays 126x512, and the preview must
+//                    still be drawn again with the new ground floor (#115).
 //   premise-plain    Levels off, 126 wide: the same empty tile previews as an ordinary 126x126 map.
 //   nonsquare-tall, nonsquare-wide
 //                    Three levels and a test MapSizeTransform asking for 160x220, then 220x160. The
@@ -107,7 +111,7 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
     public override void Assert(Context c)
     {
         c.Check("the preview script ran to the end", failure == null, new { failure });
-        c.Check("every preview was shown", previewed.Count == 15, new { previewed });
+        c.Check("every preview was shown", previewed.Count == 19, new { previewed });
         c.Check("every preview was opened by world selection", directCalls.Count == 0, new { directCalls });
         c.Check("every screenshot was written", missingShots.Count == 0, new { missingShots });
     }
@@ -176,8 +180,24 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
         world.info.initialMapSize = new IntVec3(250, 1, 250);
         foreach (var _ in Preview(c, "regular-settlement", settlementTile, 250, 250, 0, 250, 250f)) yield return null;
 
-        settings.upperLevels = settings.lowerLevels = 0;
         world.info.initialMapSize = new IntVec3(126, 1, 126);
+        Current.Game.InitData = new GameInitData { mapSize = 126 };
+        try
+        {
+            foreach (var _ in FloorSwap(c, "floor-swap-game-config", emptyTile, new Dialog_AdvancedGameConfig()))
+                yield return null;
+        }
+        finally
+        {
+            Current.Game.InitData = null;
+        }
+        var modSettings = new Dialog_ModSettings(LoadedModManager.GetMod<ABMod>());
+        AccessTools.Field(typeof(ABSettings), "tab").SetValue(settings,
+            Enum.Parse(AccessTools.Inner(typeof(ABSettings), "Tab"), "Floors"));
+        foreach (var _ in FloorSwap(c, "floor-swap-settings", emptyTile, modSettings)) yield return null;
+        AccessTools.Field(typeof(ABGameComp), "floors").SetValue(Current.Game.GetComponent<ABGameComp>(), null);
+
+        settings.upperLevels = settings.lowerLevels = 0;
         foreach (var _ in Preview(c, "premise-plain", emptyTile, 126, 126, 0, 126, 250f)) yield return null;
         settings.upperLevels = settings.lowerLevels = 3;
         foreach (var _ in Premise(c, emptyTile)) yield return null;
@@ -307,6 +327,44 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
 
     private static Texture2D NoTexture() => null;
 
+    private static int stepCalls = -1;
+
+    /// <summary>Presses "levels above −" and "levels below +", the first and fourth step buttons drawn.</summary>
+    private static void PressSwap(ref bool __result)
+    {
+        if (stepCalls < 0) return;
+        __result = stepCalls == 0 || stepCalls == 3;
+        stepCalls = stepCalls == 3 ? -1 : stepCalls + 1;
+    }
+
+    private IEnumerable<object> FloorSwap(Context c, string name, PlanetTile tile, Window dialog)
+    {
+        ABMod.Settings.upperLevels = 2;
+        ABMod.Settings.lowerLevels = 1;
+        foreach (var _ in Preview(c, name + "-before", tile, 126, 512, 128, 126, 250f)) yield return null;
+        TerrainDef[] before = lastSurface;
+
+        var harmony = new Harmony("aasb.test.floor-swap");
+        MethodInfo step = AccessTools.Method("AsAboveSoBelow.ABFloorChooser:StepButton");
+        harmony.Patch(step, postfix: new HarmonyMethod(typeof(MapPreviewBandsScenario), nameof(PressSwap)));
+        try
+        {
+            stepCalls = 0;
+            Find.WindowStack.Add(dialog);
+            for (int i = 0; i < 10; i++) yield return null;
+            // Nothing is selected or refreshed here: the floor change alone must replace the preview.
+            foreach (var _ in Shown(c, name + "-after", tile, 126, 512, 256, 126, 250f)) yield return null;
+        }
+        finally
+        {
+            stepCalls = -1;
+            harmony.Unpatch(step, HarmonyPatchType.Postfix, harmony.Id);
+            dialog.Close(false);
+        }
+        c.Check(name + ": the new ground floor has other terrain", Match(before, lastSurface) < 0.9f,
+            new { match = Match(before, lastSurface) });
+    }
+
     private static PlanetTile forcedTile;
     private static IntVec2 forcedSize;
 
@@ -412,7 +470,9 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
             surfaceMix = Mix(realSurface), plainMix = Mix(realPlain),
         };
         c.Event("premise", detail);
-        // Structures placed after the terrain pass (ruins, flooring) account for the few cells that differ.
+        // Two things differ. Structures add floors after the terrain pass. And Map Preview skips the rock step, so
+        // pond, marsh and soil stay in its terrain under solid rock, where vanilla lays rough stone. It draws
+        // nearly all of those cells as stone, so the picture still matches.
         c.Check("premise: the cropped preview matches the real colony surface cell by cell", stackMatch >= 0.9f, detail);
         c.Check("premise: an ordinary preview matches an ordinary real map of the same tile", plainMatch >= 0.9f, detail);
         c.Check("premise: an ordinary square map of the same tile differs from the colony surface",
@@ -509,7 +569,13 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
         for (int i = 0; i < 5; i++) yield return null;
         Find.WorldCameraDriver.JumpTo(tile);
         Find.WorldSelector.SelectedTile = tile;
+        foreach (var _ in Shown(c, name, tile, sizeX, sizeZ, firstRow, rows, windowSide, windowWidth)) yield return null;
+    }
 
+    /// <summary>Wait for Map Preview to show the selected tile, then check what it shows.</summary>
+    private IEnumerable<object> Shown(Context c, string name, PlanetTile tile, int sizeX, int sizeZ,
+        int firstRow, int rows, float windowSide, float windowWidth = 0f)
+    {
         var clock = Stopwatch.StartNew();
         Window window = null;
         Map map = null;

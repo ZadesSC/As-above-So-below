@@ -112,10 +112,8 @@ namespace AsAboveSoBelow
                 // must reproduce the real map exactly, which means every generation-time
                 // patch that consults this has to answer the same way there.
                 //
-                // Inferred from the SIZE, which is safe because we chose that size ourselves
-                // (MapPreviewCompat.Stacked). An ordinary square map can never match: Slot is
-                // at least bandHeight + 2, so bandCount * Slot always exceeds the width once
-                // more than one band exists.
+                // The preview is recognised by the layout it was sized from
+                // (MapPreviewCompat.Stacked).
                 return TryInferredSurfaceRect(map, out surface, out slot);
             }
             slot = ABBandMap.SlotFor(p.bandHeight);
