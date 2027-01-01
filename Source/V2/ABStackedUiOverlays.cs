@@ -71,25 +71,20 @@ namespace AsAboveSoBelow
     [HarmonyPatch(typeof(DesignationManager), "CalculateCellDesignationDrawMatricies")]
     public static class Patch_DesignationManager_ABBatchViewedFloor
     {
-        private static readonly Vector3 OffScreen = new Vector3(-10000f, 0f, -10000f);
+        private static readonly Vector3 OffScreen = new Vector3(-10000f, AltitudeLayer.MetaOverlays.AltitudeFor(), -10000f);
 
-        private static void Prefix(DesignationDef def, Map ___map, DefMap<DesignationDef, bool> ___designationMatriciesDirty)
+        private static void Prefix(Map ___map, DefMap<DesignationDef, bool> ___designationMatriciesDirty)
         {
             ABBandMap bands = ABBands.CompOf(___map);
             if (bands == null || !bands.Banded)
             {
                 return;
             }
-            if (bands.designationRows == null)
-            {
-                bands.designationRows = new DefMap<DesignationDef, int>();
-            }
             int row = Patch_CameraDriver_ABClipViewToBand.FirstRowDrawn(___map);
-            // Offset by 2 so the map's default 0 never matches a real value.
-            if (bands.designationRows[def] != row + 2)
+            if (bands.designationRow != row)
             {
-                bands.designationRows[def] = row + 2;
-                ___designationMatriciesDirty[def] = true;
+                bands.designationRow = row;
+                ___designationMatriciesDirty.SetAll(true);
             }
         }
 

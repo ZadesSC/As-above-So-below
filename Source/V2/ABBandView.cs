@@ -424,6 +424,7 @@ namespace AsAboveSoBelow
         public static void Invalidate()
         {
             cachedFrame = -1;
+            cachedMap = null;
         }
 
         /// <summary>First row of the floor being drawn, or -1 when nothing of this map is clipped

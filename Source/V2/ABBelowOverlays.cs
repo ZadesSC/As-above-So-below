@@ -53,19 +53,7 @@ namespace AsAboveSoBelow
             {
                 return false; // same band, or above us: not seen through the floor
             }
-            // Ask the SHARED resolver what this column actually shows, rather than checking
-            // only the view-band cell. The old test passed as soon as the cell directly
-            // overhead was see-through, without caring whether the levels in between were -
-            // and it translated by a fixed band delta, so with levels stacked the label of a
-            // thing hidden behind an intervening floor could still be drawn, while a thing
-            // genuinely visible two levels down resolved to the wrong place. Requiring the
-            // descent to LAND on this very cell makes label placement agree with the
-            // renderer by construction.
-            IntVec3 above = bands.Translate(cell, viewBand);
-            if (!above.InBounds(map)
-                || ABBands.CoveredAt(map, above) // a wall stacked here hides this thing (#21)
-                || !ABBands.TryResolveVisibleBelow(map, bands, above, out IntVec3 seen, out int drop)
-                || seen.x != cell.x || seen.z != cell.z)
+            if (!SeenFrom(map, bands, viewBand, cell, out int drop))
             {
                 return false;
             }
@@ -123,6 +111,7 @@ namespace AsAboveSoBelow
             return false;
         }
 
+        /// <summary>Whether looking down from the viewed floor lands on this very cell.</summary>
         private static bool SeenFrom(Map map, ABBandMap bands, int viewBand, IntVec3 cell, out int lift)
         {
             lift = 0;
@@ -134,7 +123,7 @@ namespace AsAboveSoBelow
 
         /// <summary>What to add to a thing's vanilla UI position: nothing on the viewed floor,
         /// the lift through an opening, or a move off screen when it can't be seen.</summary>
-        internal static Vector2 ScreenOffset(Thing thing)
+        internal static Vector2 ScreenOffset(Thing thing, float worldOffsetZ = 0f)
         {
             if (thing == null || !thing.Spawned)
             {
@@ -150,6 +139,7 @@ namespace AsAboveSoBelow
             }
             Camera cam = Find.Camera;
             Vector3 at = thing.DrawPos;
+            at.z += worldOffsetZ;
             Vector3 delta = cam.WorldToScreenPoint(new Vector3(at.x, at.y, at.z + lift)) - cam.WorldToScreenPoint(at);
             return new Vector2(delta.x, -delta.y) / Prefs.UIScale;
         }
@@ -162,9 +152,9 @@ namespace AsAboveSoBelow
     [HarmonyPatch(typeof(GenMapUI), nameof(GenMapUI.LabelDrawPosFor), new Type[] { typeof(Thing), typeof(float) })]
     public static class Patch_GenMapUI_ABLabelPos
     {
-        private static void Postfix(Thing thing, ref Vector2 __result)
+        private static void Postfix(Thing thing, float worldOffsetZ, ref Vector2 __result)
         {
-            __result += ABBelowOverlays.ScreenOffset(thing);
+            __result += ABBelowOverlays.ScreenOffset(thing, worldOffsetZ);
         }
     }
 

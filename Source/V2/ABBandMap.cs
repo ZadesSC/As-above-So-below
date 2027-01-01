@@ -257,9 +257,9 @@ namespace AsAboveSoBelow
         /// floor, which is what FinalizeInit enforces below.</summary>
         public int viewBand = -1;
 
-        /// <summary>Per designation def, the floor its icon batch was last built for. See
+        /// <summary>First row of the floor the designation icon batches were last built for. See
         /// Patch_DesignationManager_ABBatchViewedFloor.</summary>
-        internal DefMap<DesignationDef, int> designationRows;
+        internal int designationRow = -2;
 
         /// <summary>Bands the player has actually opened (stairs built into them).
         /// The surface is always open. Unopened bands exist physically but are fogged
@@ -507,6 +507,7 @@ namespace AsAboveSoBelow
             ABStackedCull.ForgetExtentOwner(map);
             ABRangeOverlay.ForgetMap(map);
             ABWormholePather.ForgetMap(map);
+            Patch_CameraDriver_ABClipViewToBand.Invalidate();
         }
 
         public override void ExposeData()

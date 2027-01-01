@@ -4779,6 +4779,12 @@ public sealed class StackedRender : Rwtf.Scenario
         }
     }
 
+    sealed class DrawnElsewhere : Thing
+    {
+        public Vector3 at;
+        public override Vector3 DrawPos => at;
+    }
+
     // offfloor: see the header.
     void AddOffFloor()
     {
@@ -4943,10 +4949,9 @@ public sealed class StackedRender : Rwtf.Scenario
                     {
                         undotted = img;
                         // A thing aboard a drawn vehicle is on another map: only its drawn position says where it is.
-                        Thing aboard = ThingMaker.MakeThing(ThingDefOf.Steel);
-                        aboard.Position = new IntVec3(cx, 0, path);
+                        var aboard = new DrawnElsewhere { def = ThingDefOf.Steel, at = new IntVec3(cx, 0, path).ToVector3Shifted() };
                         bool open = ABBelowOverlays.ShownInView(aboard, out int lift);
-                        aboard.Position = new IntVec3(cx + 1, 0, path);
+                        aboard.at.x += 1f;
                         bool covered = ABBelowOverlays.ShownInView(aboard, out _);
                         Check("offfloor: marks of a thing aboard a vehicle follow its drawn position",
                             aboard.Map != m && open && lift == b.Slot && !covered, new { open, lift, covered });
