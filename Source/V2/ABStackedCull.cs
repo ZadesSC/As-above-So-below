@@ -11,7 +11,7 @@ namespace AsAboveSoBelow
     /// Keeps the lower floors' passes to what the view can see of them (#171). A floor shows
     /// only through the cells <see cref="ABStackedReach"/> reaches, so:
     /// a section is drawn whole when what it prints reaches a reached cell, only its shadows
-    /// (its dynamic layers and its trees' sun shadows) when those can, and not at all otherwise;
+    /// (its dynamic layers and its printed things' sun shadows) when those can, and not at all otherwise;
     /// each floor's DrawDynamicThings call gets its own list of potential contributors.
     /// Vanilla still applies its own culling to this list.
     /// </summary>

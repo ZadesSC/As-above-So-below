@@ -121,10 +121,10 @@ namespace AsAboveSoBelow
         }
 
         /// <summary>The sun shadows of printed things, such as trees. They are part of the things'
-        /// layer, not of a dynamic one.</summary>
+        /// layer, not of a dynamic one. Vanilla draws that layer only for sections on camera.</summary>
         private static void DrawPrintedShadows(Section section)
         {
-            if (!DebugViewSettings.drawThingsPrinted)
+            if (!DebugViewSettings.drawThingsPrinted || !ABStacked.PassRect.ExpandedBy(1).Overlaps(section.Bounds))
             {
                 return;
             }
