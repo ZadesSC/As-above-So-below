@@ -538,14 +538,8 @@ namespace AsAboveSoBelow
         /// both ends fixes both, because the flood does not care which direction a cell's
         /// error pointed.
         ///
-        /// ⚠ CLAMPED TO THE SURFACE BAND, TWICE (rule 1, and ABFogReveal's lesson 2). This
-        /// runs BEFORE the carve, so the bands above and below are still full of vanilla's
-        /// terrain and are fogged wholesale; an unclamped flood would happily walk out of the
-        /// rect, across the not-yet-cut gutter and into the next level, revealing content the
-        /// carve is about to delete and costing a full-map flood to do it. Both the seed ring
-        /// and the wall-face pass therefore refuse to look at a cell outside the surface
-        /// band. Everything outside it is the carve's business a few milliseconds from now:
-        /// basements get Refog'd wholesale, sky bands get unfogged wholesale.
+        /// CLAMPED TO THE SURFACE BAND (ABFogReveal's lesson 2): the seed ring and the wall-face
+        /// pass skip cells outside it. The carve sets the other floors' fog later.
         /// </summary>
         private static void RefogRelocation(Map map, ABBandMap bands, CellRect src, CellRect dst)
         {

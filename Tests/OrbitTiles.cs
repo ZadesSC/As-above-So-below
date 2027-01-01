@@ -718,6 +718,11 @@ public sealed class OrbitTilesGenerated : OrbitTiles
     protected override IEnumerable<bool> Script()
     {
         Audit("generated");
+        if (Orbit)
+        {
+            var hidden = Enumerable.Range(0, 4).Where(i => i != bands.surfaceBand).SelectMany(i => bands.RectOfBand(i).Cells).Count(x => x.Fogged(map));
+            c.Check("nothing is hidden above or below the ground floor", hidden == 0, new { hidden });
+        }
         // A large roof change on the surface, on and off.
         var area = CellRect.CenteredOn(mid, 30);
         var before = area.Cells.Select(x => x.GetRoof(map)).ToList();

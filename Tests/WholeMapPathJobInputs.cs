@@ -192,6 +192,9 @@ public sealed class WholeMapPathJobScenario : Rwtf.Scenario
             if (stage == Stage.Elevator && elevator == null)
             {
                 elevator = Spawn(c, c.Def<ThingDef>("AB2_Elevator"), new IntVec3(55, 0, 34));
+                // A fast walker could prefer a ladder, so leave the elevator as the only way up.
+                foreach (var ladder in c.Map.listerThings.ThingsOfDef(c.Def<ThingDef>("AB2_LadderUp")))
+                    ladder.SetForbidden(true);
                 stageTick = c.Tick;
                 return false;
             }
