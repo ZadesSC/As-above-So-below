@@ -37,7 +37,7 @@ public sealed class WholeMapPathJobScenario : Rwtf.Scenario
 {
     private static readonly IntVec3 Start = new IntVec3(58, 0, 31);
     private static readonly IntVec3 Goal = new IntVec3(75, 0, 31);
-    private static readonly IntVec3 ElevatorGoal = new IntVec3(59, 0, 33);
+    private static readonly IntVec3 ElevatorGoal = new IntVec3(59, 0, 97);
     private static readonly IntVec3 Gate = new IntVec3(68, 0, 95);
     private static readonly IntVec3 GroundGap = new IntVec3(68, 0, 24);
     private static readonly MethodInfo Prepare = AccessTools.Method(typeof(PathFinder), "ParameterizeDoorBlockedJob");
@@ -64,7 +64,7 @@ public sealed class WholeMapPathJobScenario : Rwtf.Scenario
     private bool sawInputs, sameLists, hasDoors, hasPawns, hasProviders;
 
     public override string Id => "aasb.whole-map-path-job";
-    public override string Intent => "Inspect vanilla's prepared inputs and route a queued ground-to-ground request around an upper-floor door; adding an elevator keeps native routing on.";
+    public override string Intent => "Inspect vanilla's prepared inputs and route a queued ground-to-ground request around an upper-floor door; then ride an added elevator to the upper floor.";
     public override string ProgressionMode => "native-frames-v1";
     public override string EvidenceLevel => "direct-api";
     public override string[] SupportedGameVersions => new[] { "1.7" };
@@ -196,7 +196,6 @@ public sealed class WholeMapPathJobScenario : Rwtf.Scenario
                 return false;
             }
             IntVec3 goal = stage == Stage.Elevator ? ElevatorGoal : Goal;
-            // #37: native routing is unconditional on a banded map; an elevator no longer switches it off.
             c.Check(stage + " uses native routing", Native(c.Map));
             request = c.Map.pathFinder.CreateRequest(Start, goal, goal, walker, null);
             if (stage == Stage.Allowed || stage == Stage.Forbidden)
@@ -221,18 +220,18 @@ public sealed class WholeMapPathJobScenario : Rwtf.Scenario
         bool viaGate = nodes.Contains(Gate);
         bool viaGroundGap = nodes.Contains(GroundGap);
         bool portalRoute = stage == Stage.Allowed || stage == Stage.Removed;
-        // Elevators are not crossable (#37), so the elevator stage's route must stay local and never touch one.
         var elevatorCells = stage == Stage.Elevator
-            ? c.Map.listerThings.ThingsOfDef(elevator.def).Select(thing => thing.Position).ToArray()
+            ? c.Map.listerThings.ThingsOfDef(elevator.def).SelectMany(thing => thing.OccupiedRect().Cells).ToArray()
             : Array.Empty<IntVec3>();
-        bool viaElevator = nodes.Any(elevatorCells.Contains);
+        bool viaElevator = nodes.Zip(nodes.Skip(1), (a, b) => Math.Abs(a.z - b.z) > 1
+            && elevatorCells.Contains(a) && elevatorCells.Contains(b)).Any(ride => ride);
         bool expectedCrossing = stage == Stage.Elevator
-            ? elevatorCells.Length > 0 && !viaElevator && !viaGate && !viaGroundGap
+            ? viaElevator && !viaGate && !viaGroundGap
             : portalRoute ? viaGate && !viaGroundGap : viaGroundGap && !viaGate;
-        c.Check(stage + " queued route reaches the ground goal by the expected crossing",
+        c.Check(stage + " queued route reaches its goal by the expected crossing",
             path?.Found == true && path.LastNode == (stage == Stage.Elevator ? ElevatorGoal : Goal)
-            && crossings == (portalRoute ? 2 : 0) && expectedCrossing,
-            new { crossings, viaGate, viaGroundGap, viaElevator, elevators = elevatorCells.Length, cost = path?.TotalCost });
+            && crossings == (portalRoute ? 2 : stage == Stage.Elevator ? 1 : 0) && expectedCrossing,
+            new { crossings, viaGate, viaGroundGap, viaElevator, elevatorCells = elevatorCells.Length, cost = path?.TotalCost });
         c.Event("whole-map-queued-route", new { stage = stage.ToString(), crossings, viaGate, viaGroundGap,
             cost = path?.TotalCost, nodes = nodes.Select(node => node.ToString()).ToArray() });
         request.Dispose();

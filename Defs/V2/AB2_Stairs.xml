@@ -283,7 +283,7 @@
        are linked directly, so a sky-to-basement ride is one transit, not a hop through the
        surface. Its counterpartDef is itself: an elevator's far end is an elevator.
        Metallic only and pricier than the grand staircase: it buys reach (three levels from
-       one footprint), not speed - transit is instantaneous for every link type. -->
+       one footprint). Ride time: ABStairAnim.TryPortalDelay. -->
   <ThingDef ParentName="AB2_LinkBase">
     <defName>AB2_Elevator</defName>
     <label>elevator</label>
@@ -333,9 +333,7 @@
        cardinal approach cells against the plain staircase's eight and the ladder's four, so
        arriving and departing pawns stop contending for the same tile.
 
-       Transit itself is instantaneous (the wormhole teleports), so "grand" buys throughput
-       and looks the part - it does not buy speed. V1's version scaled travel time with
-       quality; there is no travel time to scale here.
+       A flight takes as long as on the plain staircase (ABStairAnim.TryPortalDelay).
 
        NOTE: V1 shipped this at size (2,2) under (3,3) art - the same footprint/art mismatch
        that made the plain staircase unreliable, just less severe. Matched properly here.
