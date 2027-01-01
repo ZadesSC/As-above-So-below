@@ -193,6 +193,7 @@ namespace AsAboveSoBelow
             LumpCells = null;
             scopedMap = null;
             randomOrder = null;
+            Patch_CaveDistToNonRock_ABKeepGroupSet.Release();
         }
 
         /// <summary>
@@ -276,6 +277,7 @@ namespace AsAboveSoBelow
                 LumpCells = null;
                 scopedMap = null;
                 randomOrder = null;
+                Patch_CaveDistToNonRock_ABKeepGroupSet.Release();
             }
         }
 

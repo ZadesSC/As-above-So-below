@@ -1,6 +1,18 @@
 Changelog
 As above, So below II
 
+## 3.2.2
+
+Fixes
+- Loading a save with Replace Stuff and a mod that adds pipes, such as Vanilla Nutrient Paste Expanded, no longer logs "Hash collision" errors.
+
+Works with existing saves.
+
+## 3.2.1 - 2026-12-29
+
+Changes
+- New upper floors generate in about a second instead of 15 to 17 seconds on a 500x500 map, and basements are faster too. A 500x500 map with four floors takes 19 to 29 seconds to make instead of 43 to 47.
+
 ## 3.1.0 - 2026-12-27
 
 Includes ZadesSC's work up to 26 December.
