@@ -23,7 +23,7 @@ internal static class ABNativePortals
     private static readonly List<Link> NoLinks = new();
     private delegate void PatherAction(Pawn_PathFollower pather);
     private static PatherAction setupNextCell, arrive;
-    private static AccessTools.FieldRef<Pawn_PathFollower, int> lastEnteredCellTick, lastMovedTick;
+    private static AccessTools.FieldRef<Pawn_PathFollower, int> lastEnteredCellTick, lastMovedTick, foundPathWhichCollidesWithPawns;
     private static AccessTools.FieldRef<Pawn_PathFollower, float> movePercentage;
     private static AccessTools.FieldRef<Pawn_PathFollower, bool> willCollide;
     private static AccessTools.FieldRef<Pawn_PathFollower, Pawn> lastBlocker;
@@ -168,6 +168,8 @@ internal static class ABNativePortals
             arrive = AccessTools.MethodDelegate<PatherAction>(Require(follower, "PatherArrived"));
             lastEnteredCellTick = AccessTools.FieldRefAccess<Pawn_PathFollower, int>("lastEnteredCellTick");
             lastMovedTick = AccessTools.FieldRefAccess<Pawn_PathFollower, int>("lastMovedTick");
+            foundPathWhichCollidesWithPawns =
+                AccessTools.FieldRefAccess<Pawn_PathFollower, int>("foundPathWhichCollidesWithPawns");
             movePercentage = AccessTools.FieldRefAccess<Pawn_PathFollower, float>("cachedMovePercentage");
             willCollide = AccessTools.FieldRefAccess<Pawn_PathFollower, bool>("cachedWillCollideNextCell");
             lastBlocker = AccessTools.FieldRefAccess<Pawn_PathFollower, Pawn>("lastBlocker");
@@ -370,6 +372,18 @@ internal static class ABNativePortals
             pawn.pather.StartPath(destination, endMode);
         else if (pawn.CurJob != null)
             pawn.jobs.EndCurrentJob(JobCondition.Incompletable, false);
+    }
+
+    /// <summary>The path request vanilla makes when a pawn blocks the way. Like NeedNewPath, first note the pawn: until
+    /// then the search ignores pawns more than 32 cells from both ends, and another floor is farther than that.</summary>
+    internal static PathRequest RequestAroundPawn(Pawn pawn, LocalTargetInfo destination, PathEndMode endMode)
+    {
+        foundPathWhichCollidesWithPawns(pawn.pather) = GenTicks.TicksGame;
+        PathFinder pathFinder = pawn.Map.pathFinder;
+        PathRequest request = pathFinder.CreateRequest(pawn.Position, destination, null, pawn,
+            PathFinderCostTuning.For(pawn), endMode);
+        pathFinder.PushRequest(request);
+        return request;
     }
 
     internal static bool ValidDestination(Pawn pawn, LocalTargetInfo destination) =>
