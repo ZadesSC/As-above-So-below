@@ -405,8 +405,8 @@ internal static class ABNativePortalKernel
             (frame.PortalParents ??= new())[edge.Exit] = (parent, candidate, edge.PortalCode);
     }
 
-    // Keeps only the cheapest way to a car. If walking there was cheaper than riding, riding on from it pays BoardCost
-    // again, so a route can be priced up to one BoardCost too high for each such car on it.
+    // The search keeps only the cheapest way to each car. If walking there was cheaper than riding, riding on from it
+    // pays BoardCost again, so a route can be priced up to one BoardCost too high for each such car on it.
     private static bool ReachedByRide(ref PathFinderJob job, int car, ref Frame frame)
     {
         if (frame.Context.Edges.TryGetValue(job.calcGrid[car].parentIndex, out var edges))

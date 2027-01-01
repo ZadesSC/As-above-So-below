@@ -459,13 +459,13 @@ namespace AsAboveSoBelow
         private const float FlightCost = 7f;
 
         /// <summary>A flight of stairs (a 90 tick hold) is priced FlightCost, an elevator ride in proportion to its hold.
-        /// With <paramref name="ridesOn"/> the ride goes on past these floors, and the rest of it already includes getting
+        /// With <paramref name="ridesOn"/> this is one more floor of a ride whose other floors already include getting
         /// on and off.</summary>
-        internal static float CrossingCost(Building_Door link, int floors = 1, bool ridesOn = false)
+        internal static float CrossingCost(Building_Door link, bool ridesOn = false)
         {
             if (link is Building_ABStairs2 { LinksAllLevels: true })
             {
-                int ticks = ABStairAnim.ElevatorPerFloor * floors + (ridesOn ? 0 : 2 * ABStairAnim.ElevatorBoard);
+                int ticks = ABStairAnim.ElevatorPerFloor + (ridesOn ? 0 : 2 * ABStairAnim.ElevatorBoard);
                 return FlightCost * ticks / 90f;
             }
             return FlightCost;
@@ -663,7 +663,7 @@ namespace AsAboveSoBelow
                 return; // no chain from the far side reaches the destination
             }
             // The walk-in term is same-band by the compFrom check; the far side's cost is
-            // built from same-island walks and constant flights - nothing here measures
+            // built from same-island walks and crossing costs - nothing here measures
             // across a band boundary (rule 75).
             float total = walkIn[ni] + CrossingCost(candNear, ridesOn: CrossesNext(fi, next, comps)) + dist[fi];
             if (total < bestTotal)
@@ -685,7 +685,7 @@ namespace AsAboveSoBelow
         }
 
         // Start from every destination island and walk the anchor graph backward.
-        // A walk edge stays within a single island. A crossing uses a flat cost,
+        // A walk edge stays within a single island. A crossing's cost doesn't depend on map distance,
         // so the artificial spacing between floors never enters the distance.
         private static bool TryPlanFirstHop(Map map, List<Pair> list, IntVec3 from, IntVec3 to, int compFrom, HashSet<int> destComps, bool forbidAware, Pawn pawn, bool exact, LocalTargetInfo destTarget, out Building_Door near, out Building_Door far)
         {

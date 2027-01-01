@@ -9,11 +9,10 @@ namespace AsAboveSoBelow
     /// <summary>
     /// V2 stairwell travel orders.
     ///
-    /// Movement between bands is automatic once a destination in another band is chosen -
-    /// Pawn_PathFollower.StartPath segments the trip. The gap is that the PLAYER has no way
-    /// to express such a destination: only one band is visible at a time, so a
-    /// right-click destination is always in the current band, and clicking the stairwell
-    /// itself just walks the pawn onto that cell and stops.
+    /// Movement between bands is automatic once a destination in another band is chosen.
+    /// The gap is that the PLAYER has no way to express such a destination: only one
+    /// band is visible at a time, so a right-click destination is always in the current
+    /// band, and clicking the stairwell itself just walks the pawn onto that cell and stops.
     ///
     /// This provider closes that gap by offering the far end as an explicit destination. It
     /// serves DRAFTED pawns as well as undrafted, since ordering soldiers up or down is

@@ -74,15 +74,10 @@ namespace AsAboveSoBelow
         /// <summary>The entry hold for a crossable link - the ONE delay, used both to price the crossing in native
         /// routing (ABNativePortals) and to hold the pawn (Begin): the def's own <see cref="ABBandStairsExt.portalDelayTicks"/>
         /// when set, else this mod's values, else the stairs value for any other directional link (another mod's
-        /// stairs). For an elevator car it is one floor of the ride; getting on and off is <see cref="ElevatorBoard"/>.
-        /// Zero for anything that is not a link.</summary>
+        /// stairs). Zero for an elevator, which uses <see cref="ElevatorPerFloor"/>, and for anything that is not a link.
+        /// </summary>
         internal static bool TryPortalDelay(Building_Door link, out int ticks)
         {
-            if (link is Building_ABStairs2 { LinksAllLevels: true })
-            {
-                ticks = ElevatorPerFloor;
-                return true;
-            }
             int own = link.def.GetModExtension<ABBandStairsExt>()?.portalDelayTicks ?? 0;
             if (own > 0)
             {
@@ -107,7 +102,6 @@ namespace AsAboveSoBelow
         private const int StairsEntry = 90;
         private const int GrandEntry = 90;
         private const int LadderEntry = 110;
-        // Owner's choice: 110 ticks for one floor, 150 for three, 210 for six.
         /// <summary>Ticks to get on an elevator, and again to get off. Paid once each per ride.</summary>
         internal const int ElevatorBoard = 45;
         internal const int ElevatorPerFloor = 20;
@@ -360,13 +354,12 @@ namespace AsAboveSoBelow
         /// the caller must hop instantly (the pre-§78 behaviour).
         ///
         /// ⚠ THIS IS A PURE OBSERVER AND IT MUST STAY ONE. It reports how long to hold; it
-        /// never decides WHETHER to cross. ABWormholePather has already consumed the transit
-        /// record by the time this runs.
+        /// never decides WHETHER to cross.
         ///
         /// An elevator ride is one clip per floor. <paramref name="boards"/> and <paramref name="leaves"/> mark its
         /// first and last floor crossing, which also hold the pawn for getting on and off.
         /// </summary>
-        public static bool Begin(Pawn p, Building_Door near, Building_Door far,
+        internal static bool Begin(Pawn p, ABNativePortals.Link link,
             int fromBand, int toBand, bool boards, bool leaves, out int entryTicks)
         {
             entryTicks = 0;
@@ -378,27 +371,20 @@ namespace AsAboveSoBelow
             {
                 return false; // toggle off: instant hop, no clip, no hold
             }
-            if (!(near is Building_ABStairs2 link) || far == null || fromBand == toBand)
+            if (!(link.Near is Building_ABStairs2 near) || fromBand == toBand)
             {
                 return false;
             }
 
             Clip c = default;
             c.pawn = p;
-            c.kind = KindOf(link);
+            c.kind = KindOf(near);
             c.up = toBand > fromBand;
             c.phase = Phase.Entry;
             c.phaseStart = Find.TickManager.TicksGame;
 
-            // ⚠ THE HOLD IS THE PORTAL DELAY, NOT A PROPERTY OF THE CLIP (#38 review). Native routing prices the
-            // crossing with TryPortalDelay and ElevatorBoard; holding for anything else makes the search lie (a
-            // third-party stair overridden to 10 ticks costing 10 but holding 90, a "ServiceLadder" priced as stairs
-            // but held as a ladder). KindOf only picks the art.
-            if (!TryPortalDelay(near, out int climb))
-            {
-                return false;
-            }
-            climb += (boards ? ElevatorBoard : 0) + (leaves ? ElevatorBoard : 0);
+            // Hold for what the path search charged. KindOf only picks the art.
+            int climb = link.Delay + (boards ? ElevatorBoard : 0) + (leaves ? ElevatorBoard : 0);
             c.boards = boards;
             c.entryTicks = climb;
             c.emergeTicks = EmergeTicks;
@@ -715,8 +701,8 @@ namespace AsAboveSoBelow
 
             float num = 1f - Mathf.Clamp01(q);
             num *= num;
-            float num2 = (c.up ? (-0.3f) : 0.3f);
-            float sz = 1f - 0.18f * num;
+            float num2 = (c.up ? -EmergeVert : EmergeVert);
+            float sz = 1f - EmergeAppear * num;
             result.offX = c.ox * num;
             result.offZ = (c.oz + num2) * num;
             result.sx = (result.sz = sz);

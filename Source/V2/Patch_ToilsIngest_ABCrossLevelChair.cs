@@ -89,8 +89,7 @@ public static class Patch_ToilsIngest_ABCrossLevelChair
             return true;
         }
 
-        double walk = Math.Sqrt((near.Position - from).LengthHorizontalSquared);
-        double costToExit = walk + ABWormhole.CrossingCost(near);
+        double costToExit = Math.Sqrt((near.Position - from).LengthHorizontalSquared) + ABWormhole.CrossingCost(near);
         if (costToExit > radius || costToExit >= best || !pawn.CanReach(near, PathEndMode.OnCell, Danger.Deadly))
         {
             return true;
@@ -103,15 +102,14 @@ public static class Patch_ToilsIngest_ABCrossLevelChair
         }
 
         // Only adjacent cars are paired. Ride on from this pair until a floor the pawn can't get to.
-        int start = ABBands.BandOf(map, near.Position);
-        int direction = ABBands.BandOf(map, far.Position) - start;
-        for (int floors = 1; costToExit <= radius && costToExit < best && ABNativePortals.CanCarry(pawn, near, far); floors++)
+        int step = ABBands.BandOf(map, far.Position) - ABBands.BandOf(map, near.Position);
+        while (costToExit <= radius && costToExit < best && ABNativePortals.CanCarry(pawn, near, far))
         {
             SearchFrom(pawn, map, far, costToExit, radius, ref best, ref bestChair);
-            int band = start + direction * (floors + 1);
+            int next = ABBands.BandOf(map, far.Position) + step;
             near = far;
-            far = car.Counterparts.FirstOrDefault(stop => ABBands.BandOf(map, stop.Position) == band);
-            costToExit = walk + ABWormhole.CrossingCost(car, floors + 1);
+            far = car.Counterparts.FirstOrDefault(stop => ABBands.BandOf(map, stop.Position) == next);
+            costToExit += ABWormhole.CrossingCost(car, ridesOn: true);
         }
 
         return true;

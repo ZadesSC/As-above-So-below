@@ -187,7 +187,7 @@ namespace AsAboveSoBelow
             ABBandMap bands = ABBands.CompOf(pawn.Map);
             bool boards = link.IsRide && riding != pawn;
             bool leaves = link.IsRide && !ABNativePortals.RidesOn(pawn.Map, link, pawn.pather.curPath);
-            if (ABStairAnim.Begin(pawn, link.Near, link.Far, bands.BandOf(link.Entry), bands.BandOf(link.Exit),
+            if (ABStairAnim.Begin(pawn, link, bands.BandOf(link.Entry), bands.BandOf(link.Exit),
                     boards, leaves, out int entryTicks) && entryTicks > 0)
             {
                 crossing.fireAtTick += entryTicks;

@@ -61,30 +61,100 @@ public sealed class ElevatorRidesFixture : Issue101Fixture
     }
 }
 
-public sealed class ElevatorRides : Rwtf.Scenario
+// One shaft through every floor of the fixture's map, and the steps of a case as an iterator.
+public abstract class ElevatorCase : Rwtf.Scenario
+{
+    public override string EvidenceLevel => "assigned-job";
+    public override string ProgressionMode => "native-frames-v1";
+    public override string[] SupportedGameVersions => new[] { "1.7" };
+    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2" };
+    public override FixtureProvider Fixture => new ElevatorRidesFixture();
+
+    protected Context c;
+    protected Map map;
+    protected ABBandMap bands;
+    protected int ground, top;
+    protected List<Building_ABStairs2> cars;
+    private IEnumerator steps;
+    private bool finished;
+
+    protected abstract IEnumerator Run();
+
+    public override void Setup(Context ctx)
+    {
+        c = ctx;
+        map = c.Map;
+        bands = ABBands.CompOf(map);
+        ground = bands.surfaceBand;
+        top = bands.bandCount - 1;
+        cars = Shaft(Link("AB2_Elevator", At(ground, -20, 0)));
+    }
+
+    public override bool AdvanceNative(Context ctx)
+    {
+        steps ??= Run();
+        finished = !steps.MoveNext();
+        return finished;
+    }
+
+    public override void Assert(Context ctx) => c.Check("every step ran", finished);
+
+    protected IntVec3 At(int band, int dx, int dz) => bands.RectOfBand(band).CenterCell + new IntVec3(dx, 0, dz);
+
+    protected Building_ABStairs2 Link(string def, IntVec3 at)
+    {
+        for (int b = 0; b < bands.bandCount; b++)
+            foreach (var x in CellRect.CenteredOn(bands.Translate(at, b), 3))
+                foreach (var t in x.GetThingList(map).Where(t => t.def.defName == "Column").ToArray()) t.DeSpawn();
+        map.roofCollapseBuffer.Clear();
+        var link = ThingMaker.MakeThing(c.Def<ThingDef>(def), ThingDefOf.Steel);
+        link.SetFactionDirect(Faction.OfPlayer);
+        return (Building_ABStairs2)GenSpawn.Spawn(link, at, map, Rot4.North);
+    }
+
+    protected static List<Building_ABStairs2> Shaft(Building_ABStairs2 car) =>
+        car.Counterparts.Append(car).OrderBy(x => ABBands.BandOf(x.Map, x.Position)).ToList();
+
+    protected static void Heal(Pawn p)
+    {
+        foreach (var h in p.health.hediffSet.hediffs.Where(h => h.def.isBad).ToList()) p.health.RemoveHediff(h);
+    }
+
+    protected void Place(Pawn p, IntVec3 at)
+    {
+        if (!p.Spawned) GenSpawn.Spawn(p, at, map);
+        p.jobs.StopAll();
+        p.Position = at;
+        p.Notify_Teleported();
+    }
+
+    protected IEnumerable Until(Func<bool> done, int ticks)
+    {
+        int end = Find.TickManager.TicksGame + ticks;
+        while (!done() && Find.TickManager.TicksGame < end) yield return null;
+    }
+
+    protected void Water(int band, bool on)
+    {
+        foreach (var x in cars[band].OccupiedRect())
+            map.terrainGrid.SetTerrain(x, c.Def<TerrainDef>(on ? "WaterDeep" : band > ground ? "AB_RoofSurface" : "Concrete"));
+        map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+    }
+}
+
+public sealed class ElevatorRides : ElevatorCase
 {
     private static readonly Harmony Hooks = new Harmony("aasb.test.elevator-rides");
     private static ElevatorRides active;
 
     public override string Id => "aasb.elevator-rides";
     public override string Intent => "Ride an elevator floor by floor";
-    public override string EvidenceLevel => "assigned-job";
-    public override string ProgressionMode => "native-frames-v1";
-    public override string[] SupportedGameVersions => new[] { "1.7" };
-    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2" };
     public override string[] RequiredDefs => new[] { "AB2_Elevator", "AB2_StairsUp", "CaravanPackingSpot", "DiningChair", "Table1x2c" };
-    public override FixtureProvider Fixture => new ElevatorRidesFixture();
 
-    private Context c;
-    private Map map;
-    private ABBandMap bands;
-    private int ground, top;
-    private IEnumerator steps;
-    private bool finished, animation;
+    private bool animation;
     private Pawn rider, hauler, cow, sheep, warg, prisoner, raider;
     private readonly List<Pawn> crowd = new List<Pawn>();
-    private List<Building_ABStairs2> cars;
-    private IntVec3 lastGoal, from;
+    private IntVec3 lastGoal, startedAt;
 
     // What the watched pawn did since its last order.
     private Pawn watched, follower;
@@ -134,7 +204,7 @@ public sealed class ElevatorRides : Rwtf.Scenario
         active.landings.Add(now - active.began);
         active.floors.Add(band);
         active.lastPose = ABStairAnim.TryGetPose(p, out var pose)
-            ? (pose.offX, pose.offZ, pose.sx, pose.facing, band > ABBands.BandOf(p.Map, active.from) ? 1 : -1) : null;
+            ? (pose.offX, pose.offZ, pose.sx, pose.facing, band > ABBands.BandOf(p.Map, active.startedAt) ? 1 : -1) : null;
         if (active.follower == null) return;
         active.together &= active.follower.Position == p.Position;
         active.pair.Add(p.Position + " " + active.follower.Position);
@@ -157,48 +227,20 @@ public sealed class ElevatorRides : Rwtf.Scenario
         if (active != null && ___pawn == active.watched) active.jobs++;
     }
 
-    private IntVec3 At(int band, int dx, int dz)
-    {
-        var r = bands.RectOfBand(band);
-        return new IntVec3(r.minX + r.Width / 2 + dx, 0, r.minZ + r.Height / 2 + dz);
-    }
-
-    private Building_ABStairs2 Link(string def, IntVec3 at)
-    {
-        for (int b = 0; b < bands.bandCount; b++)
-            foreach (var x in CellRect.CenteredOn(bands.Translate(at, b), 3))
-                foreach (var t in x.GetThingList(map).Where(t => t.def.defName == "Column").ToArray()) t.DeSpawn();
-        map.roofCollapseBuffer.Clear();
-        var link = ThingMaker.MakeThing(c.Def<ThingDef>(def), ThingDefOf.Steel);
-        link.SetFactionDirect(Faction.OfPlayer);
-        return (Building_ABStairs2)GenSpawn.Spawn(link, at, map, Rot4.North);
-    }
-
-    private static List<Building_ABStairs2> Shaft(Building_ABStairs2 car) =>
-        car.Counterparts.Append(car).OrderBy(x => ABBands.BandOf(x.Map, x.Position)).ToList();
-
     private Pawn Generate(string kind, Faction faction)
     {
         var p = PawnGenerator.GeneratePawn(new PawnGenerationRequest(c.Def<PawnKindDef>(kind), faction, forceGenerateNewPawn: true,
             canGeneratePawnRelations: false, allowDowned: false, validatorPostGear: x => !x.RaceProps.Humanlike
                 || (x.DevelopmentalStage == DevelopmentalStage.Adult && !x.WorkTypeIsDisabled(WorkTypeDefOf.Hauling)
                     && !x.WorkTypeIsDisabled(WorkTypeDefOf.Handling))));
-        foreach (var h in p.health.hediffSet.hediffs.Where(h => h.def.isBad).ToList()) p.health.RemoveHediff(h);
+        Heal(p);
         return p;
-    }
-
-    private void Place(Pawn p, IntVec3 at)
-    {
-        if (!p.Spawned) GenSpawn.Spawn(p, at, map);
-        p.jobs.StopAll();
-        p.Position = at;
-        p.Notify_Teleported();
     }
 
     private void Watch(Pawn p)
     {
         watched = p;
-        from = p.Position;
+        startedAt = p.Position;
         follower = null;
         began = -1;
         held = jobs = compared = holds = requests = 0;
@@ -222,12 +264,6 @@ public sealed class ElevatorRides : Rwtf.Scenario
         job.playerForced = true;
         p.jobs.StartJob(job, JobCondition.InterruptForced);
         return true;
-    }
-
-    private IEnumerable Until(Func<bool> done, int ticks)
-    {
-        int end = Find.TickManager.TicksGame + ticks;
-        while (!done() && Find.TickManager.TicksGame < end) yield return null;
     }
 
     private (float cost, string via) Route(IntVec3 from, IntVec3 to, Pawn pawn)
@@ -261,26 +297,14 @@ public sealed class ElevatorRides : Rwtf.Scenario
         map.reachability.ClearCache();
     }
 
-    private void Water(int band, bool on)
-    {
-        foreach (var x in cars[band].OccupiedRect())
-            map.terrainGrid.SetTerrain(x, c.Def<TerrainDef>(on ? "WaterDeep" : band > ground ? "AB_RoofSurface" : "Concrete"));
-        map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
-    }
-
     public override void Setup(Context ctx)
     {
+        base.Setup(ctx);
         active = this;
-        c = ctx;
-        map = c.Map;
-        bands = ABBands.CompOf(map);
-        ground = bands.surfaceBand;
-        top = bands.bandCount - 1;
         animation = ABMod.Settings.transitAnim;
         ABMod.Settings.transitAnim = true;
-        cars = Shaft(Link("AB2_Elevator", At(ground, -20, 0)));
         rider = c.SpawnPawn("rider", "Colonist", At(0, -16, 5), Faction.OfPlayer);
-        foreach (var h in rider.health.hediffSet.hediffs.Where(h => h.def.isBad).ToList()) rider.health.RemoveHediff(h);
+        Heal(rider);
         rider.drafter.Drafted = true;
         for (int i = 0; i < 12; i++) crowd.Add(Generate("Colonist", Faction.OfPlayer));
         // The rider may not be able to haul.
@@ -308,14 +332,7 @@ public sealed class ElevatorRides : Rwtf.Scenario
         c.RemoveRejectedPawnRelations();
     }
 
-    public override bool AdvanceNative(Context ctx)
-    {
-        steps ??= Run();
-        finished = !steps.MoveNext();
-        return finished;
-    }
-
-    private IEnumerator Run()
+    protected override IEnumerator Run()
     {
         Links();
         Prices();
@@ -411,7 +428,6 @@ public sealed class ElevatorRides : Rwtf.Scenario
     private void StairsOrElevator()
     {
         var stairs = Enumerable.Range(ground, 3).SelectMany(b => Shaft(Link("AB2_StairsUp", At(b, -8 + (b % 2) * 4, 0)))).ToList();
-        var chosen = new List<string>();
         bool cheapest = true;
         var seen = new List<object>();
         foreach (int n in new[] { 1, 2, 3 })
@@ -426,12 +442,11 @@ public sealed class ElevatorRides : Rwtf.Scenario
             var both = Route(from, to, rider);
             cheapest &= byElevator > 0 && byStairs > 0 && both.cost <= Math.Min(byElevator, byStairs)
                 && (both.cost < Math.Min(byElevator, byStairs) || both.via == (byElevator < byStairs ? "elevator" : "stairs"));
-            chosen.Add(both.via);
             seen.Add(new { floors = n, byElevator, byStairs, both.cost, both.via });
+            if (n == 3) c.Check("three floors are quicker by elevator", both.via == "elevator", seen);
         }
-        foreach (var x in stairs.Where(x => x.Spawned).ToList()) if (x.Spawned) x.Destroy();
+        foreach (var x in stairs) if (x.Spawned) x.Destroy();
         c.Check("the colonist takes the cheaper way", cheapest, seen);
-        c.Check("three floors are quicker by elevator", chosen[2] == "elevator", seen);
     }
 
     private void ChairAbove()
@@ -448,8 +463,9 @@ public sealed class ElevatorRides : Rwtf.Scenario
             object[] args = { rider, map, radius, IntVec3.Invalid };
             return (bool)search.Invoke(null, args) ? (IntVec3)args[3] : null;
         }
-        c.Check("a chair three floors up costs one three-floor ride", Seat(cost + 0.01f) == chair.Position && Seat(cost - 0.01f) == null,
-            new { cost, near = Seat(cost + 0.01f)?.ToString(), far = Seat(cost - 0.01f)?.ToString() });
+        IntVec3? within = Seat(cost + 0.01f), beyond = Seat(cost - 0.01f);
+        c.Check("a chair three floors up costs one three-floor ride", within == chair.Position && beyond == null,
+            new { cost, within = within?.ToString(), beyond = beyond?.ToString() });
 
         // A second shaft still gets there when a middle floor of the near one is blocked.
         var second = Shaft(Link("AB2_Elevator", At(ground, 6, 0)));
@@ -457,9 +473,11 @@ public sealed class ElevatorRides : Rwtf.Scenario
         map.reachability.ClearCache();
         float detour = 7f * 150 / 90 + (rider.Position - second[ground].Position).LengthHorizontal
             + (chair.Position - second[ground + 3].Position).LengthHorizontal;
-        c.Check("a shaft blocked below the chair doesn't count, the way round by another shaft does", Seat(detour - 0.01f) == null
-            && Seat(detour + 0.01f) == chair.Position && rider.CanReach(chair, PathEndMode.OnCell, Danger.Deadly),
-            new { cost, detour, near = Seat(detour - 0.01f)?.ToString(), far = Seat(detour + 0.01f)?.ToString() });
+        within = Seat(detour + 0.01f);
+        beyond = Seat(detour - 0.01f);
+        c.Check("a shaft blocked below the chair doesn't count, the way round by another shaft does", within == chair.Position
+            && beyond == null && rider.CanReach(chair, PathEndMode.OnCell, Danger.Deadly),
+            new { cost, detour, within = within?.ToString(), beyond = beyond?.ToString() });
         Water(ground + 2, false);
         second[0].Destroy();
         chair.Destroy();
@@ -723,7 +741,6 @@ public sealed class ElevatorRides : Rwtf.Scenario
         foreach (var x in Until(() => crowd.Select((p, i) => p.Position == Goal(i)).All(x => x), 2000)) yield return x;
         c.Check("a crowd riding both ways all arrive", crowd.Select((p, i) => p.Position == Goal(i)).All(x => x),
             new { ticks = Find.TickManager.TicksGame - start, stuck });
-        c.Event("crowd", new { ticks = Find.TickManager.TicksGame - start, stuck });
         foreach (var p in crowd.Skip(4)) p.Destroy();
         foreach (var p in crowd.Take(4)) p.DeSpawn();
     }
@@ -779,8 +796,6 @@ public sealed class ElevatorRides : Rwtf.Scenario
         c.Check("the rider goes on by the other shaft", rider.Position == lastGoal && !ABWormholePather.IsCrossing(rider),
             new { at = rider.Position.ToString(), floors });
     }
-
-    public override void Assert(Context ctx) => c.Check("every step ran", finished);
 
     public override void AfterReload(Context ctx)
     {

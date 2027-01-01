@@ -1,11 +1,9 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using AsAboveSoBelow;
-using HarmonyLib;
 using RimWorld;
 using Rwtf;
 using UnityEngine;
@@ -13,62 +11,18 @@ using Verse;
 using Verse.AI;
 
 // Issue #324: the right-click menu of a link offers each floor only to the pawns that can reach it. Compile with
-// Issue101Generation.cs and ElevatorRides.cs (fixture), with the same parameters as aasb.elevator-rides.
+// Issue101Generation.cs and ElevatorRides.cs (ElevatorCase), with the same parameters as aasb.elevator-rides.
 //
 //   aasb.travel-menu  One shaft on seven floors, asked through vanilla's own menu builder: open, blocked in the middle for
 //                     one pawn and for two on either side of the block, blocked at the clicked car with stairs beside it,
 //                     and stairs alone. shot=1 (rendered) saves a picture of the menu on the blocked shaft.
-public sealed class TravelMenu : Rwtf.Scenario
+public sealed class TravelMenu : ElevatorCase
 {
     public override string Id => "aasb.travel-menu";
     public override string Intent => "Offer each floor only to the pawns that can reach it";
-    public override string EvidenceLevel => "assigned-job";
-    public override string ProgressionMode => "native-frames-v1";
-    public override string[] SupportedGameVersions => new[] { "1.7" };
-    public override string[] RequiredPackages => new[] { "astryl.AsAboveSoBelow2" };
     public override string[] RequiredDefs => new[] { "AB2_Elevator", "AB2_StairsUp" };
-    public override FixtureProvider Fixture => new ElevatorRidesFixture();
 
-    private Context c;
-    private Map map;
-    private ABBandMap bands;
-    private int ground, top;
     private Pawn low, high;
-    private List<Building_ABStairs2> cars;
-    private IEnumerator steps;
-    private bool finished;
-
-    private IntVec3 At(int band, int dx, int dz)
-    {
-        var r = bands.RectOfBand(band);
-        return new IntVec3(r.minX + r.Width / 2 + dx, 0, r.minZ + r.Height / 2 + dz);
-    }
-
-    private Building_ABStairs2 Link(string def, IntVec3 at)
-    {
-        for (int b = 0; b < bands.bandCount; b++)
-            foreach (var x in CellRect.CenteredOn(bands.Translate(at, b), 3))
-                foreach (var t in x.GetThingList(map).Where(t => t.def.defName == "Column").ToArray()) t.DeSpawn();
-        map.roofCollapseBuffer.Clear();
-        var link = ThingMaker.MakeThing(c.Def<ThingDef>(def), ThingDefOf.Steel);
-        link.SetFactionDirect(Faction.OfPlayer);
-        return (Building_ABStairs2)GenSpawn.Spawn(link, at, map, Rot4.North);
-    }
-
-    private void Water(int band, bool on)
-    {
-        foreach (var x in cars[band].OccupiedRect())
-            map.terrainGrid.SetTerrain(x, c.Def<TerrainDef>(on ? "WaterDeep" : band > ground ? "AB_RoofSurface" : "Concrete"));
-        map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
-    }
-
-    private void Place(Pawn p, IntVec3 at)
-    {
-        p.jobs.StopAll();
-        p.Position = at;
-        p.Notify_Teleported();
-        p.drafter.Drafted = true;
-    }
 
     // The link's own options in the whole menu, in order.
     private List<FloatMenuOption> Menu(Building_ABStairs2 link, params Pawn[] pawns)
@@ -99,39 +53,20 @@ public sealed class TravelMenu : Rwtf.Scenario
     private FloatMenuOption Row(List<FloatMenuOption> menu, int band) =>
         menu[cars[ground].Counterparts.ToList().FindIndex(x => ABBands.BandOf(map, x.Position) == band)];
 
-    private IEnumerable Until(Func<bool> done, int ticks)
-    {
-        int end = Find.TickManager.TicksGame + ticks;
-        while (!done() && Find.TickManager.TicksGame < end) yield return null;
-    }
-
     public override void Setup(Context ctx)
     {
-        c = ctx;
-        map = c.Map;
-        bands = ABBands.CompOf(map);
-        ground = bands.surfaceBand;
-        top = bands.bandCount - 1;
-        var car = Link("AB2_Elevator", At(ground, -20, 0));
-        cars = car.Counterparts.Append(car).OrderBy(x => ABBands.BandOf(map, x.Position)).ToList();
+        base.Setup(ctx);
         low = c.SpawnPawn("low", "Colonist", At(ground, -16, 5), Faction.OfPlayer);
         high = c.SpawnPawn("high", "Colonist", At(top - 1, -16, 5), Faction.OfPlayer);
         foreach (var p in new[] { low, high })
         {
-            foreach (var h in p.health.hediffSet.hediffs.Where(h => h.def.isBad).ToList()) p.health.RemoveHediff(h);
+            Heal(p);
             p.drafter.Drafted = true;
         }
         c.RemoveRejectedPawnRelations();
     }
 
-    public override bool AdvanceNative(Context ctx)
-    {
-        steps ??= Run();
-        finished = !steps.MoveNext();
-        return finished;
-    }
-
-    private IEnumerator Run()
+    protected override IEnumerator Run()
     {
         var all = Enumerable.Range(0, bands.bandCount).Where(b => b != ground).ToList();
         Offers("open shaft", ground, all, low);
@@ -146,7 +81,6 @@ public sealed class TravelMenu : Rwtf.Scenario
         Place(high, At(blocked, -16, 5));
         Offers("blocked shaft, one pawn below and one on the blocked floor", ground, all.Where(b => b < blocked), low, high);
         Place(high, At(top - 1, -16, 5));
-        Cost();
         if (c.Parameter("shot", "0") == "1")
             foreach (var x in Picture()) yield return x;
 
@@ -202,36 +136,6 @@ public sealed class TravelMenu : Rwtf.Scenario
             && menu[0].Label == "AB_GoUp".Translate() + " (" + "NoPath".Translate() + ")", menu.Select(o => o.Label));
     }
 
-    // What one rebuild of the link's rows costs with 20 pawns on the blocked shaft. Reported, not judged.
-    private void Cost()
-    {
-        var pawns = Enumerable.Range(0, 20).Select(i =>
-        {
-            var p = PawnGenerator.GeneratePawn(new PawnGenerationRequest(PawnKindDefOf.Colonist, Faction.OfPlayer,
-                forceGenerateNewPawn: true, canGeneratePawnRelations: false, allowDowned: false));
-            GenSpawn.Spawn(p, At(ground, -10 + i % 10, 8 + i / 10), map);
-            return p;
-        }).ToList();
-        var options = AccessTools.MethodDelegate<Func<List<Pawn>, Building_ABStairs2, List<FloatMenuOption>>>(AccessTools.Method(
-            typeof(FloatMenuOptionProvider_ABStairsTravel), "TravelOptionsFor", new[] { typeof(List<Pawn>), typeof(Building_ABStairs2) }));
-        var watch = new Stopwatch();
-        double Ms(int n, bool clear)
-        {
-            watch.Reset();
-            for (int i = 0; i < n; i++)
-            {
-                if (clear) map.reachability.ClearCache();
-                watch.Start();
-                options(pawns, cars[ground]);
-                watch.Stop();
-            }
-            return watch.Elapsed.TotalMilliseconds / n;
-        }
-        Ms(5, true);
-        c.Check("menu cost measured", true, new { first = Ms(20, true), again = Ms(200, false) });
-        foreach (var p in pawns) p.Destroy();
-    }
-
     private IEnumerable Picture()
     {
         ABBandView.SetBand(map, ground);
@@ -248,6 +152,4 @@ public sealed class TravelMenu : Rwtf.Scenario
         for (int i = 0; i < 20; i++) yield return null;
         menu.Close(false);
     }
-
-    public override void Assert(Context ctx) => c.Check("every step ran", finished);
 }
