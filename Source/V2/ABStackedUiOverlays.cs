@@ -84,7 +84,7 @@ namespace AsAboveSoBelow
             {
                 bands.designationRows = new DefMap<DesignationDef, int>();
             }
-            int row = Patch_CameraDriver_ABClipViewToBand.FirstRowDrawn;
+            int row = Patch_CameraDriver_ABClipViewToBand.FirstRowDrawn(___map);
             // Offset by 2 so the map's default 0 never matches a real value.
             if (bands.designationRows[def] != row + 2)
             {
@@ -117,8 +117,8 @@ namespace AsAboveSoBelow
 
         private static Vector3 DrawLoc(Designation designation)
         {
-            return Patch_CameraDriver_ABClipViewToBand.RowDrawn(designation.target.Cell.z)
-                ? designation.DrawLoc() : OffScreen;
+            return Patch_CameraDriver_ABClipViewToBand.OnOtherFloor(designation.designationManager.map, designation.target.Cell)
+                ? OffScreen : designation.DrawLoc();
         }
     }
 
@@ -130,7 +130,7 @@ namespace AsAboveSoBelow
     {
         private static void Prefix(Thing t, ref OverlayTypes overlayType)
         {
-            if (!Patch_CameraDriver_ABClipViewToBand.RowDrawn(t.PositionHeld.z))
+            if (Patch_CameraDriver_ABClipViewToBand.OnOtherFloor(t.MapHeld, t.PositionHeld))
             {
                 overlayType &= OverlayTypes.BurningWick;
             }

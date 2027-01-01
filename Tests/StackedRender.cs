@@ -4849,6 +4849,32 @@ public sealed class StackedRender : Rwtf.Scenario
             }
         }
 
+        // Another map drawn during this one's frame, as Vehicle Map Framework does, keeps its marks.
+        Add(new StackedStep
+        {
+            name = "offfloor-othermap", band = s0 + 1, centre = upper.CenterCell, size = 22f, shot = false,
+            check = _ =>
+            {
+                Map other = StackedFixture.Other;
+                IntVec3 cell = other.Center;
+                Thing item = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Steel), cell, other);
+                other.overlayDrawer.DrawOverlay(item, OverlayTypes.BrokenDown);
+                var queued = (Dictionary<Thing, OverlayTypes>)AccessTools.Field(typeof(OverlayDrawer), "overlaysToDraw").GetValue(other.overlayDrawer);
+                queued.TryGetValue(item, out OverlayTypes flags);
+                queued.Remove(item);
+                var mark = new Designation(cell, DesignationDefOf.Mine);
+                other.designationManager.AddDesignation(mark);
+                AccessTools.Method(typeof(DesignationManager), "CalculateCellDesignationDrawMatricies").Invoke(other.designationManager, new object[] { mark.def });
+                var batch = (DefMap<DesignationDef, List<Matrix4x4[]>>)AccessTools.Field(typeof(DesignationManager), "cellDesignationDrawMatricies").GetValue(other.designationManager);
+                Vector3 at = batch[mark.def][0][0].GetColumn(3);
+                other.designationManager.RemoveDesignation(mark);
+                item.Destroy();
+                c.Event("offfloor-othermap", new { flags = flags.ToString(), at = at.ToString(), cell = cell.ToString(), viewedFrom = upper.minZ });
+                Check("offfloor: another map's icons and designations are not filtered by this map's floor",
+                    cell.z < upper.minZ && (flags & OverlayTypes.BrokenDown) != 0 && at.ToIntVec3() == cell, new { flags = flags.ToString(), at = at.ToString() });
+            },
+        });
+
         // The whole floor on screen: the opening and the pawn's real place are both in view.
         int path = ground.maxZ - 4;
         var all = new IntVec3(cx, 0, upper.CenterCell.z);
@@ -4858,7 +4884,9 @@ public sealed class StackedRender : Rwtf.Scenario
         int drawn = 0, hidden = 0, trailing = 0, wrong = 0;
         string firstWrong = null;
         int lastFrame = -1;
-        foreach (string step in new[] { "plain", "dot", "walk" })
+        DotHighlightDisplayMode dots = Prefs.DotHighlightDisplayMode;
+        StackedPixels.Image undotted = null;
+        foreach (string step in new[] { "plain", "pawn", "dot", "walk" })
         {
             string k = step;
             Add(new StackedStep
@@ -4872,8 +4900,9 @@ public sealed class StackedRender : Rwtf.Scenario
                         // Every other cell of the pawn's path is under an opening.
                         Floor(new CellRect(cx - 14, upper.maxZ - 13, 30, 14), p => p.z == path + b.Slot && ((p.x - cx) & 1) == 0);
                     }
-                    Prefs.HighlightStyleMode = k == "dot" ? HighlightStyleMode.Dots : HighlightStyleMode.Silhouettes;
-                    if (k == "dot") walker = Colonist(new IntVec3(cx, 0, path), true);
+                    Prefs.HighlightStyleMode = HighlightStyleMode.Dots;
+                    Prefs.DotHighlightDisplayMode = k == "dot" ? DotHighlightDisplayMode.HighlightAll : DotHighlightDisplayMode.None;
+                    if (k == "pawn") walker = Colonist(new IntVec3(cx, 0, path), true);
                     if (k != "walk") return;
                     walker.jobs.StartJob(JobMaker.MakeJob(JobDefOf.Goto, new IntVec3(cx + 12, 0, path)), JobCondition.InterruptForced);
                     Find.TickManager.CurTimeSpeed = TimeSpeed.Normal;
@@ -4897,12 +4926,13 @@ public sealed class StackedRender : Rwtf.Scenario
                 check = img =>
                 {
                     if (k == "plain") { plain = img; return; }
+                    if (k == "pawn") { undotted = img; return; }
                     if (k == "dot")
                     {
-                        int At(int z) => StackedPixels.Diff(plain, img, StackedPixels.ScreenRect(cx - 1, z - 1, cx + 2, z + 2), 8, out _, out _);
+                        int At(int z) => StackedPixels.Diff(z == path ? plain : undotted, img, StackedPixels.ScreenRect(cx - 1, z - 1, cx + 2, z + 2), 8, out _, out _);
                         int below = At(path), opening = At(path + b.Slot);
                         c.Event("offfloor-dot", new { below, opening });
-                        Check("offfloor: a pawn's dot and name show at the opening only", below == 0 && opening > 20, new { below, opening });
+                        Check("offfloor: a pawn's dot shows at the opening, and neither it nor the name past the edge", below == 0 && opening > 20, new { below, opening });
                         return;
                     }
                     c.Event("offfloor-walk", new { drawn, hidden, trailing, wrong, firstWrong });
@@ -4912,6 +4942,7 @@ public sealed class StackedRender : Rwtf.Scenario
                 post = () =>
                 {
                     Prefs.HighlightStyleMode = style;
+                    Prefs.DotHighlightDisplayMode = dots;
                     if (k == "walk") walker.Destroy();
                 },
             });
