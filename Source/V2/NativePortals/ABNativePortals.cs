@@ -217,9 +217,10 @@ internal static class ABNativePortals
         return geometry;
     }
 
-    /// <summary>Whether native routing can cross between these two link ends: both directional (not the elevator),
-    /// both with a portal delay, both mouths on a level, on different levels. The ONE rule: ABWormhole only stitches
-    /// regions for pairs that pass it, so region reachability never offers a trip the pather cannot make.</summary>
+    /// <summary>Whether native routing can cross between these two link ends: two cars of one elevator shaft, or two
+    /// directional ends with a portal delay and both mouths on a level, always on different levels. The ONE rule:
+    /// ABWormhole only stitches regions for pairs that pass it, so region reachability never offers a trip the pather
+    /// cannot make.</summary>
     // Without the pathfinder hooks nothing can cross, so nothing may be stitched: CanReach would offer every
     // cross-level job forever.
     internal static bool Crossable(Building_Door a, Building_Door b) =>

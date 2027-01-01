@@ -311,7 +311,7 @@ namespace AsAboveSoBelow
                 // for this pawn apply). The island lines are diagnostics only (#39 review).
                 if (!flag13 && !flag8)
                 {
-                    stringBuilder.AppendLine("  >> VERDICT (native FindPathNow for this pawn): NOT FOUND across levels. Check that the links between these levels are crossable (not an elevator) and that this pawn may pass them (forbidden, door permissions).");
+                    stringBuilder.AppendLine("  >> VERDICT (native FindPathNow for this pawn): NOT FOUND across levels. Check that the links between these levels are connected and that this pawn may pass them (forbidden, door permissions).");
                 }
                 else if (!flag13)
                 {
