@@ -152,8 +152,7 @@ namespace AsAboveSoBelow
             if (bandA == bandB)
             {
                 // Both ends on one floor. Lift them only when that floor is another one and
-                // either end shows through the viewed floor, the same test the selection
-                // brackets use. The caller then draws its own line.
+                // either end shows through the viewed floor. The caller then draws its own line.
                 if (bandA != viewBand
                     && (ABBelowOverlays.TryLocalizeToView(map, a, out _)
                         || ABBelowOverlays.TryLocalizeToView(map, b, out _)))
