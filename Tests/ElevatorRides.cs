@@ -16,8 +16,9 @@ using Verse.AI;
 //   aasb.elevator-rides  One shaft on seven floors. A ride holds the pawn 45 ticks to get on, 20 per floor and 45 to get
 //                        off, and the path search and the trip estimate price it the same. Who may ride, forbidding,
 //                        stairs or elevator, both in one trip, a chair three floors up, a roped animal, a blocked floor,
-//                        a pawn standing where the rider gets off, a replan mid-ride, a pawn following a rider, a crowd both ways, hauling, the animation setting,
-//                        a car destroyed mid-ride, and a save halfway up.
+//                        a pawn standing where the rider gets off, an enemy on the only way up, a replan mid-ride, a pawn
+//                        following a rider, a crowd both ways, hauling, the animation setting, a car destroyed mid-ride, and
+//                        a save halfway up.
 public sealed class ElevatorRidesFixture : Issue101Fixture
 {
     public override void Setup(Context c)
@@ -578,11 +579,12 @@ public sealed class ElevatorRides : ElevatorCase
     }
 
     // Vanilla's collision rule needs close hostiles and jobs that collide. Keep both for the rider and a standing pawn.
-    private void Block(int i, IntVec3 at)
+    private void Block(int i, IntVec3 at) => Block(crowd[i], at);
+
+    private void Block(Pawn p, IntVec3 at)
     {
-        var p = crowd[i];
         Place(p, at);
-        p.drafter.Drafted = true;
+        if (p.drafter != null) p.drafter.Drafted = true;
         var wait = JobMaker.MakeJob(JobDefOf.Wait);
         wait.collideWithPawns = true;
         p.jobs.StartJob(wait, JobCondition.InterruptForced);
@@ -607,6 +609,8 @@ public sealed class ElevatorRides : ElevatorCase
     }
 
     private bool Blocked(IntVec3 exit) => PawnUtility.PawnBlockingPathAt(exit, rider) != null;
+
+    private static IntVec3 Mouth(Building_Door link) => ABLinkApproach.TryGet(link, out var approach) ? approach.mouth : IntVec3.Invalid;
 
     // A pawn stands on the cell the rider is about to get off on.
     private IEnumerable BlockedExit()
@@ -667,6 +671,29 @@ public sealed class ElevatorRides : ElevatorCase
             && crowd[0].Position == exit && floors.SequenceEqual(new[] { ground + 1, ground + 2, ground + 3 }) && holds == 4 && jobs <= 2,
             new { floors, landings, holds, jobs, requests, at = rider.Position.ToString() });
         Unblock();
+
+        // An enemy or a colonist on the only way up.
+        Unlink(cars);
+        var stairs = Link("AB2_StairsUp", At(ground, -10, 0));
+        IntVec3 landing = Mouth(stairs.Counterparts.Single());
+        foreach (var blocker in new[] { raider, crowd[0] })
+        {
+            foreach (var x in Begin(At(ground + 1, -13, 5), 0)) yield return x;
+            IntVec3 entry = rider.Position;
+            var order = rider.CurJob;
+            Block(blocker, exit = landing);
+            foreach (var x in Until(() => rider.CurJob != order, 600)) yield return x;
+            int waited = Find.TickManager.TicksGame - began - 90;
+            bool enemy = blocker == raider;
+            c.Check(enemy ? "an enemy on the only way up: the rider gives up after 180 ticks" : "a colonist on the only way up: the rider keeps waiting",
+                rider.Position == entry && Blocked(exit) && (enemy ? waited >= 180 && waited <= 185 && !ABWormholePather.IsCrossing(rider)
+                    : rider.CurJob == order && ABWormholePather.IsCrossing(rider)),
+                new { waited, jobs, requests, job = rider.CurJobDef?.defName, at = rider.Position.ToString() });
+            Unblock();
+            if (enemy) raider.DeSpawn();
+        }
+        stairs.Destroy();
+        Relink(cars);
     }
 
     // The cell the rider is about to step out on is blocked, so it takes another cell of the same car.
