@@ -61,6 +61,10 @@ namespace AsAboveSoBelow
         private static readonly Dictionary<int, Crossing> holding = new Dictionary<int, Crossing>();
         private static readonly List<Crossing> crossingsToTick = new List<Crossing>();
 
+        // The pawn an elevator just brought to a floor, while its next step is chosen. If that step is the next floor
+        // of the same ride, the pawn doesn't get on again. A replan is a new ride.
+        private static Pawn riding;
+
         public static string HealthReport(Map map) =>
             "held crossings: " + holding.Count + "\n" + ABStairAnim.CountersLine();
 
@@ -181,8 +185,10 @@ namespace AsAboveSoBelow
             }
 
             ABBandMap bands = ABBands.CompOf(pawn.Map);
-            if (ABStairAnim.Begin(pawn, link.Near, link.Far, bands.BandOf(link.Entry), bands.BandOf(link.Exit),
-                    out int entryTicks) && entryTicks > 0)
+            bool boards = link.IsRide && riding != pawn;
+            bool leaves = link.IsRide && !ABNativePortals.RidesOn(pawn.Map, link, pawn.pather.curPath);
+            if (ABStairAnim.Begin(pawn, link, bands.BandOf(link.Entry), bands.BandOf(link.Exit),
+                    boards, leaves, out int entryTicks) && entryTicks > 0)
             {
                 crossing.fireAtTick += entryTicks;
             }
@@ -226,7 +232,8 @@ namespace AsAboveSoBelow
                         if (crossing.yieldCell.IsValid)
                             TickYield(crossing, now);
                         else if (!TryFinishCrossing(crossing, now) && now >= crossing.fireAtTick
-                            && !TryResolveOpposedCrossings(crossing, now) && crossing.link.Registered?.WaitTicks != null)
+                            && !TryResolveOpposedCrossings(crossing, now)
+                            && crossing.link.Registered is null or { WaitTicks: not null })
                             TryDetour(crossing);
                     }
                 }
@@ -302,32 +309,40 @@ namespace AsAboveSoBelow
                 return;
 
             Pawn_PathFollower pather = pawn.pather;
+            ABRegisteredPortals.Portal registered = crossing.link.Registered;
             if (crossing.detourRequest is { } request)
             {
                 if (!request.ResultIsReady)
                     return;
                 crossing.detourRequest = null;
-                // A walking path can still choose the occupied cell at vanilla's pawn cost.
-                if (request.TryGetPath(out var path) && path != null && !path.NodesReversed.Contains(crossing.link.Exit))
+                request.TryGetPath(out var path);
+                // A path can still choose the occupied cell at vanilla's pawn cost. On stairs, ladders and elevators
+                // keep the finished hold then. As in vanilla, finding no path at all fails the order.
+                if (registered == null
+                    ? path == null || path.NodesLeftCount < 2 || path.Peek(1) != crossing.link.Exit
+                    : path != null && !path.NodesReversed.Contains(crossing.link.Exit))
                 {
                     Discard(crossing);
                     pather.curPathRequest = request;
                     return;
                 }
                 request.Dispose();
-                crossing.detourPathRejected = true;
+                crossing.detourPathRejected = registered != null;
             }
 
             // Recheck reachability on vanilla's periodic lookahead after a probe finds no route.
-            // A rejected path stays rejected for this blocker.
+            // A rejected path stays rejected for this blocker. Stairs, ladders and elevators keep asking like
+            // vanilla does, since another lane can clear while the same pawn is still in the way.
             int nodesFromExit = crossing.nodesLeft - 1;
             if (crossing.detourPathRejected || pather.BestPathHadPawnsInTheWayRecently()
-                || ((crossing.detourBlocker == blocker || nodesFromExit >= 15) && !pawn.IsHashIntervalTick(30)))
+                || (((registered != null && crossing.detourBlocker == blocker) || nodesFromExit >= 15)
+                    && !pawn.IsHashIntervalTick(30)))
                 return;
 
             crossing.detourBlocker = blocker;
-            crossing.detourRequest = ABRegisteredPortals.RequestDetour(pawn, crossing.link.Registered,
-                pather.curPath, crossing.realDest, crossing.realPeMode);
+            crossing.detourRequest = registered == null
+                ? ABNativePortals.RequestAroundPawn(pawn, crossing.realDest, crossing.realPeMode)
+                : ABRegisteredPortals.RequestDetour(pawn, registered, pather.curPath, crossing.realDest, crossing.realPeMode);
         }
 
         private static bool TryStepAside(Crossing crossing, Crossing opposite)
@@ -532,7 +547,17 @@ namespace AsAboveSoBelow
             if (pawn.Spawned && !pawn.Dead && pawn.pather == pather && crossing.HasCurrentJob
                 && pawn.Position == landing && pather.Moving && pather.Destination == destination && pather.curPathRequest == null
                 && pather.curPath?.NodesLeftCount == crossing.nodesLeft - 1)
-                ABNativePortals.ResumeAtMouth(pawn, destination, crossing.realPeMode);
+            {
+                riding = link.IsRide ? pawn : null;
+                try
+                {
+                    ABNativePortals.ResumeAtMouth(pawn, destination, crossing.realPeMode);
+                }
+                finally
+                {
+                    riding = null;
+                }
+            }
             return true;
         }
 
@@ -570,7 +595,7 @@ namespace AsAboveSoBelow
 
         private static bool CanCarryRopee(Pawn pawn, Pawn ropee, ABNativePortals.Link link) =>
             ropee != null && ropee != pawn && ropee.Spawned && ropee.Map == pawn.Map
-            && ropee.Position.InHorDistOf(link.Near.Position, 4f)
+            && ropee.Position.InHorDistOf(link.Entry, 4f)
             && ABBands.SameBand(pawn.Map, ropee.Position, link.Entry)
             && ABNativePortals.CanUseMouths(pawn.Map, ropee, link);
 

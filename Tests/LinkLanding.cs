@@ -1283,13 +1283,13 @@ public sealed class LandingMatrix : LandingCase
                 members.Count == 3 && members.All(m => m.Counterparts.Count(cp => cp != null && cp.Spawned) == 2)
                 && members.Select(m => ABBands.BandOf(map, m.Position)).Distinct().Count() == 3,
                 new { members = members.Select(m => m.Position.ToString()) });
-            // The elevator rides on native routing: every pair of cars is stitched, so a three-stop shaft is three
-            // pairs, and every car names the two levels it reaches.
+            // Pawns cross between cars on adjacent floors only, so a three-stop shaft is two pairs. Every car still names
+            // the two levels it reaches.
             var stitched = new List<KeyValuePair<Building_Door, Building_Door>>();
             ABWormhole.CollectPairs(map, stitched);
             int shaftPairs = stitched.Count(p => members.Contains(p.Key as Building_ABStairs2) && members.Contains(p.Value as Building_ABStairs2));
-            c.Check("elevator: every pair of cars is stitched and crossable, and each car names the levels it reaches",
-                shaftPairs == 3
+            c.Check("elevator: cars on adjacent floors are stitched and crossable, and each car names the levels it reaches",
+                shaftPairs == 2
                 && stitched.Where(p => members.Contains(p.Key as Building_ABStairs2)).All(p => (bool)AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABNativePortals"), "Crossable",
                     new[] { typeof(Building_Door), typeof(Building_Door) }).Invoke(null, new object[] { p.Key, p.Value }))
                 && members.All(m => m.GetInspectString().Contains("Connects to levels")),
@@ -3509,6 +3509,40 @@ public sealed class LandingPawnBlocker : LandingCase
         {
             c.Check("moved target: reached where the target went", walker.Position == movedGoal && _attempts == 2,
                 new { position = walker.Position.ToString(), attempts = _attempts });
+        });
+
+        // With a second stair close by, vanilla's path search goes around the blocker.
+        Job order = null;
+        IntVec3 secondExit = IntVec3.Invalid;
+        Do(() =>
+        {
+            var second = Link("AB2_StairsDown", At(38, Surface));
+            ABLinkApproach.TryGet(second.Counterparts.Single(), out ABApproach landing);
+            secondExit = landing.mouth;
+            Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+            walker.Position = entry;
+            walker.Notify_Teleported();
+            MoveBlocker(clear);
+            ABMod.Settings.transitAnim = true;
+            _firstFar = IntVec3.Invalid;
+            _attempts = 0;
+            order = JobMaker.MakeJob(JobDefOf.Goto, goal);
+            order.collideWithPawns = true;
+            c.Check("second stair: order accepted at the entry", walker.jobs.TryTakeOrderedJob(order));
+        });
+        Until("second stair: crossing attempt started", () => _attempts == 1, 900);
+        Do(() =>
+        {
+            MoveBlocker(exit);
+            c.Check("second stair: the pawn planned the first stair and its exit is blocked",
+                walker.Position == entry && VanillaBlocks());
+        });
+        Until("second stair: order finishes", () => walker.CurJob != order, 1500);
+        Do(() =>
+        {
+            c.Check("second stair: the pawn went around by it", walker.Position == goal && _firstFar == secondExit
+                && _attempts == 2 && blocker.Position == exit,
+                new { position = walker.Position.ToString(), firstFar = _firstFar.ToString(), secondExit = secondExit.ToString(), attempts = _attempts });
             _combatStates.Clear();
             walker.mindState.anyCloseHostilesRecently = false;
             blocker.mindState.anyCloseHostilesRecently = false;

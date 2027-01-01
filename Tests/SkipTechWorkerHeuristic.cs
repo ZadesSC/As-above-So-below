@@ -117,9 +117,9 @@ public sealed class SkipTechWorkerHeuristic : Rwtf.Scenario
             if (specialExit is { } exit)
             {
                 Type edgeType = AccessTools.Inner(Core, "Edge");
-                var edge = AccessTools.Constructor(edgeType, new[] { typeof(int), typeof(int), typeof(int), typeof(bool) });
+                var edge = AccessTools.Constructor(edgeType, new[] { typeof(int), typeof(int), typeof(int), typeof(bool), typeof(int) });
                 var lane = Array.CreateInstance(edgeType, 1);
-                lane.SetValue(edge.Invoke(new object[] { indices.CellToIndex(exit), 1, 1, false }), 0);
+                lane.SetValue(edge.Invoke(new object[] { indices.CellToIndex(exit), 1, 1, false, 0 }), 0);
                 edges.Add(indices.CellToIndex(sample), lane);
             }
             pending.Add(key, context);

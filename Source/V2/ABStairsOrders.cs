@@ -9,11 +9,10 @@ namespace AsAboveSoBelow
     /// <summary>
     /// V2 stairwell travel orders.
     ///
-    /// Movement between bands is automatic once a destination in another band is chosen -
-    /// Pawn_PathFollower.StartPath segments the trip. The gap is that the PLAYER has no way
-    /// to express such a destination: only one band is visible at a time, so a
-    /// right-click destination is always in the current band, and clicking the stairwell
-    /// itself just walks the pawn onto that cell and stops.
+    /// Movement between bands is automatic once a destination in another band is chosen.
+    /// The gap is that the PLAYER has no way to express such a destination: only one
+    /// band is visible at a time, so a right-click destination is always in the current
+    /// band, and clicking the stairwell itself just walks the pawn onto that cell and stops.
     ///
     /// This provider closes that gap by offering the far end as an explicit destination. It
     /// serves DRAFTED pawns as well as undrafted, since ordering soldiers up or down is
@@ -85,29 +84,12 @@ namespace AsAboveSoBelow
                     return list;
                 }
 
-                List<Pawn> movers = new List<Pawn>(pawns.Count);
-                for (int i = 0; i < pawns.Count; i++)
-                {
-                    Pawn pawn = pawns[i];
-                    if (pawn != null && pawn.Spawned && pawn.Map == stairs.Map && pawn.CanReach(stairs, PathEndMode.OnCell, Danger.Deadly))
-                    {
-                        movers.Add(pawn);
-                    }
-                }
-
-                Pawn pawn2 = ((movers.Count > 0) ? movers[0] : pawns[0]);
-                if (pawn2 == null || pawn2.Map != stairs.Map)
-                {
-                    return list;
-                }
-
                 ABBandMap aBBandMap = ABBands.CompOf(stairs.Map);
                 if (aBBandMap == null || !aBBandMap.Banded)
                 {
                     return list;
                 }
 
-                bool flag = movers.Count > 0;
                 int num = aBBandMap.BandOf(stairs.Position);
                 bool flag2 = stairs.Counterparts.Count > 1;
                 for (int j = 0; j < stairs.Counterparts.Count; j++)
@@ -139,12 +121,6 @@ namespace AsAboveSoBelow
                         text = "AB_GoToLevel".Translate(text, ABBands.LevelOf(stairs.Map, building_ABStairs.Position));
                     }
 
-                    if (!flag)
-                    {
-                        list.Add(new FloatMenuOption(text + " (" + "NoPath".Translate() + ")", null));
-                        continue;
-                    }
-
                     // Order the front tile so the pawn does not walk back onto the link
                     // after landing. An elevator order aims at the car and the rider arrives inside it (user's call, §85);
                     // a blocked front tile also uses the link itself.
@@ -154,19 +130,30 @@ namespace AsAboveSoBelow
                         dest = building_ABStairs.Position;
                     }
 
+                    // Checked per floor: a shaft blocked partway still reaches the floors below the block. The
+                    // order may take any route, so reaching the clicked link itself doesn't matter. A link's cell counts
+                    // as reachable even on impassable ground, because vanilla makes every door cell a region.
+                    List<Pawn> movers = pawns.FindAll(p => p.Map == stairs.Map && dest.WalkableBy(p.Map, p)
+                        && p.CanReach(dest, PathEndMode.OnCell, Danger.Deadly));
+                    if (movers.Count == 0)
+                    {
+                        list.Add(new FloatMenuOption(text + " (" + "NoPath".Translate() + ")", null));
+                        continue;
+                    }
+
                     list.Add(FloatMenuUtility.DecoratePrioritizedTask(new FloatMenuOption(text, () =>
                     {
                         for (int k = 0; k < movers.Count; k++)
                         {
                             Pawn pawn3 = movers[k];
-                            if (pawn3 != null && pawn3.Spawned && pawn3.jobs != null)
+                            if (pawn3.Spawned && pawn3.jobs != null)
                             {
                                 Job job = JobMaker.MakeJob(JobDefOf.Goto, dest);
                                 job.locomotionUrgency = LocomotionUrgency.Jog;
                                 pawn3.jobs.TryTakeOrderedJob(job, JobTag.Misc);
                             }
                         }
-                    }), pawn2, dest));
+                    }), movers[0], dest));
                 }
             }
             catch (Exception e)
