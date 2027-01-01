@@ -1,8 +1,6 @@
-using System.Text;
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using HarmonyLib;
 using RimWorld;
 using Verse;
 using Verse.AI;
@@ -505,142 +503,11 @@ namespace AsAboveSoBelow
             comps.Add(c);
         }
 
-        /// <summary>Rounds of winner-verification before the planner ships its current
-        /// best. Each dirty round verifies at least one fresh term, so the loop is bounded
-        /// by construction; this cap is a belt. Six rounds ≈ three candidates fully
-        /// verified, beyond which the field is lying so uniformly that another probe will
-        /// not change the story.</summary>
-        private const int MaxVerifyRounds = 6;
-
-        /// <summary>Correction threshold in cells. Re-ranking is free, so this only
-        /// suppresses churn from Touch-vs-OnCell off-by-ones, not real divergence.</summary>
-        private const float VerifyEpsilon = 0.5f;
-
-        /// <summary>§94.g: real anchor-to-anchor walk lengths, cached until regions change.
-        /// Keyed by the two anchors' thingIDs (order-normalized), complemented for the
-        /// forbid-aware partition - the partitions can disagree about which doors exist.</summary>
-        private sealed class WalkCache
-        {
-            public int version = -1;
-
-            public readonly Dictionary<long, float> dist = new Dictionary<long, float>();
-        }
-
-        private static readonly ConditionalWeakTable<Map, WalkCache> walkCache =
-            new ConditionalWeakTable<Map, WalkCache>();
-
-        /// <summary>
-        /// Real walk length between two same-island anchors, cached per region-rebuild
-        /// version (ABBandComponents.Version - the exact signal that moves walls).
-        ///
-        /// ⚠ PAWNLESS BY DESIGN: the cache is shared across every pawn, so it paths with
-        /// PassDoors - walls, the actual liars, are captured; per-pawn door nuance is not.
-        /// Per-pawn exactness lives in the winner-verification legs, which DO thread the
-        /// pawn. A NOT-FOUND probe (transient mid-rebuild state) falls back to the straight
-        /// line rather than poisoning the cache with an infinity.
-        /// </summary>
-        private static float WalkEdge(Map map, Building_Door a, Building_Door b,
-            bool forbidAware)
-        {
-            if (!walkCache.TryGetValue(map, out WalkCache c))
-            {
-                c = new WalkCache();
-                try
-                {
-                    walkCache.Add(map, c);
-                }
-                catch (ArgumentException)
-                {
-                    walkCache.TryGetValue(map, out c);
-                }
-            }
-            int v = ABBandComponents.Version;
-            if (c.version != v)
-            {
-                c.version = v;
-                c.dist.Clear();
-            }
-            long key = a.thingIDNumber < b.thingIDNumber
-                ? ((long)a.thingIDNumber << 32) | (uint)b.thingIDNumber
-                : ((long)b.thingIDNumber << 32) | (uint)a.thingIDNumber;
-            if (forbidAware)
-            {
-                key = ~key;
-            }
-            if (c.dist.TryGetValue(key, out float d))
-            {
-                return d;
-            }
-            float real = RealPathLen(map, null, a.Position, new LocalTargetInfo(b));
-            if (real < 0f)
-            {
-                real = (a.Position - b.Position).LengthHorizontal;
-            }
-            c.dist[key] = real;
-            return real;
-        }
-
-        /// <summary>
-        /// Length of the real path from <paramref name="start"/> to the target, in
-        /// straight-line-comparable cells (octile-summed over the nodes: cardinal 1,
-        /// diagonal √2 - PawnPath node COUNTS undercount diagonals against
-        /// LengthHorizontal). Returns -1 when no path was found.
-        ///
-        /// ⚠ TICK-SIDE ONLY. FindPathNow opens with ForceCompleteScheduledJobs(); calling
-        /// it from a draw callback is the documented ABTransitVisuals trap. Every caller
-        /// here is reached from StartPath segmentation or the tick-built route preview.
-        /// ⚠ PawnPath IS POOLED - measured and disposed inside one using, never held.
-        /// ⚠ Same-band by construction (island-scoped legs), so
-        /// Patch_PathFinder_ABRejectCrossBandSync waves every probe through; if a
-        /// cross-band pair ever slipped in it would come back NotFound, which degrades to
-        /// "keep the estimate" - safe.
-        /// </summary>
-        private static float RealPathLen(Map map, Pawn pawn, IntVec3 start,
-            LocalTargetInfo target)
-        {
-            if (map?.pathFinder == null || !start.IsValid || !target.IsValid)
-            {
-                return -1f;
-            }
-            try
-            {
-                using (PawnPath path = pawn != null && pawn.Spawned && pawn.Map == map
-                    ? map.pathFinder.FindPathNow(start, target, pawn, null,
-                        PathEndMode.Touch)
-                    : map.pathFinder.FindPathNow(start, target,
-                        TraverseParms.For(TraverseMode.PassDoors, Danger.Deadly), null,
-                        PathEndMode.Touch))
-                {
-                    if (path == null || !path.Found)
-                    {
-                        return -1f;
-                    }
-                    List<IntVec3> cells = path.NodesReversed;
-                    if (cells == null || cells.Count < 2)
-                    {
-                        return 0f;
-                    }
-                    float len = 0f;
-                    for (int i = 1; i < cells.Count; i++)
-                    {
-                        IntVec3 d = cells[i] - cells[i - 1];
-                        len += d.x != 0 && d.z != 0 ? 1.41421356f : 1f;
-                    }
-                    return len;
-                }
-            }
-            catch (Exception)
-            {
-                return -1f;
-            }
-        }
-
         /// <summary>Rank one pair orientation as the pawn's first hop: walk-in estimate to
-        /// the near end, cross, then the far end's settled cost-to-destination. Returns the
-        /// winner as NODE INDICES so the §94.g verification loop can name what it checked.</summary>
+        /// the near end, cross, then the far end's settled cost-to-destination.</summary>
         private static void RankHop(Dictionary<Building_Door, int> index, List<int> comps,
             int compFrom, float[] walkIn, float[] dist, int[] next, Building_Door candNear,
-            Building_Door candFar, ref float bestTotal, ref int bestNi, ref int bestFi)
+            Building_Door candFar, ref float bestTotal, ref int bestFi)
         {
             if (!index.TryGetValue(candNear, out int ni) || ni < 0
                 || !index.TryGetValue(candFar, out int fi) || fi < 0)
@@ -669,28 +536,15 @@ namespace AsAboveSoBelow
             if (total < bestTotal)
             {
                 bestTotal = total;
-                bestNi = ni;
                 bestFi = fi;
             }
-        }
-        private static LocalTargetInfo ProbeTarget(Map map, IntVec3 to, LocalTargetInfo destTarget)
-        {
-            Thing thing = (destTarget.HasThing ? destTarget.Thing : null);
-            if (thing != null && thing.Spawned && thing.Map == map && thing.OccupiedRect().Contains(to))
-            {
-                return destTarget;
-            }
-
-            return new LocalTargetInfo(to);
         }
 
         // Start from every destination island and walk the anchor graph backward.
         // A walk edge stays within a single island. A crossing's cost doesn't depend on map distance,
         // so the artificial spacing between floors never enters the distance.
-        private static bool TryPlanFirstHop(Map map, List<Pair> list, IntVec3 from, IntVec3 to, int compFrom, HashSet<int> destComps, bool forbidAware, Pawn pawn, bool exact, LocalTargetInfo destTarget, out Building_Door near, out Building_Door far)
+        private static bool TryPlanFirstHop(Map map, List<Pair> list, IntVec3 from, IntVec3 to, int compFrom, HashSet<int> destComps, bool forbidAware)
         {
-            near = null;
-            far = null;
             Dictionary<Building_Door, int> anchorIndices = new Dictionary<Building_Door, int>();
             List<Building_Door> anchors = new List<Building_Door>();
             List<int> islands = new List<int>();
@@ -710,45 +564,8 @@ namespace AsAboveSoBelow
                 return false;
             }
 
-            if (ABV2Debug.LogTransit)
-            {
-                StringBuilder stringBuilder = new StringBuilder();
-                foreach (int destComp in destComps)
-                {
-                    if (stringBuilder.Length > 0)
-                    {
-                        stringBuilder.Append(", ");
-                    }
-
-                    stringBuilder.Append("isl ").Append(destComp);
-                }
-
-                lastDestCompsText = "{" + stringBuilder?.ToString() + "}";
-                StringBuilder stringBuilder2 = new StringBuilder();
-                for (int j = 0; j < count; j++)
-                {
-                    if (stringBuilder2.Length > 0)
-                    {
-                        stringBuilder2.Append(", ");
-                    }
-
-                    stringBuilder2.Append(anchors[j].Position).Append("=isl ").Append(islands[j]);
-                }
-
-                lastAnchorCompsText = "{" + stringBuilder2?.ToString() + "}";
-            }
-            else
-            {
-                lastDestCompsText = null;
-                lastAnchorCompsText = null;
-            }
-
-            // Estimate both end legs first. Exact mode verifies the winner's legs
-            // with the pawn's real pathfinder, then reranks if the estimates change.
             float[] seedDistance = new float[count];
-            bool[] seedVerified = new bool[count];
             float[] walkInDistance = new float[count];
-            bool[] walkInVerified = new bool[count];
             for (int k = 0; k < count; k++)
             {
                 seedDistance[k] = (destComps.Contains(islands[k]) ? (anchors[k].Position - to).LengthHorizontal : float.MaxValue);
@@ -758,187 +575,104 @@ namespace AsAboveSoBelow
             float[] distance = new float[count];
             bool[] settled = new bool[count];
             int[] nextTowardSeed = new int[count];
-            int correctionRound = 0;
-            while (true)
+            for (int l = 0; l < count; l++)
             {
-                for (int l = 0; l < count; l++)
+                distance[l] = seedDistance[l];
+                nextTowardSeed[l] = -1;
+            }
+
+            for (int m = 0; m < count; m++)
+            {
+                int settledAnchor = -1;
+                float bestDistance = float.MaxValue;
+                for (int n = 0; n < count; n++)
                 {
-                    distance[l] = seedDistance[l];
-                    settled[l] = false;
-                    nextTowardSeed[l] = -1;
-                }
-
-                for (int m = 0; m < count; m++)
-                {
-                    int settledAnchor = -1;
-                    float bestDistance = float.MaxValue;
-                    for (int n = 0; n < count; n++)
+                    if (!settled[n] && distance[n] < bestDistance)
                     {
-                        if (!settled[n] && distance[n] < bestDistance)
-                        {
-                            bestDistance = distance[n];
-                            settledAnchor = n;
-                        }
-                    }
-
-                    if (settledAnchor < 0)
-                    {
-                        break;
-                    }
-
-                    settled[settledAnchor] = true;
-                    for (int walkNeighbor = 0; walkNeighbor < count; walkNeighbor++)
-                    {
-                        if (!settled[walkNeighbor] && islands[walkNeighbor] == islands[settledAnchor])
-                        {
-                            float walkCost = (exact ? WalkEdge(map, anchors[settledAnchor], anchors[walkNeighbor], forbidAware) : (anchors[walkNeighbor].Position - anchors[settledAnchor].Position).LengthHorizontal);
-                            float walkDistance = distance[settledAnchor] + walkCost;
-                            if (walkDistance < distance[walkNeighbor])
-                            {
-                                distance[walkNeighbor] = walkDistance;
-                                nextTowardSeed[walkNeighbor] = settledAnchor;
-                            }
-                        }
-                    }
-
-                    for (int pairIndex = 0; pairIndex < list.Count; pairIndex++)
-                    {
-                        Pair pair2 = list[pairIndex];
-                        Building_Door crossingNeighbor;
-                        if (pair2.a == anchors[settledAnchor])
-                        {
-                            crossingNeighbor = pair2.b;
-                        }
-                        else
-                        {
-                            crossingNeighbor = ((pair2.b == anchors[settledAnchor]) ? pair2.a : null);
-                        }
-
-                        if (crossingNeighbor != null && anchorIndices.TryGetValue(crossingNeighbor, out var value) && value >= 0 && !settled[value])
-                        {
-                            float crossingDistance = distance[settledAnchor]
-                                + CrossingCost(crossingNeighbor, ridesOn: CrossesNext(settledAnchor, nextTowardSeed, islands));
-                            if (crossingDistance < distance[value])
-                            {
-                                distance[value] = crossingDistance;
-                                nextTowardSeed[value] = settledAnchor;
-                            }
-                        }
+                        bestDistance = distance[n];
+                        settledAnchor = n;
                     }
                 }
 
-                float bestTotal = float.MaxValue;
-                int bestNi = -1;
-                int bestFi = -1;
-                for (int candidatePairIndex = 0; candidatePairIndex < list.Count; candidatePairIndex++)
-                {
-                    Pair pair3 = list[candidatePairIndex];
-                    if (pair3.a != null && pair3.b != null && pair3.a.Spawned && pair3.b.Spawned)
-                    {
-                        RankHop(anchorIndices, islands, compFrom, walkInDistance, distance, nextTowardSeed, pair3.a, pair3.b, ref bestTotal, ref bestNi, ref bestFi);
-                        RankHop(anchorIndices, islands, compFrom, walkInDistance, distance, nextTowardSeed, pair3.b, pair3.a, ref bestTotal, ref bestNi, ref bestFi);
-                    }
-                }
-
-                if (bestNi < 0)
-                {
-                    return false;
-                }
-
-                near = anchors[bestNi];
-                far = anchors[bestFi];
-                lastPlanTotal = bestTotal;
-                // Follow the winning chain to the destination-side seed to expose
-                // both the approach anchor and the distance before its last leg.
-                int seedIndex = bestFi;
-                for (int hop = 0; hop < count; hop++)
-                {
-                    if (nextTowardSeed[seedIndex] < 0)
-                    {
-                        break;
-                    }
-
-                    seedIndex = nextTowardSeed[seedIndex];
-                }
-
-                lastPlanSeedCell = anchors[seedIndex].Position;
-                lastPlanSeedLeg = seedDistance[seedIndex];
-                if (!exact)
-                {
-                    return true;
-                }
-
-                bool winnerVerified = true;
-                if (!walkInVerified[bestNi])
-                {
-                    walkInVerified[bestNi] = true;
-                    float actualWalkIn = RealPathLen(map, pawn, from, new LocalTargetInfo(anchors[bestNi]));
-                    if (actualWalkIn < 0f)
-                    {
-                        if (ABV2Debug.LogTransit)
-                        {
-                            ABV2Debug.Transit("PLAN: walk-in to " + anchors[bestNi].ThingID + " " + anchors[bestNi].Position.ToString() + " NOT FOUND for " + pawn?.LabelShort + "; candidate excluded");
-                        }
-
-                        walkInDistance[bestNi] = float.MaxValue;
-                        winnerVerified = false;
-                    }
-                    else if (Math.Abs(actualWalkIn - walkInDistance[bestNi]) > 0.5f)
-                    {
-                        if (ABV2Debug.LogTransit)
-                        {
-                            ABV2Debug.Transit("PLAN: walk-in to " + anchors[bestNi].ThingID + " " + anchors[bestNi].Position.ToString() + " corrected " + walkInDistance[bestNi].ToString("0.0") + " -> " + actualWalkIn.ToString("0.0"));
-                        }
-
-                        walkInDistance[bestNi] = actualWalkIn;
-                        winnerVerified = false;
-                    }
-                }
-
-                if (destComps.Contains(islands[bestFi]) && !seedVerified[bestFi])
-                {
-                    seedVerified[bestFi] = true;
-                    float actualSeedDistance = RealPathLen(map, pawn, anchors[bestFi].Position, ProbeTarget(map, to, destTarget));
-                    if (actualSeedDistance < 0f)
-                    {
-                        if (ABV2Debug.LogTransit)
-                        {
-                            ABV2Debug.Transit("PLAN: seed leg from " + anchors[bestFi].ThingID + " " + anchors[bestFi].Position.ToString() + " NOT FOUND for " + pawn?.LabelShort + "; candidate excluded");
-                        }
-
-                        seedDistance[bestFi] = float.MaxValue;
-                        winnerVerified = false;
-                    }
-                    else if (Math.Abs(actualSeedDistance - seedDistance[bestFi]) > 0.5f)
-                    {
-                        if (ABV2Debug.LogTransit)
-                        {
-                            ABV2Debug.Transit("PLAN: seed leg from " + anchors[bestFi].ThingID + " " + anchors[bestFi].Position.ToString() + " corrected " + seedDistance[bestFi].ToString("0.0") + " -> " + actualSeedDistance.ToString("0.0"));
-                        }
-
-                        seedDistance[bestFi] = actualSeedDistance;
-                        winnerVerified = false;
-                    }
-                }
-
-                if (winnerVerified)
-                {
-                    return true;
-                }
-
-                if (correctionRound >= 6)
+                if (settledAnchor < 0)
                 {
                     break;
                 }
 
-                correctionRound++;
+                settled[settledAnchor] = true;
+                for (int walkNeighbor = 0; walkNeighbor < count; walkNeighbor++)
+                {
+                    if (!settled[walkNeighbor] && islands[walkNeighbor] == islands[settledAnchor])
+                    {
+                        float walkCost = (anchors[walkNeighbor].Position - anchors[settledAnchor].Position).LengthHorizontal;
+                        float walkDistance = distance[settledAnchor] + walkCost;
+                        if (walkDistance < distance[walkNeighbor])
+                        {
+                            distance[walkNeighbor] = walkDistance;
+                            nextTowardSeed[walkNeighbor] = settledAnchor;
+                        }
+                    }
+                }
+
+                for (int pairIndex = 0; pairIndex < list.Count; pairIndex++)
+                {
+                    Pair pair2 = list[pairIndex];
+                    Building_Door crossingNeighbor;
+                    if (pair2.a == anchors[settledAnchor])
+                    {
+                        crossingNeighbor = pair2.b;
+                    }
+                    else
+                    {
+                        crossingNeighbor = ((pair2.b == anchors[settledAnchor]) ? pair2.a : null);
+                    }
+
+                    if (crossingNeighbor != null && anchorIndices.TryGetValue(crossingNeighbor, out var value) && value >= 0 && !settled[value])
+                    {
+                        float crossingDistance = distance[settledAnchor]
+                            + CrossingCost(crossingNeighbor, ridesOn: CrossesNext(settledAnchor, nextTowardSeed, islands));
+                        if (crossingDistance < distance[value])
+                        {
+                            distance[value] = crossingDistance;
+                            nextTowardSeed[value] = settledAnchor;
+                        }
+                    }
+                }
             }
 
-            if (ABV2Debug.LogTransit)
+            float bestTotal = float.MaxValue;
+            int bestFi = -1;
+            for (int candidatePairIndex = 0; candidatePairIndex < list.Count; candidatePairIndex++)
             {
-                ABV2Debug.Transit("PLAN: verify budget exhausted after " + 6 + " rounds; shipping current best");
+                Pair pair3 = list[candidatePairIndex];
+                if (pair3.a != null && pair3.b != null && pair3.a.Spawned && pair3.b.Spawned)
+                {
+                    RankHop(anchorIndices, islands, compFrom, walkInDistance, distance, nextTowardSeed, pair3.a, pair3.b, ref bestTotal, ref bestFi);
+                    RankHop(anchorIndices, islands, compFrom, walkInDistance, distance, nextTowardSeed, pair3.b, pair3.a, ref bestTotal, ref bestFi);
+                }
             }
 
+            if (bestFi < 0)
+            {
+                return false;
+            }
+
+            lastPlanTotal = bestTotal;
+            // Follow the winning chain to the destination-side seed to expose
+            // both the approach anchor and the distance before its last leg.
+            int seedIndex = bestFi;
+            for (int hop = 0; hop < count; hop++)
+            {
+                if (nextTowardSeed[seedIndex] < 0)
+                {
+                    break;
+                }
+
+                seedIndex = nextTowardSeed[seedIndex];
+            }
+
+            lastPlanSeedCell = anchors[seedIndex].Position;
+            lastPlanSeedLeg = seedDistance[seedIndex];
             return true;
         }
 
@@ -1043,7 +777,7 @@ namespace AsAboveSoBelow
             }
 
             lastPlanTotal = float.MaxValue;
-            if (!TryPlanFirstHop(map, value, from, to, num, hashSet, forbidAware, pawn, exact: false, default, out var _, out var _))
+            if (!TryPlanFirstHop(map, value, from, to, num, hashSet, forbidAware))
             {
                 return false;
             }
@@ -1055,10 +789,6 @@ namespace AsAboveSoBelow
         private static float lastPlanSeedLeg;
 
         private static IntVec3 lastPlanSeedCell;
-
-        private static string lastAnchorCompsText;
-
-        private static string lastDestCompsText;
 
         private static float lastPlanTotal = float.MaxValue;
 
@@ -1149,13 +879,13 @@ namespace AsAboveSoBelow
             catch (Exception ex)
             {
                 rearmFailures++;
-                if (rearmFailures >= 3)
+                if (rearmFailures >= MaxConsecutiveRearmFailures)
                 {
                     ABGuard.Disable(ABGuard.Transit, ex, "V2 wormhole re-arm");
                     return;
                 }
 
-                Log.WarningOnce("[As above, So below] V2 wormhole re-arm threw (attempt " + rearmFailures + "/" + 3 + "; will retry on the next region rebuild): " + ex, 11218506);
+                Log.WarningOnce("[As above, So below] V2 wormhole re-arm threw (attempt " + rearmFailures + "/" + MaxConsecutiveRearmFailures + "; will retry on the next region rebuild): " + ex, 11218506);
             }
         }
         private static int rearmFailures;

@@ -72,32 +72,6 @@ namespace AsAboveSoBelow
 
         public bool AnyLiveCounterpart => ABLinkLanding.HasLiveCounterpart(this, null);
 
-        /// <summary>The end a camera-jump or go-order should prefer: the one on the band the
-        /// player is looking at (they are looking at where they want to go), else the first
-        /// live one.</summary>
-        public Building_ABStairs2 BestCounterpartFor(int viewBand)
-        {
-            Building_ABStairs2 first = null;
-            for (int i = 0; i < counterparts.Count; i++)
-            {
-                Building_ABStairs2 cp = counterparts[i];
-                if (cp == null || !cp.Spawned)
-                {
-                    continue;
-                }
-                if (first == null)
-                {
-                    first = cp;
-                }
-                ABBandMap bands = ABBands.CompOf(cp.Map);
-                if (bands != null && bands.BandOf(cp.Position) == viewBand)
-                {
-                    return cp;
-                }
-            }
-            return first;
-        }
-
         internal void AddCounterpart(Building_ABStairs2 cp)
         {
             if (cp != null && cp != this && !counterparts.Contains(cp))
@@ -490,11 +464,7 @@ namespace AsAboveSoBelow
             base.ExposeData();
             Scribe_Collections.Look(ref counterparts, "AB2_counterparts", LookMode.Reference);
             if (Scribe.mode == LoadSaveMode.PostLoadInit)
-            {
-                // A link saved before the list existed has no node, and the loader leaves the list null.
-                counterparts ??= new List<Building_ABStairs2>();
                 counterparts.RemoveAll(c => c == null);
-            }
         }
 
         public override string GetInspectString()
