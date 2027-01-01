@@ -4926,7 +4926,19 @@ public sealed class StackedRender : Rwtf.Scenario
                 check = img =>
                 {
                     if (k == "plain") { plain = img; return; }
-                    if (k == "pawn") { undotted = img; return; }
+                    if (k == "pawn")
+                    {
+                        undotted = img;
+                        // A thing aboard a drawn vehicle is on another map: only its drawn position says where it is.
+                        Thing aboard = ThingMaker.MakeThing(ThingDefOf.Steel);
+                        aboard.Position = new IntVec3(cx, 0, path);
+                        bool open = ABBelowOverlays.ShownInView(aboard, out int lift);
+                        aboard.Position = new IntVec3(cx + 1, 0, path);
+                        bool covered = ABBelowOverlays.ShownInView(aboard, out _);
+                        Check("offfloor: marks of a thing aboard a vehicle follow its drawn position",
+                            aboard.Map != m && open && lift == b.Slot && !covered, new { open, lift, covered });
+                        return;
+                    }
                     if (k == "dot")
                     {
                         int At(int z) => StackedPixels.Diff(z == path ? plain : undotted, img, StackedPixels.ScreenRect(cx - 1, z - 1, cx + 2, z + 2), 8, out _, out _);

@@ -77,18 +77,26 @@ namespace AsAboveSoBelow
 
         /// <summary>Whether a thing's marks belong in the current view, and how many rows up
         /// they go. Decided by the cells the thing occupies: a walking pawn's drawn position
-        /// trails its cell, and can still be under the floor beside an opening.</summary>
+        /// trails its cell, and can still be under the floor beside an opening. A thing on
+        /// another map is aboard a vehicle drawn on this one, so there the drawn position is
+        /// all there is.</summary>
         public static bool ShownInView(Thing thing, out int lift)
         {
             lift = 0;
-            Map map = thing.Map;
+            Map map = Find.CurrentMap;
             ABBandMap bands = ABBands.CompOf(map);
             if (bands == null || !bands.Banded || !ABGuard.On(ABGuard.Rendering))
             {
                 return true;
             }
+            bool aboard = thing.Map != map;
+            IntVec3 cell = aboard ? thing.DrawPos.ToIntVec3() : thing.Position;
+            if (!cell.InBounds(map))
+            {
+                return true;
+            }
             int viewBand = ABBandView.CurrentBand(map);
-            int band = bands.BandOf(thing.Position);
+            int band = bands.BandOf(cell);
             if (band == viewBand)
             {
                 return true;
@@ -97,17 +105,17 @@ namespace AsAboveSoBelow
             {
                 return false;
             }
-            if (SeenFrom(map, bands, viewBand, thing.Position, out lift))
+            if (SeenFrom(map, bands, viewBand, cell, out lift))
             {
                 return true;
             }
-            if (thing.def.size == IntVec2.One)
+            if (aboard || thing.def.size == IntVec2.One)
             {
                 return false;
             }
-            foreach (IntVec3 cell in thing.OccupiedRect())
+            foreach (IntVec3 other in thing.OccupiedRect())
             {
-                if (SeenFrom(map, bands, viewBand, cell, out lift))
+                if (SeenFrom(map, bands, viewBand, other, out lift))
                 {
                     return true;
                 }
@@ -123,12 +131,6 @@ namespace AsAboveSoBelow
                 && ABBands.TryResolveVisibleBelow(map, bands, above, out IntVec3 seen, out lift)
                 && seen.x == cell.x && seen.z == cell.z;
         }
-
-        private static int liftFrame = -1;
-
-        private static int liftRows;
-
-        private static Vector2 liftOffset;
 
         /// <summary>What to add to a thing's vanilla UI position: nothing on the viewed floor,
         /// the lift through an opening, or a move off screen when it can't be seen.</summary>
@@ -146,16 +148,10 @@ namespace AsAboveSoBelow
             {
                 return Vector2.zero;
             }
-            // The map camera is orthographic, so a lift is the same screen distance everywhere.
-            if (liftFrame != Time.frameCount || liftRows != lift)
-            {
-                liftFrame = Time.frameCount;
-                liftRows = lift;
-                Camera cam = Find.Camera;
-                Vector3 delta = cam.WorldToScreenPoint(new Vector3(0f, 0f, lift)) - cam.WorldToScreenPoint(Vector3.zero);
-                liftOffset = new Vector2(delta.x, -delta.y) / Prefs.UIScale;
-            }
-            return liftOffset;
+            Camera cam = Find.Camera;
+            Vector3 at = thing.DrawPos;
+            Vector3 delta = cam.WorldToScreenPoint(new Vector3(at.x, at.y, at.z + lift)) - cam.WorldToScreenPoint(at);
+            return new Vector2(delta.x, -delta.y) / Prefs.UIScale;
         }
     }
 
