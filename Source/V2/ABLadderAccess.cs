@@ -13,8 +13,8 @@ namespace AsAboveSoBelow;
 /// The optional "animals can't use ladders" rule (issue #77). Off by default, and then nothing here is patched.
 ///
 /// Denied is the one rule. Region.Allows asks it for reachability, ABNativePortals for routes and crossings. It treats
-/// a ladder the way vanilla treats a fence, so it also covers a pawn leading animals, and every search vanilla makes
-/// on an animal's behalf (TraverseParms.fenceBlocked), such as a handler looking for a pen.
+/// a ladder the way vanilla treats a fence, so it also covers a pawn leading animals, and every search with
+/// TraverseParms.fenceBlocked set. Most of those are for animals, such as a handler looking for a pen.
 ///
 /// If the patch can't be installed, or another mod has removed it by the time a game starts, the whole rule is off.
 /// </summary>
