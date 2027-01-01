@@ -693,12 +693,12 @@ namespace AsAboveSoBelow
                         + stacked.x + "x" + stacked.z + " stack is left to Map Preview's size cap.");
                 }
                 ABLog.Dev("Map Preview transform CALLED: in=" + size.x + "x" + size.z
-                    + " bands=" + ABV2.BandCount + " -> " + stacked.x + "x" + stacked.z);
+                    + " -> " + stacked.x + "x" + stacked.z);
                 return stacked;
             }
             catch (Exception e)
             {
-                Log.ErrorOnce(ABLog.Tag + " Map Preview size transform threw: " + e, 762195893);
+                Log.ErrorOnce(ABLog.Tag + " Map Preview size transform threw: " + e, 762195885);
                 return size;
             }
         }
@@ -805,7 +805,7 @@ namespace AsAboveSoBelow
         /// returns immediately and nothing is ever queued.
         ///
         /// This is the SECOND consumer of the stacked size to be caught out by it; the first
-        /// was their main preview window, fixed by FixWindowAspect above. The fix is the
+        /// was their main preview window, fixed by FixWindowAspect below. The fix is the
         /// same shape: keep the stacked size for GENERATION, use the band's aspect for
         /// LAYOUT. Deliberately not solved by suppressing the inflation while the reroll
         /// window is open - that would make every thumbnail a picture of a map that will
@@ -1015,7 +1015,7 @@ namespace AsAboveSoBelow
             }
             catch (Exception e)
             {
-                Log.ErrorOnce(ABLog.Tag + " Map Preview size patch threw: " + e, 762195891);
+                Log.ErrorOnce(ABLog.Tag + " Map Preview size patch threw: " + e, 762195886);
             }
         }
     }
@@ -1043,7 +1043,7 @@ namespace AsAboveSoBelow
             }
             catch (Exception e)
             {
-                Log.ErrorOnce(ABLog.Tag + " Map Preview crop patch threw: " + e, 762195892);
+                Log.ErrorOnce(ABLog.Tag + " Map Preview crop patch threw: " + e, 762195887);
             }
         }
     }
@@ -1131,7 +1131,7 @@ namespace AsAboveSoBelow
             }
             catch (Exception e)
             {
-                Log.ErrorOnce(ABLog.Tag + " Map Preview reroll grid patch threw: " + e, 762195895);
+                Log.ErrorOnce(ABLog.Tag + " Map Preview reroll grid patch threw: " + e, 762195888);
             }
         }
     }

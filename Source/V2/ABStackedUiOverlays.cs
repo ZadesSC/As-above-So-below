@@ -65,6 +65,73 @@ namespace AsAboveSoBelow
         }
     }
 
+    /// <summary>The batched cell designations of the whole map go into one draw, over the curtain
+    /// outside the viewed floor. Other floors' icons are moved far off screen when the batch is
+    /// built, and the batch is rebuilt when the floor drawn changes (#191).</summary>
+    [HarmonyPatch(typeof(DesignationManager), "CalculateCellDesignationDrawMatricies")]
+    public static class Patch_DesignationManager_ABBatchViewedFloor
+    {
+        private static readonly Vector3 OffScreen = new Vector3(-10000f, AltitudeLayer.MetaOverlays.AltitudeFor(), -10000f);
+
+        private static void Prefix(Map ___map, DefMap<DesignationDef, bool> ___designationMatriciesDirty)
+        {
+            ABBandMap bands = ABBands.CompOf(___map);
+            if (bands == null || !bands.Banded)
+            {
+                return;
+            }
+            int row = Patch_CameraDriver_ABClipViewToBand.FirstRowDrawn(___map);
+            if (bands.designationRow != row)
+            {
+                bands.designationRow = row;
+                ___designationMatriciesDirty.SetAll(true);
+            }
+        }
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> code)
+        {
+            MethodInfo drawLoc = AccessTools.Method(typeof(Designation), nameof(Designation.DrawLoc));
+            MethodInfo ours = AccessTools.Method(typeof(Patch_DesignationManager_ABBatchViewedFloor), nameof(DrawLoc));
+            int found = 0;
+            foreach (CodeInstruction ins in code)
+            {
+                if (ins.Calls(drawLoc))
+                {
+                    ins.opcode = OpCodes.Call;
+                    ins.operand = ours;
+                    found++;
+                }
+                yield return ins;
+            }
+            if (found != 1)
+            {
+                Log.Warning(ABLog.Tag + " designation batch: found " + found + " DrawLoc call(s), expected 1; "
+                    + "other floors' designations may show outside the viewed floor.");
+            }
+        }
+
+        private static Vector3 DrawLoc(Designation designation)
+        {
+            return Patch_CameraDriver_ABClipViewToBand.OnOtherFloor(designation.designationManager.map, designation.target.Cell)
+                ? OffScreen : designation.DrawLoc();
+        }
+    }
+
+    /// <summary>Vanilla draws thing overlays for the whole map, over the curtain outside the
+    /// viewed floor. Things on other floors keep only the burning wick, which shows through
+    /// openings (#191).</summary>
+    [HarmonyPatch(typeof(OverlayDrawer), nameof(OverlayDrawer.DrawOverlay))]
+    public static class Patch_OverlayDrawer_ABViewedFloorOnly
+    {
+        private static void Prefix(Thing t, ref OverlayTypes overlayType)
+        {
+            if (Patch_CameraDriver_ABClipViewToBand.OnOtherFloor(t.MapHeld, t.PositionHeld))
+            {
+                overlayType &= OverlayTypes.BurningWick;
+            }
+        }
+    }
+
     /// <summary>Thing overlays (forbidden, needs power, power off, broken down, out of fuel and
     /// the rest). OverlayDrawer queues every one on the map into its own draw batch, with
     /// materials that change from frame to frame (pulsing ones are faded copies), so the
