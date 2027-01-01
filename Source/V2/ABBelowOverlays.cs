@@ -19,9 +19,9 @@ namespace AsAboveSoBelow
     /// Two halves:
     ///  - ThingOverlays only ITERATES things in view, so below things are never offered the
     ///    chance to draw. Extended here to also walk the translated rect.
-    ///  - GenMapUI.LabelDrawPosFor computes the screen position from the thing's REAL
-    ///    DrawPos, so even when asked to draw, a below thing's label lands hundreds of cells
-    ///    off screen. Localized against the CURRENT VIEW BAND.
+    ///  - GenMapUI.LabelDrawPosFor and the pawn dots compute the screen position from the
+    ///    thing's REAL DrawPos, a floor or more away from where it is seen. Shifted to the
+    ///    viewed floor, or off screen when the thing can't be seen from it.
     ///
     /// The localization is a pure function of view state - no ambient "am I drawing below"
     /// latch - so it behaves identically no matter who calls it.
@@ -72,6 +72,79 @@ namespace AsAboveSoBelow
             localized = new Vector3(world.x, world.y, world.z + drop);
             return true;
         }
+
+        private static readonly Vector2 OffScreen = new Vector2(-99999f, -99999f);
+
+        /// <summary>Whether a thing's marks belong in the current view, and how many rows up
+        /// they go. Decided by the cells the thing occupies: a walking pawn's drawn position
+        /// trails its cell, and can still be under the floor beside an opening.</summary>
+        public static bool ShownInView(Thing thing, out int lift)
+        {
+            lift = 0;
+            Map map = thing.Map;
+            ABBandMap bands = ABBands.CompOf(map);
+            if (bands == null || !bands.Banded || !ABGuard.On(ABGuard.Rendering))
+            {
+                return true;
+            }
+            int viewBand = ABBandView.CurrentBand(map);
+            int band = bands.BandOf(thing.Position);
+            if (band == viewBand)
+            {
+                return true;
+            }
+            if (band > viewBand)
+            {
+                return false;
+            }
+            if (SeenFrom(map, bands, viewBand, thing.Position, out lift))
+            {
+                return true;
+            }
+            if (thing.def.size == IntVec2.One)
+            {
+                return false;
+            }
+            foreach (IntVec3 cell in thing.OccupiedRect())
+            {
+                if (SeenFrom(map, bands, viewBand, cell, out lift))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool SeenFrom(Map map, ABBandMap bands, int viewBand, IntVec3 cell, out int lift)
+        {
+            lift = 0;
+            IntVec3 above = bands.Translate(cell, viewBand);
+            return above.InBounds(map) && !ABBands.CoveredAt(map, above)
+                && ABBands.TryResolveVisibleBelow(map, bands, above, out IntVec3 seen, out lift)
+                && seen.x == cell.x && seen.z == cell.z;
+        }
+
+        /// <summary>What to add to a thing's vanilla UI position: nothing on the viewed floor,
+        /// the lift through an opening, or a move off screen when it can't be seen.</summary>
+        internal static Vector2 ScreenOffset(Thing thing)
+        {
+            if (thing == null || !thing.Spawned)
+            {
+                return Vector2.zero;
+            }
+            if (!ShownInView(thing, out int lift))
+            {
+                return OffScreen;
+            }
+            if (lift == 0)
+            {
+                return Vector2.zero;
+            }
+            Camera cam = Find.Camera;
+            Vector3 at = thing.DrawPos;
+            Vector3 delta = cam.WorldToScreenPoint(new Vector3(at.x, at.y, at.z + lift)) - cam.WorldToScreenPoint(at);
+            return new Vector2(delta.x, -delta.y) / Prefs.UIScale;
+        }
     }
 
     /// <summary>
@@ -81,32 +154,20 @@ namespace AsAboveSoBelow
     [HarmonyPatch(typeof(GenMapUI), nameof(GenMapUI.LabelDrawPosFor), new Type[] { typeof(Thing), typeof(float) })]
     public static class Patch_GenMapUI_ABLabelPos
     {
-        private static bool Prefix(Thing thing, float worldOffsetZ, ref Vector2 __result)
+        private static void Postfix(Thing thing, ref Vector2 __result)
         {
-            try
-            {
-                if (thing == null || !thing.Spawned)
-                {
-                    return true;
-                }
-                if (!ABBelowOverlays.TryLocalizeToView(thing.Map, thing.DrawPos, out Vector3 local))
-                {
-                    return true;
-                }
-                local.z += worldOffsetZ;
-                Vector2 v = Find.Camera.WorldToScreenPoint(local) / Prefs.UIScale;
-                v.y = UI.screenHeight - v.y;
-                if (thing is Pawn pawn && !pawn.RaceProps.Humanlike)
-                {
-                    v.y -= 4f;
-                }
-                __result = v;
-                return false;
-            }
-            catch
-            {
-                return true;
-            }
+            __result += ABBelowOverlays.ScreenOffset(thing);
+        }
+    }
+
+    /// <summary>The same for pawn dots (the "Dots" highlight style), which vanilla projects
+    /// separately.</summary>
+    [HarmonyPatch(typeof(SilhouetteUtility), nameof(SilhouetteUtility.GetAdjustedScreenspaceRect))]
+    public static class Patch_SilhouetteUtility_ABDotPos
+    {
+        private static void Postfix(Thing thing, ref Rect __result)
+        {
+            __result.position += ABBelowOverlays.ScreenOffset(thing);
         }
     }
 

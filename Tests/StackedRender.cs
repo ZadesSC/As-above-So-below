@@ -99,6 +99,11 @@ using Verse.AI.Group;
 //             which vanilla's view rect grown by 3 cells reaches across the 2-row gutter: not drawn past +1's
 //             south edge at close zoom, nor (when the whole band fits on screen, e.g. width=110)
 //             through an opening over that row; shown when floor 0 is viewed.
+//   offfloor  Run alone with width 80. Marks of another floor in the empty area past the viewed floor's south
+//             and north edges: a forbidden X, a batched cell designation, a selection bracket and a question
+//             mark. None is drawn there; each shows when its own floor is viewed. With the whole floor on
+//             screen, a pawn below an opening has its dot and its name at the opening, also while it walks in
+//             and out from under the floor, and neither past the edge.
 //   glow      Campfires (day and night), sun lamps (day) and standing lamps (night) below an opening are as
 //             bright through it as directly.
 //   colour    Plain, drop shadow, depth dim (0.8 per floor) and a fog edge below an opening, against the direct
@@ -2741,7 +2746,7 @@ public sealed class StackedRender : Rwtf.Scenario
 
     static readonly HashSet<string> StandaloneSets = new HashSet<string>(StringComparer.Ordinal)
     {
-        "reference", "perf", "scope", "persist", "refusals", "atomic", "camera", "sunseam", "scenestorage", "shade-stop", "view-setup-stop"
+        "reference", "perf", "scope", "persist", "refusals", "atomic", "camera", "sunseam", "scenestorage", "shade-stop", "view-setup-stop", "offfloor"
     };
 
     static readonly HashSet<string> CombinedSets = new HashSet<string>(StringComparer.Ordinal)
@@ -2783,7 +2788,7 @@ public sealed class StackedRender : Rwtf.Scenario
         previousPauseOnLoad = Prefs.PauseOnLoad;
         Prefs.PauseOnLoad = false;
         // Seam fixtures choose their own sites.
-        if (selected.Count == 1 && (selected.Contains("uiseam") || selected.Contains("sunseam"))) Bands(); else FindSites();
+        if (selected.Count == 1 && (selected.Contains("uiseam") || selected.Contains("sunseam") || selected.Contains("offfloor"))) Bands(); else FindSites();
         var manifest = new Dictionary<string, string[]>();
         void AddGroup(string group, Action add)
         {
@@ -2840,6 +2845,7 @@ public sealed class StackedRender : Rwtf.Scenario
         AddGroup("brackets", AddBrackets);
         AddGroup("uimarks", AddUiMarks);
         AddGroup("uiseam", AddUiSeam);
+        AddGroup("offfloor", AddOffFloor);
         AddGroup("uilayers", AddUiLayers);
         AddGroup("water", AddWater);
         AddGroup("corners", AddCorners);
@@ -4756,6 +4762,158 @@ public sealed class StackedRender : Rwtf.Scenario
                     Check("bracket-" + w + ": drawn over the thing through the opening", near > 20 && ring <= near / 4, new { near, ring });
                 },
                 post = () => Find.Selector.ClearSelection(),
+            });
+        }
+    }
+
+    // offfloor: see the header.
+    void AddOffFloor()
+    {
+        CellRect ground = b.RectOfBand(s0), upper = b.RectOfBand(s0 + 1);
+        int cx = ground.CenterCell.x;
+        string[] kinds = { "forbidden", "designation", "selected", "question" };
+        int X(int i) => cx - 8 + 5 * i; // the last column, i = 4, stays empty
+        void Floor(CellRect area, Func<IntVec3, bool> open)
+        {
+            foreach (IntVec3 p in area)
+            {
+                m.roofGrid.SetRoof(p, null);
+                foreach (Thing t in p.GetThingList(m).ToList()) if (t.def.destroyable) t.Destroy(DestroyMode.Vanish);
+                m.terrainGrid.SetTerrain(p, open(p) ? ABDefOf.AB_OpenAir : TerrainDefOf.WoodPlankFloor);
+                m.fogGrid.Unfog(p);
+            }
+        }
+
+        // Marks five rows inside one floor, seen from the floor next to it and from their own.
+        foreach (string side in new[] { "south", "north" })
+        {
+            bool south = side == "south";
+            int row = south ? ground.maxZ - 5 : upper.minZ + 5;
+            int viewed = south ? s0 + 1 : s0, own = south ? s0 : s0 + 1;
+            var centre = new IntVec3(cx, 0, south ? upper.minZ + 2 : ground.maxZ - 2);
+            Thing forbidden = null, picked = null;
+            Pawn asker = null;
+            Designation mark = null;
+            StackedPixels.Image offOwn = null, offOther = null;
+            bool on = false;
+            foreach (string view in new[] { "own-off", "other-off", "own-on", "other-on", "own-again" })
+            {
+                string v = view;
+                bool other = v.StartsWith("other");
+                Add(new StackedStep
+                {
+                    name = "offfloor-" + side + "-" + v, band = other ? viewed : own, centre = centre, size = 22f, ui = true,
+                    settle = v.EndsWith("off") ? 40 : 200, // designations and pawns throw flecks
+                    pre = () =>
+                    {
+                        if (v == "own-off")
+                        {
+                            Floor(new CellRect(cx - 14, ground.maxZ - 13, 30, 14), _ => false);
+                            Floor(new CellRect(cx - 14, upper.minZ, 30, 14), _ => false);
+                            forbidden = Spawn(m, "Steel", new IntVec3(X(0), 0, row));
+                            picked = Spawn(m, "Steel", new IntVec3(X(2), 0, row));
+                            asker = Colonist(new IntVec3(X(3), 0, row), true);
+                            mark = new Designation(new IntVec3(X(1), 0, row), DesignationDefOf.Mine);
+                        }
+                        if (v != "own-on") return;
+                        on = true;
+                        forbidden.SetForbidden(true, false);
+                        m.designationManager.AddDesignation(mark);
+                        Find.Selector.Select(picked, false, false);
+                    },
+                    each = () => { if (on) m.overlayDrawer.DrawOverlay(asker, OverlayTypes.QuestionMark); },
+                    check = img =>
+                    {
+                        if (v == "own-off") { offOwn = img; return; }
+                        if (v == "other-off") { offOther = img; return; }
+                        for (int i = 0; i <= kinds.Length; i++)
+                        {
+                            string kind = i < kinds.Length ? kinds[i] : "empty";
+                            int changed = StackedPixels.Diff(other ? offOther : offOwn, img,
+                                StackedPixels.ScreenRect(X(i) - 0.5f, row - 0.5f, X(i) + 1.9f, row + 1.9f), 8, out int total, out _);
+                            c.Event("offfloor", new { side, view = v, kind, changed, total });
+                            bool shown = !other && i < kinds.Length;
+                            Check("offfloor-" + side + "-" + v + ": " + kind + (shown ? " shows on its own floor" : " is not drawn"),
+                                total > 0 && (shown ? changed > 20 : changed == 0), new { changed, total });
+                        }
+                    },
+                    post = () =>
+                    {
+                        if (v != "own-again") return;
+                        on = false;
+                        Find.Selector.ClearSelection();
+                        m.designationManager.RemoveDesignation(mark);
+                        forbidden.Destroy(); picked.Destroy(); asker.Destroy();
+                    },
+                });
+            }
+        }
+
+        // The whole floor on screen: the opening and the pawn's real place are both in view.
+        int path = ground.maxZ - 4;
+        var all = new IntVec3(cx, 0, upper.CenterCell.z);
+        HighlightStyleMode style = Prefs.HighlightStyleMode;
+        StackedPixels.Image plain = null;
+        Pawn walker = null;
+        int drawn = 0, hidden = 0, trailing = 0, wrong = 0;
+        string firstWrong = null;
+        int lastFrame = -1;
+        foreach (string step in new[] { "plain", "dot", "walk" })
+        {
+            string k = step;
+            Add(new StackedStep
+            {
+                name = "offfloor-" + k, band = s0 + 1, centre = all, size = 60f, ui = true, settle = k == "walk" ? 400 : 30,
+                pre = () =>
+                {
+                    if (k == "plain")
+                    {
+                        Floor(new CellRect(cx - 14, ground.maxZ - 13, 30, 14), _ => false);
+                        // Every other cell of the pawn's path is under an opening.
+                        Floor(new CellRect(cx - 14, upper.maxZ - 13, 30, 14), p => p.z == path + b.Slot && ((p.x - cx) & 1) == 0);
+                    }
+                    Prefs.HighlightStyleMode = k == "dot" ? HighlightStyleMode.Dots : HighlightStyleMode.Silhouettes;
+                    if (k == "dot") walker = Colonist(new IntVec3(cx, 0, path), true);
+                    if (k != "walk") return;
+                    walker.jobs.StartJob(JobMaker.MakeJob(JobDefOf.Goto, new IntVec3(cx + 12, 0, path)), JobCondition.InterruptForced);
+                    Find.TickManager.CurTimeSpeed = TimeSpeed.Normal;
+                },
+                each = () =>
+                {
+                    if (k != "walk" || lastFrame == Time.frameCount) return;
+                    lastFrame = Time.frameCount;
+                    Vector2 label = GenMapUI.LabelDrawPosFor(walker, -0.6f);
+                    Vector3 draw = walker.DrawPos;
+                    bool open = ((walker.Position.x - cx) & 1) == 0;
+                    Vector2 want = Find.Camera.WorldToScreenPoint(draw + new Vector3(0f, 0f, b.Slot - 0.6f)) / Prefs.UIScale;
+                    want.y = UI.screenHeight - want.y;
+                    bool ok = open ? (label - want).magnitude < 1f : !new Rect(0f, 0f, UI.screenWidth, UI.screenHeight).Contains(label);
+                    if (open) drawn++; else hidden++;
+                    if (open && draw.ToIntVec3() != walker.Position) trailing++;
+                    if (ok) return;
+                    wrong++;
+                    firstWrong = firstWrong ?? new { walker.Position, draw, label, want }.ToString();
+                },
+                check = img =>
+                {
+                    if (k == "plain") { plain = img; return; }
+                    if (k == "dot")
+                    {
+                        int At(int z) => StackedPixels.Diff(plain, img, StackedPixels.ScreenRect(cx - 1, z - 1, cx + 2, z + 2), 8, out _, out _);
+                        int below = At(path), opening = At(path + b.Slot);
+                        c.Event("offfloor-dot", new { below, opening });
+                        Check("offfloor: a pawn's dot and name show at the opening only", below == 0 && opening > 20, new { below, opening });
+                        return;
+                    }
+                    c.Event("offfloor-walk", new { drawn, hidden, trailing, wrong, firstWrong });
+                    Check("offfloor: a walking pawn's name stays at the opening it is seen through",
+                        trailing > 0 && hidden > 0 && wrong == 0, new { drawn, hidden, trailing, wrong, firstWrong });
+                },
+                post = () =>
+                {
+                    Prefs.HighlightStyleMode = style;
+                    if (k == "walk") walker.Destroy();
+                },
             });
         }
     }

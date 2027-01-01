@@ -424,6 +424,41 @@ namespace AsAboveSoBelow
             cachedFrame = -1;
         }
 
+        /// <summary>First row of the floor being drawn, or -1 when nothing is clipped (a map
+        /// without floors, a gravship capture or an export across several floors).</summary>
+        internal static int FirstRowDrawn
+        {
+            get
+            {
+                Refresh();
+                return cachedActive && !ProgressRendererCompat.PhysicalExportRows ? cachedLo : -1;
+            }
+        }
+
+        /// <summary>Whether this map row belongs to the floor being drawn.</summary>
+        internal static bool RowDrawn(int z)
+        {
+            Refresh();
+            return !cachedActive || (z >= cachedLo && z <= cachedHi) || ProgressRendererCompat.PhysicalExportRows;
+        }
+
+        private static void Refresh()
+        {
+            if (cachedFrame == Time.frameCount)
+            {
+                return;
+            }
+            cachedFrame = Time.frameCount;
+            cachedActive = false;
+            Map currentMap = Find.CurrentMap;
+            if (currentMap != null && !WorldComponent_GravshipController.GravshipRenderInProgess && ABBandView.TryRenderBandBounds(currentMap, out var minZ, out var maxZ))
+            {
+                cachedActive = true;
+                cachedLo = Mathf.RoundToInt(minZ);
+                cachedHi = Mathf.RoundToInt(maxZ) - 1;
+            }
+        }
+
         internal static void PinExport(CellRect band)
         {
             cachedFrame = Time.frameCount;
@@ -442,19 +477,7 @@ namespace AsAboveSoBelow
             }
             try
             {
-                if (cachedFrame != Time.frameCount)
-                {
-                    cachedFrame = Time.frameCount;
-                    cachedActive = false;
-                    Map currentMap = Find.CurrentMap;
-                    if (currentMap != null && !WorldComponent_GravshipController.GravshipRenderInProgess && ABBandView.TryRenderBandBounds(currentMap, out var minZ, out var maxZ))
-                    {
-                        cachedActive = true;
-                        cachedLo = Mathf.RoundToInt(minZ);
-                        cachedHi = Mathf.RoundToInt(maxZ) - 1;
-                    }
-                }
-
+                Refresh();
                 if (!cachedActive)
                 {
                     return;

@@ -26,6 +26,13 @@ public static class Patch_SelectionBrackets_ABBelow
 
     private static Vector3 liftDelta;
 
+    /// <summary>No brackets for a thing on another floor that can't be seen from this one: they
+    /// would be drawn at its real position, outside the viewed floor (#191).</summary>
+    private static bool Prefix(object obj)
+    {
+        return !(obj is Thing thing) || !(thing.SpawnedParentOrMe is Thing holder) || ABBelowOverlays.ShownInView(holder, out _);
+    }
+
     private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
     {
         MethodInfo calculateBrackets = AccessTools.Method(typeof(Patch_SelectionBrackets_ABBelow), "Calc");
@@ -132,10 +139,10 @@ public static class Patch_SelectionBrackets_ABBelow
         liftDelta = Vector3.zero;
         try
         {
-            if (ABBelowOverlays.TryLocalizeToView(Find.CurrentMap, worldPos, out var localizedPosition))
+            if (obj is Thing thing && thing.SpawnedParentOrMe is Thing holder && ABBelowOverlays.ShownInView(holder, out int lift) && lift != 0)
             {
-                liftDelta = localizedPosition - worldPos;
-                worldPos = localizedPosition;
+                liftDelta = new Vector3(0f, 0f, lift);
+                worldPos += liftDelta;
                 localized++;
             }
         }

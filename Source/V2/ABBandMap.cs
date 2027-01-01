@@ -257,6 +257,10 @@ namespace AsAboveSoBelow
         /// floor, which is what FinalizeInit enforces below.</summary>
         public int viewBand = -1;
 
+        /// <summary>Per designation def, the floor its icon batch was last built for. See
+        /// Patch_DesignationManager_ABBatchViewedFloor.</summary>
+        internal DefMap<DesignationDef, int> designationRows;
+
         /// <summary>Bands the player has actually opened (stairs built into them).
         /// The surface is always open. Unopened bands exist physically but are fogged
         /// and inert.</summary>
