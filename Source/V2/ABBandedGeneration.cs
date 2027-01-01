@@ -664,6 +664,18 @@ namespace AsAboveSoBelow
                 if (ABOrbitRules.IsSpaceTile(map.Tile))
                 {
                     CarveGutters(map, bands);
+                    // GenStep_FogSpace reveals from the ground floor's corners and stops at the gutters.
+                    for (int band = 0; band < bands.bandCount; band++)
+                    {
+                        if (band == bands.surfaceBand)
+                        {
+                            continue;
+                        }
+                        foreach (IntVec3 c in bands.RectOfBand(band))
+                        {
+                            map.fogGrid.Unfog(c);
+                        }
+                    }
                     ABAsteroidLayers.Generate(map, bands);
                     return;
                 }

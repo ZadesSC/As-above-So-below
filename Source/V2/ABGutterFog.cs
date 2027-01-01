@@ -6,7 +6,7 @@ namespace AsAboveSoBelow
 {
     /// <summary>
     /// Makes a floor's edge act like the map's edge for fog (#87). Vanilla's flood stops at cells
-    /// that are not fogged, so the gutters between floors are never fogged and a reveal cannot
+    /// that are not fogged, so maps are made with the gutters unfogged and a reveal cannot
     /// cross or run along them.
     /// </summary>
     [HarmonyPatch(typeof(FogGrid), "SetAllFogged")]
