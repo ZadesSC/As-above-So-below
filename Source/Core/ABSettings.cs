@@ -33,6 +33,9 @@ namespace AsAboveSoBelow
         /// <summary>Ask for the floors of each new map instead of using the game's default.</summary>
         public bool askFloors = true;
 
+        /// <summary>Animals can't use ladders. Read once at startup (ABLadderAccess.Install).</summary>
+        public bool blockAnimalLadders;
+
         // ---- camera ---------------------------------------------------------
         //
         // Nothing here any more, deliberately. `freeCameraPan` was a binary between two
@@ -221,6 +224,7 @@ namespace AsAboveSoBelow
             Scribe_Values.Look(ref migrated, "floorDefaultsMigrated", false);
             Scribe_Values.Look(ref allowMoreFloors, "allowMoreFloors", false);
             Scribe_Values.Look(ref askFloors, "askFloors", true);
+            Scribe_Values.Look(ref blockAnimalLadders, "blockAnimalLadders", false);
             if (Scribe.mode == LoadSaveMode.LoadingVars)
             {
                 if (!migrated && upperLevels == 0 && lowerLevels == 0)
@@ -560,8 +564,11 @@ namespace AsAboveSoBelow
         {
             bool playing = Current.ProgramState == ProgramState.Playing;
             // In a game, in line with the checkbox in the floor controls below.
+            float labelPct = playing ? (ABFloorChooser.CheckboxRight - Widgets.CheckboxSize) / list.ColumnWidth : 1f;
             list.CheckboxLabeled("AB_AskFloors".Translate(), ref askFloors, "AB_AskFloorsTip".Translate(),
-                labelPct: playing ? (ABFloorChooser.CheckboxRight - Widgets.CheckboxSize) / list.ColumnWidth : 1f);
+                labelPct: labelPct);
+            list.CheckboxLabeled("AB_BlockAnimalLadders".Translate(), ref blockAnimalLadders,
+                "AB_BlockAnimalLaddersTip".Translate(), labelPct: labelPct);
             if (!playing)
             {
                 bool before = allowMoreFloors;

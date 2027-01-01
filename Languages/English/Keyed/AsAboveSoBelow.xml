@@ -77,6 +77,8 @@
   <AB_FloorsPerformanceWarning>Extra floors can slow the game and use more memory.</AB_FloorsPerformanceWarning>
   <AB_AskFloors>Ask how many floors when entering a new map</AB_AskFloors>
   <AB_AskFloorsTip>Shows the floor controls each time you settle with a caravan or land a gravship on a new map. When off, new maps use this save's default floors. A gravship always gets enough floors above the surface to fit.</AB_AskFloorsTip>
+  <AB_BlockAnimalLadders>Animals can't use ladders (needs a restart)</AB_BlockAnimalLadders>
+  <AB_BlockAnimalLaddersTip>Stops all animals, tame or wild, from climbing ladders. They can still use stairs, elevators and vehicle ramps. Handlers leading animals avoid ladders too. An animal on a floor with only ladders can't leave it. Restart the game after changing this.</AB_BlockAnimalLaddersTip>
   <AB_GameFloorsNote>Default floors for new maps in this save. Existing maps don't change.</AB_GameFloorsNote>
   <AB_LevelsAbove>Above surface</AB_LevelsAbove>
   <AB_LevelsBelow>Below surface</AB_LevelsBelow>
