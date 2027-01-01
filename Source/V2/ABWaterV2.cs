@@ -319,7 +319,7 @@ namespace AsAboveSoBelow
     /// vanilla, whose widest river is 30 cells on a map at least 250 wide - about 12%. It is
     /// not enough once a mod widens them: Grand Rivers Reborn raises LargeRiver to 23 and
     /// Epic Rivers adds a 50-cell EpicRiver, and a 50-cell river on a 126-cell band is 40% of
-    /// the level, wide enough to reach the permanently-fogged gutter rows and drown most of
+    /// the level, wide enough to reach the gutter rows and drown most of
     /// the buildable surface.
     ///
     /// The centre fix and this one are the SAME slicing-rule row seen twice: an anchor was
