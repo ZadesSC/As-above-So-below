@@ -112,7 +112,7 @@ public static partial class ABStacked
                     ABStackedUiLayers.Hide();
                     job.Floors.Add(ABProgressExport.Capture(() =>
                     {
-                        foreach (var p in plan) ABStackedWaylith.DrawLive(p.section, p.whole, drawn);
+                        foreach (var p in plan) ABStackedWaylith.DrawLive(p.section, b, p.whole, drawn);
                         PassRect = ABStackedCull.CameraRect(b);
                         ABStackedCull.DrawThings(map, b);
                     }));

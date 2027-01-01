@@ -688,7 +688,7 @@ namespace AsAboveSoBelow
             }
             bool regenerate = ABStackedUiLayers.On;
             int nx = sections.GetLength(0), nz = sections.GetLength(1);
-            // Sections a row outside the area for their dynamic layers: sun shadows reach in.
+            // Sections a row outside the area for their shadows, which reach in.
             int z0 = Mathf.Max(0, view.minZ / Section.Size - 1), z1 = Mathf.Min(nz - 1, view.maxZ / Section.Size + 1);
             int x0 = Mathf.Max(0, view.minX / Section.Size - 1), x1 = Mathf.Min(nx - 1, view.maxX / Section.Size + 1);
             CellRect bandRect = bands.RectOfBand(band);
