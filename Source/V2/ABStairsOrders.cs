@@ -132,8 +132,10 @@ namespace AsAboveSoBelow
                     }
 
                     // Checked per floor: a shaft blocked partway still reaches the floors below the block. The
-                    // order may take any route, so reaching the clicked link itself doesn't matter.
-                    List<Pawn> movers = pawns.FindAll(p => p.Map == stairs.Map && p.CanReach(dest, PathEndMode.OnCell, Danger.Deadly));
+                    // order may take any route, so reaching the clicked link itself doesn't matter. A link's cell counts
+                    // as reachable even on impassable ground, because vanilla makes every door cell a region.
+                    List<Pawn> movers = pawns.FindAll(p => p.Map == stairs.Map && dest.WalkableBy(p.Map, p)
+                        && p.CanReach(dest, PathEndMode.OnCell, Danger.Deadly));
                     if (movers.Count == 0)
                     {
                         list.Add(new FloatMenuOption(text + " (" + "NoPath".Translate() + ")", null));
@@ -145,7 +147,7 @@ namespace AsAboveSoBelow
                         for (int k = 0; k < movers.Count; k++)
                         {
                             Pawn pawn3 = movers[k];
-                            if (pawn3 != null && pawn3.Spawned && pawn3.jobs != null)
+                            if (pawn3.Spawned && pawn3.jobs != null)
                             {
                                 Job job = JobMaker.MakeJob(JobDefOf.Goto, dest);
                                 job.locomotionUrgency = LocomotionUrgency.Jog;

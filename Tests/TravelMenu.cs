@@ -143,6 +143,9 @@ public sealed class TravelMenu : Rwtf.Scenario
         // A lone pawn's click on a floor it can't reach lands on its own floor, so click the car there.
         Offers("blocked shaft, pawn above", top - 1, new[] { top }, high);
         Offers("blocked shaft, one pawn on each side", ground, all.Where(b => b != blocked), low, high);
+        Place(high, At(blocked, -16, 5));
+        Offers("blocked shaft, one pawn below and one on the blocked floor", ground, all.Where(b => b < blocked), low, high);
+        Place(high, At(top - 1, -16, 5));
         Cost();
         if (c.Parameter("shot", "0") == "1")
             foreach (var x in Picture()) yield return x;
