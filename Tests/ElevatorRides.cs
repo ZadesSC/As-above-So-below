@@ -15,8 +15,9 @@ using Verse.AI;
 //
 //   aasb.elevator-rides  One shaft on seven floors. A ride holds the pawn 45 ticks to get on, 20 per floor and 45 to get
 //                        off, and the path search and the trip estimate price it the same. Who may ride, forbidding,
-//                        stairs or elevator, a chair three floors up, a roped animal, a blocked floor, a crowd both ways,
-//                        hauling, the animation setting, a car destroyed mid-ride, and a save halfway up.
+//                        stairs or elevator, both in one trip, a chair three floors up, a roped animal, a blocked floor,
+//                        a replan mid-ride, a pawn following a rider, a crowd both ways, hauling, the animation setting,
+//                        a car destroyed mid-ride, and a save halfway up.
 public sealed class ElevatorRidesFixture : Issue101Fixture
 {
     public override void Setup(Context c)
@@ -83,41 +84,50 @@ public sealed class ElevatorRides : Rwtf.Scenario
     private Pawn rider, hauler, cow, sheep, warg, prisoner, raider;
     private readonly List<Pawn> crowd = new List<Pawn>();
     private List<Building_ABStairs2> cars;
-    private IntVec3 lastGoal;
+    private IntVec3 lastGoal, from;
 
     // What the watched pawn did since its last order.
     private Pawn watched, follower;
-    private int began, carried, jobs;
+    private int began, holdStart, held, jobs, compared;
     private readonly List<int> floors = new List<int>();
+    // Ticks from the first hold to each landing.
+    private readonly List<int> landings = new List<int>();
     private readonly List<string> jumps = new List<string>();
     private readonly List<string> stuck = new List<string>();
     private bool together;
     private readonly List<string> pair = new List<string>();
-    // Side offset, scale and facing at the end of the last floor's clip.
-    private (float x, float scale, int facing)? lastPose;
+    // Offsets, scale and facing at the end of the last floor's clip, and +1 going up, -1 going down.
+    private (float x, float z, float scale, int facing, int up)? lastPose;
 
     private static void OnCarry(Pawn pawn)
     {
         if (active == null || pawn != active.watched) return;
-        if (active.began < 0) active.began = Find.TickManager.TicksGame;
+        active.holdStart = Find.TickManager.TicksGame;
+        if (active.began < 0) active.began = active.holdStart;
     }
 
     private static void AfterCarry(Pawn pawn)
     {
-        // A ride on to the next floor starts where the last floor's clip ended.
+        // A ride on to the next floor starts where the last floor's clip ended. The rider leaves a floor 0.3 cells past
+        // the middle of the car and comes onto the next one 0.3 cells short of it.
         if (active == null || pawn != active.watched || active.lastPose == null || !ABStairAnim.TryGetPose(pawn, out var pose)) return;
         var last = active.lastPose.Value;
-        if (Mathf.Abs(pose.offX - last.x) > 0.05f || Mathf.Abs(pose.sx - last.scale) > 0.01f || pose.facing != last.facing)
-            active.jumps.Add($"{pose.offX:F2}/{pose.sx:F2} after {last.x:F2}/{last.scale:F2}");
+        active.compared++;
+        if (Mathf.Abs(pose.offX - last.x) > 0.05f || Mathf.Abs(pose.offZ + 0.6f * last.up - last.z) > 0.01f
+            || Mathf.Abs(pose.sx - last.scale) > 0.01f || pose.facing != last.facing)
+            active.jumps.Add($"{pose.offX:F2},{pose.offZ:F2}/{pose.sx:F2} after {last.x:F2},{last.z:F2}/{last.scale:F2}");
         active.lastPose = null;
     }
 
     private static void OnLanding(Pawn p)
     {
         if (active == null || p != active.watched) return;
-        active.carried = Find.TickManager.TicksGame;
-        active.floors.Add(ABBands.BandOf(p.Map, p.Position));
-        active.lastPose = ABStairAnim.TryGetPose(p, out var pose) ? (pose.offX, pose.sx, pose.facing) : null;
+        int now = Find.TickManager.TicksGame, band = ABBands.BandOf(p.Map, p.Position);
+        active.held += now - active.holdStart;
+        active.landings.Add(now - active.began);
+        active.floors.Add(band);
+        active.lastPose = ABStairAnim.TryGetPose(p, out var pose)
+            ? (pose.offX, pose.offZ, pose.sx, pose.facing, band > ABBands.BandOf(p.Map, active.from) ? 1 : -1) : null;
         if (active.follower == null) return;
         active.together &= active.follower.Position == p.Position;
         active.pair.Add(p.Position + " " + active.follower.Position);
@@ -168,16 +178,26 @@ public sealed class ElevatorRides : Rwtf.Scenario
         p.Notify_Teleported();
     }
 
-    private bool Order(Pawn p, IntVec3 goal)
+    private void Watch(Pawn p)
     {
         watched = p;
+        from = p.Position;
         follower = null;
-        began = carried = -1;
-        jobs = 0;
+        began = -1;
+        held = jobs = compared = 0;
         lastPose = null;
         floors.Clear();
+        landings.Clear();
         jumps.Clear();
         stuck.Clear();
+    }
+
+    // When a ride of n floors should land on each of them.
+    private static IEnumerable<int> Schedule(int n) => Enumerable.Range(1, n).Select(i => 45 + 20 * i + (i == n ? 45 : 0));
+
+    private bool Order(Pawn p, IntVec3 goal)
+    {
+        Watch(p);
         lastGoal = goal;
         var job = JobMaker.MakeJob(JobDefOf.Goto, goal);
         if (p.drafter != null && p.IsColonist) return p.jobs.TryTakeOrderedJob(job);
@@ -286,6 +306,9 @@ public sealed class ElevatorRides : Rwtf.Scenario
         foreach (var x in OthersRide()) yield return x;
         foreach (var x in Roped()) yield return x;
         foreach (var x in BlockedFloor()) yield return x;
+        foreach (var x in Replanned()) yield return x;
+        foreach (var x in StairsThenElevator()) yield return x;
+        foreach (var x in Chase()) yield return x;
         foreach (var x in Crowd()) yield return x;
         foreach (var x in Haul()) yield return x;
         foreach (var x in NoAnimation()) yield return x;
@@ -401,6 +424,18 @@ public sealed class ElevatorRides : Rwtf.Scenario
         }
         c.Check("a chair three floors up costs one three-floor ride", Seat(cost + 0.01f) == chair.Position && Seat(cost - 0.01f) == null,
             new { cost, near = Seat(cost + 0.01f)?.ToString(), far = Seat(cost - 0.01f)?.ToString() });
+
+        // A second shaft still gets there when a middle floor of the near one is blocked.
+        var second = Shaft(Link("AB2_Elevator", At(ground, 6, 0)));
+        Water(ground + 2, true);
+        map.reachability.ClearCache();
+        float detour = 7f * 150 / 90 + (rider.Position - second[ground].Position).LengthHorizontal
+            + (chair.Position - second[ground + 3].Position).LengthHorizontal;
+        c.Check("a shaft blocked below the chair doesn't count, the way round by another shaft does", Seat(detour - 0.01f) == null
+            && Seat(detour + 0.01f) == chair.Position && rider.CanReach(chair, PathEndMode.OnCell, Danger.Deadly),
+            new { cost, detour, near = Seat(detour - 0.01f)?.ToString(), far = Seat(detour + 0.01f)?.ToString() });
+        Water(ground + 2, false);
+        second[0].Destroy();
         chair.Destroy();
         table.Destroy();
     }
@@ -413,10 +448,12 @@ public sealed class ElevatorRides : Rwtf.Scenario
             int n = Math.Abs(to - from), up = Math.Sign(to - from);
             Order(rider, At(to, -16, 5));
             foreach (var x in Until(() => rider.Position == lastGoal, 1200)) yield return x;
-            c.Check($"ride {from} to {to}: held {90 + 20 * n} ticks", carried - began == 90 + 20 * n, new { held = carried - began });
+            c.Check($"ride {from} to {to}: held {90 + 20 * n} ticks, landing on each floor in time", held == 90 + 20 * n
+                && landings.SequenceEqual(Schedule(n)), new { held, landings });
             c.Check($"ride {from} to {to}: seen on every floor in order, then arrives", rider.Position == lastGoal
                 && floors.SequenceEqual(Enumerable.Range(1, n).Select(i => from + up * i)), new { floors, at = rider.Position.ToString() });
-            c.Check($"ride {from} to {to}: one movement, no stuck report", jumps.Count == 0 && stuck.Count == 0, new { jumps, stuck });
+            c.Check($"ride {from} to {to}: one movement, no stuck report", compared == n - 1 && jumps.Count == 0 && stuck.Count == 0,
+                new { compared, jumps, stuck });
         }
     }
 
@@ -427,8 +464,8 @@ public sealed class ElevatorRides : Rwtf.Scenario
             Place(p, At(ground, -16, 5));
             Order(p, At(ground + 2, -16, 5));
             foreach (var x in Until(() => p.Position == lastGoal, 1500)) yield return x;
-            c.Check(name + " rides two floors", floors.SequenceEqual(new[] { ground + 1, ground + 2 }) && carried - began == 130,
-                new { floors, held = carried - began, at = p.Position.ToString(), job = p.CurJobDef?.defName });
+            c.Check(name + " rides two floors", floors.SequenceEqual(new[] { ground + 1, ground + 2 }) && landings.SequenceEqual(Schedule(2)),
+                new { floors, landings, at = p.Position.ToString(), job = p.CurJobDef?.defName });
             p.DeSpawn();
         }
     }
@@ -447,6 +484,14 @@ public sealed class ElevatorRides : Rwtf.Scenario
         follower = sheep;
         together = true;
         pair.Clear();
+        // Keep the animal on the far side of the car's entry cell until the first floor.
+        foreach (var x in Until(() => ABWormholePather.IsCrossing(rider), 900)) yield return x;
+        IntVec3 entry = rider.Position, behind = entry + new IntVec3(3, 0, 2);
+        sheep.Position = behind;
+        sheep.Notify_Teleported();
+        sheep.jobs.StartJob(JobMaker.MakeJob(JobDefOf.Wait, 80), JobCondition.InterruptForced);
+        c.Check("the animal is near the entry cell but not near the car's own position", behind.InHorDistOf(entry, 4f)
+            && !behind.InHorDistOf(cars[ground].Position, 4f) && sheep.roping.RopedByPawn == rider, new { entry = entry.ToString(), behind = behind.ToString() });
         foreach (var x in Until(() => sheep.roping.RopedToHitchingSpot == spot, 2500)) yield return x;
         c.Check("a roped animal and its handler ride three floors together", together && sheep.roping.RopedToHitchingSpot == spot
             && floors.SequenceEqual(new[] { ground + 1, ground + 2, ground + 3 }),
@@ -481,6 +526,63 @@ public sealed class ElevatorRides : Rwtf.Scenario
         Order(rider, goal);
         foreach (var x in Until(() => rider.Position == goal, 900)) yield return x;
         c.Check("after unblocking the rider gets there", rider.Position == goal);
+    }
+
+    // The cell the rider is about to step out on is blocked, so it takes another cell of the same car.
+    private IEnumerable Replanned()
+    {
+        Place(rider, At(0, -16, 5));
+        Order(rider, At(top, -16, 5));
+        foreach (var x in Until(() => floors.Count == 2, 900)) yield return x;
+        int band = ABBands.BandOf(map, rider.Position);
+        IntVec3 exit = bands.Translate(rider.Position, band + 1);
+        var terrain = exit.GetTerrain(map);
+        map.terrainGrid.SetTerrain(exit, c.Def<TerrainDef>("WaterDeep"));
+        map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+        Watch(rider);
+        foreach (var x in Until(() => rider.Position == lastGoal, 1200)) yield return x;
+        c.Check("a rider that replans mid-ride gets on again", rider.Position == lastGoal && band == 2 && jobs <= 1
+            && landings.SequenceEqual(Schedule(top - band)), new { band, jobs, landings, floors });
+        map.terrainGrid.SetTerrain(exit, terrain);
+        map.regionAndRoomUpdater.TryRebuildDirtyRegionsAndRooms();
+    }
+
+    private IEnumerable StairsThenElevator()
+    {
+        var stairs = Link("AB2_StairsUp", At(ground, -10, 0));
+        Water(ground, true);
+        Place(rider, At(ground, -13, 5));
+        IntVec3 goal = At(top, -16, 5);
+        var priced = Route(rider.Position, goal, rider);
+        ABMod.Settings.transitAnim = false;
+        float free = Route(rider.Position, goal, rider).cost;
+        ABMod.Settings.transitAnim = true;
+        Order(rider, goal);
+        foreach (var x in Until(() => rider.Position == goal, 1500)) yield return x;
+        int expected = 90 + 90 + 20 * (top - ground - 1);
+        c.Check("stairs and then an elevator hold the pawn as long as the path search says", rider.Position == goal
+            && priced.via.Contains("stairs") && priced.via.Contains("elevator") && held == expected && priced.cost - free == expected
+            && floors.SequenceEqual(Enumerable.Range(ground + 1, top - ground)), new { priced.via, price = priced.cost - free, held, expected, floors });
+        Water(ground, false);
+        stairs.Destroy();
+    }
+
+    private IEnumerable Chase()
+    {
+        var chaser = crowd[0];
+        Place(rider, At(0, -16, 5));
+        Place(chaser, At(0, -6, 5));
+        chaser.drafter.Drafted = true;
+        Order(rider, At(top, -16, 5));
+        foreach (var x in Until(() => floors.Count == 1, 900)) yield return x;
+        Watch(chaser);
+        var job = JobMaker.MakeJob(JobDefOf.FollowClose, rider);
+        job.followRadius = 3f;
+        chaser.jobs.StartJob(job, JobCondition.InterruptForced);
+        bool Reached() => ABBands.SameBand(map, chaser.Position, rider.Position) && chaser.Position.InHorDistOf(rider.Position, 3f);
+        foreach (var x in Until(() => rider.Position == lastGoal && Reached(), 2500)) yield return x;
+        c.Check("a pawn following a rider several floors up reaches it without a job loop", rider.Position == lastGoal && Reached()
+            && jobs <= 2 && stuck.Count == 0, new { jobs, stuck, floors, at = chaser.Position.ToString(), rider = rider.Position.ToString() });
     }
 
     private IEnumerable Crowd()
@@ -534,7 +636,7 @@ public sealed class ElevatorRides : Rwtf.Scenario
         Order(rider, At(top, -16, 5));
         foreach (var x in Until(() => rider.Position == lastGoal, 900)) yield return x;
         c.Check("with the animation off the ride has no hold but still visits every floor", rider.Position == lastGoal
-            && carried == began && floors.SequenceEqual(Enumerable.Range(1, top)), new { held = carried - began, floors });
+            && held == 0 && floors.SequenceEqual(Enumerable.Range(1, top)), new { held, floors });
         ABMod.Settings.transitAnim = true;
     }
 
@@ -558,13 +660,17 @@ public sealed class ElevatorRides : Rwtf.Scenario
 
     public override void AfterReload(Context ctx)
     {
-        active = null;
         var loaded = ctx.Subject<Pawn>("rider");
+        int band = ABBands.BandOf(ctx.Map, loaded.Position);
+        active = this;
+        Watch(loaded);
         ctx.Check("the reloaded rider still has its order and the shaft its links", loaded.CurJobDef == JobDefOf.Goto
             && loaded.CurJob.targetA.Cell == lastGoal && ABWormhole.PairCount(ctx.Map) == 6,
             new { job = loaded.CurJobDef?.defName, pairs = ABWormhole.PairCount(ctx.Map) });
         ctx.Wait(() => loaded.Position == lastGoal, 1200, 30, "saved ride never finished");
-        ctx.Check("the saved ride finishes", loaded.Position == lastGoal);
+        active = null;
+        ctx.Check("the saved ride finishes, getting on again where it was saved", loaded.Position == lastGoal && band == 2
+            && landings.SequenceEqual(Schedule(top - band)), new { band, landings, floors });
     }
 
     public override void Teardown(Context ctx)

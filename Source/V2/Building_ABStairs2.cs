@@ -129,7 +129,8 @@ namespace AsAboveSoBelow
 
         protected override bool AlwaysOpen => true;
 
-        // Links stay open. Skip vanilla's nearby-pawn scan in WillCloseSoon.
+        // Links stay open. This is what lets every pawn ride an elevator, as on stairs and ladders. It also skips
+        // vanilla's nearby-pawn scan in WillCloseSoon.
         public override bool FreePassage => Open;
 
         public override bool PawnCanOpen(Pawn p)

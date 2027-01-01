@@ -80,7 +80,7 @@ internal static class ABNativePortals
     {
         public readonly List<Link> Links = new();
         // BeforeMove looks a link up by the cell the pawn stands on, CanCarry by its two ends. Both used to walk
-        // the whole list, which an elevator shaft makes long (8 lanes between two floors for a 2x2 car).
+        // the whole list, which an elevator shaft makes long (4 lanes each way between two floors for a 2x2 car).
         public readonly Dictionary<IntVec3, List<Link>> ByEntry = new();
         public readonly Dictionary<(Building_Door, Building_Door), List<Link>> ByPair = new();
 
@@ -485,7 +485,7 @@ internal static class ABNativePortals
         bool animated = ABMod.Settings?.transitAnim == true;
         var links = new Dictionary<int, List<Edge>>();
         // Every link end is asked the same two permission questions for this pawn; an elevator car has
-        // 8 lanes to each floor next to it, so each end is asked once for the request.
+        // 4 lanes out to each floor next to it, so each end is asked once for the request.
         var passable = new Dictionary<Building_Door, bool>();
         if (banded)
         {

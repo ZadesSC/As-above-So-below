@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using HarmonyLib;
 using RimWorld;
 using Verse;
@@ -88,41 +89,36 @@ public static class Patch_ToilsIngest_ABCrossLevelChair
             return true;
         }
 
-        if (near is not Building_ABStairs2 { LinksAllLevels: true } car)
+        double walk = Math.Sqrt((near.Position - from).LengthHorizontalSquared);
+        double costToExit = walk + ABWormhole.CrossingCost(near);
+        if (costToExit > radius || costToExit >= best || !pawn.CanReach(near, PathEndMode.OnCell, Danger.Deadly))
         {
-            SearchFrom(pawn, map, from, near, far, 1, radius, ref best, ref bestChair);
             return true;
         }
 
-        // Only adjacent cars are paired. The pair stands for every floor the ride can go on to in that direction.
-        int start = ABBands.BandOf(map, near.Position);
-        int direction = Math.Sign(ABBands.BandOf(map, far.Position) - start);
-        foreach (Building_ABStairs2 stop in car.Counterparts)
+        if (near is not Building_ABStairs2 { LinksAllLevels: true } car)
         {
-            int floors = stop?.Spawned == true ? (ABBands.BandOf(map, stop.Position) - start) * direction : 0;
-            if (floors > 0)
-            {
-                SearchFrom(pawn, map, from, near, stop, floors, radius, ref best, ref bestChair);
-            }
+            SearchFrom(pawn, map, far, costToExit, radius, ref best, ref bestChair);
+            return true;
+        }
+
+        // Only adjacent cars are paired. Ride on from this pair until a floor the pawn can't get to.
+        int start = ABBands.BandOf(map, near.Position);
+        int direction = ABBands.BandOf(map, far.Position) - start;
+        for (int floors = 1; costToExit <= radius && costToExit < best && ABNativePortals.CanCarry(pawn, near, far); floors++)
+        {
+            SearchFrom(pawn, map, far, costToExit, radius, ref best, ref bestChair);
+            int band = start + direction * (floors + 1);
+            near = far;
+            far = car.Counterparts.FirstOrDefault(stop => ABBands.BandOf(map, stop.Position) == band);
+            costToExit = walk + ABWormhole.CrossingCost(car, floors + 1);
         }
 
         return true;
     }
 
-    private static void SearchFrom(Pawn pawn, Map map, IntVec3 from, Building_Door near, Building_Door far, int floors, double radius, ref double best, ref Thing bestChair)
+    private static void SearchFrom(Pawn pawn, Map map, Building_Door far, double costToExit, double radius, ref double best, ref Thing bestChair)
     {
-        double costToExit = Math.Sqrt((near.Position - from).LengthHorizontalSquared) + ABWormhole.CrossingCost(near, floors);
-        if (costToExit > radius || costToExit >= best)
-        {
-            return;
-        }
-
-        if (!pawn.CanReach(near, PathEndMode.OnCell, Danger.Deadly)
-            || (floors > 1 && !pawn.CanReach(far, PathEndMode.OnCell, Danger.Deadly)))
-        {
-            return;
-        }
-
         IntVec3 farRoot = far.Position;
         var request = ThingRequest.ForGroup(ThingRequestGroup.BuildingArtificial);
         var traverse = TraverseParms.For(pawn);
