@@ -31,7 +31,7 @@ namespace AsAboveSoBelow
     ///
     /// ⚠ THE RE-ENTRY LATCH IS NOT OPTIONAL. Setting the counterpart's flag runs this same
     /// postfix for the counterpart, which would set ours back, which would... The elevator
-    /// makes it worse: it links every level in a FULL MESH, so a three-car shaft is three
+    /// makes it worse: every car lists all the others, so a three-car shaft is three
     /// mutually-referencing ends and the bounce is not even a simple two-cycle. The latch is
     /// the whole defence; the value check below is only an optimisation on top of it.
     ///

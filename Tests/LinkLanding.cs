@@ -1283,13 +1283,13 @@ public sealed class LandingMatrix : LandingCase
                 members.Count == 3 && members.All(m => m.Counterparts.Count(cp => cp != null && cp.Spawned) == 2)
                 && members.Select(m => ABBands.BandOf(map, m.Position)).Distinct().Count() == 3,
                 new { members = members.Select(m => m.Position.ToString()) });
-            // The elevator rides on native routing: every pair of cars is stitched, so a three-stop shaft is three
-            // pairs, and every car names the two levels it reaches.
+            // Pawns cross between cars on adjacent floors only, so a three-stop shaft is two pairs. Every car still names
+            // the two levels it reaches.
             var stitched = new List<KeyValuePair<Building_Door, Building_Door>>();
             ABWormhole.CollectPairs(map, stitched);
             int shaftPairs = stitched.Count(p => members.Contains(p.Key as Building_ABStairs2) && members.Contains(p.Value as Building_ABStairs2));
-            c.Check("elevator: every pair of cars is stitched and crossable, and each car names the levels it reaches",
-                shaftPairs == 3
+            c.Check("elevator: cars on adjacent floors are stitched and crossable, and each car names the levels it reaches",
+                shaftPairs == 2
                 && stitched.Where(p => members.Contains(p.Key as Building_ABStairs2)).All(p => (bool)AccessTools.Method(AccessTools.TypeByName("AsAboveSoBelow.ABNativePortals"), "Crossable",
                     new[] { typeof(Building_Door), typeof(Building_Door) }).Invoke(null, new object[] { p.Key, p.Value }))
                 && members.All(m => m.GetInspectString().Contains("Connects to levels")),

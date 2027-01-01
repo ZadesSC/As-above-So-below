@@ -9,7 +9,6 @@ namespace AsAboveSoBelow;
 [HarmonyPatch(typeof(Toils_Ingest), "TryFindChairOrSpot")]
 public static class Patch_ToilsIngest_ABCrossLevelChair
 {
-    private const double FlightCost = 7;
     private static readonly List<KeyValuePair<Building_Door, Building_Door>> tmpPairs = new List<KeyValuePair<Building_Door, Building_Door>>();
     private static void Postfix(Pawn pawn, Thing ingestible, ref IntVec3 cell, ref bool __result)
     {
@@ -89,15 +88,39 @@ public static class Patch_ToilsIngest_ABCrossLevelChair
             return true;
         }
 
-        double costToExit = Math.Sqrt((near.Position - from).LengthHorizontalSquared) + FlightCost;
-        if (costToExit > radius || costToExit >= best)
+        if (near is not Building_ABStairs2 { LinksAllLevels: true } car)
         {
+            SearchFrom(pawn, map, from, near, far, 1, radius, ref best, ref bestChair);
             return true;
         }
 
-        if (!pawn.CanReach(near, PathEndMode.OnCell, Danger.Deadly))
+        // Only adjacent cars are paired. The pair stands for every floor the ride can go on to in that direction.
+        int start = ABBands.BandOf(map, near.Position);
+        int direction = Math.Sign(ABBands.BandOf(map, far.Position) - start);
+        foreach (Building_ABStairs2 stop in car.Counterparts)
         {
-            return true;
+            int floors = stop?.Spawned == true ? (ABBands.BandOf(map, stop.Position) - start) * direction : 0;
+            if (floors > 0)
+            {
+                SearchFrom(pawn, map, from, near, stop, floors, radius, ref best, ref bestChair);
+            }
+        }
+
+        return true;
+    }
+
+    private static void SearchFrom(Pawn pawn, Map map, IntVec3 from, Building_Door near, Building_Door far, int floors, double radius, ref double best, ref Thing bestChair)
+    {
+        double costToExit = Math.Sqrt((near.Position - from).LengthHorizontalSquared) + ABWormhole.CrossingCost(near, floors);
+        if (costToExit > radius || costToExit >= best)
+        {
+            return;
+        }
+
+        if (!pawn.CanReach(near, PathEndMode.OnCell, Danger.Deadly)
+            || (floors > 1 && !pawn.CanReach(far, PathEndMode.OnCell, Danger.Deadly)))
+        {
+            return;
         }
 
         IntVec3 farRoot = far.Position;
@@ -121,8 +144,6 @@ public static class Patch_ToilsIngest_ABCrossLevelChair
                 bestChair = chair;
             }
         }
-
-        return true;
     }
 
     private static bool ChairValidator(Pawn pawn, Thing t)

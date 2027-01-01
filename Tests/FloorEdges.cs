@@ -30,7 +30,7 @@ using Verse.AI.Group;
 //   aasb.floor-edges.dig-floors  Four floors. A raider sealed on the top floor digs through one wall on each floor, takes
 //                             two ladders down and leaves by the ground floor's gap, never going back up. Its dig
 //                             search agrees with FindPathNow on sampled cells. A raider on two floors joined only to
-//                             each other, and a visitor's pack animal beside an elevator it cannot ride, stay put
+//                             each other, and a visitor's pack animal beside an elevator whose next floor is blocked, stay put
 //                             without errors or job spam.
 //   aasb.floor-edges.rooms    Roofed edge rooms on opposite floors stay separate through construction, rebuild and
 //                             reload. An enclosed bedroom stays indoors. Live edge switches refresh thermal samples
@@ -1118,6 +1118,9 @@ public sealed class FloorEdgesDigFloorsScenario : FloorEdgesCase
             FloorEdgesFixture.Link(c, "AB2_LadderUp", At(i, PocketX(i)));
         FloorEdgesFixture.Link(c, "AB2_LadderUp", At(2, LoneX));
         FloorEdgesFixture.Link(c, "AB2_Elevator", ElevatorAt);
+        // The car on the next floor can't be stood on, so nothing rides out of the pocket.
+        foreach (var cell in ElevatorAt.GetEdifice(Map).OccupiedRect())
+            Map.terrainGrid.SetTerrain(cell + new IntVec3(0, 0, 64), c.Def<TerrainDef>("WaterDeep"));
         Map.roofCollapseBuffer.Clear();
     }
 
@@ -1232,8 +1235,8 @@ public sealed class FloorEdgesDigFloorsScenario : FloorEdgesCase
 
             var portals = AccessTools.TypeByName("AsAboveSoBelow.ABNativePortals");
             var car = ElevatorAt.GetEdifice(Map) as Building_ABStairs2;
-            var others = car?.Counterparts.Where(x => x != null && x.Spawned).ToList() ?? new List<Building_ABStairs2>();
-            c.Check("premise: the elevator links the pocket to other floors, but does not carry the visitor's pack animal",
+            var others = car?.Counterparts.Where(x => x != null && x.Spawned && ABBands.BandOf(Map, x.Position) == 1).ToList() ?? new List<Building_ABStairs2>();
+            c.Check("premise: the elevator links the pocket to the next floor, but its blocked car does not carry the visitor's pack animal",
                 others.Count > 0 && others.All(x => (bool)AccessTools.Method(portals, "Crossable", new[] { typeof(Building_Door), typeof(Building_Door) })
                         .Invoke(null, new object[] { car, x })
                     && !(bool)AccessTools.Method(portals, "CanCarry").Invoke(null, new object[] { packAnimal, car, x })),

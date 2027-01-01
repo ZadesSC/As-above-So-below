@@ -35,6 +35,9 @@ internal static class ABNativePortals
         public readonly int Delay;
         public readonly ABRegisteredPortals.Portal Registered;
 
+        /// <summary>One floor of an elevator ride.</summary>
+        public bool IsRide => Near is Building_ABStairs2 { LinksAllLevels: true };
+
         internal Link(Building_Door near, Building_Door far, IntVec3 entry, IntVec3 exit, int delay)
         {
             Near = near;
@@ -58,14 +61,17 @@ internal static class ABNativePortals
     internal readonly struct Edge
     {
         public readonly int Exit, Cost;
+        /// <summary>Getting on and off an elevator: added to the first floor of a ride only.</summary>
+        public readonly int BoardCost;
         // The sign records which registered edges use a savings comparison.
         internal readonly int PortalCode;
         internal bool RequiresSavings => PortalCode < 0;
 
-        internal Edge(int exit, int cost, int portalId = 0, bool requiresSavings = false)
+        internal Edge(int exit, int cost, int portalId = 0, bool requiresSavings = false, int boardCost = 0)
         {
             Exit = exit;
             Cost = cost;
+            BoardCost = boardCost;
             PortalCode = requiresSavings ? -portalId : portalId;
         }
     }
@@ -74,7 +80,7 @@ internal static class ABNativePortals
     {
         public readonly List<Link> Links = new();
         // BeforeMove looks a link up by the cell the pawn stands on, CanCarry by its two ends. Both used to walk
-        // the whole list, which an elevator shaft makes long (8 lanes per level pair for a 2x2 car).
+        // the whole list, which an elevator shaft makes long (8 lanes between two floors for a 2x2 car).
         public readonly Dictionary<IntVec3, List<Link>> ByEntry = new();
         public readonly Dictionary<(Building_Door, Building_Door), List<Link>> ByPair = new();
 
@@ -191,7 +197,7 @@ internal static class ABNativePortals
     private static Geometry GraphFor(Map map) => graphs.GetValue(map, BuildGraph);
 
     /// <summary>Every crossing on the map: one per direction for stairs and ladders, one per car cell per direction
-    /// for each pair of elevator cars. Read only.</summary>
+    /// for two elevator cars on adjacent floors. Read only.</summary>
     internal static List<Link> LinksFor(Map map) => GraphFor(map).Links;
 
     private static Geometry BuildGraph(Map map)
@@ -199,9 +205,9 @@ internal static class ABNativePortals
         var geometry = new Geometry();
         foreach (var pair in ABWormhole.PortalPairs(map))
         {
-            if (ElevatorCrossable(pair.Key, pair.Value, out int ride))
+            if (ElevatorCrossable(pair.Key, pair.Value))
             {
-                AddElevatorLanes(geometry, pair.Key, pair.Value, ride);
+                AddElevatorLanes(geometry, pair.Key, pair.Value);
                 continue;
             }
 
@@ -217,27 +223,27 @@ internal static class ABNativePortals
         return geometry;
     }
 
-    /// <summary>Whether native routing can cross between these two link ends: two cars of one elevator shaft, or two
+    /// <summary>Whether native routing can cross between these two link ends: two elevator cars on adjacent floors, or two
     /// directional ends with a portal delay and both mouths on a level, always on different levels. The ONE rule:
     /// ABWormhole only stitches regions for pairs that pass it, so region reachability never offers a trip the pather
     /// cannot make.</summary>
     // Without the pathfinder hooks nothing can cross, so nothing may be stitched: CanReach would offer every
     // cross-level job forever.
     internal static bool Crossable(Building_Door a, Building_Door b) =>
-        active && (Crossable(a, b, out _, out _, out _, out _) || ElevatorCrossable(a, b, out _));
+        active && (Crossable(a, b, out _, out _, out _, out _) || ElevatorCrossable(a, b));
 
-    /// <summary>Two cars of one elevator shaft on different levels. A car has no open side: every footprint cell
-    /// is a lane of its own, entered from any direction, and its counterpart is the cell at the same offset in the
-    /// other car. The ride costs the same both ways, so one delay serves both directions.</summary>
-    internal static bool ElevatorCrossable(Building_Door a, Building_Door b, out int ride)
+    /// <summary>Two cars of one elevator shaft on adjacent floors. A longer ride crosses every floor in between. A car
+    /// has no open side: every footprint cell is a lane of its own, entered from any direction, and its counterpart is
+    /// the cell at the same offset in the other car.</summary>
+    internal static bool ElevatorCrossable(Building_Door a, Building_Door b)
     {
-        ride = 0;
         if (a is not Building_ABStairs2 ca || b is not Building_ABStairs2 cb || !ca.LinksAllLevels || !cb.LinksAllLevels
             || !a.Spawned || !b.Spawned || a.Map != b.Map || !ABBands.Banded(a.Map))
             return false;
         Map map = a.Map;
         CellRect ra = a.OccupiedRect(), rb = b.OccupiedRect();
-        if (ra.Width != rb.Width || ra.Height != rb.Height || ABBands.SameBand(map, a.Position, b.Position))
+        if (ra.Width != rb.Width || ra.Height != rb.Height
+            || Math.Abs(ABBands.BandOf(map, a.Position) - ABBands.BandOf(map, b.Position)) != 1)
             return false;
         foreach (IntVec3 cell in ra)
             if (!cell.InBounds(map) || ABBands.InGutter(map, cell))
@@ -245,10 +251,10 @@ internal static class ABNativePortals
         foreach (IntVec3 cell in rb)
             if (!cell.InBounds(map) || ABBands.InGutter(map, cell))
                 return false;
-        return ABStairAnim.TryPortalDelay(a, b, out ride);
+        return true;
     }
 
-    private static void AddElevatorLanes(Geometry geometry, Building_Door a, Building_Door b, int ride)
+    private static void AddElevatorLanes(Geometry geometry, Building_Door a, Building_Door b)
     {
         CellRect ra = a.OccupiedRect(), rb = b.OccupiedRect();
         for (int dz = 0; dz < ra.Height; dz++)
@@ -257,8 +263,8 @@ internal static class ABNativePortals
             {
                 var ca = new IntVec3(ra.minX + dx, 0, ra.minZ + dz);
                 var cb = new IntVec3(rb.minX + dx, 0, rb.minZ + dz);
-                geometry.Add(new Link(a, b, ca, cb, ride));
-                geometry.Add(new Link(b, a, cb, ca, ride));
+                geometry.Add(new Link(a, b, ca, cb, ABStairAnim.ElevatorPerFloor));
+                geometry.Add(new Link(b, a, cb, ca, ABStairAnim.ElevatorPerFloor));
             }
         }
     }
@@ -267,7 +273,7 @@ internal static class ABNativePortals
     /// lane (a car with a crate on one cell still rides from the other three).</summary>
     internal static bool AnyMouthWalkable(Map map, Building_Door a, Building_Door b)
     {
-        if (ElevatorCrossable(a, b, out _))
+        if (ElevatorCrossable(a, b))
         {
             CellRect ra = a.OccupiedRect(), rb = b.OccupiedRect();
             for (int dz = 0; dz < ra.Height; dz++)
@@ -343,18 +349,19 @@ internal static class ABNativePortals
 
         if (map == null || pawn.Position != planned.Entry || !CanUseMouths(map, pawn, planned))
             return false;
-        if (ElevatorCrossable(planned.Near, planned.Far, out int ride))
-        {
-            if (ride != planned.Delay)
-                return false;
-        }
-        else if (!Crossable(planned.Near, planned.Far, out ABApproach near, out ABApproach far, out _, out _)
-            || near.mouth != planned.Entry || far.mouth != planned.Exit)
+        if (!ElevatorCrossable(planned.Near, planned.Far)
+            && (!Crossable(planned.Near, planned.Far, out ABApproach near, out ABApproach far, out _, out _)
+                || near.mouth != planned.Entry || far.mouth != planned.Exit))
             return false;
 
         return GraphFor(map).ByPair.TryGetValue((planned.Near, planned.Far), out List<Link> lanes)
             && lanes.Exists(link => link.Entry == planned.Entry && link.Exit == planned.Exit);
     }
+
+    /// <summary>Whether the path takes another floor of the same elevator ride after this one.</summary>
+    internal static bool RidesOn(Map map, Link ride, PawnPath path) =>
+        path.NodesLeftCount > 2 && GraphFor(map).ByEntry.TryGetValue(ride.Exit, out List<Link> next)
+        && next.Exists(link => link.Near == ride.Far && link.Exit == path.Peek(2));
 
     internal static void Replan(Pawn pawn, LocalTargetInfo destination, PathEndMode endMode)
     {
@@ -477,14 +484,15 @@ internal static class ABNativePortals
     {
         bool animated = ABMod.Settings?.transitAnim == true;
         var links = new Dictionary<int, List<Edge>>();
-        // Every link end is asked the same two permission questions for this pawn; an elevator shaft is up to
-        // 4 lanes x 42 level pairs, so each end is asked once for the request.
+        // Every link end is asked the same two permission questions for this pawn; an elevator car has
+        // 8 lanes to each floor next to it, so each end is asked once for the request.
         var passable = new Dictionary<Building_Door, bool>();
         if (banded)
         {
             foreach (Link link in GraphFor(map).Links)
                 if (CanUseMouths(map, pawn, link, passable))
-                    AddEdge(link.Entry, link.Exit, animated ? link.Delay : 0, 0);
+                    AddEdge(link.Entry, link.Exit, animated ? link.Delay : 0, 0,
+                        animated && link.IsRide ? 2 * ABStairAnim.ElevatorBoard : 0);
         }
         if (registered != null && pawn != null)
             foreach (var portal in registered.Values)
@@ -497,8 +505,9 @@ internal static class ABNativePortals
             }
         return links;
 
-        void AddEdge(IntVec3 entry, IntVec3 exit, int delay, int portalId)
-            => StoreEdge(map.cellIndices.CellToIndex(entry), new Edge(map.cellIndices.CellToIndex(exit), delay, portalId));
+        void AddEdge(IntVec3 entry, IntVec3 exit, int delay, int portalId, int boardCost = 0)
+            => StoreEdge(map.cellIndices.CellToIndex(entry),
+                new Edge(map.cellIndices.CellToIndex(exit), delay, portalId, boardCost: boardCost));
 
         void StoreEdge(int from, Edge edge)
         {

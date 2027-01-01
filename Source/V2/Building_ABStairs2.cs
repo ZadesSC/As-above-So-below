@@ -15,12 +15,14 @@ namespace AsAboveSoBelow
         /// ladders and stairs with stairs instead of everything collapsing to one type.</summary>
         public string counterpartDef;
 
-        /// <summary>The elevator: one shaft member on EVERY level of the column, all
-        /// pairwise linked, instead of a single far end. levelDelta is ignored when set.</summary>
+        /// <summary>The elevator: one car on every level of the column instead of a single far end. Each car is a
+        /// counterpart of all the others, but pawns cross only between cars on adjacent floors. levelDelta is ignored
+        /// when set.</summary>
         public bool linksAllLevels;
 
         /// <summary>Ticks a pawn is held at the mouth before crossing (native routing's portal delay). 0 uses this
-        /// mod's value for its own links, and the stairs value for another mod's directional link.</summary>
+        /// mod's value for its own links, and the stairs value for another mod's directional link. Ignored for an
+        /// elevator.</summary>
         public int portalDelayTicks;
 
         /// <summary>
@@ -60,7 +62,7 @@ namespace AsAboveSoBelow
     public class Building_ABStairs2 : Building_Door
     {
         /// <summary>Every far end this link connects to. Stairs and ladders have exactly
-        /// one; the elevator has one per other level of the column.</summary>
+        /// one; the elevator has one per other level of the column, which pawns reach floor by floor.</summary>
         private List<Building_ABStairs2> counterparts = new List<Building_ABStairs2>();
 
         public IReadOnlyList<Building_ABStairs2> Counterparts => counterparts;
@@ -127,8 +129,8 @@ namespace AsAboveSoBelow
 
         protected override bool AlwaysOpen => true;
 
-        // Directional connectors stay open. Skip vanilla's nearby-pawn scan in WillCloseSoon.
-        public override bool FreePassage => Open && ABLinkApproach.Directional(this);
+        // Links stay open. Skip vanilla's nearby-pawn scan in WillCloseSoon.
+        public override bool FreePassage => Open;
 
         public override bool PawnCanOpen(Pawn p)
         {
@@ -164,7 +166,8 @@ namespace AsAboveSoBelow
 
             if (respawningAfterLoad || (GravshipPlacementUtility.placingGravship && counterparts.Count > 0))
             {
-                // The second end to spawn restores the runtime link for a saved or packed pair.
+                // The second end to spawn restores the runtime link for a saved or packed pair. Link skips elevator cars
+                // that are not on adjacent floors.
                 for (int i = 0; i < counterparts.Count; i++)
                 {
                     if (counterparts[i] != null && counterparts[i].Spawned)
