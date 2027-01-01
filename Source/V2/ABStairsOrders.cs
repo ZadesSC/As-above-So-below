@@ -85,29 +85,12 @@ namespace AsAboveSoBelow
                     return list;
                 }
 
-                List<Pawn> movers = new List<Pawn>(pawns.Count);
-                for (int i = 0; i < pawns.Count; i++)
-                {
-                    Pawn pawn = pawns[i];
-                    if (pawn != null && pawn.Spawned && pawn.Map == stairs.Map && pawn.CanReach(stairs, PathEndMode.OnCell, Danger.Deadly))
-                    {
-                        movers.Add(pawn);
-                    }
-                }
-
-                Pawn pawn2 = ((movers.Count > 0) ? movers[0] : pawns[0]);
-                if (pawn2 == null || pawn2.Map != stairs.Map)
-                {
-                    return list;
-                }
-
                 ABBandMap aBBandMap = ABBands.CompOf(stairs.Map);
                 if (aBBandMap == null || !aBBandMap.Banded)
                 {
                     return list;
                 }
 
-                bool flag = movers.Count > 0;
                 int num = aBBandMap.BandOf(stairs.Position);
                 bool flag2 = stairs.Counterparts.Count > 1;
                 for (int j = 0; j < stairs.Counterparts.Count; j++)
@@ -139,12 +122,6 @@ namespace AsAboveSoBelow
                         text = "AB_GoToLevel".Translate(text, ABBands.LevelOf(stairs.Map, building_ABStairs.Position));
                     }
 
-                    if (!flag)
-                    {
-                        list.Add(new FloatMenuOption(text + " (" + "NoPath".Translate() + ")", null));
-                        continue;
-                    }
-
                     // Order the front tile so the pawn does not walk back onto the link
                     // after landing. An elevator order aims at the car and the rider arrives inside it (user's call, §85);
                     // a blocked front tile also uses the link itself.
@@ -152,6 +129,15 @@ namespace AsAboveSoBelow
                     if (!dest.IsValid)
                     {
                         dest = building_ABStairs.Position;
+                    }
+
+                    // Checked per floor: a shaft blocked partway still reaches the floors below the block. The
+                    // order may take any route, so reaching the clicked link itself doesn't matter.
+                    List<Pawn> movers = pawns.FindAll(p => p.Map == stairs.Map && p.CanReach(dest, PathEndMode.OnCell, Danger.Deadly));
+                    if (movers.Count == 0)
+                    {
+                        list.Add(new FloatMenuOption(text + " (" + "NoPath".Translate() + ")", null));
+                        continue;
                     }
 
                     list.Add(FloatMenuUtility.DecoratePrioritizedTask(new FloatMenuOption(text, () =>
@@ -166,7 +152,7 @@ namespace AsAboveSoBelow
                                 pawn3.jobs.TryTakeOrderedJob(job, JobTag.Misc);
                             }
                         }
-                    }), pawn2, dest));
+                    }), movers[0], dest));
                 }
             }
             catch (Exception e)
