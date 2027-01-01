@@ -549,19 +549,17 @@ namespace AsAboveSoBelow
         {
             try
             {
-                // The camera updates every frame, also while a save is read or written,
-                // when the band component may be only partly loaded.
+                // Vanilla's Update does not move the camera while it waits for a long event. A
+                // load replaces the map list on another thread then, so CurrentMap can throw.
                 if (Current.ProgramState != ProgramState.Playing
-                    || Scribe.mode != LoadSaveMode.Inactive
+                    || LongEventHandler.ShouldWaitForEvent
                     || !ABGuard.On(ABGuard.Camera))
                 {
                     return;
                 }
                 Map map = Find.CurrentMap;
-                // Loading a save from a running game disposes the old maps at once, then
-                // MemoryUtility.ClearAllMapsAndWorld nulls their fields (map.info among them,
-                // which Map.Size reads) on the loading thread before it drops them from the
-                // list. Until then the old map is still the current one.
+                // Loading a save disposes the old maps as soon as the load is queued, before
+                // the long event starts. Until then the old map is still the current one.
                 if (map == null || map.Disposed || !ABBandView.TryBandBounds(map, out float minZ, out float maxZ))
                 {
                     return;
