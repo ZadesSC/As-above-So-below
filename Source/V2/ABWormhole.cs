@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using HarmonyLib;
 using RimWorld;
 using Verse;
 using Verse.AI;
@@ -540,6 +539,7 @@ namespace AsAboveSoBelow
                 bestFi = fi;
             }
         }
+
         // Start from every destination island and walk the anchor graph backward.
         // A walk edge stays within a single island. A crossing's cost doesn't depend on map distance,
         // so the artificial spacing between floors never enters the distance.
@@ -578,7 +578,6 @@ namespace AsAboveSoBelow
             for (int l = 0; l < count; l++)
             {
                 distance[l] = seedDistance[l];
-                settled[l] = false;
                 nextTowardSeed[l] = -1;
             }
 
@@ -880,13 +879,13 @@ namespace AsAboveSoBelow
             catch (Exception ex)
             {
                 rearmFailures++;
-                if (rearmFailures >= 3)
+                if (rearmFailures >= MaxConsecutiveRearmFailures)
                 {
                     ABGuard.Disable(ABGuard.Transit, ex, "V2 wormhole re-arm");
                     return;
                 }
 
-                Log.WarningOnce("[As above, So below] V2 wormhole re-arm threw (attempt " + rearmFailures + "/" + 3 + "; will retry on the next region rebuild): " + ex, 11218506);
+                Log.WarningOnce("[As above, So below] V2 wormhole re-arm threw (attempt " + rearmFailures + "/" + MaxConsecutiveRearmFailures + "; will retry on the next region rebuild): " + ex, 11218506);
             }
         }
         private static int rearmFailures;
