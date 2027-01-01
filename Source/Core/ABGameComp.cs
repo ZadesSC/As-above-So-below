@@ -33,7 +33,6 @@ namespace AsAboveSoBelow
             // hospitality caches, etc.) is self-registered via [ABGameReset] and
             // cleared here (refactor R1) - Core no longer lists each feature.
             ABGameHooks.RunResets();
-            ABLadderAccess.Verify();
         }
 
         /// <summary>

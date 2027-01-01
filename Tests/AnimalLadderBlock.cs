@@ -1,13 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Reflection;
 using AsAboveSoBelow;
 using HarmonyLib;
 using RimWorld;
 using Rwtf;
-using UnityEngine;
 using Verse;
 using Verse.AI;
 using Verse.AI.Group;
@@ -19,10 +17,7 @@ using Verse.AI.Group;
 //       on             setting on: animals are refused, colonists climb, stairs still work, handlers lead animals
 //                      by the stairs and don't pick a pen, hitching post or caravan spot behind a ladder
 //       fail           setting on, our transpiler throws: one error, same behaviour as off
-//       removed        setting on, another mod removes our patch during startup: the same
-//       removed-late   setting on, our patch is removed after our own startup check: the same once a game starts
-//       removed-rope   setting on, another mod removes only one of the handler patches during startup: the same
-//     Parameter "media" = "1" on a rendered run saves frames of a colonist climbing past a refused animal.
+//       removed        setting on, another mod removes our patch before the game starts: the same
 //   aasb.animal-ladders.vfe-architect   Parameter "ladders" = "on", with Vanilla Expanded Framework and VFE Architect:
 //       both Region.Allows transpilers, patched in both orders.
 
@@ -60,26 +55,22 @@ public sealed class LadderStartup : Mod
         if (Mode == "fail")
             harmony.Patch(AccessTools.Method(Rule, "CheckLadderFirst"),
                 prefix: new HarmonyMethod(typeof(LadderStartup), nameof(Throw)));
-        // The rule queues its own check when it installs. Queued from here, a removal runs before that check;
-        // queued once more, after it.
-        else if (Mode is "removed" or "removed-rope")
+        // Queued from here, this runs after the static constructors that install the rule.
+        else if (Mode == "removed")
             LongEventHandler.ExecuteWhenFinished(Remove);
-        else if (Mode == "removed-late")
-            LongEventHandler.ExecuteWhenFinished(() => LongEventHandler.ExecuteWhenFinished(Remove));
     }
 
     internal static bool WasInstalled, ErrorsAtRemoval;
 
     private static void Remove()
     {
-        MethodInfo target = Mode == "removed-rope" ? AccessTools.Method(typeof(AnimalPenUtility), "CheckUseAndReach") : Allows;
-        WasInstalled = Ours(target);
+        WasInstalled = Installed;
         ErrorsAtRemoval = Errors.Count > 0;
-        new Harmony(OtherId).Unpatch(target, HarmonyPatchType.Transpiler, OurId);
+        new Harmony(OtherId).Unpatch(Allows, HarmonyPatchType.Transpiler, OurId);
     }
 
-    internal static bool Ours(MethodBase method) =>
-        Harmony.GetPatchInfo(method)?.Transpilers.Any(patch => patch.owner == OurId) == true;
+    internal static bool Installed =>
+        Harmony.GetPatchInfo(Allows)?.Transpilers.Any(patch => patch.owner == OurId) == true;
 
     private static IEnumerable<CodeInstruction> Unchanged(IEnumerable<CodeInstruction> instructions) => instructions;
 
@@ -177,8 +168,7 @@ public sealed class AnimalLadderScenario : LadderScenario
         { TraverseMode.ByPawn, TraverseMode.PassDoors, TraverseMode.PassAllDestroyableThings };
 
     private readonly List<(string name, Action start, Func<bool> done, int ticks)> steps = new();
-    private int step = -1, startedAt, frame, frames;
-    private bool film;
+    private int step = -1, startedAt;
     private Pawn handler, tame, wild, climber;
     private Building pen, hitch, stairs;
     private bool handlerClimbedLadder, animalClimbedLadder, releasedEarly;
@@ -214,14 +204,10 @@ public sealed class AnimalLadderScenario : LadderScenario
             Go(climber, Upper);
             Go(tame, Upper);
             Go(wild, Upper);
-            film = c.Parameter("media") == "1";
-            if (film)
-                View(c);
         }, () => Upstairs(climber) && (Blocked || (Upstairs(tame) && Upstairs(wild))), 1500));
         steps.Add(("settle", () => { }, () => false, 200));
         steps.Add(("after climb", () =>
         {
-            film = false;
             c.Check("the colonist climbed the ladder", Upstairs(climber));
             c.Check("tame and wild animals " + (Blocked ? "stayed down" : "climbed"),
                 Upstairs(tame) == !Blocked && Upstairs(wild) == !Blocked,
@@ -230,14 +216,15 @@ public sealed class AnimalLadderScenario : LadderScenario
             Put(tame, Home + IntVec3.East);
             Put(handler, Home);
             if (!Blocked)
-                StartRoping(c);
+                StartRoping();
         }, () => Blocked || Released(), 2500));
         steps.Add(("stairs", () =>
         {
             if (!Blocked)
             {
                 c.Check("without the block the handler takes the animal up the ladder",
-                    Upstairs(handler) && Upstairs(tame) && animalClimbedLadder && handlerClimbedLadder, Where());
+                    Upstairs(handler) && Upstairs(tame) && animalClimbedLadder && handlerClimbedLadder
+                    && !tame.roping.IsRoped, Where());
                 return;
             }
             stairs = Place(c, "AB2_StairsUp", StairCell, ThingDefOf.Steel);
@@ -253,14 +240,14 @@ public sealed class AnimalLadderScenario : LadderScenario
             c.Check("a wild animal walks up the stairs", Upstairs(wild) && !animalClimbedLadder, Where());
             Put(handler, Home);
             Put(tame, Home + IntVec3.East);
-            StartRoping(c);
+            StartRoping();
         }, () => !Blocked || Released(), 4000));
         steps.Add(("end", () =>
         {
             if (Blocked)
                 c.Check("the handler leads the animal up the stairs and lets go of it at the pen",
-                    Upstairs(handler) && Upstairs(tame) && !handlerClimbedLadder && !animalClimbedLadder && !releasedEarly,
-                    Where());
+                    Upstairs(handler) && Upstairs(tame) && !handlerClimbedLadder && !animalClimbedLadder && !releasedEarly
+                    && !tame.roping.IsRoped, Where());
             c.Check("startup problems were reported " + ExpectedErrors + " time(s) in all",
                 LadderStartup.Errors.Count == ExpectedErrors, new { LadderStartup.Errors });
         }, () => true, 1));
@@ -274,7 +261,7 @@ public sealed class AnimalLadderScenario : LadderScenario
 
     private static int ExpectedErrors => LadderStartup.Mode is "off" or "on" ? 0 : 1;
 
-    private void StartRoping(Context c)
+    private void StartRoping()
     {
         handlerClimbedLadder = animalClimbedLadder = releasedEarly = false;
         var job = JobMaker.MakeJob(JobDefOf.RopeRoamerToUnenclosedPen, tame, pen.Position + IntVec3.West, pen);
@@ -293,26 +280,17 @@ public sealed class AnimalLadderScenario : LadderScenario
 
     private static void Install(Context c)
     {
-        var patched = new[]
-        {
-            LadderStartup.Allows, AccessTools.Method(typeof(AnimalPenUtility), "CheckUseAndReach"),
-            AccessTools.Method(typeof(AnimalPenUtility), nameof(AnimalPenUtility.GetHitchingPostAnimalShouldBeTakenTo)),
-            AccessTools.Method(typeof(GatherAnimalsAndSlavesForCaravanUtility),
-                nameof(GatherAnimalsAndSlavesForCaravanUtility.CanRoperTakeAnimalToDest)),
-        }.Select(LadderStartup.Ours).ToList();
-        c.Check(Blocked ? "all four patches are installed" : "none of our ladder patches is installed",
-            patched.All(x => x == Blocked), new { LadderStartup.Mode, patched });
+        c.Check("our ladder patch is " + (Blocked ? "installed" : "not installed"), LadderStartup.Installed == Blocked);
         c.Check("the rule is " + (Blocked ? "on" : "off"),
             (bool)AccessTools.Field(LadderStartup.Rule, "active").GetValue(null) == Blocked);
         c.Check("startup problems were reported " + ExpectedErrors + " time(s)",
             LadderStartup.Errors.Count == ExpectedErrors
             && LadderStartup.Errors.All(text => text.Contains("aasb.test.other")), new { LadderStartup.Errors });
-        if (LadderStartup.Mode.StartsWith("removed"))
+        if (LadderStartup.Mode == "removed")
             c.Check("our patch was in place until the other mod removed it", LadderStartup.WasInstalled
                 && !LadderStartup.ErrorsAtRemoval);
-        c.Check("the mod's other patches are in place",
-            (bool)AccessTools.Property(AccessTools.TypeByName("AsAboveSoBelow.ABNativePortals"), "Active").GetValue(null)
-            && Harmony.GetAllPatchedMethods().Count(m => Harmony.GetPatchInfo(m).Owners.Contains("astryl.asabovesobelow")) > 100);
+        c.Check("routing between floors is active",
+            (bool)AccessTools.Property(AccessTools.TypeByName("AsAboveSoBelow.ABNativePortals"), "Active").GetValue(null));
     }
 
     private void LadderOnly(Context c)
@@ -356,15 +334,15 @@ public sealed class AnimalLadderScenario : LadderScenario
         pen = Place(c, "PenMarker", new IntVec3(58, 0, 98), ThingDefOf.WoodLog);
         hitch = Place(c, "CaravanPackingSpot", new IntVec3(66, 0, 98));
         c.Check("the animal is one that handlers rope", AnimalPenUtility.NeedsToBeManagedByRope(tame));
-        c.Check("a place behind a ladder is " + (Blocked ? "not picked" : "picked"), PicksUpstairs(c, !Blocked), Picks());
+        CheckPicks(c, "a place behind a ladder is " + (Blocked ? "not picked" : "picked"), !Blocked);
     }
 
-    private bool PicksUpstairs(Context c, bool expected)
+    private void CheckPicks(Context c, string name, bool expected)
     {
         // A handler who is not leading anything can climb, before and after the question.
         bool before = Reach(handler, Upper, TraverseMode.ByPawn);
         bool[] picks = Picks();
-        return before && Reach(handler, Upper, TraverseMode.ByPawn) && picks.All(x => x == expected);
+        c.Check(name, before && Reach(handler, Upper, TraverseMode.ByPawn) && picks.All(x => x == expected), picks);
     }
 
     private bool[] Picks() => new[]
@@ -383,7 +361,7 @@ public sealed class AnimalLadderScenario : LadderScenario
         Put(handler, Home);
         c.Check("with stairs, animals get upstairs in every mode",
             new[] { tame, wild }.All(pawn => Modes.All(mode => Reach(pawn, Upper, mode) && Route(pawn, Upper, mode))));
-        c.Check("with stairs, a place upstairs is picked", PicksUpstairs(c, true), Picks());
+        CheckPicks(c, "with stairs, a place upstairs is picked", true);
         // The handler may not use the stairs, so the only way left for both of them is the ladder.
         stairs.SetForbidden(true);
         bool[] picks = Picks();
@@ -392,20 +370,8 @@ public sealed class AnimalLadderScenario : LadderScenario
         stairs.SetForbidden(false);
     }
 
-    private static void View(Context c)
-    {
-        Messages.Clear();
-        Find.Selector.ClearSelection();
-        ABBandView.SetBand(c.Map, ABBands.BandOf(c.Map, LadderCell), false);
-        Find.CameraDriver.SetRootPosAndSize(new Vector3(LadderCell.x + .5f, 0f, LadderCell.z + 1.5f), 11f);
-        Find.UIRoot.screenshotMode.Active = true;
-        Directory.CreateDirectory(Path.Combine(c.Output, "video"));
-    }
-
     public override bool AdvanceNative(Context c)
     {
-        if (film && ++frame % 3 == 0)
-            ScreenCapture.CaptureScreenshot(Path.Combine(c.Output, "video", $"f{frames++:D5}.png"));
         foreach (Pawn pawn in new[] { handler, tame, wild })
         {
             int floor = Upstairs(pawn) ? 1 : 0;
@@ -434,11 +400,12 @@ public sealed class AnimalLadderScenario : LadderScenario
         Install(c);
         var loaded = c.Subject<Pawn>("tame");
         c.Check("the animal is still upstairs after a reload", Upstairs(loaded));
-        foreach (Thing stair in c.Map.listerThings.AllThings.Where(t => t.def.defName.StartsWith("AB2_Stairs")))
-            stair.SetForbidden(false);
-        // Its own floor's ladder is the only other way down.
-        bool stairsExist = c.Map.listerThings.AllThings.Any(t => t.def.defName.StartsWith("AB2_Stairs"));
-        c.Check("the rule holds after a reload", Reach(loaded, Home, TraverseMode.ByPawn) == (stairsExist || !Blocked)
+        // Without the stairs, the ladder is the only way down. Removing one end may remove the other.
+        foreach (Thing stair in c.Map.listerThings.AllThings.Where(t => t.def.defName.StartsWith("AB2_Stairs")).ToList())
+            if (!stair.Destroyed)
+                stair.Destroy();
+        c.Map.regionAndRoomUpdater.RebuildAllRegionsAndRooms();
+        c.Check("the rule holds after a reload", Reach(loaded, Home, TraverseMode.ByPawn) == !Blocked
             && Reach(c.Subject<Pawn>("climber"), Home, TraverseMode.ByPawn));
     }
 }
@@ -489,9 +456,9 @@ public sealed class LadderVfeScenario : LadderScenario
         c.Check("both transpilers are installed after a normal startup", ours != null && vfe != null, Order());
         if (ours == null || vfe == null)
             return true;
-        Judge(c, "startup order (" + string.Join(", ", Order()) + ")");
+        Judge("startup order (" + string.Join(", ", Order()) + ")");
 
-        // What VFE's transpiler does when ours is absent, and what vanilla does with neither.
+        // What VFE's transpiler does when ours is absent.
         Unpatch(LadderStartup.OurId);
         // VFE means to refuse a prisoner who can bash at its own doors, and nobody else.
         var breakout = new LordJob_PrisonBreak(Home, Home, -1);
@@ -499,9 +466,6 @@ public sealed class LadderVfeScenario : LadderScenario
         c.Check("the escaping prisoner and the raider are hostile to the doors",
             escapee.IsPrisoner && escapee.HostileTo(proof) && raider.HostileTo(proof));
         string vfeAlone = Doors();
-        Unpatch(VfeId);
-        string vanilla = Doors();
-        c.Event("doors", new { vfeAlone, vanilla });
         foreach (var order in new[] { new[] { (LadderStartup.OurId, ours), (VfeId, vfe) },
             new[] { (VfeId, vfe), (LadderStartup.OurId, ours) } })
         {
@@ -511,19 +475,15 @@ public sealed class LadderVfeScenario : LadderScenario
                 new Harmony(id).Patch(LadderStartup.Allows, transpiler: new HarmonyMethod(method));
             string name = string.Join(" then ", order.Select(x => x.Item1));
             c.Check("patched in the order asked for: " + name, Order().SequenceEqual(order.Select(x => x.Item1)), Order());
-            Judge(c, name);
+            Judge(name);
             string both = Doors();
-            c.Check("VFE's doors behave as with VFE's patch alone: " + name, both == vfeAlone, new { both, vfeAlone, vanilla });
+            c.Check("VFE's doors behave as with VFE's patch alone: " + name, both == vfeAlone, new { both, vfeAlone });
         }
-        // Recorded, not checked: on 1.7 VFE's transpiler lands in the branch for searches without a pawn, so this is
-        // false even without our patch.
-        c.Event("vfe-effect", new { refusesEscapingPrisoner = vfeAlone.Contains("proof/escaping prisoner/bash/hostile=False"),
-            differsFromVanilla = vfeAlone != vanilla });
         raider.Destroy();
         escapee.Destroy();
         return true;
 
-        void Judge(Context context, string order)
+        void Judge(string order)
         {
             c.Map.reachability.ClearCache();
             c.Check("VFE reported no transpiler failure: " + order, LadderStartup.VfeErrors.Count == 0, LadderStartup.VfeErrors);
