@@ -17,7 +17,7 @@ using Verse.AI.Group;
 // Standalone rwtf adapter, needs Odyssey. Terrain, roofs and buildings are placed directly.
 //
 //   aasb.orbit-tiles.orbit / .ground          Every row of the table on every kind of floor, and the owner decisions.
-//   aasb.orbit-tiles.generated                kind=asteroid|basic|station|relay|stash|ground size=100: every cell of a
+//   aasb.orbit-tiles.generated                kind=asteroid|basic|station|relay|stash|ground size=100 (a station is always 200): every cell of a
 //                                             generated map, before and after a reload, with timings.
 //   aasb.orbit-tiles.ship.orbit / .ground     The columns a two-deck gravship leaves and lands on.
 //   aasb.orbit-tiles.film                     --rendered only, in orbit: screenshots.
@@ -671,7 +671,8 @@ public sealed class OrbitTilesGenerated : OrbitTiles
 {
     public override string Id => "aasb.orbit-tiles.generated";
     protected override string Kind => c?.Parameter("kind", "basic") ?? "basic";
-    protected override int Size => int.Parse(c?.Parameter("size", "100") ?? "100");
+    // SpaceSettlement's overrideMapSize. A smaller map cuts the platform off or overlaps its cannons.
+    protected override int Size => Kind == "station" ? 200 : int.Parse(c?.Parameter("size", "100") ?? "100");
 
     private void Audit(string stage)
     {
@@ -717,6 +718,11 @@ public sealed class OrbitTilesGenerated : OrbitTiles
     protected override IEnumerable<bool> Script()
     {
         Audit("generated");
+        if (Orbit)
+        {
+            var hidden = Enumerable.Range(0, 4).Where(i => i != bands.surfaceBand).SelectMany(i => bands.RectOfBand(i).Cells).Count(x => x.Fogged(map));
+            c.Check("nothing is hidden above or below the ground floor", hidden == 0, new { hidden });
+        }
         // A large roof change on the surface, on and off.
         var area = CellRect.CenteredOn(mid, 30);
         var before = area.Cells.Select(x => x.GetRoof(map)).ToList();

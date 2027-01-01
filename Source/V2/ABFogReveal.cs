@@ -25,13 +25,8 @@ namespace AsAboveSoBelow
     ///    mining a rock face that happened to touch the cave. Seed from the FOGGED FRONTIER
     ///    around the pocket, never from the pocket itself.
     ///
-    /// 2. THE VANILLA FLOOD WOULD LEAK ACROSS THE GUTTER. FloodUnfog's PassCheck tests fog
-    ///    and `edifice.def.MakeFog` and NOTHING ELSE - not walkability, not terrain. The
-    ///    seam rows between two bands are impassable open air with every thing cleared out
-    ///    (CarveGutters) and they are never unfogged, so to a fog flood they are a wide open
-    ///    corridor running the full width of the map into the band above and the band below.
-    ///    One breach next to a band edge could therefore black-flash the entire stack open.
-    ///    Every walk here is clamped to `RectOfBand`, which the gutter is outside of.
+    /// 2. A REVEAL STAYS ON ITS OWN FLOOR. Every walk here is clamped to `RectOfBand`. Vanilla's
+    ///    flood stops at the gutters because they are never fogged (ABGutterFog).
     ///
     /// Connectivity, blocker handling, pawn wake and the area-revealed letter otherwise
     /// copy vanilla exactly: 4-way spread (`GenAdj.CardinalDirections`, matching

@@ -60,7 +60,7 @@ using Verse.AI.Group;
 //             thin rooftop, a varied floor under solid ground with rocks, a hidden rim cell (clean, polluted,
 //             opened). Every state of each layout must look the same from above.
 //   edits     A change below an opening shows from +1, +2 and +3 on the second frame, and dirties nothing on
-//             the floors above except the below-change signal.
+//             the floors above except with the signals sent up for changes below (UpFlags).
 //   keep      With section items kept (warmed first), a change below an opening shows from +1, +2 and +3
 //             on the second frame: terrain, wall, item, paint, pollution (Biotech), snow, water, plant.
 //   soak      Many view moves and edits: kept entries, items and item sets stay bounded (counts reported).
@@ -1415,13 +1415,16 @@ public sealed class StackedRender : Rwtf.Scenario
     /// <summary>Moves every section's dirty flags out of the way without regenerating anything.</summary>
     void ZeroFlags() { foreach (Section sec in SectionsOf(m)) sec.TryUpdate(CellRect.Empty); }
 
+    /// <summary>The signals a change sends to the floors above it: below-change, roof edge and overhang.</summary>
+    static ulong UpFlags => BelowFlag | (ulong)ABDefOf.AB_StackedRoofEdge | (ulong)ABDefOf.AB_StackedOverhang;
+
     /// <summary>Sections per band above <paramref name="band"/> with dirty flags: any flag, and flags other
-    /// than the below-change signal (AB_StackedBelow).</summary>
+    /// than <see cref="UpFlags"/>.</summary>
     object UpperDirty(int band, out int other, out int beyond)
     {
         other = 0; beyond = 0;
         var per = new List<object>();
-        ulong signal = BelowFlag;
+        ulong signal = UpFlags;
         foreach (Section sec in SectionsOf(m))
         {
             int sb = b.BandOf(sec.botLeft + new IntVec3(8, 0, 8));
@@ -1440,13 +1443,13 @@ public sealed class StackedRender : Rwtf.Scenario
         public sealed class Row
         {
             public string stage, fault, reason;
-            public int frame, unity, refs, targets, partial, abortedItems, passes, draws, slices, injections, recorded, scene, redirects, composites, grabs;
+            public int frame, unity, refs, targets, partial, abortedItems, passes, draws, slices, water, injections, recorded, scene, redirects, composites, grabs;
             public int retired, viewRetired, slot, recordSkips, skipped, viewSkips, width;
             public bool view, original, restored, empty, overlap, backdrop, targetMatched;
             public System.Numerics.Vector4 background;
             public object Data => new
             {
-                stage, fault, frame, unity, refs, slot, width, targets, targetMatched, partial, abortedItems, passes, draws, slices, injections,
+                stage, fault, frame, unity, refs, slot, width, targets, targetMatched, partial, abortedItems, passes, draws, slices, water, injections,
                 recorded, scene, redirects, composites, grabs, view, backdrop, original, restored, retired, viewRetired,
                 empty, overlap, skipped, viewSkips, recordSkips, reason
             };
@@ -1496,6 +1499,7 @@ public sealed class StackedRender : Rwtf.Scenario
             Hook(typeof(W.FrameRenderer), "RecordFrame", nameof(Record), nameof(End));
             Hook(AccessTools.Inner(typeof(SW), "Pass"), "Record", nameof(Pass));
             Hook(feature, "RecordFloors", nameof(Floors), nameof(Finished));
+            Hook(feature, "RecordWater", nameof(Water), nameof(WaterDone));
             Hook(typeof(W.MeshBatchRenderer), "RecordPass", nameof(Mesh));
             Hook(AccessTools.Inner(mapFeature, "MapMainPass"), "RecordScene", nameof(Scene));
             Hook(AccessTools.Inner(typeof(SW), "Payload"), "Dispose", null, nameof(Retire));
@@ -1669,6 +1673,14 @@ public sealed class StackedRender : Rwtf.Scenario
                 record.overlap = latest > record.frame;
             }
         }
+        // A floor whose shaders read water draws its water depth first. That pass isn't a floor.
+        static void Water()
+        {
+            if (!inFloors) return;
+            record.water++;
+            inFloors = false;
+        }
+        static void WaterDone() => inFloors = record != null;
         static void Mesh(W.MeshDrawFrame meshFrame)
         {
             if (!inFloors) return;
@@ -3576,7 +3588,7 @@ public sealed class StackedRender : Rwtf.Scenario
                     CellRect spot = CellRect.FromLimits(x.x, x.z, x.x + 1, x.z).MovedBy(step.ToIntVec2 * kk);
                     int n = StackedPixels.Diff(before, img, StackedPixels.Cells(spot), 2, out int total, out _);
                     Check("edit-up" + kk + ": a change below an opening shows on the second frame", n > total / 4 && total > 0, new { changed = n, total });
-                    Check("edit-up" + kk + ": nothing above is dirtied but the below-change signal", other == 0, new { other, beyond, dirty });
+                    Check("edit-up" + kk + ": nothing above is dirtied but by the signals sent up", other == 0, new { other, beyond, dirty });
                 },
             });
         }
@@ -4729,6 +4741,7 @@ public sealed class StackedRender : Rwtf.Scenario
             name = "bracket-none", band = s0 + 1, centre = centreCell, size = 11f, settle = 20, ui = true,
             pre = () =>
             {
+                ClearView(); // swaying plants and steam would count as changed pixels
                 Lay((o, lvl) => lvl == 0 ? TerrainDefOf.WoodPlankFloor : lvl == 1 ? (o.x <= 0 ? TerrainDefOf.WoodPlankFloor : ABDefOf.AB_OpenAir) : ABDefOf.AB_OpenAir);
                 item = GenSpawn.Spawn(ThingMaker.MakeThing(ThingDefOf.Steel), spot, m);
                 Find.Selector.ClearSelection();
@@ -6489,6 +6502,7 @@ public sealed class StackedRender : Rwtf.Scenario
             pre = () =>
             {
                 DimOff(true);
+                ClearView();
                 LayWide(7, (offset, floor) => floor == 0 || (floor == 1 && offset.x >= -1) || (floor == 2 && offset.x >= 2)
                     ? TerrainDefOf.Concrete : ABDefOf.AB_OpenAir);
                 m.mapDrawer.RegenerateEverythingNow();
@@ -6965,6 +6979,37 @@ public sealed class StackedRender : Rwtf.Scenario
 
     static double MaxDiff(double[] a, double[] b) => Math.Max(Math.Abs(a[0] - b[0]), Math.Max(Math.Abs(a[1] - b[1]), Math.Abs(a[2] - b[2])));
     static double Luma(double[] a) => 0.299 * a[0] + 0.587 * a[1] + 0.114 * a[2];
+
+    /// <summary>Bare concrete on the ground and every floor above, over more than a zoomed-in view of
+    /// <see cref="bug"/> shows. What the map generated there (ponds, plants, geysers, openings) otherwise
+    /// draws, moves and opens the view differently from site to site. Lay the scene on top of it.</summary>
+    void ClearView()
+    {
+        CellRect Area(int k) => CellRect.CenteredOn(Up(bug, k), 61, 41).ClipInsideRect(b.RectOfBand(s0 + 1 + k));
+        for (int k = -1; k < ups; k++)
+        {
+            CellRect r = Area(k);
+            // Roofs go first, as in Lay.
+            foreach (IntVec3 q in r) m.roofGrid.SetRoof(q, null);
+            foreach (IntVec3 q in r)
+            {
+                foreach (Thing t in q.GetThingList(m).ToList())
+                    if (!t.Spawned) continue;
+                    else if (t.def.destroyable || t is Pawn) t.Destroy(DestroyMode.Vanish);
+                    else t.DeSpawn(); // a geyser
+                m.snowGrid.SetDepth(q, 0f);
+                if (ModsConfig.BiotechActive && q.IsPolluted(m)) m.pollutionGrid.SetPolluted(q, false, silent: true);
+            }
+        }
+        for (int k = -1; k < ups; k++)
+            foreach (IntVec3 q in Area(k))
+            {
+                m.terrainGrid.SetTerrain(q, TerrainDefOf.Concrete);
+                m.terrainGrid.SetTerrainColor(q, null);
+                m.fogGrid.Unfog(q);
+            }
+        m.roofCollapseBuffer.Clear();
+    }
 
     /// <summary>Lay with a radius: floors 0 (the surface) to the top around the bug site.</summary>
     void LayWide(int rad, Func<IntVec3, int, TerrainDef> terrain)
