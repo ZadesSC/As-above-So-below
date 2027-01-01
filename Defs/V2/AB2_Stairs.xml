@@ -278,17 +278,16 @@
 
   <!-- ========================== elevator =========================== -->
 
-  <!-- ONE shaft, EVERY level. linksAllLevels makes TryEstablish spawn a car on each other
-       band of the column and link the whole set as a FULL MESH - the sky and basement cars
-       are linked directly, so a sky-to-basement ride is one transit, not a hop through the
-       surface. Its counterpartDef is itself: an elevator's far end is an elevator.
-       Metallic only and pricier than the grand staircase: it buys reach (three levels from
-       one footprint). Ride time: ABStairAnim.TryPortalDelay. -->
+  <!-- One shaft, every level. linksAllLevels makes TryEstablish spawn a car on each other band
+       of the column. Pawns cross between adjacent cars only, so a longer ride passes through
+       every floor on the way. Its counterpartDef is itself: an elevator's far end is an
+       elevator. Metallic only and pricier than the grand staircase: it buys reach from one
+       footprint. Ride time: ElevatorBoard and ElevatorPerFloor in ABStairAnim. -->
   <ThingDef ParentName="AB2_LinkBase">
     <defName>AB2_Elevator</defName>
     <label>elevator</label>
     <uiOrder>2066</uiOrder>
-    <description>A counterweighted elevator shaft connecting every level of the colony through a single 2x2 footprint. Completing it opens all levels it reaches and creates a matching car on each. Colonists ride between any two levels directly, and haul, work, sleep and fight across the connection exactly as they would across a corridor.</description>
+    <description>A counterweighted elevator shaft connecting every level of the colony through a single 2x2 footprint. Completing it opens all levels it reaches and creates a matching car on each. Colonists ride from any level to any other, passing each level on the way, and haul, work, sleep and fight across the connection exactly as they would across a corridor.</description>
     <size>(2,2)</size>
     <!-- Inherit="False" is load-bearing: RimWorld MERGES <li> lists with the parent's
          by default, so without it this became Metallic + the base's Woody and Stony -

@@ -17,7 +17,7 @@ using Verse.AI.Group;
 //
 //   aasb.orbit-links.orbit    A generated asteroid with a basement and two upper floors.
 //   aasb.orbit-links.ground   The same cases on a flat desert map.
-//   aasb.orbit-links.ship.*   Links on a two-deck gravship that launches and lands.
+//   aasb.orbit-links.ship.*   Links on a three-deck gravship that launches and lands.
 // Parameter only=name+name runs some of the cases (names in Cases, with dashes for spaces).
 //   aasb.orbit-links.film.*   --rendered only: screenshots of links on both floors.
 public abstract class OrbitLinks : Rwtf.Scenario
@@ -1174,7 +1174,7 @@ public class OrbitLinksGround : OrbitLinks
     protected override bool Orbit => false;
 }
 
-// A two-deck ship with links on it. GenerateGravship, PlaceGravshipInMap and PostSwapMap are what takeoff and landing call.
+// A three-deck ship with links on it. GenerateGravship, PlaceGravshipInMap and PostSwapMap are what takeoff and landing call.
 public abstract class OrbitLinksShip : OrbitLinks
 {
     protected override IEnumerable<(string name, IEnumerable<bool> steps)> Cases()
@@ -1192,12 +1192,18 @@ public abstract class OrbitLinksShip : OrbitLinks
             map.roofGrid.SetRoof(x, RoofDefOf.RoofConstructed);
             Grid.SetFoundation(Shift(x, 1), TerrainDefOf.Substructure);
         }
+        foreach (var x in CellRect.FromLimits(root + new IntVec3(1, 0, -4), root + new IntVec3(4, 0, -1)).Cells)
+        {
+            map.roofGrid.SetRoof(Shift(x, 1), RoofDefOf.RoofConstructed);
+            Grid.SetFoundation(Shift(x, 2), TerrainDefOf.Substructure);
+        }
         foreach (var x in CellRect.CenteredOn(root, 5).EdgeCells) Build(ThingDefOf.Wall, x);
         foreach (var x in CellRect.CenteredOn(root, 5).EdgeCells) map.roofGrid.SetRoof(x, RoofDefOf.RoofConstructed);
         var engine = (Building_GravEngine)Build(ThingDefOf.GravEngine, root);
         Build(ThingDefOf.PilotConsole, root + new IntVec3(0, 0, 3));
         foreach (var w in Ticks(5)) yield return w;
-        c.Check("ship: both decks belong to it", engine.ValidSubstructure.Contains(Shift(root, 1)), new { count = engine.ValidSubstructure.Count });
+        c.Check("ship: every deck belongs to it", engine.ValidSubstructure.Contains(Shift(root, 1))
+            && engine.ValidSubstructure.Contains(Shift(root + new IntVec3(2, 0, -3), 2)), new { count = engine.ValidSubstructure.Count });
 
         // Both ends aboard, one end beyond the hull above, and one below the ship.
         var pair = Link("StairsUp", root + new IntVec3(-3, 0, -3), "ship: both ends aboard", out var pairFar);
@@ -1205,7 +1211,9 @@ public abstract class OrbitLinksShip : OrbitLinks
         var down = root + new IntVec3(3, 0, 3);
         if (Orbit) foreach (var x in CellRect.CenteredOn(Shift(down, -1), 2).Cells) Grid.SetTerrain(x, Open);
         var low = Link("LadderDown", down, "ship: lower end off the ship", out var lowFar);
-        if (pair == null || half == null || low == null) yield break;
+        // A car on every deck. A ship has no deck below the ground, so the basement car stays behind.
+        var lift = Link("Elevator", root + new IntVec3(2, 0, -3), "ship: elevator", out _);
+        if (pair == null || half == null || low == null || lift == null) yield break;
         var halfAt = halfFar.Position;
         var lowAt = lowFar.Position;
         Place(Keeper, At(20, 17));
@@ -1236,6 +1244,16 @@ public abstract class OrbitLinksShip : OrbitLinks
         Place(Keeper, pair.Position + new IntVec3(0, 0, -1));
         foreach (var w in Walk(pairFar.Position + new IntVec3(2, 0, 0), "ship: climbs after landing")) yield return w;
         foreach (var w in Walk(pair.Position + new IntVec3(0, 0, -1), "ship: comes back after landing")) yield return w;
+        var cars = lift.Counterparts.Append(lift).OrderBy(x => bands.LevelOf(x.Position)).ToList();
+        var links = new List<KeyValuePair<Building_Door, Building_Door>>();
+        ABWormhole.CollectPairs(map, links);
+        links.RemoveAll(x => !cars.Contains(x.Key));
+        c.Check("ship: an elevator through three decks lands with its two links", cars.All(x => x.Spawned)
+            && cars.Select(x => bands.LevelOf(x.Position)).SequenceEqual(new[] { 0, 1, 2 }) && links.Count == 2
+            && links.All(x => Math.Abs(bands.BandOf(x.Key.Position) - bands.BandOf(x.Value.Position)) == 1),
+            new { cars = cars.Select(x => x.Position.ToString()).ToArray(), links = links.Count });
+        foreach (var w in Walk(cars[2].Position + new IntVec3(2, 0, 0), "ship: rides to the top deck after landing")) yield return w;
+        foreach (var w in Walk(cars[0].Position + new IntVec3(0, 0, -1), "ship: rides back after landing")) yield return w;
         var cells = pair.OccupiedRect().Cells.Concat(pairFar.OccupiedRect().Cells).ToList();
         pair.Destroy(DestroyMode.Deconstruct);
         foreach (var w in Ticks(60)) yield return w;

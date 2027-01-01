@@ -74,10 +74,15 @@ namespace AsAboveSoBelow
         /// <summary>The entry hold for a crossable link - the ONE delay, used both to price the crossing in native
         /// routing (ABNativePortals) and to hold the pawn (Begin): the def's own <see cref="ABBandStairsExt.portalDelayTicks"/>
         /// when set, else this mod's values, else the stairs value for any other directional link (another mod's
-        /// stairs). Zero for anything that is not a link, and for the elevator, whose ride depends on which level it goes
-        /// to: ask the two-end overload for that.</summary>
+        /// stairs). For an elevator car it is one floor of the ride; getting on and off is <see cref="ElevatorBoard"/>.
+        /// Zero for anything that is not a link.</summary>
         internal static bool TryPortalDelay(Building_Door link, out int ticks)
         {
+            if (link is Building_ABStairs2 { LinksAllLevels: true })
+            {
+                ticks = ElevatorPerFloor;
+                return true;
+            }
             int own = link.def.GetModExtension<ABBandStairsExt>()?.portalDelayTicks ?? 0;
             if (own > 0)
             {
@@ -99,37 +104,13 @@ namespace AsAboveSoBelow
             return ticks > 0;
         }
 
-        /// <summary>The hold for one crossing from near to far: the elevator's ride grows with the levels it
-        /// travels, every other link holds its own fixed delay. Native routing prices each edge with this and
-        /// Begin holds the pawn for exactly this, so the search and the ride agree.</summary>
-        internal static bool TryPortalDelay(Building_Door near, Building_Door far, out int ticks)
-        {
-            if (near is Building_ABStairs2 car && car.LinksAllLevels)
-            {
-                ticks = 0;
-                ABBandMap bands = car.Map != null ? ABBands.CompOf(car.Map) : null;
-                if (bands == null || far == null || !far.Spawned || far.Map != car.Map)
-                {
-                    return false;
-                }
-                int levels = Mathf.Abs(bands.BandOf(far.Position) - bands.BandOf(car.Position));
-                if (levels == 0)
-                {
-                    return false;
-                }
-                ticks = ElevatorBoard + ElevatorPerLevel * levels;
-                return true;
-            }
-            return TryPortalDelay(near, out ticks);
-        }
-
         private const int StairsEntry = 90;
         private const int GrandEntry = 90;
         private const int LadderEntry = 110;
-        // Operator's choice: one level is a touch slower than a flight of stairs, three levels take 150 against
-        // the stairs' 270.
-        private const int ElevatorBoard = 75;
-        private const int ElevatorPerLevel = 25;
+        // Owner's choice: 110 ticks for one floor, 150 for three, 210 for six.
+        /// <summary>Ticks to get on an elevator, and again to get off. Paid once each per ride.</summary>
+        internal const int ElevatorBoard = 45;
+        internal const int ElevatorPerFloor = 20;
 
         /// <summary>V1's arrival flourish was 22 ticks for every link type and it does not
         /// need to be longer: the pawn is already where it belongs, this only eases it out
@@ -180,6 +161,9 @@ namespace AsAboveSoBelow
             public int phaseStart;
             public int entryTicks;
             public int emergeTicks;
+
+            /// <summary>Elevator entry only: this floor is where the rider gets on.</summary>
+            public bool boards;
 
             /// <summary>ENTRY ONLY. The whole walk, in cells: from where the pawn actually
             /// stands to just past the drawn mouth. Every entry pose scales this by its own
@@ -378,9 +362,12 @@ namespace AsAboveSoBelow
         /// ⚠ THIS IS A PURE OBSERVER AND IT MUST STAY ONE. It reports how long to hold; it
         /// never decides WHETHER to cross. ABWormholePather has already consumed the transit
         /// record by the time this runs.
+        ///
+        /// An elevator ride is one clip per floor. <paramref name="boards"/> and <paramref name="leaves"/> mark its
+        /// first and last floor crossing, which also hold the pawn for getting on and off.
         /// </summary>
         public static bool Begin(Pawn p, Building_Door near, Building_Door far,
-            int fromBand, int toBand, out int entryTicks)
+            int fromBand, int toBand, bool boards, bool leaves, out int entryTicks)
         {
             entryTicks = 0;
             if (p == null || Find.TickManager == null || !p.Spawned)
@@ -404,13 +391,15 @@ namespace AsAboveSoBelow
             c.phaseStart = Find.TickManager.TicksGame;
 
             // ⚠ THE HOLD IS THE PORTAL DELAY, NOT A PROPERTY OF THE CLIP (#38 review). Native routing prices the
-            // crossing with TryPortalDelay(near, far); holding for anything else makes the search lie (a third-party stair
-            // overridden to 10 ticks costing 10 but holding 90, a "ServiceLadder" priced as stairs but held as a
-            // ladder). KindOf only picks the art.
-            if (!TryPortalDelay(near, far, out int climb))
+            // crossing with TryPortalDelay and ElevatorBoard; holding for anything else makes the search lie (a
+            // third-party stair overridden to 10 ticks costing 10 but holding 90, a "ServiceLadder" priced as stairs
+            // but held as a ladder). KindOf only picks the art.
+            if (!TryPortalDelay(near, out int climb))
             {
                 return false;
             }
+            climb += (boards ? ElevatorBoard : 0) + (leaves ? ElevatorBoard : 0);
+            c.boards = boards;
             c.entryTicks = climb;
             c.emergeTicks = EmergeTicks;
 
@@ -447,7 +436,7 @@ namespace AsAboveSoBelow
             PopsStarted++;
             entryTicks = climb;
 
-            if (c.kind == ClipKind.Elevator && p.Map != null)
+            if (boards && p.Map != null)
             {
                 // The clank: the platform takes the load.
                 FleckMaker.ThrowDustPuff(mouth, p.Map, 1.0f);
@@ -651,6 +640,11 @@ namespace AsAboveSoBelow
         /// </summary>
         private static ClipPose EntryPose(Clip c, float p, int ageTicks)
         {
+            if (c.kind == ClipKind.Elevator)
+            {
+                return RidePose(c, ageTicks);
+            }
+
             ClipPose result = new ClipPose
             {
                 facing = FaceOf(c.dirX, c.dirZ)
@@ -662,23 +656,35 @@ namespace AsAboveSoBelow
                 result.facing = 0;
             }
 
-            bool flag2 = c.kind == ClipKind.Elevator;
             float num2 = (flag ? 16f : 12f);
             float num3 = (flag ? 0.08f : 0.05f);
-            float num4 = (flag2 ? 0f : (Mathf.Abs(Mathf.Sin((float)ageTicks * Mathf.PI / num2)) * num3));
+            float num4 = Mathf.Abs(Mathf.Sin((float)ageTicks * Mathf.PI / num2)) * num3;
             float num5 = (c.up ? 0.3f : (-0.35f)) * num;
             float sz = 1f - 0.28f * num;
             result.offX = c.travelX * num;
             result.offZ = c.travelZ * num + num4 + num5;
             result.sx = (result.sz = sz);
-            result.rot = ((flag | flag2) ? 0f : (Mathf.Sin((float)ageTicks * Mathf.PI / 24f) * 3f));
-            if (flag2)
-            {
-                // Driven by the clip's age, not the clock: poses are read on the render job's worker threads.
-                result.offX += Mathf.Sin(ageTicks * 0.68f) * 0.02f;
-                result.facing = Opposite(result.facing);
-            }
+            result.rot = (flag ? 0f : (Mathf.Sin((float)ageTicks * Mathf.PI / 24f) * 3f));
+            return result;
+        }
 
+        /// <summary>One floor of an elevator ride. The rider walks to the middle of the car where it gets on, then stays
+        /// there and drifts up or down through each floor. Each floor starts where EmergePose would start, so a ride
+        /// through several floors is one movement.</summary>
+        private static ClipPose RidePose(Clip c, int ageTicks)
+        {
+            int walk = c.boards ? ElevatorBoard : 0;
+            float aboard = c.boards ? Smooth(ageTicks / (float)walk) : 1f;
+            float ride = Mathf.Clamp01((ageTicks - walk) / (float)(c.entryTicks - walk));
+            float drift = Mathf.Lerp(c.boards ? 0f : -EmergeVert, EmergeVert, ride);
+            ClipPose result = new ClipPose
+            {
+                facing = Opposite(FaceOf(c.dirX, c.dirZ)),
+                // Driven by the clip's age, not the clock: poses are read on the render job's worker threads.
+                offX = c.travelX * aboard + Mathf.Sin(ageTicks * 0.68f) * 0.02f,
+                offZ = c.travelZ * aboard + (c.up ? drift : -drift)
+            };
+            result.sx = result.sz = 1f - EmergeAppear * aboard;
             return result;
         }
 

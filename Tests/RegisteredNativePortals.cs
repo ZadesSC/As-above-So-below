@@ -81,6 +81,8 @@ public abstract class NativePortalRoutingScenario : Rwtf.Scenario
 public abstract class BuiltInPortalRoutingScenario : NativePortalRoutingScenario
 {
     protected abstract string Connector { get; }
+    /// <summary>Getting on and off, which only an elevator adds to its crossing.</summary>
+    protected virtual int Boarding => 0;
     public override string Intent => "Price a built-in connector with animation on and off, then complete vanilla Goto through it.";
     public override string[] RequiredDefs => new[] { Connector };
     public override FixtureProvider Fixture => new WorkshopParityFixture(Connector);
@@ -99,7 +101,7 @@ public abstract class BuiltInPortalRoutingScenario : NativePortalRoutingScenario
             var animatedStep = BuiltInStep(c.Map, animated);
             c.Check("both routes use a matching built-in lane and animation adds its hold cost",
                 instant.Found && animated.Found && plainStep.delay > 0 && plainStep == animatedStep
-                && animated.TotalCost - instant.TotalCost == animatedStep.delay,
+                && animated.TotalCost - instant.TotalCost == animatedStep.delay + Boarding,
                 new { Connector, instant = instant.TotalCost, animated = animated.TotalCost, animatedStep.delay,
                     entry = animatedStep.entry.ToString(), exit = animatedStep.exit.ToString() });
             Go(Walker, UpperGoal);
@@ -127,6 +129,7 @@ public sealed class NativeElevatorRoutingScenario : BuiltInPortalRoutingScenario
 {
     public override string Id => "aasb.native-elevator-cost";
     protected override string Connector => "AB2_Elevator";
+    protected override int Boarding => 90;
 }
 
 public sealed class RegisteredNativePortalScenario : NativePortalRoutingScenario
@@ -299,7 +302,7 @@ public sealed class RegisteredNativePortalScenario : NativePortalRoutingScenario
         Type edgeType = AccessTools.Inner(core, "Edge");
         object frame = Activator.CreateInstance(frameType);
         object context = Activator.CreateInstance(contextType, true);
-        var edgeConstructor = AccessTools.Constructor(edgeType, new[] { typeof(int), typeof(int), typeof(int), typeof(bool) });
+        var edgeConstructor = AccessTools.Constructor(edgeType, new[] { typeof(int), typeof(int), typeof(int), typeof(bool), typeof(int) });
         var edgesField = AccessTools.Field(contextType, "Edges");
         var edges = (System.Collections.IDictionary)Activator.CreateInstance(edgesField.FieldType);
         int from = c.Map.cellIndices.CellToIndex(entry);
@@ -323,7 +326,7 @@ public sealed class RegisteredNativePortalScenario : NativePortalRoutingScenario
         void AddEdge(int start, int end, int ticks)
         {
             Array lane = Array.CreateInstance(edgeType, 1);
-            lane.SetValue(edgeConstructor.Invoke(new object[] { end, ticks, 1, false }), 0);
+            lane.SetValue(edgeConstructor.Invoke(new object[] { end, ticks, 1, false, 0 }), 0);
             edges.Add(start, lane);
         }
     }

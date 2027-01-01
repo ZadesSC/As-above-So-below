@@ -103,7 +103,7 @@ internal static class ABNativePortalKernel
             return;
 
         SetSinglePair(ref frame, job.indices.IndexToCell(a.Key), job.indices.IndexToCell(b.Key),
-            a.Value[0].Cost, b.Value[0].Cost);
+            a.Value[0].Cost + a.Value[0].BoardCost, b.Value[0].Cost + b.Value[0].BoardCost);
     }
 
     private static void SetSinglePair(ref Frame frame, IntVec3 ac, IntVec3 bc, int aToB, int bToA)
@@ -386,6 +386,8 @@ internal static class ABNativePortalKernel
         if (cost >= 10000)
             return;
         long total = (long)job.calcGrid[parent].gCost + cost + edge.Cost;
+        if (edge.BoardCost > 0 && !ReachedByRide(ref job, parent, ref frame))
+            total += edge.BoardCost;
         if (total >= int.MaxValue)
             return;
         int candidate = (int)total;
@@ -401,6 +403,17 @@ internal static class ABNativePortalKernel
         job.frontier.Enqueue(edge.Exit, node.fCost);
         if (edge.PortalCode != 0)
             (frame.PortalParents ??= new())[edge.Exit] = (parent, candidate, edge.PortalCode);
+    }
+
+    // Keeps only the cheapest way to a car. If walking there was cheaper than riding, riding on from it pays BoardCost
+    // again, so a route can be priced up to one BoardCost too high for each such car on it.
+    private static bool ReachedByRide(ref PathFinderJob job, int car, ref Frame frame)
+    {
+        if (frame.Context.Edges.TryGetValue(job.calcGrid[car].parentIndex, out var edges))
+            foreach (var edge in edges)
+                if (edge.BoardCost > 0 && edge.Exit == car)
+                    return true;
+        return false;
     }
 
     // The native output list is recycled even for cancelled requests. Keep the

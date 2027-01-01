@@ -458,16 +458,23 @@ namespace AsAboveSoBelow
         /// </summary>
         private const float FlightCost = 7f;
 
-        // A flight of stairs (a 90 tick hold) is priced FlightCost. An elevator ride is one crossing however many
-        // levels it spans and is held 75 + 25 per level, so it is priced in proportion to its hold.
-        private static float CrossingCost(Building_Door a, Building_Door b)
+        /// <summary>A flight of stairs (a 90 tick hold) is priced FlightCost, an elevator ride in proportion to its hold.
+        /// With <paramref name="ridesOn"/> the ride goes on past these floors, and the rest of it already includes getting
+        /// on and off.</summary>
+        internal static float CrossingCost(Building_Door link, int floors = 1, bool ridesOn = false)
         {
-            if (a is Building_ABStairs2 car && car.LinksAllLevels && ABStairAnim.TryPortalDelay(a, b, out int ride))
+            if (link is Building_ABStairs2 { LinksAllLevels: true })
             {
-                return FlightCost * ride / 90f;
+                int ticks = ABStairAnim.ElevatorPerFloor * floors + (ridesOn ? 0 : 2 * ABStairAnim.ElevatorBoard);
+                return FlightCost * ticks / 90f;
             }
             return FlightCost;
         }
+
+        /// <summary>Whether the best way on from this anchor is a crossing. From an elevator car that is always a ride.
+        /// </summary>
+        private static bool CrossesNext(int node, int[] next, List<int> comps) =>
+            next[node] >= 0 && comps[next[node]] != comps[node];
 
         /// <summary>
         /// Register one anchor building as a planner node, resolving its island ONCE.
@@ -632,7 +639,7 @@ namespace AsAboveSoBelow
         /// the near end, cross, then the far end's settled cost-to-destination. Returns the
         /// winner as NODE INDICES so the §94.g verification loop can name what it checked.</summary>
         private static void RankHop(Dictionary<Building_Door, int> index, List<int> comps,
-            int compFrom, float[] walkIn, float[] dist, Building_Door candNear,
+            int compFrom, float[] walkIn, float[] dist, int[] next, Building_Door candNear,
             Building_Door candFar, ref float bestTotal, ref int bestNi, ref int bestFi)
         {
             if (!index.TryGetValue(candNear, out int ni) || ni < 0
@@ -658,7 +665,7 @@ namespace AsAboveSoBelow
             // The walk-in term is same-band by the compFrom check; the far side's cost is
             // built from same-island walks and constant flights - nothing here measures
             // across a band boundary (rule 75).
-            float total = walkIn[ni] + CrossingCost(candNear, candFar) + dist[fi];
+            float total = walkIn[ni] + CrossingCost(candNear, ridesOn: CrossesNext(fi, next, comps)) + dist[fi];
             if (total < bestTotal)
             {
                 bestTotal = total;
@@ -809,7 +816,8 @@ namespace AsAboveSoBelow
 
                         if (crossingNeighbor != null && anchorIndices.TryGetValue(crossingNeighbor, out var value) && value >= 0 && !settled[value])
                         {
-                            float crossingDistance = distance[settledAnchor] + CrossingCost(anchors[settledAnchor], crossingNeighbor);
+                            float crossingDistance = distance[settledAnchor]
+                                + CrossingCost(crossingNeighbor, ridesOn: CrossesNext(settledAnchor, nextTowardSeed, islands));
                             if (crossingDistance < distance[value])
                             {
                                 distance[value] = crossingDistance;
@@ -827,8 +835,8 @@ namespace AsAboveSoBelow
                     Pair pair3 = list[candidatePairIndex];
                     if (pair3.a != null && pair3.b != null && pair3.a.Spawned && pair3.b.Spawned)
                     {
-                        RankHop(anchorIndices, islands, compFrom, walkInDistance, distance, pair3.a, pair3.b, ref bestTotal, ref bestNi, ref bestFi);
-                        RankHop(anchorIndices, islands, compFrom, walkInDistance, distance, pair3.b, pair3.a, ref bestTotal, ref bestNi, ref bestFi);
+                        RankHop(anchorIndices, islands, compFrom, walkInDistance, distance, nextTowardSeed, pair3.a, pair3.b, ref bestTotal, ref bestNi, ref bestFi);
+                        RankHop(anchorIndices, islands, compFrom, walkInDistance, distance, nextTowardSeed, pair3.b, pair3.a, ref bestTotal, ref bestNi, ref bestFi);
                     }
                 }
 

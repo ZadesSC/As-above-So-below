@@ -61,6 +61,10 @@ namespace AsAboveSoBelow
         private static readonly Dictionary<int, Crossing> holding = new Dictionary<int, Crossing>();
         private static readonly List<Crossing> crossingsToTick = new List<Crossing>();
 
+        // The pawn an elevator just brought to a floor, while its next step is chosen. If that step is the next floor
+        // of the same ride, the pawn doesn't get on again. A replan is a new ride.
+        private static Pawn riding;
+
         public static string HealthReport(Map map) =>
             "held crossings: " + holding.Count + "\n" + ABStairAnim.CountersLine();
 
@@ -181,8 +185,10 @@ namespace AsAboveSoBelow
             }
 
             ABBandMap bands = ABBands.CompOf(pawn.Map);
+            bool boards = link.IsRide && riding != pawn;
+            bool leaves = link.IsRide && !ABNativePortals.RidesOn(pawn.Map, link, pawn.pather.curPath);
             if (ABStairAnim.Begin(pawn, link.Near, link.Far, bands.BandOf(link.Entry), bands.BandOf(link.Exit),
-                    out int entryTicks) && entryTicks > 0)
+                    boards, leaves, out int entryTicks) && entryTicks > 0)
             {
                 crossing.fireAtTick += entryTicks;
             }
@@ -532,7 +538,17 @@ namespace AsAboveSoBelow
             if (pawn.Spawned && !pawn.Dead && pawn.pather == pather && crossing.HasCurrentJob
                 && pawn.Position == landing && pather.Moving && pather.Destination == destination && pather.curPathRequest == null
                 && pather.curPath?.NodesLeftCount == crossing.nodesLeft - 1)
-                ABNativePortals.ResumeAtMouth(pawn, destination, crossing.realPeMode);
+            {
+                riding = link.IsRide ? pawn : null;
+                try
+                {
+                    ABNativePortals.ResumeAtMouth(pawn, destination, crossing.realPeMode);
+                }
+                finally
+                {
+                    riding = null;
+                }
+            }
             return true;
         }
 
@@ -570,7 +586,7 @@ namespace AsAboveSoBelow
 
         private static bool CanCarryRopee(Pawn pawn, Pawn ropee, ABNativePortals.Link link) =>
             ropee != null && ropee != pawn && ropee.Spawned && ropee.Map == pawn.Map
-            && ropee.Position.InHorDistOf(link.Near.Position, 4f)
+            && ropee.Position.InHorDistOf(link.Entry, 4f)
             && ABBands.SameBand(pawn.Map, ropee.Position, link.Entry)
             && ABNativePortals.CanUseMouths(pawn.Map, ropee, link);
 
