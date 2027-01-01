@@ -111,9 +111,6 @@ namespace AsAboveSoBelow
                 // MapGenerator.GenerateMap, so no layout was ever recorded - yet the preview
                 // must reproduce the real map exactly, which means every generation-time
                 // patch that consults this has to answer the same way there.
-                //
-                // The preview is recognised by the layout it was sized from
-                // (MapPreviewCompat.Stacked).
                 return TryInferredSurfaceRect(map, out surface, out slot);
             }
             slot = ABBandMap.SlotFor(p.bandHeight);

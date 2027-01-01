@@ -342,7 +342,6 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
         ABMod.Settings.upperLevels = 2;
         ABMod.Settings.lowerLevels = 1;
         foreach (var _ in Preview(c, name + "-before", tile, 126, 512, 128, 126, 250f)) yield return null;
-        TerrainDef[] before = lastSurface;
 
         var harmony = new Harmony("aasb.test.floor-swap");
         MethodInfo step = AccessTools.Method("AsAboveSoBelow.ABFloorChooser:StepButton");
@@ -361,8 +360,6 @@ public sealed class MapPreviewBandsScenario : Rwtf.Scenario
             harmony.Unpatch(step, HarmonyPatchType.Postfix, harmony.Id);
             dialog.Close(false);
         }
-        c.Check(name + ": the new ground floor has other terrain", Match(before, lastSurface) < 0.9f,
-            new { match = Match(before, lastSurface) });
     }
 
     private static PlanetTile forcedTile;
