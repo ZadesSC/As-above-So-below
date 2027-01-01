@@ -331,7 +331,7 @@ internal static class ABNativePortals
     {
         if (cache != null && cache.TryGetValue(end, out bool known))
             return known;
-        bool ok = !end.IsForbiddenToPass(pawn) && end.CanPhysicallyPass(pawn);
+        bool ok = !end.IsForbiddenToPass(pawn) && end.CanPhysicallyPass(pawn) && !ABLadderAccess.Denied(end, pawn);
         if (cache != null)
             cache[end] = ok;
         return ok;

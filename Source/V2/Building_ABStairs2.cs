@@ -20,6 +20,9 @@ namespace AsAboveSoBelow
         /// when set.</summary>
         public bool linksAllLevels;
 
+        /// <summary>Animals can't use this link when the player's setting says so (ABLadderAccess).</summary>
+        public bool isLadder;
+
         /// <summary>Ticks a pawn is held at the mouth before crossing (native routing's portal delay). 0 uses this
         /// mod's value for its own links, and the stairs value for another mod's directional link. Ignored for an
         /// elevator.</summary>
@@ -126,6 +129,8 @@ namespace AsAboveSoBelow
         public int LevelDelta => Ext?.levelDelta ?? -1;
 
         public bool LinksAllLevels => Ext?.linksAllLevels ?? false;
+
+        public bool IsLadder => Ext?.isLadder ?? false;
 
         protected override bool AlwaysOpen => true;
 
