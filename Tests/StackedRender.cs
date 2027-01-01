@@ -72,6 +72,8 @@ using Verse.AI.Group;
 //             with walls just outside the opening as casters.
 //   sunseam   Run alone at width 192 and 1280x800. Compare both caster bands
 //             across the seam at local 07 and 12 h. Run with keep=0 and wideGutter=1 as controls.
+//   treeshadow Run alone with width=126 and upper=1. A tree's shadow through an opening that only the shadow
+//             reaches, compared with the direct view and with an opening over the tree too. Run with keep=0 as well.
 //   switch    (Odyssey) Torrential rain, then a settings save: the lower floor still shows.
 //   life      Images are released with no opening in view, in planet view, on another map and when the
 //             rendering kill switch is tripped; a resize replaces them. Kept section items are dropped on
@@ -2753,7 +2755,7 @@ public sealed class StackedRender : Rwtf.Scenario
 
     static readonly HashSet<string> StandaloneSets = new HashSet<string>(StringComparer.Ordinal)
     {
-        "reference", "perf", "scope", "persist", "refusals", "atomic", "camera", "sunseam", "scenestorage", "shade-stop", "view-setup-stop"
+        "reference", "perf", "scope", "persist", "refusals", "atomic", "camera", "sunseam", "scenestorage", "shade-stop", "view-setup-stop", "treeshadow"
     };
 
     static readonly HashSet<string> CombinedSets = new HashSet<string>(StringComparer.Ordinal)
@@ -2795,7 +2797,7 @@ public sealed class StackedRender : Rwtf.Scenario
         previousPauseOnLoad = Prefs.PauseOnLoad;
         Prefs.PauseOnLoad = false;
         // Seam fixtures choose their own sites.
-        if (selected.Count == 1 && (selected.Contains("uiseam") || selected.Contains("sunseam"))) Bands(); else FindSites();
+        if (selected.Count == 1 && (selected.Contains("uiseam") || selected.Contains("sunseam") || selected.Contains("treeshadow"))) Bands(); else FindSites();
         var manifest = new Dictionary<string, string[]>();
         void AddGroup(string group, Action add)
         {
@@ -2849,6 +2851,7 @@ public sealed class StackedRender : Rwtf.Scenario
         AddGroup("outer", AddOuter);
         AddGroup("shadowfar", AddShadowFar);
         AddGroup("sunseam", AddSunSeam);
+        AddGroup("treeshadow", AddTreeShadow);
         AddGroup("brackets", AddBrackets);
         AddGroup("uimarks", AddUiMarks);
         AddGroup("uiseam", AddUiSeam);
@@ -4573,6 +4576,67 @@ public sealed class StackedRender : Rwtf.Scenario
                         DimOff(false);
                     }
                 });
+        }
+    }
+
+    // treeshadow: the tree stands in the section east of the opening's, so the opening reaches only its shadow.
+    void AddTreeShadow()
+    {
+        CellRect surface = b.RectOfBand(s0);
+        int sx = surface.CenterCell.x / Section.Size * Section.Size, sz = surface.CenterCell.z / Section.Size * Section.Size;
+        IntVec3 at = new IntVec3(sx + Section.Size + 2, 0, sz + 9);
+        CellRect slit = CellRect.FromLimits(sx + 13, at.z - 3, sx + 15, at.z);
+        void Lay(int k, Func<IntVec3, bool> open)
+        {
+            foreach (IntVec3 p in CellRect.CenteredOn(slit.CenterCell, 26))
+            {
+                IntVec3 cell = Up(p, k);
+                if (!b.RectOfBand(s0 + k).Contains(cell)) continue;
+                foreach (Thing t in cell.GetThingList(m).ToList()) if (!t.Destroyed && t.def.destroyable) t.Destroy();
+                m.roofGrid.SetRoof(cell, null);
+                m.fogGrid.Unfog(cell);
+                m.terrainGrid.SetTerrain(cell, open(p) ? ABDefOf.AB_OpenAir : TerrainDefOf.WoodPlankFloor);
+            }
+        }
+
+        foreach (string tree in new[] { "Plant_TreeCypress", "Plant_TreePine" })
+        {
+            int direct = 0;
+            foreach (string view in new[] { "direct", "slit", "both" })
+            {
+                StackedPixels.Image bare = null;
+                int k = view == "direct" ? 0 : 1;
+                foreach (bool grown in new[] { false, true })
+                    Add(new StackedStep
+                    {
+                        name = "treeshadow-" + tree.Substring(10) + "-" + view + (grown ? "-tree" : "-bare"),
+                        band = s0 + k, centre = Up(slit.CenterCell, k), size = 11f, settle = 40,
+                        pre = () =>
+                        {
+                            if (!grown)
+                            {
+                                DimOff(true);
+                                Lay(0, p => false);
+                                Lay(1, p => slit.Contains(p) || view == "both" && p.InHorDistOf(at, 1.5f));
+                            }
+                            else ((Plant)Spawn(m, tree, at)).Growth = 1f;
+                            Hour(7);
+                            Find.TickManager.gameStartAbsTick += 7 * GenDate.TicksPerHour - GenLocalDate.DayTick(m);
+                            tickAbs = Find.TickManager.TicksAbs;
+                            m.mapDrawer.RegenerateEverythingNow();
+                            ABStackedCull.ShadowOnlySections = 0;
+                        },
+                        check = img =>
+                        {
+                            if (!grown) { bare = img; return; }
+                            int changed = StackedPixels.Diff(bare, img, StackedPixels.Cells(new CellRect(slit.minX, slit.minZ + k * b.Slot, slit.Width, slit.Height), 0.05f), 2, out _, out _);
+                            if (view == "direct") direct = changed;
+                            if (view == "slit") Check(tree + ": only the shadow reaches the opening", ABStackedCull.ShadowOnlySections > 0);
+                            Check(tree + " " + view + ": the shadow shows as in the direct view", direct > 200 && Math.Abs(changed - direct) <= direct / 50, new { changed, direct, kept = SW.KeptUsed });
+                        },
+                        post = () => { if (grown) DimOff(false); },
+                    });
+            }
         }
     }
 

@@ -110,6 +110,40 @@ namespace AsAboveSoBelow
             else
             {
                 section.DrawDynamicSections(view);
+                DrawPrintedShadows(section);
+            }
+        }
+
+        private static class SectionFields
+        {
+            internal static readonly AccessTools.FieldRef<Section, List<SectionLayer>> Layers =
+                AccessTools.FieldRefAccess<Section, List<SectionLayer>>("layers");
+        }
+
+        /// <summary>The sun shadows of printed things, such as trees. They are part of the things'
+        /// layer, not of a dynamic one.</summary>
+        private static void DrawPrintedShadows(Section section)
+        {
+            if (!DebugViewSettings.drawThingsPrinted)
+            {
+                return;
+            }
+            List<SectionLayer> layers = SectionFields.Layers(section);
+            for (int i = 0; i < layers.Count; i++)
+            {
+                if (!(layers[i] is SectionLayer_Things things) || !things.Visible)
+                {
+                    continue;
+                }
+                List<LayerSubMesh> subs = things.subMeshes;
+                for (int k = 0; k < subs.Count; k++)
+                {
+                    LayerSubMesh sub = subs[k];
+                    if (sub.finalized && !sub.disabled && sub.material == MatBases.SunShadowFade)
+                    {
+                        UnityEngine.Graphics.DrawMesh(sub.mesh, UnityEngine.Matrix4x4.identity, sub.material, sub.renderLayer);
+                    }
+                }
             }
         }
 

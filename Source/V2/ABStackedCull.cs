@@ -10,8 +10,8 @@ namespace AsAboveSoBelow
     /// <summary>
     /// Keeps the lower floors' passes to what the view can see of them (#171). A floor shows
     /// only through the cells <see cref="ABStackedReach"/> reaches, so:
-    /// a section is drawn whole when what it prints reaches a reached cell, only its dynamic
-    /// layers (sun and edge shadows) when its shadows can, and not at all otherwise;
+    /// a section is drawn whole when what it prints reaches a reached cell, only its shadows
+    /// (its dynamic layers and its trees' sun shadows) when those can, and not at all otherwise;
     /// each floor's DrawDynamicThings call gets its own list of potential contributors.
     /// Vanilla still applies its own culling to this list.
     /// </summary>
@@ -230,8 +230,8 @@ namespace AsAboveSoBelow
         /// <summary>The map's list, when <paramref name="manager"/> is drawing a floor's list.</summary>
         internal static List<Thing> MapListDuringFloor(DynamicDrawManager manager) => manager == swapped ? mapThings : null;
 
-        /// <summary>How a section is drawn for floor <paramref name="band"/>: whole, its dynamic
-        /// layers only, or not at all.</summary>
+        /// <summary>How a section is drawn for floor <paramref name="band"/>: whole, its
+        /// shadows only, or not at all.</summary>
         internal static SectionDraw Decide(Section section, int band, CellRect view)
         {
             CellRect printed = PrintedExtent(section);
