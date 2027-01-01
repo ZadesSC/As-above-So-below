@@ -124,6 +124,12 @@ namespace AsAboveSoBelow
                 && seen.x == cell.x && seen.z == cell.z;
         }
 
+        private static int liftFrame = -1;
+
+        private static int liftRows;
+
+        private static Vector2 liftOffset;
+
         /// <summary>What to add to a thing's vanilla UI position: nothing on the viewed floor,
         /// the lift through an opening, or a move off screen when it can't be seen.</summary>
         internal static Vector2 ScreenOffset(Thing thing)
@@ -140,10 +146,16 @@ namespace AsAboveSoBelow
             {
                 return Vector2.zero;
             }
-            Camera cam = Find.Camera;
-            Vector3 at = thing.DrawPos;
-            Vector3 delta = cam.WorldToScreenPoint(new Vector3(at.x, at.y, at.z + lift)) - cam.WorldToScreenPoint(at);
-            return new Vector2(delta.x, -delta.y) / Prefs.UIScale;
+            // The map camera is orthographic, so a lift is the same screen distance everywhere.
+            if (liftFrame != Time.frameCount || liftRows != lift)
+            {
+                liftFrame = Time.frameCount;
+                liftRows = lift;
+                Camera cam = Find.Camera;
+                Vector3 delta = cam.WorldToScreenPoint(new Vector3(0f, 0f, lift)) - cam.WorldToScreenPoint(Vector3.zero);
+                liftOffset = new Vector2(delta.x, -delta.y) / Prefs.UIScale;
+            }
+            return liftOffset;
         }
     }
 
