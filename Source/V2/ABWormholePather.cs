@@ -57,6 +57,8 @@ namespace AsAboveSoBelow
         }
 
         private const int YieldRetryTicks = 30;
+        // How long vanilla lets a hostile pawn block the way (Pawn_PathFollower.PatherTick).
+        private const int HostileBlockTicks = 180;
 
         private static readonly Dictionary<int, Crossing> holding = new Dictionary<int, Crossing>();
         private static readonly List<Crossing> crossingsToTick = new List<Crossing>();
@@ -328,6 +330,15 @@ namespace AsAboveSoBelow
                 }
                 request.Dispose();
                 crossing.detourPathRejected = registered != null;
+            }
+
+            // Vanilla then attacks the hostile, or ends the job if it can't. From another floor it can't.
+            if (registered == null && pawn.HostileTo(blocker)
+                && Find.TickManager.TicksGame >= crossing.fireAtTick + HostileBlockTicks)
+            {
+                Discard(crossing);
+                pawn.jobs.EndCurrentJob(JobCondition.Incompletable);
+                return;
             }
 
             // Recheck reachability on vanilla's periodic lookahead after a probe finds no route.
